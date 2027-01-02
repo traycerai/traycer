@@ -746,6 +746,7 @@ function TaskBotsList(
             {
               key: `teammate:${bot.key}`,
               nodeId: null,
+              chatId: bot.chat.identity.chatId,
               estimate: 48,
               content: (
                 <TeammateBotRow
@@ -787,6 +788,7 @@ function TaskBotsList(
         // Its bot's own key (`liveBotBlock`): the row is the same one.
         key: `bot:${bot.chatId}`,
         nodeId: bot.chatId,
+        chatId: bot.chatId,
         estimate: 48,
         content: <DraftBotRow epicId={epicId} bot={bot} />,
       })),
@@ -893,6 +895,7 @@ function TaskBotsList(
       ...hidden.map((item): PanelVirtualRow => ({
         key: `attention:${item.id}`,
         nodeId: item.id,
+        chatId: item.id,
         estimate: 34,
         content: <HiddenChatLink item={item} />,
       })),
@@ -1009,6 +1012,7 @@ function teammateThreadPanelRows(input: {
     return {
       key: `teammate-thread:${input.botKey}:${row.thread.identity.chatId}`,
       nodeId: null,
+      chatId: row.thread.identity.chatId,
       estimate: 29,
       content: (
         <ThreadRowPlace
@@ -1401,6 +1405,7 @@ function pushArchivedThreads(
     section.rows.push({
       key,
       nodeId: null,
+      chatId: thread.id,
       estimate: 29,
       content: (
         <ThreadRowPlace
@@ -1613,6 +1618,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
     rows.push({
       key: `bot:${bot.chat.id}`,
       nodeId: bot.chat.id,
+      chatId: bot.chat.id,
       estimate: 48,
       content: (
         <TaskBotFlatRow
@@ -1634,6 +1640,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       rows.push({
         key: `thread:${chat.id}`,
         nodeId: chat.id,
+        chatId: chat.id,
         estimate: 29,
         content: (
           <TaskBotFlatRow
@@ -1777,6 +1784,7 @@ function appendOutline(block: OutlineBlock) {
     key,
     fold,
     nodeId: live ? bot.id : null,
+    chatId: bot.id,
     estimate: 48,
     content: live ? (
       <TaskBotFlatRow
@@ -1874,6 +1882,7 @@ function appendOutline(block: OutlineBlock) {
       rows.push({
         key: rowKey,
         nodeId: null,
+        chatId: chat.id,
         estimate: 29,
         worker: chat,
         fold: arrow,
@@ -1913,6 +1922,7 @@ function appendOutline(block: OutlineBlock) {
         rows.push({
           key: `teammate-thread:${bot.id}:${thread.chat.identity.chatId}`,
           nodeId: null,
+          chatId: thread.chat.identity.chatId,
           estimate: 29,
           content: wrap(
             <TeammateBotThreadRow
@@ -2159,6 +2169,7 @@ function archivedBotBlock(
     rows.push({
       key: `archived:${bot.chat.id}`,
       nodeId: null,
+      chatId: bot.chat.id,
       estimate: 48,
       content: (
         <ArchivedBotRow

@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => ({
   botIds: ["removed"],
   threadIds: ["older"],
   removedThreadIds: [] as string[],
+  otherThreadIds: [] as string[],
+  directThreadWorkerIds: [] as string[],
   threadPages: new Map<number, string[]>(),
   pendingThreadOffsets: new Set<number>(),
   rename: vi.fn<(input: unknown) => Promise<void>>(),
@@ -163,6 +165,10 @@ function idsForGroup(group: ArchivedChatGroup): string[] {
   if (group.kind === "bots") return mocks.botIds;
   if (group.kind === "threads" && group.parent.chatId === "removed")
     return mocks.removedThreadIds;
+  if (group.kind === "threads" && group.parent.chatId === "other")
+    return mocks.otherThreadIds;
+  if (group.kind === "workers" && group.parent.chatId === "thread-root")
+    return mocks.directThreadWorkerIds;
   if (group.parent.chatId !== "root") return [];
   return group.kind === "threads" ? mocks.threadIds : ["restored"];
 }
@@ -185,6 +191,8 @@ beforeEach(() => {
   mocks.botIds = ["removed"];
   mocks.threadIds = ["older"];
   mocks.removedThreadIds = [];
+  mocks.otherThreadIds = [];
+  mocks.directThreadWorkerIds = [];
   mocks.threadPages.clear();
   mocks.pendingThreadOffsets.clear();
   mocks.failedOffset = null;
@@ -494,9 +502,18 @@ describe("archived threads from the addressed sidebar reader", () => {
     await user.type(input, "Draft on the second page");
     expect(archiveRowOrder()).toEqual(["older"]);
 
-    const firstPage = ["older", ...ids.slice(0, 23)];
-    mocks.threadPages.set(0, firstPage);
+    mocks.failedOffset = 0;
     mocks.pendingThreadOffsets.delete(0);
+    view.rerender(panelTree("visible"));
+    expect(panel.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(panel.queryByTestId("task-panel-archive-window-loading")).toBeNull();
+    expect(panel.getByRole("textbox", { name: "Rename Thread older" })).toBe(
+      input,
+    );
+
+    const firstPage = ["older", ...ids.slice(0, 23)];
+    mocks.failedOffset = null;
+    mocks.threadPages.set(0, firstPage);
     view.rerender(panelTree("visible"));
     expect(archiveRowOrder()).toEqual([...firstPage.slice(1), "older"]);
     expect(panel.getByRole("textbox", { name: "Rename Thread older" })).toBe(
@@ -544,6 +561,73 @@ describe("archived threads from the addressed sidebar reader", () => {
     expect(
       panel.getByRole("button", { name: "2 archived threads" }),
     ).toBeTruthy();
+  });
+
+  it("draws a newly retained archived bot once while another bot's draft stays open", async () => {
+    mocks.botIds = ["removed", "other"];
+    mocks.threadIds = [];
+    mocks.removedThreadIds = ["nested-thread"];
+    mocks.otherThreadIds = ["other-thread"];
+    const { view, panelTree } = mountBotsList([
+      archived(bot("removed", 1)),
+      archived(thread("nested-thread", "removed", 2)),
+      archived(bot("other", 3)),
+      archived(thread("other-thread", "other", 4)),
+      worker("other-worker", "other-thread", 5),
+    ]);
+    setShowArchived(true);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const botsPanel = screen.getByTestId("task-panel-bots");
+    const panel = within(botsPanel);
+    fireEvent.click(
+      await panel.findByRole("button", { name: /^Archived\s*2$/i }),
+    );
+    const aDisclosure = await waitFor(() => {
+      const button = botsPanel.querySelector(
+        '[data-row-key="archive-window:threads:removed:disclosure"] button',
+      );
+      if (button === null)
+        throw new Error("Expected the first bot’s disclosure");
+      return button;
+    });
+    fireEvent.click(aDisclosure);
+    const user = userEvent.setup();
+    await user.click(
+      await panel.findByTestId("epic-sidebar-more-nested-thread"),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await panel.findByRole<HTMLInputElement>("textbox", {
+      name: "Rename Thread nested-thread",
+    });
+    await user.clear(input);
+    await user.type(input, "Draft under the first bot");
+    for (const needsAttention of [true, false]) {
+      botsListState.unreadFailures = new Set(
+        needsAttention ? ["other-worker"] : [],
+      );
+      view.rerender(panelTree("visible"));
+      const other = panel
+        .getAllByTestId("task-panel-archived-bot-row")
+        .filter((row) => row.getAttribute("data-chat-id") === "other");
+      expect(other).toHaveLength(1);
+      expect(other[0].closest("[data-archive-chat]") === null).toBe(
+        needsAttention,
+      );
+      const keys = Array.from(
+        botsPanel.querySelectorAll("[data-row-key]"),
+        (row) => row.getAttribute("data-row-key"),
+      );
+      expect(
+        keys.filter((key) => key?.startsWith("archive-window:threads:other")),
+      ).toHaveLength(1);
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(
+        panel.getByRole("textbox", { name: "Rename Thread nested-thread" }),
+      ).toBe(input);
+      expect(input.value).toBe("Draft under the first bot");
+    }
   });
 
   it.each(["Rename", "Delete"] as const)(
@@ -757,6 +841,45 @@ describe("archived threads from the addressed sidebar reader", () => {
         .getByRole("button", { name: current.title })
         .closest("[data-archive-chat]"),
     ).toBeNull();
+  });
+
+  it("excludes a worker kept for attention even when its ordinary fold is closed", async () => {
+    mocks.threadIds = [];
+    mocks.directThreadWorkerIds = ["kept", "quiet"];
+    botsListState.unreadFailures = new Set(["unread-child"]);
+    mountBotsList([
+      bot("root", 1),
+      thread("thread-root", "root", 2),
+      archived(worker("kept", "thread-root", 3)),
+      archived(worker("quiet", "thread-root", 4)),
+      worker("unread-child", "kept", 5),
+    ]);
+    setShowArchived(true);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+
+    const botsPanel = screen.getByTestId("task-panel-bots");
+    const panel = within(botsPanel);
+    const ordinaryFold = await panel.findByRole("button", {
+      name: "Show workers of Thread thread-root",
+    });
+    expect(ordinaryFold.getAttribute("aria-expanded")).toBe("false");
+    const archiveFold = await waitFor(() => {
+      const button = botsPanel.querySelector(
+        '[data-row-key="archive-window:workers:thread-root:disclosure"] button',
+      );
+      if (button === null)
+        throw new Error("Expected the archived worker group");
+      return button;
+    });
+    expect(archiveFold.textContent).toBe("1 archived worker");
+    fireEvent.click(archiveFold);
+    expect(archiveRowOrder()).toEqual(["quiet"]);
+
+    fireEvent.click(ordinaryFold);
+    expect(ordinaryFold.getAttribute("aria-expanded")).toBe("true");
+    expect(archiveRowOrder()).toEqual(["quiet"]);
   });
 
   it("keeps loaded rows visible when a different archive page fails", async () => {

@@ -64,6 +64,7 @@ export interface PanelVirtualRow {
   readonly worker?: TaskChatRow;
   readonly key: string;
   readonly nodeId: string | null;
+  /** Every chat in the Bots list has an ID, including rows without a focus target. */
   readonly chatId?: string;
   readonly archiveGroup?: SidebarArchivePlan;
   readonly archivePage?: {

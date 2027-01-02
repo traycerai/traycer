@@ -307,7 +307,7 @@ function ArchiveRowsWithScope(props: {
     const records = { chats, chatRetractions: retractions };
     const seen = new Set(
       rows.flatMap((row) => {
-        const id = row.chatId ?? row.nodeId ?? row.worker?.id;
+        const id = row.chatId;
         return id === undefined ? [] : [id];
       }),
     );
@@ -817,10 +817,15 @@ function firstPageDuringHold(
   const previous = hold?.pages?.get(offset);
   if (
     !hold ||
-    page === READ_FAILED ||
-    (previous !== undefined && previous !== READ_FAILED)
+    (previous !== undefined &&
+      (previous !== READ_FAILED || page === READ_FAILED))
   )
     return state.heldGroups;
+  const pages = new Map(hold.pages);
+  if (page === READ_FAILED) {
+    pages.set(offset, READ_FAILED);
+    return new Map(state.heldGroups).set(key, { ...hold, pages });
+  }
   // A newly filled slot cannot displace a row already in the held picture,
   // even when the server now lists that row at an earlier offset.
   const shown = new Set<string>();
@@ -828,7 +833,7 @@ function firstPageDuringHold(
     if (held !== READ_FAILED) for (const row of held) shown.add(row.chatId);
   }
   const rows = page.filter((row) => !shown.has(row.chatId));
-  const pages = new Map(hold.pages).set(offset, rows);
+  pages.set(offset, rows);
   return new Map(state.heldGroups).set(key, { ...hold, pages });
 }
 
