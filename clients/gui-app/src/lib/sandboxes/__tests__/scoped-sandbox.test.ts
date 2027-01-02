@@ -399,7 +399,7 @@ it("keeps Personal siblings separate and never classifies an unknown sandbox as 
   ).toBe(false);
 });
 
-it("quotes a failed sandbox again and creates in the same environment only after Retry", async () => {
+it("quotes a failed sandbox again and creates in the same environment only after Try again", async () => {
   const { wrapper, sent, metadata, preview } = await prepare();
   const done = Promise.withResolvers<void>();
   render(
@@ -426,7 +426,7 @@ it("quotes a failed sandbox again and creates in the same environment only after
   expect(sent.map((call) => call.path)).toEqual([
     "/api/environments/" + environmentId + "/send-preview",
   ]);
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await done.promise;
   const quoted = sent[0].payload;
   if (!("sandboxShape" in quoted)) throw new Error("Expected a sandbox quote");

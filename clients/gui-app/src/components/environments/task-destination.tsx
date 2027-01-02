@@ -19,7 +19,7 @@ export function TaskDestination(props: { readonly disabled: boolean }) {
   const target = use(CurrentDraftTarget);
   if (!target) return null;
   return (
-    <div className="flex max-md:basis-full">
+    <div className="flex max-w-full min-w-0 max-md:basis-full">
       <DestinationMenu
         target={target}
         disabled={props.disabled}
@@ -45,7 +45,8 @@ function DestinationMenu(props: {
       <DropdownMenuTrigger asChild>
         <Button
           variant={remedy ? "link" : "ghost"}
-          size={remedy ? "xs" : "sm"}
+          size={remedy ? "xs" : "two-line"}
+          className="max-w-full min-w-0"
           disabled={props.disabled}
           data-testid={remedy ? "choose-environment" : "task-destination"}
         >
@@ -54,7 +55,9 @@ function DestinationMenu(props: {
           ) : (
             <>
               {!target.missingHome && <Icon />}
-              {name}
+              <span className="min-w-0 wrap-anywhere whitespace-normal">
+                {name}
+              </span>
               <ChevronDown />
             </>
           )}
