@@ -1,7 +1,11 @@
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
+import { EnvironmentListRow } from "./environment-list-row";
 import { useEffect } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   useWaiting,
+  useReceipts,
+  useCreatedPreview,
   sameAccount,
   type Created,
 } from "@/stores/settings/created-environments";
@@ -31,7 +35,7 @@ function Refresh({ entry }: { entry: Created }) {
     if (found)
       useWaiting.setState((rows) => rows.filter((row) => row !== entry), true);
   }, [entry, found]);
-  const query = useQuery(
+  useQuery(
     queryOptions({
       queryKey: ["created-environment", userId, id],
       enabled: !found,
@@ -46,21 +50,41 @@ function Refresh({ entry }: { entry: Created }) {
       gcTime: 0,
     }),
   );
-  if (found) return null;
-  return (
-    <p className="text-ui-sm text-muted-foreground" role="status">
-      {query.failureCount ? CLOUD_UNAVAILABLE_MESSAGE : "Loading…"}
-    </p>
-  );
+  return null;
 }
 
 export function CreatedEnvironmentRefresh() {
-  const viewer = useAuthStore((state) =>
-    state.status === "signed-in" &&
-    state.contextMetadata?.actingEnvironmentId === undefined
-      ? state.contextMetadata?.userId
-      : undefined,
+  return useReceipts().map((entry) => <Refresh key={entry.id} entry={entry} />);
+}
+
+export function CreatedEnvironmentRows() {
+  const entries = useReceipts();
+  const selected = useCreatedPreview();
+  const query = useEnvironmentsPageStore((state) =>
+    state.searchQuery.trim().toLowerCase(),
   );
-  const entry = useWaiting((rows) => rows.find((row) => row.userId === viewer));
-  return entry ? <Refresh key={entry.id} entry={entry} /> : null;
+  const preview = useEnvironmentsPageStore((state) => state.previewEnvironment);
+  const metadata = useAuthStore((state) => state.contextMetadata);
+  return entries.map((entry) => {
+    const label = entry.owner + " / " + entry.name;
+    if (hasRead(metadata, entry.id) || !label.toLowerCase().includes(query))
+      return null;
+    return (
+      <div key={entry.id} role="group" aria-label={entry.name}>
+        <EnvironmentListRow
+          testId={entry.id}
+          selected={entry === selected}
+          isActiveEnv={false}
+          localLabel={null}
+          tileKind={entry.pick.kind}
+          hostIcon={null}
+          title={entry.name}
+          shortId={null}
+          subtitle={entry.owner}
+          trailingAction={null}
+          onSelect={() => preview(entry.pick)}
+        />
+      </div>
+    );
+  });
 }

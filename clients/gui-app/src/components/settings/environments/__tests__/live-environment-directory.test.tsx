@@ -30,7 +30,10 @@ import {
   SECRETS_NO_ANSWER_MESSAGE,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
-import { CreatedEnvironmentRefresh } from "../created-environment-refresh";
+import {
+  CreatedEnvironmentRefresh,
+  CreatedEnvironmentRows,
+} from "../created-environment-refresh";
 import { LiveEnvironmentDirectory } from "../live-environment-directory";
 import { use } from "react";
 import { SettingsPickerContext } from "../settings-picker-context";
@@ -77,7 +80,8 @@ const auth = {
       },
     }),
   environmentCloud: vi.fn<() => EnvironmentCloud>(),
-  revalidateCurrentContextAfterInvalidation: vi.fn(),
+  revalidateCurrentContextAfterInvalidation:
+    vi.fn<() => Promise<{ kind: string }>>(),
 };
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -351,6 +355,7 @@ function mountedCreate() {
       <TooltipProvider>
         <NamedSettingsProvider>
           <CreatedEnvironmentRefresh />
+          <CreatedEnvironmentRows />
           <LiveEnvironmentDirectory
             computer={null}
             controls={{
@@ -492,8 +497,13 @@ it.each([false, true])(
   "retries a valid sign-in lacking the created id without writing again (partial page %s)",
   async (partial) => {
     const { service, metadata } = mountedCreate();
-    auth.revalidateCurrentContextAfterInvalidation.mockImplementationOnce(
-      () => {
+    const retry = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    const refresh = auth.revalidateCurrentContextAfterInvalidation;
+    const complete = refresh.getMockImplementation();
+    if (!complete) throw new Error("Missing directory reader");
+    refresh
+      .mockImplementationOnce(() => {
         useAuthStore.setState({
           contextMetadata: {
             ...metadata,
@@ -502,13 +512,31 @@ it.each([false, true])(
           },
         });
         return Promise.resolve({ kind: "valid" });
-      },
-    );
+      })
+      .mockImplementationOnce(async () => {
+        retry.resolve();
+        await resumed.promise;
+        return complete();
+      });
     const form = await openForm();
     await form.changeName("Projects");
     form.submit.click();
-    await screen.findByText(CLOUD_UNAVAILABLE_MESSAGE);
-    await screen.findByRole("group", { name: "Projects" });
+    await retry.promise;
+    const row = screen.getByRole("group", { name: "Projects" });
+    expect(within(row).getByRole("button").getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(useEnvironmentsPageStore.getState()).toMatchObject({
+      selectedEnv: {
+        kind: "personal",
+        environmentId: "env_00000000000000000000000003",
+      },
+      mobileDetailOpen: true,
+    });
+    expect(screen.queryByText(CLOUD_UNAVAILABLE_MESSAGE)).toBeNull();
+    resumed.resolve();
+    await screen.findByText("Your default");
+    expect(screen.getAllByRole("group", { name: "Projects" })).toHaveLength(1);
     expect(screen.queryByText(CLOUD_UNAVAILABLE_MESSAGE)).toBeNull();
     expect(
       auth.revalidateCurrentContextAfterInvalidation,

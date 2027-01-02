@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { followCreatedEnvironment } from "@/stores/settings/created-environments";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { type DirectoryIdentity } from "@/hooks/environment/scoped-authn";
@@ -82,6 +83,7 @@ function CreateSession({
 }) {
   const source = useEnvironmentCloud();
   const [sessionId] = useState(() => crypto.randomUUID());
+  const [viewer] = useState(currentViewerGeneration);
   const current = useLiveFlag(mayCreate(identity, owner));
   const slot = useWriteSlot<"create">();
   const queryFn = () => creationChoices(openCloud(source), identity, owner);
@@ -101,9 +103,19 @@ function CreateSession({
       if (!current()) throw new Error(SETTINGS_REFUSED_MESSAGE);
       return createEnvironment(openCloud(source), identity, input);
     },
-    onSuccess: (id) => {
+    onSuccess: (id, { input }) => {
       if (current()) onClose();
-      followCreatedEnvironment(identity.userId, id);
+      followCreatedEnvironment({
+        userId: identity.userId,
+        viewer,
+        id,
+        name: input.name,
+        owner: name,
+        pick:
+          input.owner.kind === "personal"
+            ? { kind: "personal", environmentId: id }
+            : { kind: "team", environmentId: id },
+      });
     },
     onError: (error) => {
       if (current())

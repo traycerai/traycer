@@ -19,7 +19,7 @@ export function EnvironmentDirectory(props: {
   readonly location: string | null;
   readonly computerRow: { id: string; content: ReactNode } | null;
   readonly groups: readonly DirectoryGroup[];
-  readonly selectedId: string;
+  readonly selectedId: string | null;
   readonly onSelect: (id: string) => void;
 }) {
   return (
