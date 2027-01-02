@@ -204,6 +204,14 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    getSandboxBookings: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    getSandboxBookingOffers: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
     getSandboxCatalogue: async () => ({
       kind: "network-error" as const,
       detail: "test",

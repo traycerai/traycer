@@ -45,6 +45,8 @@ import type {
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
+  SandboxBookingsFetchResult,
+  SandboxBookingOffersFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
@@ -268,6 +270,14 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxFetchResult>;
+  getSandboxBookings(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult>;
+  getSandboxBookingOffers(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -607,6 +617,18 @@ export function buildAuthBridge(): AuthBridgeSurface {
         sandboxId,
       ) as Promise<SandboxFetchResult>,
 
+    getSandboxBookings: (bearerToken, environmentId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.getSandboxBookings,
+        bearerToken,
+        environmentId,
+      ) as Promise<SandboxBookingsFetchResult>,
+    getSandboxBookingOffers: (bearerToken, environmentId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.getSandboxBookingOffers,
+        bearerToken,
+        environmentId,
+      ) as Promise<SandboxBookingOffersFetchResult>,
     getSandboxCatalogue: (bearerToken, context) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCatalogue,

@@ -90,6 +90,8 @@ import type {
   createSandboxViaHttp,
   cancelSandboxWakeViaHttp,
   destroySandboxViaHttp,
+  fetchSandboxBookingsViaHttp,
+  fetchSandboxBookingOffersViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   fetchSandboxCostsViaHttp,
@@ -165,6 +167,12 @@ const fetchSandboxCostViaHttpMock = vi.hoisted(() =>
 const fetchSandboxViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxViaHttp>(async () => NETWORK_ERROR),
 );
+const fetchSandboxBookingsViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof fetchSandboxBookingsViaHttp>(async () => NETWORK_ERROR),
+);
+const fetchSandboxBookingOffersViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof fetchSandboxBookingOffersViaHttp>(async () => NETWORK_ERROR),
+);
 const fetchSandboxCatalogueViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCatalogueViaHttp>(async () => NETWORK_ERROR),
 );
@@ -217,6 +225,8 @@ vi.mock(
     fetchSandboxCostsViaHttp: fetchSandboxCostsViaHttpMock,
     fetchSandboxCostViaHttp: fetchSandboxCostViaHttpMock,
     fetchSandboxViaHttp: fetchSandboxViaHttpMock,
+    fetchSandboxBookingsViaHttp: fetchSandboxBookingsViaHttpMock,
+    fetchSandboxBookingOffersViaHttp: fetchSandboxBookingOffersViaHttpMock,
     fetchSandboxCatalogueViaHttp: fetchSandboxCatalogueViaHttpMock,
     fetchTraycerModelsViaHttp: fetchTraycerModelsViaHttpMock,
     createSandboxViaHttp: createSandboxViaHttpMock,
@@ -1004,6 +1014,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
           RunnerHostInvoke.getSandbox,
+          RunnerHostInvoke.getSandboxBookings,
+          RunnerHostInvoke.getSandboxBookingOffers,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
           RunnerHostInvoke.createSandbox,
@@ -2295,6 +2307,16 @@ describe("RunnerIpcBridge", () => {
         ["sbx_1", null],
       ],
       [RunnerHostInvoke.getSandbox, fetchSandboxViaHttpMock, ["sbx_1"]],
+      [
+        RunnerHostInvoke.getSandboxBookings,
+        fetchSandboxBookingsViaHttpMock,
+        ["env_personal"],
+      ],
+      [
+        RunnerHostInvoke.getSandboxBookingOffers,
+        fetchSandboxBookingOffersViaHttpMock,
+        ["env_personal"],
+      ],
       [
         RunnerHostInvoke.getSandboxCatalogue,
         fetchSandboxCatalogueViaHttpMock,

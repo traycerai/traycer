@@ -254,6 +254,14 @@ const SERVER_CALLS: ReadonlyArray<{
   { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID, null) },
   { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER, null) },
   {
+    name: "getSandboxBookings",
+    call: (h) => h.getSandboxBookings(BEARER, "env_personal"),
+  },
+  {
+    name: "getSandboxBookingOffers",
+    call: (h) => h.getSandboxBookingOffers(BEARER, "env_personal"),
+  },
+  {
     name: "getSandboxCatalogue",
     call: (h) => h.getSandboxCatalogue(BEARER, null),
   },
@@ -461,6 +469,8 @@ const SANDBOX_ROUTE_CALLS: ReadonlySet<string> = new Set([
   "listSandboxes",
   "getSandbox",
   "getSandboxCost",
+  "getSandboxBookings",
+  "getSandboxBookingOffers",
   "getSandboxCatalogue",
   "createSandbox",
   "destroySandbox",
@@ -727,6 +737,19 @@ describe("a phone reading bookings", () => {
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   }
+
+  it("reads scoped availability independently of the sandbox list and catalogue", async () => {
+    const phone = host({ staging: false });
+    answer(200, { bookings: [EMPTY_BOOKING] });
+    expect(await phone.getSandboxBookings(BEARER, "env_personal")).toEqual({
+      kind: "ok",
+      bookings: [EMPTY_BOOKING],
+    });
+    answer(200, { offers: [REUSE_OFFER], prices: [] });
+    expect(await phone.getSandboxBookingOffers(BEARER, "env_personal")).toEqual(
+      { kind: "ok", offers: [REUSE_OFFER] },
+    );
+  });
 
   it("reads the booked and empty bookings in a list", async () => {
     answer(200, BOOKING_LIST);

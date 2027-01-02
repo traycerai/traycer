@@ -1,3 +1,4 @@
+import type { SandboxBooking } from "@traycer/protocol/host/sandbox-booking";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 
 /**
@@ -15,6 +16,20 @@ export const sandboxQueryKeys = {
     "sandboxes",
     authService,
     userId,
+  ],
+  bookings: (
+    auth: object | null,
+    userId: string | null,
+    environmentId: string | null,
+    payer: SandboxBooking["payer"] | null,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox-bookings",
+    auth,
+    userId,
+    environmentId,
+    payer?.kind,
+    payer?.id,
   ],
   listAll: (): readonly unknown[] => ["auth", "registered-hosts", "sandboxes"],
   listMissing: (): readonly unknown[] => [

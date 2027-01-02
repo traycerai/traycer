@@ -48,6 +48,10 @@ type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
 
 /** The AuthService methods used by staged runs, sandbox mutations and tab-open wake. */
 export interface FakeSandboxAuth extends StagedSandboxAuth {
+  readonly getSandboxBookings: Mock<AuthService["getSandboxBookings"]>;
+  readonly getSandboxBookingOffers: Mock<
+    AuthService["getSandboxBookingOffers"]
+  >;
   readonly chosenSignIn: () => ChosenSignIn;
   readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
   readonly supportsCapacityWait: Mock<() => boolean>;
@@ -117,6 +121,12 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
         ) => Promise<SandboxCancelWakeFetchResult>
       >(() => Promise.resolve({ kind: "ok" })),
       getAccountGeneration: () => 0,
+      getSandboxBookings: vi.fn<AuthService["getSandboxBookings"]>(() =>
+        Promise.resolve({ kind: "ok", bookings: [] }),
+      ),
+      getSandboxBookingOffers: vi.fn<AuthService["getSandboxBookingOffers"]>(
+        () => Promise.resolve({ kind: "ok", offers: [] }),
+      ),
       getSandboxCatalogue: () =>
         Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
       getTeamEnvironment: vi.fn<
