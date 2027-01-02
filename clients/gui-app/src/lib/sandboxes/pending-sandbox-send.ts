@@ -465,9 +465,7 @@ function sandboxDraftSource(
   } = input;
   return {
     ...(landingSource === undefined ? {} : { landingSource }),
-    ...(landingSource === undefined || taskHostId === undefined
-      ? {}
-      : { taskHostId }),
+    ...(taskHostId === undefined ? {} : { taskHostId }),
     ...(landingSource === undefined || sourceMirrorHostId === undefined
       ? {}
       : { sourceMirrorHostId }),

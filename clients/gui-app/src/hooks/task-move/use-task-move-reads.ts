@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -159,10 +160,12 @@ interface MovePermissions {
 }
 
 function useMoveInventory(taskId: string, enabled: boolean) {
+  const dialogId = useId();
   const chatList = useCloudChatList({
     client: useHostClient(),
     taskId,
     enabled,
+    dialogId,
   });
   const awaitingChats = useAwaitingMoveRead(chatList);
   const directory = useHostDirectoryList();

@@ -34,6 +34,7 @@ import type {
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
+import { useTaskChatPresence } from "@/hooks/chats/use-task-chat-presence";
 import { useEpicHasChats } from "@/lib/epic-selectors";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/office-bench";
@@ -239,7 +240,10 @@ function EmptyCommGraph(props: {
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
   const listed = useCommGraphAgents();
-  const hasChats = useEpicHasChats();
+  const chatPresence = useTaskChatPresence(node.epicId, true);
+  const projectedChats = useEpicHasChats();
+  const hasChats =
+    chatPresence === "unknown" ? projectedChats : chatPresence === "present";
   // The Epic SESSION's host - the machine this epic tab rides. NOT
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();

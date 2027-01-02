@@ -574,9 +574,10 @@ describe("requestedAgentReadiness", () => {
 });
 
 describe("handPendingSandboxSend", () => {
-  function hand(fromSurfaceKey: string) {
+  function hand(fromSurfaceKey: string, taskHostId: string | undefined) {
     return handPendingSandboxSend({
       fromSurfaceKey,
+      ...(taskHostId === undefined ? {} : { taskHostId }),
       epicId: "epic-1",
       request: { kind: "chat", parentId: null, placement: null },
       content: MESSAGE_CONTENT,
@@ -655,11 +656,11 @@ describe("handPendingSandboxSend", () => {
   );
 
   it("hands nothing when the surface has no stage, or its stage is already in its handoff", () => {
-    expect(hand(SURFACE)).toBeNull();
+    expect(hand(SURFACE, undefined)).toBeNull();
 
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
     useStagedSandboxStore.getState().report(SURFACE, { phase: "handoff" });
-    expect(hand(SURFACE)).toBeNull();
+    expect(hand(SURFACE, undefined)).toBeNull();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
   });
 
@@ -676,7 +677,7 @@ describe("handPendingSandboxSend", () => {
     store.report(SURFACE, { ownerId: "draft-a", openTerminal: true });
     const clientRequestId = store.begin(SURFACE, false, 1_000, false);
 
-    const id = hand(SURFACE);
+    const id = hand(SURFACE, undefined);
 
     if (id === null) throw new Error("expected the send to be handed");
     expect(usePendingSandboxSendStore.getState().sends[id]).toEqual({
@@ -702,9 +703,19 @@ describe("handPendingSandboxSend", () => {
     });
   });
 
+  it("holds the new task's create host without a desktop draft source", () => {
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const id = hand(SURFACE, "create-host");
+    if (id === null) throw new Error("expected the send to be handed");
+
+    const send = usePendingSandboxSendStore.getState().sends[id];
+    expect(send.taskHostId).toBe("create-host");
+    expect(send.landingSource).toBeUndefined();
+  });
+
   it("ends a send with its stage and its record, leaving the sandbox it made", () => {
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
-    const id = hand(SURFACE);
+    const id = hand(SURFACE, undefined);
     if (id === null) throw new Error("expected the send to be handed");
 
     endPendingSandboxSend(id);

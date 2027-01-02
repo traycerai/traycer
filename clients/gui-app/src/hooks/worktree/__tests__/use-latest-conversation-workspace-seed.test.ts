@@ -101,6 +101,20 @@ describe("latestCreatedConversationOwnerForHost", () => {
     ).toBe(legacy.id);
   });
 
+  it("skips an archived conversation even when it is the newest on the computer", () => {
+    const archived = { ...chat("archived", 3, 4), archivedAt: 4 };
+
+    expect(
+      latestCreatedConversationOwnerForHost(
+        projectionOf([onHost, archived, newerElsewhere]),
+        "host-1",
+      )?.id,
+    ).toBe(onHost.id);
+    expect(
+      latestCreatedConversationOwnerForHost(projectionOf([archived]), "host-1"),
+    ).toBeNull();
+  });
+
   it("returns null when every chat is on another computer", () => {
     expect(
       latestCreatedConversationOwnerForHost(

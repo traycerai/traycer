@@ -122,7 +122,7 @@ export function latestCreatedConversationOwner(
 }
 
 /**
- * Latest created conversation in `projection` whose host matches `hostId` (or
+ * Latest created unarchived conversation whose host matches `hostId` (or
  * legacy chats with no host stamp). Passing `null` considers every host.
  */
 export function latestCreatedConversationOwnerForHost(
@@ -133,6 +133,7 @@ export function latestCreatedConversationOwnerForHost(
   let latest: ConversationWorkspaceOwner | null = null;
   for (const id of projection.chats.allIds) {
     const chat = projection.chats.byId[id];
+    if (chat.archivedAt !== null) continue;
     if (hostId !== null && chat.hostId !== null && chat.hostId !== hostId) {
       continue;
     }

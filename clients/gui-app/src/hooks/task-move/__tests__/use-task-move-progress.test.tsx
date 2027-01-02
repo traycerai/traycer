@@ -1,3 +1,9 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  lookupRow,
+  rowsAnswer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type {
@@ -47,6 +53,35 @@ const harness = vi.hoisted(() => ({
   chatRecordRefsRemovedAt: {} as Record<string, ChatRecordRefRemoval>,
 }));
 
+const namedRows = vi.hoisted(() => ({
+  hold: vi.fn(() => () => undefined),
+  query: vi.fn(),
+  response: undefined as LookupReply | undefined,
+}));
+vi.mock("@/lib/chats/ensure-chats-held", () => ({
+  ensureChatsHeld: namedRows.hold,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : { hostId },
+}));
+vi.mock("@/hooks/host/use-host-queries", () => ({
+  useHostQueries: (args: {
+    options: { enabled: boolean };
+    combine: (results: { isSuccess: boolean; data: unknown }[]) => unknown;
+  }) => {
+    if (!args.options.enabled || namedRows.response === undefined) return [];
+    namedRows.query(args);
+    return args.combine([{ isSuccess: true, data: namedRows.response }]);
+  },
+}));
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
+  useHostMethodSchemaVersion: () => ({ major: 1, minor: 19 }),
+}));
+
 function projectedChat() {
   return {
     id: "chat-turn",
@@ -58,24 +93,28 @@ function projectedChat() {
   };
 }
 
+const registry = vi.hoisted(() => {
+  const handle = {
+    hostId: "host-a",
+    store: {
+      getState: () => ({
+        permissionRole: harness.role,
+        chats: { byId: { "chat-turn": projectedChat() } },
+      }),
+      subscribe: () => () => undefined,
+    },
+  };
+  return {
+    subscribe: () => () => undefined,
+    peek: () => (harness.role === null ? null : handle),
+  };
+});
+
 vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/registries/epic-session-registry")
   >()),
-  getOpenEpicRegistry: () => ({
-    subscribe: () => () => undefined,
-    peek: () =>
-      harness.role === null
-        ? null
-        : {
-            store: {
-              getState: () => ({
-                permissionRole: harness.role,
-                chats: { byId: { "chat-turn": projectedChat() } },
-              }),
-            },
-          },
-  }),
+  getOpenEpicRegistry: () => registry,
 }));
 
 const stream = vi.hoisted(() => ({
@@ -214,6 +253,9 @@ const {
 } = await import("../use-task-move-progress");
 
 beforeEach(() => {
+  namedRows.hold.mockClear();
+  namedRows.query.mockClear();
+  namedRows.response = undefined;
   stream.onServerFrame.mockClear();
   stream.onStatusChange.mockClear();
   stream.close.mockClear();
@@ -363,6 +405,65 @@ describe("useTaskMoveSurroundings", () => {
       "connected",
     );
   }
+
+  it("holds the named move rows while the task is visible", () => {
+    harness.role = "editor";
+    const move = baseMove({ chats: [pending] });
+    renderHook(() => useTaskMoveSurroundings("task-1", move, null, true));
+
+    expect(namedRows.hold).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "host-a" }),
+      ["chat-turn"],
+      "host-a",
+    );
+  });
+
+  it("reads only the move's IDs from the cloud when the task is closed", () => {
+    const chats = [
+      { ...pending, chatId: "first", sourceHostId: "host-a" },
+      { ...pending, chatId: "second", sourceHostId: "host-b" },
+      { ...pending, chatId: "mismatch" },
+    ];
+    namedRows.response = rowsAnswer({
+      chats: [
+        lookupRow("first", {
+          title: "First",
+          originHostId: "host-a",
+          ownerUserId: "user-me",
+        }),
+        lookupRow("second", {
+          title: "Second",
+          originHostId: "host-b",
+          ownerUserId: "user-me",
+        }),
+        lookupRow("mismatch", { ownerUserId: "another-owner" }),
+      ],
+    });
+    const move = baseMove({ chats });
+    const { result } = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+
+    expect(namedRows.query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: { hostId: POOL_HOST_ID },
+        requests: [
+          {
+            method: "epic.listChatRecords",
+            params: {
+              epicId: "task-1",
+              hasDocReplica: false,
+              knownRevision: null,
+              select: { kind: "ids", ids: ["first", "mismatch", "second"] },
+            },
+          },
+        ],
+      }),
+    );
+    expect(result.current.agentTitles.get("first")).toBe("First");
+    expect(result.current.agentTitles.get("second")).toBe("Second");
+    expect(result.current.agentTitles.has("mismatch")).toBe(false);
+  });
 
   it("only counts a live answer on the source computer even when another has the same chat id", () => {
     const move = baseMove({ chats: [pending] });

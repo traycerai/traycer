@@ -1040,6 +1040,9 @@ function useDestinationTask(
     hostId: current ? hostId : null,
     waiting: !send?.dispatch && stage?.phase === "creating",
     admission: stamp,
+    ...(send?.taskHostId === undefined
+      ? {}
+      : { createdTaskHostId: send.taskHostId }),
   });
 }
 

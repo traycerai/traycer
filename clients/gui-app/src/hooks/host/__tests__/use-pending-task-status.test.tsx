@@ -96,6 +96,7 @@ const send = {
   epicId: "task",
   userId: "owner",
   hostId: "destination",
+  createdTaskHostId: "origin",
   waiting: true,
   admission: 1,
 };
@@ -194,6 +195,7 @@ it.each([
   "unpublished",
   "team",
   "history",
+  "different create host",
   "served",
   "unsupported",
   "immediate",
@@ -205,6 +207,8 @@ it.each([
   if (reason === "served") fixture.serving = "destination";
   if (reason === "unsupported") fixture.supported = false;
   if (reason === "old") clearSessionCreatedEpics();
+  if (reason === "different create host")
+    markEpicCreatedThisSession("task", "another-origin");
   renderHook(() =>
     usePendingTaskStatus({ ...send, waiting: reason !== "immediate" }),
   );

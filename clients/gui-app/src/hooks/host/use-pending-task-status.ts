@@ -50,9 +50,11 @@ function publishedTask(epicId: string, userId: string, hostId: string) {
 
 /**
  * The sending window can ask the destination to open an already published
- * empty task during setup or file preparation. Never issue or retry a write
- * from this stream. Keep a successful subscription when preparation finishes:
- * create takes its own lease and checks its own permission.
+ * task created for this send during setup or file preparation. Its landing
+ * record and this window's create marker must agree. The lane open may save
+ * older work, so an empty result from an unarchived list cannot admit it.
+ * Keep the subscription when preparation finishes. The create takes its own
+ * lease and checks its own permission.
  */
 export function usePendingTaskStatus(input: {
   readonly epicId: string | null;
@@ -60,8 +62,10 @@ export function usePendingTaskStatus(input: {
   readonly hostId: string | null;
   readonly waiting: boolean;
   readonly admission: number | null;
+  readonly createdTaskHostId?: string;
 }): void {
-  const { epicId, userId, hostId, waiting, admission } = input;
+  const { epicId, userId, hostId, waiting, admission, createdTaskHostId } =
+    input;
   const binding = useHostBinding();
   const canBegin = useEffectEvent(() => waiting && isDocumentVisible());
   useEffect(() => {
@@ -71,7 +75,8 @@ export function usePendingTaskStatus(input: {
       !userId ||
       !hostId ||
       !canBegin() ||
-      sessionCreatedEpicHostId(epicId) === null
+      createdTaskHostId === undefined ||
+      sessionCreatedEpicHostId(epicId) !== createdTaskHostId
     )
       return;
     const destination = hostId;
@@ -174,5 +179,5 @@ export function usePendingTaskStatus(input: {
     cleanup.add(subscribeRemoteSessionReadiness(check));
     check();
     return stop;
-  }, [binding, epicId, hostId, userId, admission]);
+  }, [binding, epicId, hostId, userId, admission, createdTaskHostId]);
 }

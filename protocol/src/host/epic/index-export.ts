@@ -116,7 +116,7 @@ import {
 
 // The initial grant and outstanding credit cap belong to the negotiated minor.
 /** Initial plan credits for 1.0 and 1.1, also used by older serving code. */
-export const EPIC_INDEX_EXPORT_WINDOW = 2;
+const EPIC_INDEX_EXPORT_WINDOW = 2;
 const exportPlanCreditWindowV12 = 256;
 
 /**
