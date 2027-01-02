@@ -1,3 +1,4 @@
+import type { ScopedTaskExchange } from "../host-client/scoped-task";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
@@ -646,6 +647,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * One call to a task move route on traycer-server (`/api/tasks/move/*`)
    * with the user bearer. Never throws.
    */
+  readonly scopedTask: ScopedTaskExchange;
   taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   /**
    * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's

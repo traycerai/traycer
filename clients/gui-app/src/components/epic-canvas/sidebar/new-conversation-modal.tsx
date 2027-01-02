@@ -1,3 +1,5 @@
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import { useSandboxReview } from "@/hooks/sandboxes/use-sandbox-review";
 import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
@@ -1809,14 +1811,15 @@ function ComputerNewConversationModalBody(
   useLayoutEffect(() => {
     attachmentNeeded.current = attachTarget !== null;
   }, [attachTarget]);
-  const { isSubmitting, handStagedSandbox } = useStagedTaskAttachment({
-    epicId,
-    sessionHostId,
-    placementHostId: resolvedHostId,
-    sessionClient: sessionHostClient,
-    placementClient: submitTarget.client,
-    otherCreatePending: createChat.isPending || draftCreatePending,
-  });
+  const { isSubmitting, handStagedSandbox, sandboxReview } =
+    useStagedTaskAttachment({
+      epicId,
+      sessionHostId,
+      placementHostId: resolvedHostId,
+      sessionClient: sessionHostClient,
+      placementClient: submitTarget.client,
+      otherCreatePending: createChat.isPending || draftCreatePending,
+    });
   const resolvedWorkspace = useResolvedWorkspaceFolders(
     draftWorkspace,
     hostClient,
@@ -1849,8 +1852,9 @@ function ComputerNewConversationModalBody(
     void handStagedSandbox(
       surfaceKey,
       staged,
-      () => {
+      (sandboxPreview) => {
         const handed = handPendingSandboxSend({
+          sandboxPreview,
           fromSurfaceKey: surfaceKey,
           pressedAccount,
           epicId,
@@ -2736,9 +2740,9 @@ function ComputerNewConversationModalBody(
           return handStagedSandbox(
             stagedKey,
             readStagedSandbox(stagedKey) ?? staged,
-            () => {
+            (sandboxPreview) => {
               if (
-                preparingDraft(staged) &&
+                (preparingDraft(staged) || sandboxPreview !== undefined) &&
                 (!stageCurrent() ||
                   writePressEnded(press) ||
                   signedInUserId() !== account ||
@@ -2750,6 +2754,7 @@ function ComputerNewConversationModalBody(
               }
               const browserAnnotations = readNewConversationAnnotations(epicId);
               const handed = handPendingSandboxSend({
+                sandboxPreview,
                 fromSurfaceKey: stagedKey,
                 stageCurrent,
                 pressedAccount,
@@ -3282,6 +3287,7 @@ function ComputerNewConversationModalBody(
       sandboxPicker={sandboxPicker}
     >
       {prestart.connection}
+      {sandboxReview}
       <SupplyingComposerBody
         preparingSend={preparingSend}
         pickerStore={pickerStore}
@@ -3371,14 +3377,16 @@ function useStagedTaskAttachment(input: {
   readonly otherCreatePending: boolean;
 }): {
   readonly isSubmitting: boolean;
+  readonly sandboxReview: ReactNode;
   readonly handStagedSandbox: (
     surfaceKey: string,
     staged: StagedSandbox,
-    hand: () => void,
+    hand: (preview: SendPreview | undefined) => void,
     stale: (() => void) | null,
   ) => Promise<void>;
 } {
   const { epicId } = input;
+  const { reviewStage, dialog } = useSandboxReview(epicId);
   const taskHostTeamId = useHostOwnerTeamId(
     input.sessionHostId ?? input.placementHostId,
   );
@@ -3395,16 +3403,24 @@ function useStagedTaskAttachment(input: {
     async (
       surfaceKey: string,
       staged: StagedSandbox,
-      hand: () => void,
+      hand: (preview: SendPreview | undefined) => void,
       stale: (() => void) | null,
     ): Promise<void> => {
       if (stageAttachmentRef.current !== null) return;
+      const review = reviewStage(staged, false);
+      if (review) {
+        const preview = await review;
+        if (preview && readStagedSandbox(surfaceKey) === staged) hand(preview);
+        else stale?.();
+        return;
+      }
       const configuration = staged.target.configuration;
       if (
+        staged.sandboxPreview !== undefined ||
         configuration.kind !== "team" ||
         configuration.teamId === taskHostTeamId
       ) {
-        hand();
+        hand(undefined);
         return;
       }
       if (attachClient === null) {
@@ -3440,12 +3456,12 @@ function useStagedTaskAttachment(input: {
         operation,
       })
         .then(() => {
-          if (stillCurrent()) hand();
+          if (stillCurrent()) hand(undefined);
           else stale?.();
         })
         .catch((error: unknown) => {
           if (isAttachEnvironmentUnsupported(error)) {
-            if (stillCurrent()) hand();
+            if (stillCurrent()) hand(undefined);
             else stale?.();
           }
         })
@@ -3458,12 +3474,14 @@ function useStagedTaskAttachment(input: {
     [
       attachClient,
       attachEnvironmentAsync,
+      reviewStage,
       epicId,
       takeOperation,
       taskHostTeamId,
     ],
   );
   return {
+    sandboxReview: dialog,
     isSubmitting: input.otherCreatePending || attachEnvironment.isPending,
     handStagedSandbox,
   };

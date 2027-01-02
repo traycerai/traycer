@@ -1,4 +1,11 @@
 import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import { useSandboxReview } from "@/hooks/sandboxes/use-sandbox-review";
+import {
+  needsSandboxPreview,
+  quotedSandboxPlacement,
+  submitQuotedSandbox,
+} from "@/lib/sandboxes/scoped-sandbox";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
@@ -16,6 +23,7 @@ import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-clie
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   type SandboxCatalogue,
+  type SandboxCreateAccepted,
   type SandboxCreateRequest,
   type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
@@ -313,15 +321,23 @@ function StartSandbox(props: {
   const catalogue = catalogueQuery.data ?? null;
   const catalogueState = catalogueStateOf(catalogueQuery);
   const defaults = useSandboxDefaultsLookup(true);
+  const review = useSandboxReview(epicId);
   const attach = useEpicAttachEnvironment(null, "pool-sandbox");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const create = useMutation({
     mutationKey: sandboxMutationKeys.create(userId),
-    mutationFn: async (input: {
+    mutationFn: (input: {
       readonly request: SandboxCreateRequest;
+      readonly preview: SendPreview | null;
       readonly canStart: () => boolean;
-    }) => {
-      if (!input.canStart()) return null;
+    }): Promise<SandboxCreateFetchResult | null> => {
+      if (!input.canStart()) return Promise.resolve(null);
+      if (input.preview) {
+        if (input.preview.expiresAtMs <= Date.now())
+          return Promise.resolve(null);
+        return submitQuotedSandbox(auth, input.preview, input.request);
+      }
+      if (needsSandboxPreview()) return Promise.resolve(null);
       return auth.createSandbox(input.request);
     },
   });
@@ -363,6 +379,89 @@ function StartSandbox(props: {
     return undefined;
   };
 
+  const requestForStart = async (
+    configuration: StageConfiguration,
+    shape: StageShape,
+    guard: PressGuard,
+    preview: SendPreview | null,
+  ) => {
+    let environmentId: string | null | undefined =
+      preview?.operation.target.environmentId ?? null;
+    if (!preview && configuration.kind === "team")
+      environmentId = await teamEnvironmentForCreate(
+        configuration.teamId,
+        guard.operation,
+      );
+    if (environmentId === undefined || !guard.current()) return null;
+    return stagedSandboxCreateRequest(
+      shape,
+      stagedSandboxName(""),
+      environmentId,
+      preview ? epicId : null,
+      preview?.operation.operationId ?? guard.clientRequestId,
+      configuration.kind === "personal" ? guard.account : undefined,
+    );
+  };
+
+  const placeWhenReady = async (
+    accepted: SandboxCreateAccepted,
+    preview: SendPreview | null,
+    guard: PressGuard,
+    listBoundary: number,
+  ) => {
+    const { current } = guard;
+    const placementResult = { ready: false };
+    await finishPoolSandboxStart({
+      accepted,
+      readRow: () =>
+        readListedRow(auth, accepted.hostId, {
+          client: queryClient,
+          userId,
+          current,
+        }),
+      onCreated: (row) => {
+        followPressedWake({
+          client: queryClient,
+          binding: { auth, directory },
+          row,
+        });
+      },
+      current,
+      directory,
+      openTransport,
+      onReady: () => {
+        placementResult.ready = true;
+      },
+    });
+    if (!placementResult.ready || !current()) return;
+    const { hostId } = accepted;
+    if (
+      preview &&
+      !(await quotedSandboxPlacement(auth, queryClient, preview, hostId))
+    ) {
+      if (current()) toastWakeFailed();
+      return;
+    }
+    if (!current() || guard.destination?.canPlace() === false) return;
+    if (placement === null) {
+      // The tour goes on by itself: Settings cannot open over it.
+      if (getSystemTabModalApi() !== null)
+        requestSandboxPage({ summary: accepted.sandbox, listBoundary }, null);
+      return;
+    }
+    placement.place(hostId);
+    placement.afterSandboxReady?.();
+  };
+
+  const claim = (guard: PressGuard) =>
+    claimSandboxStart(auth, {
+      surfaceKey,
+      epicId,
+      draftId: placement?.draftId ?? null,
+      isCurrent: guard.current,
+      releaseNamedHost: placement?.releaseNamedHost,
+    });
+
   const start = async (
     row: NewRowFacts,
     offer: SandboxCatalogue,
@@ -371,32 +470,25 @@ function StartSandbox(props: {
     const { configuration, shape } = row;
     if (shape === null) return;
     const { operation, current } = guard;
-    const running = claimSandboxStart(auth, {
-      surfaceKey,
-      epicId,
-      draftId: placement?.draftId ?? null,
-      isCurrent: current,
-      releaseNamedHost: placement?.releaseNamedHost,
-    });
-    if (running === null) return;
+    let preview: SendPreview | null = null;
+    if (needsSandboxPreview()) {
+      preview = await review.start({ configuration, shape });
+      if (!preview || guard.destination?.canPlace() === false) return;
+    }
+    const running = claim(guard);
+    if (!running) return;
     try {
-      const environmentId =
-        configuration.kind === "team"
-          ? await teamEnvironmentForCreate(configuration.teamId, operation)
-          : null;
-      if (environmentId === undefined) return;
-      if (!current()) return;
-      const request = stagedSandboxCreateRequest(
+      const request = await requestForStart(
+        configuration,
         shape,
-        stagedSandboxName(""),
-        environmentId,
-        null,
-        guard.clientRequestId,
-        configuration.kind === "personal" ? guard.account : undefined,
+        guard,
+        preview,
       );
+      if (!request) return;
       const result = await create
         .mutateAsync({
           request,
+          preview,
           canStart: () =>
             current() &&
             chatCreateAllowed(
@@ -409,8 +501,7 @@ function StartSandbox(props: {
           kind: "network-error",
           detail: "",
         }));
-      // A Clear drops the placement but not the account's sandbox lists.
-      if (result === null || !operation.onOriginSignIn()) return;
+      if (!result || !operation.onOriginSignIn()) return;
       const listBoundary = sandboxListReadBoundary();
       refreshSandboxCreateLists(queryClient, directory, result);
       if (!current()) return;
@@ -418,7 +509,10 @@ function StartSandbox(props: {
         toast.error(
           createFailureLine(
             result,
-            { credits: accountCredits(configuration, guard.account), shape },
+            {
+              credits: accountCredits(configuration, guard.account),
+              shape,
+            },
             offer,
           ),
         );
@@ -427,39 +521,7 @@ function StartSandbox(props: {
 
       warnUnconfirmedCreateSettings(request, result.accepted.sandbox);
       running.created(result.accepted.hostId);
-      await finishPoolSandboxStart({
-        accepted: result.accepted,
-        readRow: () =>
-          readListedRow(auth, result.accepted.hostId, {
-            client: queryClient,
-            userId,
-            current,
-          }),
-        onCreated: (row) => {
-          followPressedWake({
-            client: queryClient,
-            binding: { auth, directory },
-            row,
-          });
-        },
-        current,
-        directory,
-        openTransport,
-        onReady: () => {
-          if (guard.destination?.canPlace() === false) return;
-          if (placement === null) {
-            // The tour goes on by itself: Settings cannot open over it.
-            if (getSystemTabModalApi() === null) return;
-            requestSandboxPage(
-              { summary: result.accepted.sandbox, listBoundary },
-              null,
-            );
-            return;
-          }
-          placement.place(result.accepted.hostId);
-          placement.afterSandboxReady?.();
-        },
-      });
+      await placeWhenReady(result.accepted, preview, guard, listBoundary);
     } catch {
       if (current()) toastWakeFailed();
     } finally {
@@ -534,6 +596,7 @@ function StartSandbox(props: {
   if (placement === null)
     return (
       <>
+        {review.dialog}
         {primaryButton}
         {payer}
       </>
@@ -541,6 +604,7 @@ function StartSandbox(props: {
 
   return (
     <>
+      {review.dialog}
       <div className="inline-flex">
         {primaryButton}
         <DropdownMenu>

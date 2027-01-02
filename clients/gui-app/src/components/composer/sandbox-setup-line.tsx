@@ -631,11 +631,40 @@ function SandboxRefusalLine(props: {
       break;
   }
   return (
+    <SandboxRefusalNotice
+      name={props.name}
+      reason={failure.kind}
+      sentence={sentence}
+      actions={
+        <>
+          {remedies}
+          <SandboxFailureExitActions
+            stage={props.stage}
+            terminalOnly={props.facts.terminalOnly}
+            cancelLabel={
+              props.facts.terminalOnly ? null : withdrawLabel(props.stage)
+            }
+            actions={actions}
+            prefix="sandbox-refusal"
+          />
+        </>
+      }
+    />
+  );
+}
+
+export function SandboxRefusalNotice(props: {
+  readonly name: string;
+  readonly reason: RefusalFailure["kind"] | "environment-limit";
+  readonly sentence: ReactNode;
+  readonly actions: ReactNode;
+}): ReactNode {
+  return (
     <div
       role="alert"
       className="flex w-full min-w-0 flex-col gap-1"
       data-testid="sandbox-refusal-line"
-      data-refusal={failure.kind}
+      data-refusal={props.reason}
     >
       <div className="flex min-w-0 items-center gap-3">
         <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
@@ -650,19 +679,8 @@ function SandboxRefusalLine(props: {
       </div>
       {/* muted-fill-ok: the line renders on the composer/chat canvas, not a raised surface */}
       <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
-        <p className="m-0 text-foreground/85">{sentence}</p>
-        <div className="flex flex-wrap gap-2">
-          {remedies}
-          <SandboxFailureExitActions
-            stage={props.stage}
-            terminalOnly={props.facts.terminalOnly}
-            cancelLabel={
-              props.facts.terminalOnly ? null : withdrawLabel(props.stage)
-            }
-            actions={actions}
-            prefix="sandbox-refusal"
-          />
-        </div>
+        <p className="m-0 text-foreground/85">{props.sentence}</p>
+        <div className="flex flex-wrap gap-2">{props.actions}</div>
       </div>
     </div>
   );

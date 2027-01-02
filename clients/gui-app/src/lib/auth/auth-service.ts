@@ -1,3 +1,8 @@
+import {
+  requestScopedTask,
+  scopedTaskCallSchema,
+  type ScopedTaskCall,
+} from "@traycer-clients/shared/host-client/scoped-task";
 import { readSignInDirectory } from "@traycer-clients/shared/environment/sign-in-directory";
 import { listActivity } from "@/lib/list-reads";
 import type { DirectoryRead } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -4178,12 +4183,26 @@ export class AuthService
   }
 
   private directoryRead: AbortController | null = null;
+  private directoryCompletion: Promise<void> | null = null;
+
+  /** A foreground action can wait for the live directory. Sign-in itself never waits. */
+  async revalidateEnvironmentDirectory(): Promise<LiveRevalidationOutcome | null> {
+    const result = await this.revalidateCurrentContextAfterInvalidation();
+    if (
+      result?.kind === "valid" &&
+      result.user.environments.directory?.nextCursor
+    ) {
+      await this.directoryCompletion;
+    }
+    return result;
+  }
 
   private refreshDirectory(
     user: AuthenticatedUser,
     metadata: AuthContextMetadata,
   ): void {
     this.directoryRead?.abort();
+    this.directoryCompletion = null;
     const token = this.currentBearer;
     const scopedMethods = this.methodsByIdentity.get(user);
     if (
@@ -4196,7 +4215,7 @@ export class AuthService
     const generation = this.identityGeneration;
     const read = new AbortController();
     this.directoryRead = read;
-    void followSignInDirectory(
+    this.directoryCompletion = followSignInDirectory(
       this.runnerHost.authnBaseUrl,
       token,
       { kind: "valid", user, scopedMethods },
@@ -5199,6 +5218,35 @@ export class AuthService
     return this.runnerHost.attachTaskEnvironment(bearer, request);
   }
 
+  async scopedTaskRequest(
+    method: ScopedTaskCall["method"],
+    path: string,
+    payload: unknown,
+    operationId: string,
+  ): Promise<unknown> {
+    const cloud = this.environmentCloud();
+    const directory = useAuthStore.getState().contextMetadata?.directory;
+    const current = () => {
+      const state = useAuthStore.getState();
+      if (
+        !cloud.onOriginSignIn() ||
+        state.status !== "signed-in" ||
+        directory?.nextCursor !== null ||
+        state.contextMetadata?.directoryIncomplete ||
+        state.contextMetadata?.directory !== directory
+      )
+        return null;
+      return cloud.bearer.getBearerToken();
+    };
+    const call = scopedTaskCallSchema.safeParse({ method, path, payload });
+    if (!call.success) throw new Error("Invalid task request.");
+    return requestScopedTask(
+      current,
+      (token, request) => this.runnerHost.scopedTask(token, request),
+      call.data,
+      operationId,
+    );
+  }
   async taskMove(call: TaskMoveCall): Promise<TaskMoveResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unavailable" };

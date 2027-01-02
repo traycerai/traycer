@@ -1,3 +1,4 @@
+import { quotedSandboxDispatch } from "@/lib/sandboxes/scoped-sandbox";
 import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
 /**
  * The background worker that delivers messages waiting for a sandbox. It runs
@@ -3583,9 +3584,19 @@ async function createSandboxChat(
   send: PendingSandboxSend,
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
-  issueCurrent: PendingChatMutationInput["issueCurrent"],
+  priorCheck: PendingChatMutationInput["issueCurrent"],
 ): Promise<CreateChatResponseV17> {
   const { initialMessage, hostId, epicId, chatId } = input;
+  const key = pendingSendSurfaceKey(send.id);
+  const stage = readStagedSandbox(key) ?? send.stopStage;
+  const check = stage?.sandboxPreview
+    ? quotedSandboxDispatch(stage, hostId)
+    : null;
+  const issueCurrent: PendingChatMutationInput["issueCurrent"] =
+    check === null
+      ? priorCheck
+      : (client) =>
+          priorCheck?.(client) !== false && check(readStagedSandbox(key));
   const accountId = send.userId;
   const drafts = send.draftDeliveries;
   if (

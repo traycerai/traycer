@@ -1,3 +1,4 @@
+import type { TaskHome } from "@/components/environments/task-environment-context";
 import {
   HOST_FROZEN_WORD,
   hostSandboxStateWord,
@@ -83,7 +84,7 @@ const MS_PER_DAY = 24 * MS_PER_HOUR;
  * environment its rows carry (`null` until the team's environment id is read,
  * which lists nothing rather than guessing).
  */
-export type SandboxPageConfiguration =
+export type SandboxPageConfiguration = { readonly scope?: TaskHome } & (
   | { readonly kind: "personal" }
   | {
       readonly kind: "team";
@@ -92,12 +93,14 @@ export type SandboxPageConfiguration =
       readonly environmentId: string | null;
       /** As `StageConfiguration.paysForOwn`. */
       readonly paysForOwn?: true;
-    };
+    }
+);
 
 /** What the page keeps a configuration's own view under. */
 export function configurationKeyOf(
   configuration: SandboxPageConfiguration,
 ): string {
+  if (configuration.scope) return "environment:" + configuration.scope.id;
   return configuration.kind === "personal"
     ? "personal"
     : `team:${configuration.teamId}`;
@@ -142,6 +145,8 @@ export function rowInConfiguration(
   configuration: SandboxPageConfiguration,
   teamEnvironmentIds: ReadonlySet<string>,
 ): boolean {
+  if (configuration.scope)
+    return summary.environmentId === configuration.scope.id;
   if (configuration.kind === "team") {
     return (
       configuration.environmentId !== null &&

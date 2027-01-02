@@ -8,7 +8,11 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
+import { CurrentDraftTarget } from "@/components/environments/draft-destination";
+import {
+  ActiveHostWorkspaceControls,
+  HostWorkspaceSelector,
+} from "@/components/home/host-workspace-selector/host-workspace-selector";
 import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -51,6 +55,7 @@ const COMPOSER_KEY = composerSurfaceKey("tab-test");
 const mocks = vi.hoisted(() => ({
   selectById: vi.fn(),
   effectiveHostId: { current: "host-home" },
+  extraHosts: false,
   hostsLoading: false,
   hostsFailed: false,
 }));
@@ -80,6 +85,8 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
     directory: {
       selectById: mocks.selectById,
+      findById: (hostId: string) =>
+        HOST_ENTRIES.find((row) => row.hostId === hostId) ?? null,
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
       isRefreshing: () => false,
@@ -94,6 +101,10 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.effectiveHostId.current,
   useDerivedEffectiveHostId: () => mocks.effectiveHostId.current,
+}));
+
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  useHostClientFor: () => null,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -176,6 +187,20 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
                 name: "Build Box",
                 isLocalMachine: false,
               }),
+              ...(mocks.extraHosts
+                ? [
+                    hostScopeOptionFixture({
+                      hostId: "team-default",
+                      name: "Team Default",
+                      isLocalMachine: false,
+                    }),
+                    hostScopeOptionFixture({
+                      hostId: "prod-two",
+                      name: "Production Two",
+                      isLocalMachine: false,
+                    }),
+                  ]
+                : []),
             ],
       }),
   };
@@ -232,6 +257,7 @@ beforeEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   mocks.selectById.mockClear();
   mocks.effectiveHostId.current = "host-home";
+  mocks.extraHosts = false;
   mocks.hostsLoading = false;
   mocks.hostsFailed = false;
 });
@@ -239,6 +265,69 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("composer host picker writes a surface pin", () => {
+  it("offers just the two computers in the chosen environment and waits for a pick", () => {
+    mocks.extraHosts = true;
+    const home = {
+      id: "prod",
+      name: "Production",
+      owner: "Acme",
+      ownerId: "acme",
+      personal: false,
+      isDefault: false,
+      ownerCount: 2,
+      everyone: true,
+      role: "Editor",
+      generation: "1",
+      capabilities: ["createWork"],
+    } as const;
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <CurrentDraftTarget
+            value={{
+              candidateHostIds: new Set(["host-build", "prod-two"]),
+              choices: [home],
+              preview: {
+                home,
+                computer: "",
+                payer: null,
+                previous: null,
+                readers: "everyone",
+                sandbox: null,
+                refusal: null,
+              },
+              choose: vi.fn(),
+            }}
+          >
+            <HostWorkspaceSelector
+              surface={{ kind: "home", draftId: null }}
+              disabled={false}
+            />
+          </CurrentDraftTarget>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("task-destination").textContent).toBe(
+      "Acme / Production",
+    );
+    expect(pinnedHostId()).toBeUndefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Host: none selected" }),
+    );
+    expect(
+      screen.queryByRole("option", { name: /Home Mac|Team Default/ }),
+    ).toBeNull();
+    expect(screen.getByRole("option", { name: /Production Two/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /Build Box/ }));
+    expect(pinnedHostId()).toBe("host-build");
+    expect(
+      screen.getByRole("button", { name: "Host: Build Box" }),
+    ).toBeTruthy();
+  });
+
   it("pins the picked host instead of moving the app-wide selection", () => {
     renderComposerPicker({ kind: "active" }, null);
 

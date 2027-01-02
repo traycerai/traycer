@@ -262,7 +262,7 @@ export function executePendingStageRun(
   if (send.request.kind === "terminal" && !stage.openTerminal)
     useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });
   runner(surfaceKey, stagedCreateNeedsFreshKey(stage), {
-    taskId: send.epicId,
+    taskId: send.epicConfirmed ? send.epicId : null,
     resume: stage.phase === "creating" && stage.failure === null,
   });
 }
@@ -1172,7 +1172,7 @@ function executePendingStageRetry(
   if (fresh && pressedAccount !== undefined)
     useStagedSandboxStore.getState().report(surfaceKey, { pressedAccount });
   runner(surfaceKey, fresh, {
-    taskId: send.epicId,
+    taskId: send.epicConfirmed ? send.epicId : null,
     resume: false,
   });
 }

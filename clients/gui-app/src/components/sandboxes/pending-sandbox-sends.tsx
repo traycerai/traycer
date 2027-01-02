@@ -1,3 +1,4 @@
+import { useSandboxReview } from "@/hooks/sandboxes/use-sandbox-review";
 import { useQueryClient } from "@tanstack/react-query";
 import { withListTrigger } from "@/lib/list-reads";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -150,6 +151,7 @@ import {
   stagedSandboxProvedGone,
   stagedWaitWithdrawal,
   useStagedSandbox,
+  stagedCreateNeedsFreshKey,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxFailure,
@@ -1701,6 +1703,37 @@ function pendingSandboxModelRecovery(input: {
   };
 }
 
+function useReviewedRetry(
+  send: PendingSandboxSend,
+  retry: (action: PendingStageRetryAction) => void,
+) {
+  const { reviewStage, dialog } = useSandboxReview(
+    send.epicConfirmed ? send.epicId : null,
+  );
+  const retryCreation = (action: "retry-stage" | "retry-creation") => {
+    const surface = pendingSendSurfaceKey(send.id);
+    const current = readStagedSandbox(surface);
+    if (!current) return;
+    const fresh =
+      action === "retry-creation" || stagedCreateNeedsFreshKey(current);
+    const offer = reviewStage(current, fresh);
+    if (!offer) return retry(action);
+    void offer.then((preview) => {
+      if (
+        !preview ||
+        readStagedSandbox(surface) !== current ||
+        readPendingSandboxSend(send.id) !== send
+      )
+        return;
+      useStagedSandboxStore
+        .getState()
+        .report(surface, { sandboxPreview: preview });
+      retry(action);
+    });
+  };
+  return { retryCreation, dialog };
+}
+
 function PendingStagedSendItem(props: {
   readonly send: PendingSandboxSend;
   readonly tabId: string;
@@ -1736,6 +1769,7 @@ function PendingStagedSendItem(props: {
   const mounted = useLiveFlag(true);
   const runner = useStagedSandboxRunner();
   const retrySend = usePendingStagedSendRetry(send, runner);
+  const { dialog, retryCreation } = useReviewedRetry(send, retrySend);
   const sandboxId = stage?.createdSandboxId ?? "";
   const verb = useSandboxVerb(sandboxId);
   const activeVerbs = useIsMutatingOf({
@@ -1772,11 +1806,11 @@ function PendingStagedSendItem(props: {
         useStagedSandboxStore.getState().report(surfaceKey, { failure: null });
       if (!plan.effects.includes("run-stage")) return;
       runner(surfaceKey, fresh, {
-        taskId: epicId,
+        taskId: send.epicConfirmed ? epicId : null,
         resume: false,
       });
     },
-    [epicId, runner, send.id, surfaceKey],
+    [epicId, runner, send.epicConfirmed, send.id, surfaceKey],
   );
   const terminal = useMemo(
     () => ({
@@ -1917,47 +1951,52 @@ function PendingStagedSendItem(props: {
       />
     );
   return (
-    <PendingSendSetupLine
-      request={send.request}
-      harnessId={send.settings.harnessId}
-      withdrawalAllowed={giveBacks.canWithdraw}
-      waitCancelWithdraws={place === "chat"}
-      stage={stage}
-      name={name}
-      facts={facts}
-      actions={{
-        onKeepWaiting: () => retrySend("keep-waiting"),
-        onCancel: cancelSend,
-        onWaitCancelled: stagedWaitWithdrawal(
-          surfaceKey,
-          stage,
-          facts.capacityWaitSummary,
-          () => {
-            // An opening is kept with its tile gone, as Stop's press is.
-            const opening = readOpeningSend(pendingSandboxSendChatId(send.id));
-            if (mounted() || opening !== null) cancelSend();
-          },
-        ),
-        onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
-        chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
-        onRetryCreation: () => retrySend("retry-creation"),
-        onRetry: () => retrySend("retry-stage"),
-        onSendAgain: () => retrySend("send-again"),
-        onChangeShape: giveBacks.onChangeShape,
-        onRetryApplying: newHost.onRetryApplying,
-        onRepairSetup: newHost.onRepairSetup,
-        repairSetupPending: newHost.repairSetupPending,
-        applyingPending: newHost.applyingPending,
-        applyingError: newHost.applyingError,
-        onStop: stop,
-        onOpenTerminal: pendingTerminalButtonAction(
-          send,
-          stage,
-          newHost.onOpenTerminal,
-        ),
-        onChooseModel: lineRemedies.onChooseModel,
-      }}
-    />
+    <>
+      {dialog}
+      <PendingSendSetupLine
+        request={send.request}
+        harnessId={send.settings.harnessId}
+        withdrawalAllowed={giveBacks.canWithdraw}
+        waitCancelWithdraws={place === "chat"}
+        stage={stage}
+        name={name}
+        facts={facts}
+        actions={{
+          onKeepWaiting: () => retrySend("keep-waiting"),
+          onCancel: cancelSend,
+          onWaitCancelled: stagedWaitWithdrawal(
+            surfaceKey,
+            stage,
+            facts.capacityWaitSummary,
+            () => {
+              // An opening is kept with its tile gone, as Stop's press is.
+              const opening = readOpeningSend(
+                pendingSandboxSendChatId(send.id),
+              );
+              if (mounted() || opening !== null) cancelSend();
+            },
+          ),
+          onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
+          chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
+          onRetryCreation: () => retryCreation("retry-creation"),
+          onRetry: () => retryCreation("retry-stage"),
+          onSendAgain: () => retrySend("send-again"),
+          onChangeShape: giveBacks.onChangeShape,
+          onRetryApplying: newHost.onRetryApplying,
+          onRepairSetup: newHost.onRepairSetup,
+          repairSetupPending: newHost.repairSetupPending,
+          applyingPending: newHost.applyingPending,
+          applyingError: newHost.applyingError,
+          onStop: stop,
+          onOpenTerminal: pendingTerminalButtonAction(
+            send,
+            stage,
+            newHost.onOpenTerminal,
+          ),
+          onChooseModel: lineRemedies.onChooseModel,
+        }}
+      />
+    </>
   );
 }
 

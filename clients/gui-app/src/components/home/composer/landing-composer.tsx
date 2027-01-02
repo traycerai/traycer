@@ -1,4 +1,10 @@
 import { RunFolderContext } from "@/components/home/composer/run-folder-context";
+import { currentDraftPreview } from "@/hooks/environment/draft-preview";
+import { canStartQuotedSandbox } from "@/lib/sandboxes/scoped-sandbox";
+import {
+  useDraftTarget,
+  CurrentDraftTarget,
+} from "@/components/environments/draft-destination";
 import { toast } from "sonner";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
@@ -1373,6 +1379,7 @@ function landingCallSupport(
 }
 
 function landingPressAvailability(input: {
+  readonly limited: boolean;
   readonly accountPressEnabled: boolean;
   readonly accountPressReady: boolean;
   readonly hasContent: boolean;
@@ -1381,9 +1388,10 @@ function landingPressAvailability(input: {
   readonly callSupported: boolean;
 }) {
   return {
-    enabled: input.accountPressEnabled && input.hasContent,
-    canSubmit: input.accountPressReady && input.hasContent,
+    enabled: !input.limited && input.accountPressEnabled && input.hasContent,
+    canSubmit: !input.limited && input.accountPressReady && input.hasContent,
     callAvailable:
+      !input.limited &&
       input.accountPressEnabled &&
       input.hostId !== null &&
       !input.sandboxOpening &&
@@ -2518,7 +2526,13 @@ function ComputerLandingComposer(
     resolvedHostId,
     workspaceGate.stagedAhead,
   );
-  const sendAvailable = draftWait === null;
+  const { target, sendAvailable, limited, sandboxAvailable } = useDraftTarget({
+    draftId,
+    draftWait,
+    ownerReadPending: actions.ownerReadPending,
+    placement,
+    staged: stagedNow,
+  });
   const draftReadiness = {
     canMutate: sendAvailable,
     isSubmitting,
@@ -2636,6 +2650,7 @@ function ComputerLandingComposer(
     () => landingCallSupport(resolvedHostId),
   );
   const { enabled, canSubmit, callAvailable } = landingPressAvailability({
+    limited,
     accountPressEnabled,
     accountPressReady,
     hasContent: hasSubmittableContent,
@@ -2747,7 +2762,7 @@ function ComputerLandingComposer(
     ownerId: stagedOwnerId,
     eligible: canPrepareDraftSandbox({
       active: activityEnabled,
-      canMutate: !actions.ownerReadPending,
+      canMutate: sandboxAvailable,
       isSubmitting,
       hostStarting: readinessController.startPageAwaitingHost,
     }),
@@ -3249,6 +3264,11 @@ function ComputerLandingComposer(
       };
       // Check the selected model and credits before creating or waking the sandbox.
       const pressedAt = admission?.pressedAt ?? sandboxTimingNow();
+      const quote = sandboxAtPress(
+        staged,
+        draftId,
+        createdUnboundDraftIdRef.current,
+      );
       const run = async (): Promise<boolean> => {
         try {
           if (!stillCurrent()) return changed();
@@ -3273,6 +3293,7 @@ function ComputerLandingComposer(
           )
             return interceptOnStagedSandbox();
           if (stagedDesktop && desktopPreparationRefused(text)) return false;
+          if (!quote.current()) return refuseLive();
           const handoff = { handed: false, refused: false };
           const issueCurrent = captureIssueCurrent();
           const desktop = prepareDesktopSource(issueCurrent);
@@ -3293,13 +3314,14 @@ function ComputerLandingComposer(
             stagedRecoveryCurrent: () =>
               scope !== null &&
               stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
-            draftId: draftId ?? createdUnboundDraftIdRef.current,
+            draftId: quote.draftId,
             onCreated: captureSetupTaskOrigin(staged),
             owner: sandboxOwner,
             text,
             hand: (epicId, taskHostId) => {
               const sentDraftId = draftId ?? createdUnboundDraftIdRef.current;
               const result = handLandingSandboxSend({
+                ...quote.fields,
                 landingMode: stagedDesktop ? "desktop" : "browser",
                 desktopSource,
                 fromSurfaceKey: composerSurfaceKey,
@@ -4519,7 +4541,6 @@ function ComputerLandingComposer(
         hostId={resolvedHostId}
         pending={actions.ownerReadPending}
       />
-
       {profileEligibility.disabled ? (
         <ProfileDisabledBanner
           profileLabel={profileEligibility.profileLabel}
@@ -4659,7 +4680,9 @@ function ComputerLandingComposer(
     >
       <CancelAccountWaitContext value={cancel}>
         <ComposerSendNoticeContext value={sendNotice}>
-          <BlockedSendContext value={blockedSend}>{page}</BlockedSendContext>
+          <BlockedSendContext value={blockedSend}>
+            <CurrentDraftTarget value={target}>{page}</CurrentDraftTarget>
+          </BlockedSendContext>
         </ComposerSendNoticeContext>
       </CancelAccountWaitContext>
     </LandingCallScope>
@@ -4901,4 +4924,40 @@ function boxHoldsAnything(content: JsonContent): boolean {
   if (blocks.length > 1) return true;
   const [only] = blocks;
   return only.type !== "paragraph" || (only.content ?? []).length > 0;
+}
+
+function sandboxAtPress(
+  staged: StagedSandbox,
+  bound: string | null,
+  created: string | null,
+) {
+  const draftId = bound ?? created;
+  const preview = currentDraftPreview(draftId);
+  const metadata = useAuthStore.getState().contextMetadata;
+  const directory = metadata?.directory;
+  const needsQuote =
+    directory &&
+    (staged.target.kind === "new" ||
+      directory.owners.some((owner) => owner.total > 1));
+  return {
+    draftId,
+    fields:
+      staged.target.kind === "new" && preview
+        ? { sandboxPreview: preview }
+        : {},
+    current: () => {
+      const latest = useAuthStore.getState().contextMetadata;
+      if (
+        metadata?.directoryIncomplete ||
+        latest?.directoryIncomplete ||
+        directory !== latest?.directory ||
+        currentDraftPreview(draftId) !== preview
+      )
+        return false;
+      if (!preview) return !needsQuote;
+      return (
+        staged.target.kind !== "new" || canStartQuotedSandbox(staged, preview)
+      );
+    },
+  };
 }

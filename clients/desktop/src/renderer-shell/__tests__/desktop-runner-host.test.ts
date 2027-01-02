@@ -195,6 +195,7 @@ function buildFakeBridge(
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    scopedTask: () => Promise.resolve(null),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),

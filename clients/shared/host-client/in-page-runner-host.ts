@@ -1,3 +1,4 @@
+import { scopedTaskViaHttp, type ScopedTaskExchange } from "./scoped-task";
 import {
   PHONE_BASE_COUNT,
   PHONE_BASE_TOTAL_BYTES,
@@ -1287,6 +1288,14 @@ export abstract class InPageRunnerHost {
       request,
     );
   }
+
+  readonly scopedTask: ScopedTaskExchange = async (bearerToken, call) =>
+    scopedTaskViaHttp(
+      this.serverBaseUrl,
+      { bearerToken, proxyToken: await this.proxyToken() },
+      this.environmentTransport,
+      call,
+    );
 
   async taskMove(
     bearerToken: string,

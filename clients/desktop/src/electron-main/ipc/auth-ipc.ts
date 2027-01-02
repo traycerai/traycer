@@ -1,3 +1,4 @@
+import { scopedTaskViaHttp } from "@traycer-clients/shared/host-client/scoped-task";
 import { duringHostPolicyWrite } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
@@ -794,6 +795,18 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
+  bridge.handleInvoke(
+    RunnerHostInvoke.scopedTask,
+    async (_event, bearerToken: unknown, call: unknown) => {
+      assertString(bearerToken, "scopedTask.bearerToken");
+      return scopedTaskViaHttp(
+        config.serverBaseUrl,
+        { bearerToken, proxyToken: await iapProxyToken() },
+        fetchEnvironmentTransport,
+        call,
+      );
+    },
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.taskMove,
     async (_event, bearerToken: unknown, call: unknown) => {

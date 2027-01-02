@@ -1,3 +1,5 @@
+import type { TaskCreate } from "@traycer/protocol/environment/environment-operations";
+import { confirmDraftCreate } from "@/hooks/environment/draft-preview";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useQueryClient,
@@ -113,6 +115,7 @@ interface CreateEpicMutationContext {
 }
 
 type CreateEpicVariables = SendableEpicCreate & {
+  readonly target?: TaskCreate;
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly openingIntent?: true;
@@ -285,6 +288,20 @@ export function useEpicCreateForClient(
         });
       }
       const clientHostId = client?.getActiveHostId() ?? null;
+      const target = variables.target;
+      if (
+        target &&
+        (target.taskId !== variables.epic.id ||
+          !confirmDraftCreate(target, clientHostId))
+      ) {
+        throw new HostRequestAbortedError({
+          message:
+            "The task destination changed. Check the environment before sending.",
+          requestId: "client-cancelled",
+          method: "epic.create",
+          mayHaveDispatched: false,
+        });
+      }
       const chat = variables.chat ?? null;
       if (chat !== null && chat.hostId !== clientHostId) {
         throw new HostRpcError({
@@ -310,10 +327,13 @@ export function useEpicCreateForClient(
       } = variables;
       return request;
     },
-    requiredHostMethodVersion: (variables) =>
-      variables.openingIntent === true
+    requiredHostMethodVersion: (variables) => {
+      if (variables.target)
+        return { method: "epic.create", version: { major: 1, minor: 8 } };
+      return variables.openingIntent === true
         ? { method: "epic.create", version: { major: 1, minor: 7 } }
-        : createFloorFor(variables.owner ?? null),
+        : createFloorFor(variables.owner ?? null);
+    },
     // The task ID stays stable over transport retries. A create carrying an
     // opening also compares its original content at the destination.
     idempotencyKey: (variables) => variables.epic.id,
@@ -324,6 +344,7 @@ export function useEpicCreateForClient(
     // handler. Repairing an unavailable local store needs user action and
     // starts a new submission with a fresh epic ID.
     resolveResponse: async (response, variables, redispatch, press) => {
+      verifyCreatedHome(response, variables);
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
@@ -365,7 +386,9 @@ export function useEpicCreateForClient(
       }
       checkCreateDeadline(variables.deadline);
       if (writePressEnded(press)) return finish(response);
-      return finish(await redispatch());
+      const replayed = await redispatch();
+      verifyCreatedHome(replayed, variables);
+      return finish(replayed);
     },
     mapDispatchError: (cause, variables) => {
       if (
@@ -1187,4 +1210,18 @@ function teamSlugFor(owner: EpicCreateOwner | null): string | null {
       .getState()
       .shareableTeams.find((team) => team.teamId === owner.teamId)?.slug ?? null
   );
+}
+
+function verifyCreatedHome(
+  response: ResponseOfMethod<HostRpcRegistry, "epic.create">,
+  variables: CreateEpicVariables,
+) {
+  const target = variables.target;
+  if (
+    target &&
+    response.refusal === undefined &&
+    (response.home?.taskId !== target.taskId ||
+      response.home.homeEnvironmentId !== target.operation.target.environmentId)
+  )
+    throw new Error("The task destination could not be confirmed.");
 }

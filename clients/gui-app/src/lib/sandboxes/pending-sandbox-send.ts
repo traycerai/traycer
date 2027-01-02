@@ -1,3 +1,5 @@
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import { canStartQuotedSandbox } from "./scoped-sandbox";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   appendPromptQualification,
@@ -361,6 +363,7 @@ export function stagedChatAgentReadiness(
 
 /** What a surface's send hands to its task. */
 export interface PendingSandboxSendInput {
+  readonly sandboxPreview?: SendPreview;
   /** The surface whose stage the send takes. */
   readonly fromSurfaceKey: string;
   /** An admitted landing send can transfer only the stage it checked. */
@@ -613,6 +616,8 @@ function admitHandStage(input: PendingSandboxSendInput): StagedSandbox | null {
   if (
     stage === null ||
     stage.phase === "handoff" ||
+    (input.sandboxPreview !== undefined &&
+      !canStartQuotedSandbox(stage, input.sandboxPreview)) ||
     (input.expectedStage !== undefined && stage !== input.expectedStage) ||
     input.stageCurrent?.() === false ||
     stagedSandboxMoveInFlight(input.fromSurfaceKey)
@@ -631,7 +636,8 @@ function openHand(
   const ownership = reservePendingSandboxSendOwnership(id);
   input.captureIssueOwnership?.(ownership.isCurrent);
   markPendingSandboxSendHanded(id);
-  const clientRequestId = stage.clientRequestId ?? id;
+  const clientRequestId =
+    input.sandboxPreview?.operation.operationId ?? stage.clientRequestId ?? id;
   const userId = useAuthStore.getState().profile?.userId ?? null;
   const draftSource = sandboxDraftSource(input, id, landing.landingSource);
   return {
@@ -812,6 +818,9 @@ function publishHandedSendUnchecked(
       ownership.isCurrent() &&
       !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id),
     patch: {
+      ...(input.sandboxPreview === undefined
+        ? {}
+        : { sandboxPreview: input.sandboxPreview }),
       clientRequestId: context.clientRequestId,
       ownerId: null,
       sendTaken: true,

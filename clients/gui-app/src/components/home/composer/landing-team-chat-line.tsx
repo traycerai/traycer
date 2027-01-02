@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { CurrentDraftTarget } from "@/components/environments/draft-destination";
+import { DestinationReaders } from "@/components/environments/task-destination";
+import { use, useState, type ReactNode } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   teamFirstChatLine,
@@ -19,6 +21,8 @@ export function LandingTeamChatLine(props: {
   const same = last.viewer === viewer && last.hostId === hostId;
   const drawn = pending && same ? last.owner : owner;
   if (!same || drawn !== last.owner) setLast({ viewer, hostId, owner: drawn });
+  const target = use(CurrentDraftTarget);
+  if (target) return <DestinationReaders target={target} />;
   if (drawn === null) return null;
   return (
     <p
