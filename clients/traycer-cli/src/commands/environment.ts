@@ -106,7 +106,10 @@ function list(session: EnvironmentSession): CommandResult {
   };
 }
 
-async function placements(session: EnvironmentSession, row: EnvironmentRow) {
+export async function placements(
+  session: EnvironmentSession,
+  row: EnvironmentRow,
+) {
   if (
     !row.entry ||
     !row.capabilities.includes("read") ||
