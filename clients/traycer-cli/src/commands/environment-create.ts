@@ -168,7 +168,11 @@ async function resumeOrCreate(
   });
   if (previous === null) return submit(session, draft, pending);
   const saved = await readSaved(session, previous);
-  if (saved.requestEnvironmentId || !sameOwner(saved.owner, draft.owner))
+  if (
+    saved.continuation !== undefined ||
+    saved.requestEnvironmentId ||
+    !sameOwner(saved.owner, draft.owner)
+  )
     throw denied();
   return recover(session, saved.identity);
 }
@@ -292,9 +296,15 @@ export async function creationCommand(
   input: Create | Status,
 ): Promise<CommandResult> {
   if (session.actingAs !== null) throw denied();
-  requireMethod(session, "scoped.operation.status");
-  if (input.kind === "create") return create(session, input);
+  if (input.kind === "create") {
+    requireMethod(session, "scoped.operation.status");
+    return create(session, input);
+  }
   const saved = await readSaved(session, input.operationId);
+  if (saved.continuation !== undefined) {
+    const { moveStatus } = await import("./environment-move");
+    return moveStatus(session, saved);
+  }
   const data = saved.requestEnvironmentId
     ? await requestReceipt(session, saved.identity, saved.requestEnvironmentId)
     : await status(session, saved.identity);

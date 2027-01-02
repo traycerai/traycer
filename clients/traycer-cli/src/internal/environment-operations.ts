@@ -69,6 +69,7 @@ export function operationPath(
 const savedSchema = z.strictObject({
   owner: ownerSchema,
   identity: statusRequestSchema,
+  continuation: z.unknown().optional(),
   requestEnvironmentId: z.string().min(1).optional(),
 });
 type Saved = z.infer<typeof savedSchema>;
@@ -248,4 +249,18 @@ export async function submitRequest(
       exitCode: 75,
     });
   return locked.result;
+}
+
+export async function saveOperation(
+  session: EnvironmentSession,
+  owner: Owner,
+  identity: Identity,
+  continuation: unknown,
+): Promise<void> {
+  const path = operationPath(session, identity.operationId);
+  await ensurePrivateDir(dirname(path));
+  await writeFileAtomic(
+    path,
+    JSON.stringify({ owner, identity, continuation }),
+  );
 }
