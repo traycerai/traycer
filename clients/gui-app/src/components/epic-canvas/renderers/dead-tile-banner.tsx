@@ -1,4 +1,7 @@
-import { canChangeOfflineHost } from "./chat-pre-content";
+import {
+  canChangeHostFromBanner,
+  hostAnsweredForReason,
+} from "./chat-pre-content";
 import type { ReactNode } from "react";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -511,10 +514,12 @@ export interface ChatDeadTileBannerProps {
   readonly chatKind: ChatTitleKind;
   /**
    * The reason's action, or `null` where it isn't offered: a clone in the
-   * assistant task, which holds one bot. The own-chat copy then says nothing
-   * of cloning.
+   * assistant task, which holds one bot.
    */
   readonly onAction: (() => void) | null;
+  /** Clone beside the move, where the host answered without the chat. */
+  readonly onClone?: (() => void) | null;
+  readonly cloneUnavailable?: boolean;
   readonly actionPending: boolean;
   readonly actionUnavailable?: boolean;
   readonly extraActions?: ReactNode;
@@ -549,8 +554,14 @@ type ChatDeadTileBannerCopy =
       readonly reportTitle: string;
       readonly reportMessage: string;
       readonly offersAction: true;
-      readonly actionLabel: string;
     };
+
+/** What the buttons beside an own or team chat's missing history do. */
+function recoverySentence(noun: string, clones: boolean): string {
+  return clones
+    ? ` Move this ${noun} to another computer, or clone it to start a new bot.`
+    : ` Move this ${noun} to another computer.`;
+}
 
 const CHAT_DEAD_TILE_BANNER_COPY: Record<
   ChatDeadTileBannerReason,
@@ -568,25 +579,17 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     reportTitle: "Agent host is offline",
     reportMessage: "The agent's bound host is offline.",
     offersAction: true,
-    actionLabel: "Change host",
   },
   "chat-not-visible": {
     message: (host, noun, clones) => (
       <>
         This {noun}&apos;s history isn&apos;t available on {host}.
-        {clones ? (
-          <>
-            {" "}
-            Continuing here creates a new bot on the connected computer. This
-            one stays on {host}.
-          </>
-        ) : null}
+        {recoverySentence(noun, clones)}
       </>
     ),
     reportTitle: "Agent history unavailable",
     reportMessage: "The agent's history could not be found on its bound host.",
     offersAction: true,
-    actionLabel: "Clone",
   },
   // Deliberately names no host: the one it would name is the machine the
   // reader is looking at, and every label this device could print for it
@@ -596,14 +599,13 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     message: (_host, noun, clones) => (
       <>
         This {noun}&apos;s history is no longer on this host. Showing the last
-        published copy{clones ? "; cloning creates a new bot from it" : null}.
+        published copy.{recoverySentence(noun, clones)}
       </>
     ),
     reportTitle: "Agent history missing on this host",
     reportMessage:
       "The connected host answered that it no longer has this agent's history.",
     offersAction: true,
-    actionLabel: "Clone",
   },
   // Names no host on purpose, like the arm above it, but for the opposite
   // reason: there is nothing wrong with any host here. Saying "on <label>"
@@ -631,17 +633,8 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     reportTitle: "Agent host is no longer available",
     reportMessage: "The agent's bound host is no longer available.",
     offersAction: true,
-    actionLabel: "Change host",
   },
 };
-
-/**
- * Keep reports and banner text consistent. A reply proving missing history
- * rules out a connectivity failure as the explanation.
- */
-function hostAnsweredForReason(reason: ChatDeadTileBannerReason): boolean {
-  return reason === "chat-not-visible" || reason === "chat-not-on-this-host";
-}
 
 /**
  * Name the collaborator because a foreign host label can be a raw ID and
@@ -674,15 +667,20 @@ function environmentOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
   readonly showsPublishedCopy: boolean;
   readonly chatKind: ChatTitleKind;
+  readonly onClone?: (() => void) | null;
 }): string {
   const noun = chatNoun(input.chatKind);
-  const fact = hostAnsweredForReason(input.reason)
+  const hostAnswered = hostAnsweredForReason(input.reason);
+  const fact = hostAnswered
     ? `This ${noun}'s history isn't available here.`
     : `This ${noun}'s host isn't available.`;
   const copyClause = input.showsPublishedCopy
     ? " Showing the last published copy."
     : "";
-  return `${fact}${copyClause}`;
+  const recovery = hostAnswered
+    ? recoverySentence(noun, Boolean(input.onClone))
+    : "";
+  return `${fact}${copyClause}${recovery}`;
 }
 
 /** The published-copy and clone clauses the collaborator sentence ends with. */
@@ -804,12 +802,13 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
           ? copy.message(
               bannerHostName(props.reason, props.hostLabel, props.chatKind),
               chatNoun(props.chatKind),
-              onAction !== null,
+              Boolean(props.onClone),
             )
           : swapped.message}
       </span>
       {(props.extraActions !== undefined && props.extraActions !== null) ||
-      onAction !== null ? (
+      onAction !== null ||
+      props.onClone ? (
         <div className="flex shrink-0 items-center gap-2">
           {props.extraActions}
           {copy.offersAction && onAction !== null ? (
@@ -820,10 +819,28 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
               disabled={props.actionPending || props.actionUnavailable}
               onClick={onAction}
             >
-              {props.reason === "host-offline" &&
-              !canChangeOfflineHost(props.reason, props)
-                ? "Clone"
-                : copy.actionLabel}
+              {props.reason === "host-gone" ||
+              canChangeHostFromBanner(props.reason, props)
+                ? "Change host"
+                : "Clone"}
+            </Button>
+          ) : null}
+          {props.onClone ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={props.actionPending || props.cloneUnavailable}
+              onClick={props.onClone}
+            >
+              {props.actionPending ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                />
+              ) : null}
+              Clone
             </Button>
           ) : null}
         </div>

@@ -27,6 +27,7 @@ export function listingDirectory(
   entryAt: (
     elapsed: number,
   ) => RemoteHostDirectoryEntry | Promise<RemoteHostDirectoryEntry>,
+  credentialGeneration: (() => number) | void,
 ): Listing {
   const startedAt = Date.now();
   const elapsed = (): number => Date.now() - startedAt;
@@ -38,8 +39,8 @@ export function listingDirectory(
       return { kind: "hosts", entries: [await entryAt(elapsed())] };
     },
     onRegistryPollTick: null,
-    authContextId: null,
-    credentialGeneration: null,
+    authContextId: credentialGeneration ? () => "user-1" : null,
+    credentialGeneration: credentialGeneration ?? null,
     localHostIdSeeder: () => Promise.resolve(null),
   });
   onTestFinished(() => directory.dispose());

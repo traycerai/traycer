@@ -81,7 +81,9 @@ function sameWorkerEntry(
  * chat's dock opens, and having one glance silently redefine it for every chat
  * on this machine is the failure the per-chat reveal exists to avoid.
  *
- * Nothing ever auto-opens: a chat with no entry here has no panel attached.
+ * One list opens by itself: the Message queue, when this window sends a message
+ * that waits in it (`useOpenQueueOnSend`). Otherwise a chat with no entry here
+ * has no panel attached.
  *
  * The Message queue's fold lives here too (#2441), for the same reason and one
  * more: the queue panel unmounts whenever the queue drains, so a fold kept in
@@ -101,6 +103,8 @@ interface ChatDockOpenState {
   readonly openByChat: ReadonlyMap<string, ChatDockOpenEntry>;
   /** Opens `section`, closing any open dock section or worker list, or closes it if already open. */
   readonly toggleSection: (chatKey: string, section: ChatDockPanel) => void;
+  /** Opens `section`, closing any other open list; an open one stays open. */
+  readonly openSection: (chatKey: string, section: ChatDockPanel) => void;
   /** Closes an open dock section for `chatKey` without disturbing a worker list. */
   readonly closeSection: (chatKey: string) => void;
   /**
@@ -163,6 +167,14 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
         next.delete(chatKey);
         return { openByChat: next };
       }
+      return {
+        openByChat: withBoundedEntry(state.openByChat, chatKey, section),
+      };
+    });
+  },
+  openSection: (chatKey, section) => {
+    set((state) => {
+      if (state.openByChat.get(chatKey) === section) return state;
       return {
         openByChat: withBoundedEntry(state.openByChat, chatKey, section),
       };

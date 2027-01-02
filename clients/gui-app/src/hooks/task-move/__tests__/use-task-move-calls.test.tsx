@@ -1580,6 +1580,61 @@ describe("useSendTaskMoveRequest", () => {
     },
   );
 
+  it("keeps a request from a tab's menu in the background through to its review", async () => {
+    const fromTab = { ...target, inBackground: true as const };
+    const request = pendingPersonal(fromTab, MOVE_ID);
+    request.resolve();
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
+      ...request.review,
+      inBackground: true,
+    });
+  });
+
+  it("reopens a waiting Personal review from a tab's menu in the background", () => {
+    queryClient.setQueryData(
+      taskMoveQueryKeys.move("user-me", target.taskId),
+      answered(
+        {
+          ...requestedMove(MOVE_ID, "user-me"),
+          requestedByUserId: "user-me",
+        },
+        true,
+      ),
+    );
+    const fromTab = { ...target, inBackground: true as const };
+    const request = mountRequest(fromTab, null);
+    act(() => request.result.current.request("user-me"));
+    expect(harness.taskMove).not.toHaveBeenCalled();
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
+      taskId: target.taskId,
+      moveId: MOVE_ID,
+      taskTitle: target.taskTitle,
+      inBackground: true,
+    });
+  });
+
+  it("answers a request sent after its menu closed, and lets the mutation go", async () => {
+    harness.taskMove.mockResolvedValueOnce(
+      answered(requestedMove(MOVE_ID, "user-me"), false),
+    );
+    const request = mountRequest(target, null);
+    request.unmount();
+    act(() => {
+      request.result.current.request("user-me");
+      request.result.current.reset();
+    });
+    await vi.waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().acceptTarget?.moveId).toBe(
+        MOVE_ID,
+      ),
+    );
+
+    // The query client's default time to keep an unused mutation.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
+  });
+
   it("closes the picker that sent a successful Personal request", async () => {
     useTaskMoveDialogStore.getState().openRequest(target);
     const request = pendingPersonal(target, MOVE_ID);

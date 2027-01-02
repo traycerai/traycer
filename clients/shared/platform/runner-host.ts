@@ -1703,6 +1703,13 @@ export type FleetRefreshOutcome =
   | { readonly kind: "superseded" };
 
 export interface NativeHostListings {
+  /** Decide before a speculative read replaces the shared fleet or saved list. */
+  probe?(
+    bearer: string,
+    accept: (
+      view: import("../host-client/phone-listings").PhoneView,
+    ) => boolean,
+  ): Promise<boolean>;
   /** Main's live admission for this exact response. Absent on legacy listings. */
   directoryFor?(
     response: HostListResponse,

@@ -21,6 +21,8 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 
 const harness = vi.hoisted(() => ({
+  pathname: "/epics/task-1/chat",
+  navigate: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   generation: 1,
   loading: false,
@@ -66,14 +68,14 @@ vi.mock("sonner", () => ({
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => harness.navigate,
   useRouterState: (options: {
     readonly select: (state: {
       readonly location: { readonly pathname: string; readonly search: string };
     }) => unknown;
   }) =>
     options.select({
-      location: { pathname: "/epics/task-1/chat", search: "" },
+      location: { pathname: harness.pathname, search: "" },
     }),
 }));
 vi.mock("@/lib/host", () => ({
@@ -241,6 +243,8 @@ export function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 beforeEach(() => {
   queryClient = new QueryClient();
   harness.generation = 1;
+  harness.pathname = "/epics/task-1/chat";
+  harness.navigate.mockReset();
   harness.loading = false;
   harness.personalAvailable = true;
   harness.requesterId = "user-dana";

@@ -79,8 +79,7 @@ async function phoneDevConfig(): Promise<TraycerMobileBakedConfig> {
     iapAudience: "",
     signInUrl: stack.signInUrl,
     relayBaseUrl: stack.relayBaseUrl,
-    // No pool in the dev loop: the shipped staging bundle is where the app
-    // meets the pool.
+    // No pool in the dev loop: a shipped bundle is where the app meets one.
     poolBaseUrl: "",
     webAppBaseUrl: null,
     hostLabel: stack.devHost.host.label,

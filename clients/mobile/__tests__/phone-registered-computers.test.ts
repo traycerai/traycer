@@ -485,6 +485,66 @@ describe("a phone and the computers that register again", () => {
     },
   );
 
+  it("keeps an ordinary refresh issued in the same turn as a probe", async () => {
+    const studio = online(new Computer("studio"));
+    const laptop = online(new Computer("laptop"));
+    service.list("user-1", [studio.listed("7")]);
+    const phone = await launch("user-1");
+    await phone.directory.start();
+    await vi.waitFor(() => expect(savedLists("user-1")[0]).not.toBeNull());
+
+    service.list("user-1", [studio.listed("7"), laptop.listed("1")]);
+    const release = service.hold();
+    const before = service.reads;
+    expect(phone.directory.refreshIf(() => false)).toBe(true);
+    const wanted = phone.directory.refresh("registry-directory:ring");
+    await vi.waitFor(() => expect(service.reads).toBeGreaterThan(before));
+    release();
+    await wanted;
+    expect(phone.directory.findById("laptop")).not.toBeNull();
+  });
+
+  it.each([false, true])(
+    "publishes and remembers a speculative listing only after acceptance (accepted %s)",
+    async (accepted) => {
+      const studio = online(new Computer("studio"));
+      const laptop = online(new Computer("laptop"));
+      service.list("user-1", [studio.listed("7")]);
+      const phone = await launch("user-1");
+      await phone.directory.start();
+      await vi.waitFor(() => expect(savedLists("user-1")[0]).not.toBeNull());
+      const saved = savedLists("user-1")[0];
+      service.list("user-1", [studio.listed("7"), laptop.listed("1")]);
+      const decided = Promise.withResolvers<boolean>();
+      const decide = vi.fn(() => {
+        decided.resolve(
+          phone.directory.findById("laptop") === null &&
+            savedLists("user-1")[0] === saved,
+        );
+        return accepted;
+      });
+      expect(phone.directory.refreshIf(decide)).toBe(true);
+      expect(await decided.promise).toBe(true);
+      expect(decide).toHaveBeenCalledOnce();
+      if (accepted)
+        await vi.waitFor(() =>
+          expect(savedLists("user-1")[0] !== saved).toBe(true),
+        );
+      const live = !!phone.directory.findById("laptop");
+      phone.end();
+      const answer = service.hold();
+      const next = await launch(null);
+      await next.startFromSaved();
+      const restarted = !!next.directory.findById("laptop");
+      answer();
+
+      expect({ live, restarted }).toEqual({
+        live: accepted,
+        restarted: accepted,
+      });
+    },
+  );
+
   it("asks the registry once when a launch needs its computers twice", async () => {
     const studio = online(new Computer("studio"));
     service.list("user-1", [studio.listed("7")]);

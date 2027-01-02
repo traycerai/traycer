@@ -4698,6 +4698,65 @@ export class AuthService
     return current && current.read >= started ? current.response : response;
   }
 
+  // Query keys can serialize the service. A read must not change its own key.
+  #hostsReadVersion = 0;
+
+  /** A later push could join an older Settings read until its slot clears. */
+  idleHostsReadVersion(): number | null {
+    const pending = this.registeredHostsInFlight;
+    const era = this.currentAuthEra();
+    if (
+      pending &&
+      pending.era.identity === era.identity &&
+      pending.era.credentialGeneration === era.credentialGeneration
+    )
+      return null;
+    return this.#hostsReadVersion;
+  }
+
+  probeNativeHosts(
+    era: AuthEra,
+    accept: (
+      view: import("@traycer-clients/shared/host-client/phone-listings").PhoneView,
+    ) => boolean,
+  ): Promise<boolean> {
+    const bearer = this.registeredHostsBearer(era);
+    return bearer === null
+      ? Promise.resolve(false)
+      : (this.runnerHost.nativeHostListings?.probe?.(bearer, accept) ??
+          Promise.resolve(false));
+  }
+
+  private registeredHostsBearer(era: AuthEra): string | null {
+    // Check at the credential read. A commit check alone cannot prevent
+    // sending a request under another account.
+    // `era` names the credential era this refresh was ISSUED FOR; the pair
+    // below is the era the live bearer actually belongs to, written together
+    // in `commitLiveCredential`. If they disagree, this call is about to send
+    // a credential from a different era than the one it is answering for —
+    // refuse instead, and let the caller take its retain-last-known path.
+    //
+    // The identity half is what makes the ordering contract fail CLOSED: if a
+    // future edit moves an assignment back after its emission, this sees a
+    // bearer still belonging to A while being asked for B and stops, rather
+    // than fetching A's hosts and committing them under B. The generation
+    // half catches the same mismatch within one identity, where the user id
+    // is identical and only the token has been replaced.
+    const liveEra = this.currentAuthEra();
+    if (
+      liveEra.identity !== era.identity ||
+      liveEra.credentialGeneration !== era.credentialGeneration
+    ) {
+      appLogger.debug("[auth] refusing a hosts read for a superseded era", {
+        requestedIdentity: era.identity,
+        requestedGeneration: era.credentialGeneration,
+        liveGeneration: liveEra.credentialGeneration,
+      });
+      throw new SupersededAuthEraError();
+    }
+    return this.cloudBearer();
+  }
+
   /**
    * Fetches the signed-in user's host registry + live status via the runner
    * host (`GET /api/v3/hosts`, run in Electron main for CORS). Mirrors
@@ -4731,37 +4790,19 @@ export class AuthService
   async fetchRegisteredHosts(
     era: AuthEra,
     trigger: DirectoryRead | void,
+    independent: true | void,
   ): Promise<RegisteredHostList | null> {
-    // Check at the credential read. A commit check alone cannot prevent
-    // sending a request under another account.
-    // `era` names the credential era this refresh was ISSUED FOR; the pair
-    // below is the era the live bearer actually belongs to, written together
-    // in `commitLiveCredential`. If they disagree, this call is about to send
-    // a credential from a different era than the one it is answering for —
-    // refuse instead, and let the caller take its retain-last-known path.
-    //
-    // The identity half is what makes the ordering contract fail CLOSED: if a
-    // future edit moves an assignment back after its emission, this sees a
-    // bearer still belonging to A while being asked for B and stops, rather
-    // than fetching A's hosts and committing them under B. The generation
-    // half catches the same mismatch within one identity, where the user id
-    // is identical and only the token has been replaced.
-    const liveEra = this.currentAuthEra();
-    if (
-      liveEra.identity !== era.identity ||
-      liveEra.credentialGeneration !== era.credentialGeneration
-    ) {
-      appLogger.debug("[auth] refusing a hosts read for a superseded era", {
-        requestedIdentity: era.identity,
-        requestedGeneration: era.credentialGeneration,
-        liveGeneration: liveEra.credentialGeneration,
-      });
-      throw new SupersededAuthEraError();
-    }
-    const bearer = this.cloudBearer();
+    const bearer = this.registeredHostsBearer(era);
     if (bearer === null) {
       return null;
     }
+    // A speculative read must neither join nor occupy the shared slot.
+    if (independent)
+      return this.performFetchRegisteredHosts(
+        bearer,
+        era,
+        "registry-directory:timer",
+      );
     // Main orders reads by document. Two overlapping sends from this
     // window would supersede one another, including on picker refresh.
     const inFlight = this.registeredHostsInFlight;
@@ -4785,6 +4826,7 @@ export class AuthService
         inFlight.started,
       );
     }
+    this.#hostsReadVersion++;
     const dispatched = this.dispatchRegisteredHosts(bearer, era, trigger);
     this.registeredHostsInFlight = dispatched;
     try {

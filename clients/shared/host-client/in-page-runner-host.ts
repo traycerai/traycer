@@ -252,8 +252,7 @@ type ListingAnswer =
   | { readonly kind: "discarded" }
   | {
       readonly kind: "ok";
-      readonly response: HostListResponse;
-      readonly registry: ListedRegistry;
+      readonly view: PhoneView;
     };
 
 interface ListingReader {
@@ -518,6 +517,12 @@ export abstract class InPageRunnerHost {
       options.blockedHosts,
     );
     this.nativeHostListings = {
+      ...(this.fleetHostIds === null
+        ? {
+            probe: (bearer: string, accept: (view: PhoneView) => boolean) =>
+              this.probeDirectory(bearer, accept),
+          }
+        : {}),
       started: () => this.fleetReadsStarted,
       current: (identity, bearer) => {
         const latest = this.latestListing;
@@ -843,11 +848,7 @@ export abstract class InPageRunnerHost {
     // A read that failed says so, even where a newer one has answered since.
     if (answer.kind !== "ok") return null;
     if (this.isLateListing(read)) return "discarded";
-    return {
-      rows: fleetRowsOfListing(answer.response),
-      registry: answer.registry,
-      response: answer.response,
-    };
+    return this.adoptFleetListing(answer.view);
   }
 
   beginAuthAttempt(): void {
@@ -923,6 +924,43 @@ export abstract class InPageRunnerHost {
     }
   }
 
+  private adoptFleetListing(view: PhoneView): FleetRead {
+    const response = this.listings.adopt(view);
+    return {
+      rows: fleetRowsOfListing(response),
+      registry: listedRegistry(view),
+      response,
+    };
+  }
+
+  private async probeDirectory(
+    bearer: string,
+    accept: (view: PhoneView) => boolean,
+  ): Promise<boolean> {
+    const reader = this.listingReader();
+    const read = this.startFleetRead();
+    const answer = await this.readListing(
+      bearer,
+      reader,
+      read,
+      "probe",
+      "registry-directory:timer",
+    );
+    if (
+      answer.kind !== "ok" ||
+      !this.isCurrentReader(reader) ||
+      this.isLateListing(read) ||
+      !accept(answer.view)
+    )
+      return false;
+    this.publishFleetRead(
+      read,
+      reader.generation,
+      this.adoptFleetListing(answer.view),
+    );
+    return true;
+  }
+
   private async readForDirectory(
     bearerToken: string,
     reader: ListingReader,
@@ -945,12 +983,16 @@ export abstract class InPageRunnerHost {
         : { kind: "network-error" };
     }
     if (answer.kind !== "ok") return answer;
-    if (!this.isLateListing(read)) {
+    const late = this.isLateListing(read);
+    const response = late
+      ? this.listings.bind(answer.view)
+      : this.listings.adopt(answer.view);
+    if (!late) {
       if (this.fleetHostIds === null)
         this.publishFleetRead(read, reader.generation, {
-          rows: fleetRowsOfListing(answer.response),
-          registry: answer.registry,
-          response: answer.response,
+          rows: fleetRowsOfListing(response),
+          registry: listedRegistry(answer.view),
+          response,
         });
       // The dev entry's fleet adds a loopback host the registry does not
       // list, so it keeps its own discovery.
@@ -958,7 +1000,7 @@ export abstract class InPageRunnerHost {
         this.latestListing = {
           read,
           generation: reader.generation,
-          response: answer.response,
+          response,
         };
     }
     if (!this.isCurrentReader(reader)) return { kind: "network-error" };
@@ -966,9 +1008,7 @@ export abstract class InPageRunnerHost {
     return {
       kind: "ok",
       response: this.listings.admitted(
-        latest !== null && latest.read > read
-          ? latest.response
-          : answer.response,
+        latest !== null && latest.read > read ? latest.response : response,
       ),
     };
   }
@@ -999,7 +1039,7 @@ export abstract class InPageRunnerHost {
     bearerToken: string,
     reader: ListingReader,
     order: number,
-    consumer: "fleet" | "directory",
+    consumer: "fleet" | "directory" | "probe",
     label: ListRead,
   ): Promise<ListingAnswer> {
     const { identityKey, generation, credentialVersion } = reader;
@@ -1062,15 +1102,7 @@ export abstract class InPageRunnerHost {
     if (result.kind === "failed") return failedListing(result.cause);
     if (!(await this.isStoredBearer(bearerToken, reader)))
       return { kind: "network-error" };
-    if (this.isLateListing(order) && consumer === "fleet")
-      return { kind: "discarded" };
-    return {
-      kind: "ok",
-      response: this.isLateListing(order)
-        ? this.listings.bind(result)
-        : this.listings.adopt(result),
-      registry: listedRegistry(result),
-    };
+    return { kind: "ok", view: result };
   }
 
   /** See `DevHostRegistrySource.admits`. */

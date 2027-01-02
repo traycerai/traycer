@@ -1,4 +1,8 @@
-import { notifyManager, type QueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  notifyManager,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 /**
  * Calls `onAnswer` once, at the first good answer to a read that the entry
@@ -11,8 +15,11 @@ export function onReadAfterNow(input: {
   readonly queryClient: QueryClient;
   readonly queryHash: string;
   readonly onAnswer: () => void;
+  /** Replace one cancelled read if nobody else does. Errors follow the query retry policy. */
+  readonly retryOnce?: () => void;
 }): () => void {
   const { queryClient, queryHash, onAnswer } = input;
+  let retry = input.retryOnce;
   let begun = false;
   let stopped = false;
   const stop = (): void => {
@@ -30,8 +37,26 @@ export function onReadAfterNow(input: {
     if (event.type !== "updated" || event.query.queryHash !== queryHash) return;
     const { action } = event;
     if (action.type === "fetch") begun = true;
-    else if (action.type === "success" && action.manual !== true && begun)
+    else if (!begun) return;
+    else if (action.type === "success" && action.manual !== true) {
+      retry = undefined;
       answered();
+    } else if (
+      retry &&
+      ((action.type === "error" && action.error instanceof CancelledError) ||
+        (action.type === "setState" && action.state.fetchStatus === "idle"))
+    ) {
+      // A cancellation with revert restores the cached status, even "success".
+      // Give the cancelling caller a turn to start its own replacement.
+      begun = false;
+      notifyManager.schedule(() => {
+        if (stopped || begun || !retry) return;
+        if (queryClient.getQueryCache().get(queryHash) !== event.query) return;
+        const refetch = retry;
+        retry = undefined;
+        refetch();
+      });
+    }
   });
   return stop;
 }

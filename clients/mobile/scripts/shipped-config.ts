@@ -47,7 +47,7 @@ export function shippedConfig(
     signInUrl: new URL("/sign-in", backends.cloudUiBaseUrl).toString(),
     webAppBaseUrl: webAppBaseUrl ?? null,
     relayBaseUrl: backends.relayBaseUrl,
-    poolBaseUrl: environment === "staging" ? backends.poolBaseUrl : "",
+    poolBaseUrl: backends.poolBaseUrl,
     // Authn shows this on the device-flow approval page as who is asking.
     hostLabel: "Traycer Mobile",
     returnScheme: SHIPPED_RETURN_SCHEMES[environment],

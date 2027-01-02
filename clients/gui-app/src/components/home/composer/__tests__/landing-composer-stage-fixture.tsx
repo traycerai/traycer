@@ -183,6 +183,7 @@ const host = vi.hoisted(() => ({
 }));
 
 const PLACEMENT_CLIENT = vi.hoisted(() => ({
+  getRequestContextUserId: () => "user-a",
   hostId: "host-test",
   onChange: () => () => undefined,
 }));

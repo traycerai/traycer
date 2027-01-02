@@ -16,6 +16,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -68,6 +69,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 const LIST = "environment.configuration.spriteSheets.list";
 const REMOVE = "environment.configuration.spriteSheets.remove";
+const SET_DEFAULT = "environment.configuration.spriteSheets.setDefault";
 const ENVIRONMENT_ID = "env-1";
 const ROBOTS = "robots.avatars-4x2.png";
 const CATS = "cats.avatars-2x2.webp";
@@ -75,6 +77,7 @@ const DOGS = "dogs.avatars-2x2.webp";
 
 type RemoveRequest = RequestOfMethod<HostRpcRegistry, typeof REMOVE>;
 type RemoveAnswer = ResponseOfMethod<HostRpcRegistry, typeof REMOVE>;
+type DefaultRequest = RequestOfMethod<HostRpcRegistry, typeof SET_DEFAULT>;
 
 const bound = vi.hoisted(
   (): {
@@ -87,6 +90,8 @@ const bound = vi.hoisted(
     previewHosts: Map<string, readonly HostClient<HostRpcRegistry>[]>;
     personalClient: HostClient<HostRpcRegistry> | null;
     personalListError: boolean;
+    initialDefault: string | null;
+    supportsDefault: boolean;
     refetchPersonal: Mock<() => void>;
     startDraft: Mock<(content: JsonContent) => boolean>;
     draftOptions: {
@@ -103,6 +108,8 @@ const bound = vi.hoisted(
     previewHosts: new Map(),
     personalClient: null,
     personalListError: false,
+    initialDefault: null,
+    supportsDefault: true,
     refetchPersonal: vi.fn(),
     startDraft: vi.fn(() => true),
     draftOptions: null,
@@ -168,6 +175,7 @@ interface Sheet {
 interface Computer {
   readonly client: HostClient<HostRpcRegistry>;
   readonly removed: RemoveRequest[];
+  readonly defaultsSet: DefaultRequest[];
   /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
   /** Whether the computer holds the environment, from its next list read. */
@@ -184,6 +192,8 @@ function computerHolding(
   answer: RemoveAnswer,
 ): Computer {
   const removed: RemoveRequest[] = [];
+  const defaultsSet: DefaultRequest[] = [];
+  let defaultSheet = bound.initialDefault;
   let listReads = 0;
   let serving = true;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -200,12 +210,17 @@ function computerHolding(
             sha256: "a".repeat(64),
             byteLength: 10,
           })),
-          defaults: { environment: null, tasks: {} },
+          defaults: { environment: defaultSheet, tasks: {} },
         });
       },
       [REMOVE]: (request) => {
         removed.push(request);
         return Promise.resolve(answer);
+      },
+      [SET_DEFAULT]: (request) => {
+        defaultsSet.push(request);
+        defaultSheet = request.fileName;
+        return Promise.resolve({ outcome: "saved" });
       },
     },
   });
@@ -221,10 +236,12 @@ function computerHolding(
   recordNegotiatedHostManifest(entry.hostId, {
     [LIST]: { major: 1, minor: 0 },
     [REMOVE]: { major: 1, minor: 0 },
+    ...(bound.supportsDefault ? { [SET_DEFAULT]: { major: 1, minor: 0 } } : {}),
   });
   return {
     client: spine.createRequester(entry),
     removed,
+    defaultsSet,
     listReads: () => listReads,
     serves: (served) => {
       serving = served;
@@ -286,6 +303,7 @@ async function renderSection(options: {
   return {
     signIn,
     removed: computer.removed,
+    defaultsSet: computer.defaultsSet,
     listReads: computer.listReads,
     serves: computer.serves,
     becomes: (next) => {
@@ -336,6 +354,8 @@ afterEach(() => {
   bound.previewHosts.clear();
   bound.personalClient = null;
   bound.personalListError = false;
+  bound.initialDefault = null;
+  bound.supportsDefault = true;
   bound.refetchPersonal.mockClear();
   bound.startDraft.mockClear();
   bound.draftOptions = null;
@@ -348,6 +368,57 @@ afterEach(() => {
 });
 
 describe("an environment's avatar sheets in settings", () => {
+  it("switches the environment default between sheets and clears it", async () => {
+    bound.initialDefault = ROBOTS;
+    mounted = await renderSection({
+      role: "editor",
+      sheets: TWO_SHEETS,
+      answer: { outcome: "removed" },
+    });
+    const badge = "Default for new bots";
+    const [robots, cats] = screen.getAllByRole("listitem");
+    expect(within(robots).getByText(badge)).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set as default for new bots: cats" }),
+    );
+    const clear = await screen.findByRole("button", {
+      name: "Clear default: cats",
+    });
+    expect(within(cats).getByText(badge)).toBeTruthy();
+    expect(within(robots).queryByText(badge)).toBeNull();
+    fireEvent.click(clear);
+    await screen.findByRole("button", {
+      name: "Set as default for new bots: cats",
+    });
+    expect(screen.queryByText(badge)).toBeNull();
+    expect(mounted.defaultsSet).toEqual([
+      { environmentId: ENVIRONMENT_ID, taskId: null, fileName: CATS },
+      { environmentId: ENVIRONMENT_ID, taskId: null, fileName: null },
+    ]);
+  });
+
+  it.each([
+    { role: "viewer" as const, supported: true },
+    { role: "editor" as const, supported: false },
+  ])(
+    "shows the default but offers no default changes for $role with support=$supported",
+    async ({ role, supported }) => {
+      bound.initialDefault = CATS;
+      bound.supportsDefault = supported;
+      mounted = await renderSection({
+        role,
+        sheets: TWO_SHEETS,
+        answer: { outcome: "removed" },
+      });
+      expect(screen.getByText("Default for new bots")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", {
+          name: /^(Set as default for new bots|Clear default):/,
+        }),
+      ).toBeNull();
+      expect(mounted.defaultsSet).toEqual([]);
+    },
+  );
   it("offers to retry a failed Personal environment list", () => {
     bound.personalListError = true;
     render(
@@ -421,9 +492,10 @@ describe("an environment's avatar sheets in settings", () => {
       answer: { outcome: "removed" },
     });
 
-    expect(
-      screen.getAllByRole("listitem").map((row) => row.textContent),
-    ).toEqual(["robotsRemove", "catsRemove"]);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText("robots")).toBeTruthy();
+    expect(within(rows[1]).getByText("cats")).toBeTruthy();
     const icons = Array.from(
       screen.getByTestId(`avatar-sheet-preview-${ROBOTS}`)
         .children as HTMLCollectionOf<HTMLElement>,
@@ -509,9 +581,9 @@ describe("an environment's avatar sheets in settings", () => {
       answer: { outcome: "removed" },
     });
 
-    expect(
-      screen.getAllByRole("listitem").map((row) => row.textContent),
-    ).toEqual(["dogsRemove"]);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).getByText("dogs")).toBeTruthy();
     expect(team.listReads()).toBe(1);
     expect(mounted.listReads()).toBe(0);
 

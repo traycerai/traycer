@@ -6,7 +6,10 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockMethodHandler,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -189,6 +192,10 @@ export function botFamily(overrides: {
 }
 
 export interface Scenario {
+  readonly listRecords?: MockMethodHandler<
+    HostRpcRegistry,
+    "epic.listChatRecords"
+  >;
   readonly serve?: (store: Mounted["store"]) => void;
   readonly refuseRename?: (attempt: number) => boolean;
   readonly mascotWriteLands: boolean;
@@ -219,6 +226,7 @@ export interface Scenario {
 }
 
 export interface Mounted {
+  readonly queryClient: QueryClient;
   readonly connectors: Server;
   readonly setFocused: (focused: boolean) => void;
   /** The connector server's requests, where the scenario answers `inUseRead`. */
@@ -334,6 +342,9 @@ export function mountScenario(scenario: Scenario): Mounted {
     registry: hostRpcRegistry,
     requestId: () => `bot-settings-${String(requested.length)}`,
     handlers: {
+      ...(scenario.listRecords
+        ? { "epic.listChatRecords": scenario.listRecords }
+        : {}),
       "epic.getChatRunSettings": () => {
         requested.push("epic.getChatRunSettings");
         return new Promise<never>(() => undefined);
@@ -385,6 +396,7 @@ export function mountScenario(scenario: Scenario): Mounted {
   });
   spine.setRequestContext(
     createRequestContextFixture({
+      identity: { userId: OWNER_ID, username: OWNER_ID, providerHandle: null },
       origin: "renderer",
       bearerToken: "bot-settings-token",
     }),
@@ -488,6 +500,7 @@ export function mountScenario(scenario: Scenario): Mounted {
     }
   });
   return {
+    queryClient,
     connectors,
     setFocused: (focused) => rerender(pane(focused)),
     connectorRequests,

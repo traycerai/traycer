@@ -47,6 +47,10 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
 import {
+  watchMicrophoneLevel,
+  type MicrophoneLevelWatch,
+} from "@/lib/voice/microphone-level";
+import {
   createCallAnalytics,
   reportClosedCalls,
 } from "@/lib/voice/call-analytics";
@@ -91,6 +95,7 @@ import { createBrowserGptLiveEngine } from "@/lib/voice/gpt-live-engine";
 import {
   confirmationWords,
   createSpeechScheduler,
+  type SoundHolds,
   type SpeechItem,
   type SpeechScheduler,
 } from "@/lib/voice/scheduler";
@@ -636,6 +641,7 @@ export function CallController(): ReactNode {
   // ---- Call lifecycle --------------------------------------------------- //
   const micStreamRef = useRef<MediaStream | null>(null);
   const levelWatchRef = useRef<AudioLevelWatch | null>(null);
+  const microphoneWatchRef = useRef<MicrophoneLevelWatch | null>(null);
   const expiryTimerRef = useRef<number | null>(null);
   const handOverTimerRef = useRef<number | null>(null);
   const remintWhenClearRef = useRef<(() => void) | null>(null);
@@ -707,6 +713,8 @@ export function CallController(): ReactNode {
   const releaseAudio = useCallback(() => {
     levelWatchRef.current?.stop();
     levelWatchRef.current = null;
+    microphoneWatchRef.current?.stop();
+    microphoneWatchRef.current = null;
     const audio = audioRef.current;
     if (audio !== null) {
       stopPlayer(audio);
@@ -738,8 +746,10 @@ export function CallController(): ReactNode {
    */
   const applyCapture = useCallback(() => {
     const { muted } = useVoiceSessionStore.getState();
+    const capturing = !closingRef.current && !muted;
     const tracks = micStreamRef.current?.getAudioTracks() ?? [];
-    for (const track of tracks) track.enabled = !closingRef.current && !muted;
+    for (const track of tracks) track.enabled = capturing;
+    microphoneWatchRef.current?.setCapturing(capturing);
   }, []);
 
   /**
@@ -854,6 +864,7 @@ export function CallController(): ReactNode {
   const finishLocal = useCallback(
     (reason: VoiceEndReason | null): void => {
       releaseAudio();
+      logSoundHolds(speechRef.current?.soundHolds());
       sendLastWords();
       releaseLocal();
       useVoiceSessionStore.getState().sessionEnded(reason);
@@ -1514,10 +1525,16 @@ export function CallController(): ReactNode {
       watchCapture(stream, () => {
         if (micStreamRef.current === stream) end("interrupted");
       });
+      const speech = ensureSpeech();
+      microphoneWatchRef.current = watchMicrophoneLevel(
+        stream,
+        (sounding) => speech.noteInputLevel(sounding),
+        (healthy) => speech.setInputLevelDetection(healthy),
+      );
       applyCapture();
       return true;
     },
-    [applyCapture, end, microphoneAccessAsync, refuseLocal],
+    [applyCapture, end, ensureSpeech, microphoneAccessAsync, refuseLocal],
   );
 
   const dial = useCallback(
@@ -1843,6 +1860,18 @@ function watchCapture(stream: MediaStream, onLost: () => void): void {
   track.addEventListener("ended", onLost, { once: true });
   track.addEventListener("mute", () => {
     if (document.visibilityState === "visible") onLost();
+  });
+}
+
+/** Counts only: what the microphone's level held back in a call, and whether it could. */
+function logSoundHolds(holds: SoundHolds | undefined): void {
+  if (holds === undefined) return;
+  const { texts, endedByLimit, longestMs, wasReliable } = holds;
+  appLogger.info("[voice] held back while the person was heard", {
+    texts,
+    endedByLimit,
+    longestMs,
+    wasReliable,
   });
 }
 

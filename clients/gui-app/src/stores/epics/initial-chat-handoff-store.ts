@@ -1925,6 +1925,20 @@ export function selectHasActiveInitialChatHandoffForEpic(
   );
 }
 
+/** Whether this window's create of `chatId` is still without the host's answer. */
+export function selectChatCreateUnanswered(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  epicId: string,
+  chatId: string,
+): boolean {
+  return Object.values(state.handoffs).some(
+    (handoff) =>
+      handoff.epicId === epicId &&
+      handoff.chatId === chatId &&
+      handoff.status === "pending",
+  );
+}
+
 /** Only this window's Send can lend a Stop button to a chat that is still opening. */
 export function localOpeningSeed(
   state: InitialChatHandoffStore,
