@@ -24,7 +24,6 @@ import {
 } from "@/stores/home/landing-draft-environment";
 import { operationIdentity, type DirectoryIdentity } from "./scoped-authn";
 import { version } from "./environment-version";
-import { environmentBindings } from "./computer-placement";
 
 type Entry = DirectoryPage["authorized"][number];
 const changed = "Check the environment and computer before sending.";
@@ -49,7 +48,7 @@ function current(identity: DirectoryIdentity) {
     state.contextMetadata.actingEnvironmentId === identity.actingEnvironmentId
   );
 }
-async function receiver(route: DraftRoute) {
+function receiver(route: DraftRoute, bindings: readonly EnvironmentBinding[]) {
   if (route.sandboxShape !== null) {
     if (
       route.hostId !== null ||
@@ -58,11 +57,6 @@ async function receiver(route: DraftRoute) {
       throw new Error(changed);
     return null;
   }
-  const bindings = await environmentBindings(
-    route.auth.environmentCloud(),
-    route.identity,
-    route.entry.environmentId,
-  );
   const selected = bindings.filter((row) => row.hostId === route.hostId);
   if (selected.length !== 1) throw new Error(changed);
   return selected[0];
@@ -71,7 +65,10 @@ export function previewRefreshDelay(preview: SendPreview) {
   return Math.max(1000, preview.expiresAtMs - Date.now());
 }
 
-export async function readDraftPreview(route: DraftRoute) {
+export async function readDraftPreview(
+  route: DraftRoute,
+  bindings: readonly EnvironmentBinding[],
+) {
   const { entry, identity, hostId, sandboxShape } = route;
   const owner = identity.directory.owners.find((row) =>
     sameOwner(entry.owner, row.owner),
@@ -84,7 +81,7 @@ export async function readDraftPreview(route: DraftRoute) {
     !entry.capabilities.includes("read")
   )
     throw new Error(changed);
-  const execution = await receiver(route);
+  const execution = receiver(route, bindings);
   const target = version(entry);
   const operation = { ...operationIdentity(identity, owner), target };
   const result = await route.auth.scopedTaskRequest(
@@ -231,6 +228,12 @@ function previewTarget(taskId: string, preview: SendPreview): TaskCreate {
   };
 }
 
+export class DraftPreviewChanged extends Error {
+  constructor() {
+    super(changed);
+  }
+}
+
 export function draftCreateTarget(
   press: Press,
   preview: SendPreview | null,
@@ -241,16 +244,18 @@ export function draftCreateTarget(
   const saved =
     meta && draftId ? readDraftEnvironment(meta.userId, draftId) : null;
   if (!preview) {
-    if (saved || needsTarget(meta, emptySandbox)) throw new Error(changed);
+    if (saved || needsTarget(meta, emptySandbox))
+      throw new DraftPreviewChanged();
     return undefined;
   }
   if (!meta || !draftId || currentDraftPreview(draftId) !== preview)
-    throw new Error(changed);
-  if (!validExecution(preview, press, emptySandbox)) throw new Error(changed);
+    throw new DraftPreviewChanged();
+  if (!validExecution(preview, press, emptySandbox))
+    throw new DraftPreviewChanged();
   const target =
     saved?.taskId === taskId ? saved : previewTarget(taskId, preview);
-  if (!sameDestination(target, preview)) throw new Error(changed);
-  if (!confirmDraftCreate(target, hostId)) throw new Error(changed);
+  if (!sameDestination(target, preview)) throw new DraftPreviewChanged();
+  if (!confirmDraftCreate(target, hostId)) throw new DraftPreviewChanged();
   if (saved !== target) writeDraftEnvironment(meta.userId, draftId, target);
   return target;
 }

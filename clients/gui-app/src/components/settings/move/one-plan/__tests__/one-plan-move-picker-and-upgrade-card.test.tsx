@@ -101,6 +101,7 @@ import {
   TEST_USER_ID,
   TEST_VIEWER_ENV_ID,
   TEST_VIEWER_TEAM_ID,
+  namedComputerPage,
 } from "./one-plan-move-test-fixtures";
 
 const boundary = vi.hoisted(
@@ -3349,6 +3350,34 @@ describe("<LocalUpgradeCard /> and useLocalUpgradeCardShown", () => {
     ).toBe(true);
     expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
   });
+
+  it.each([true, false])(
+    "opens the named picker from Local with the upgrade card shown=%s",
+    async (shown) => {
+      mountKeptLocalRow();
+      await screen.findByTestId("local-upgrade-card");
+      act(() =>
+        useAuthStore.setState({
+          contextMetadata: {
+            userId: TEST_USER_ID,
+            username: "oneplan",
+            directory: namedComputerPage(),
+            scopedMethods: new Map([
+              ["scoped.host.directory", { major: 1, minor: 0 }],
+            ]),
+          },
+        }),
+      );
+      if (!shown)
+        fireEvent.click(screen.getByTestId("local-upgrade-keep-local"));
+      fireEvent.click(screen.getByRole("button", { name: "Move to…" }));
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: null,
+      });
+    },
+  );
 
   it("keeps the card hidden and shows Move to Personal… after the store remounts from storage", async () => {
     mountKeptLocalRow();

@@ -13,11 +13,16 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 /** Where a host can move: Local, Personal, or one team's environment. */
 export type MoveDestination =
   | { readonly kind: "local" }
-  | { readonly kind: "personal" }
-  | { readonly kind: "team"; readonly teamId: string };
+  | { readonly kind: "personal"; readonly environmentId?: string }
+  | {
+      readonly kind: "team";
+      readonly teamId: string;
+      readonly environmentId?: string;
+    };
 
 export interface OpenMoveDialogArgs {
   readonly hostId: string;
+  readonly sourceEnvironmentId?: string;
   /** Where the host is now. */
   readonly from: "local" | "personal" | "team";
   /** A fixed destination ("Move to Personal…"), or null to let the person choose ("Move to…"). */
@@ -280,4 +285,23 @@ export function reviewedDestination(
   request: MoveDialogRequest,
 ): MoveDestination | null {
   return request.to ?? request.picked;
+}
+
+/** Deletion checklists name the source, including siblings of the same owner. */
+export function openEnvironmentComputerMove(
+  hostId: string,
+  environmentId: string,
+): void {
+  const page = useAuthStore.getState().contextMetadata?.directory;
+  if (!page || page.nextCursor !== null) return;
+  const source = page.authorized.find(
+    (row) => row.environmentId === environmentId,
+  );
+  if (!source) return;
+  openMoveDialog({
+    hostId,
+    sourceEnvironmentId: environmentId,
+    from: source.owner.kind,
+    to: null,
+  });
 }

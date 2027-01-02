@@ -21,6 +21,7 @@ export interface DraftDestination {
 }
 
 export interface DraftTarget {
+  readonly candidateHostIds?: ReadonlySet<string> | null;
   readonly missingHome?: boolean;
   readonly waiting?: boolean;
   readonly failed?: boolean;

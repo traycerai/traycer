@@ -1,6 +1,17 @@
 import type {
+  SettingStatusRequest,
+  SettingPreviewRequest,
+  SettingCommitRequest,
+  ConnectorSetup,
+  ConnectorCallback,
+  ConnectorScopeChange,
+  ConnectorRetire,
+} from "@traycer/protocol/environment/environment-settings";
+import type {
   EnvironmentCreate,
   EnvironmentCreateDraft,
+  EnvironmentDelete,
+  EnvironmentRename,
   DiscoveryAction,
   EnvironmentAcceptRequest,
   EnvironmentInviteRequest,
@@ -96,12 +107,16 @@ function requireCurrent(
 }
 
 export type PeopleReadMethod =
+  | "scoped.directory.history"
+  | "scoped.environment.previewDelete"
   | "scoped.directory.discovery"
   | "scoped.environment.members"
   | "scoped.environment.invite"
   | "scoped.environment.accept"
   | "scoped.environment.request";
 export type PeopleCommand =
+  | { method: "scoped.environment.rename"; payload: EnvironmentRename }
+  | { method: "scoped.environment.delete"; payload: EnvironmentDelete }
   | { method: "scoped.environment.members"; payload: RosterConfirmation }
   | {
       method: "scoped.environment.request";
@@ -118,6 +133,27 @@ export async function scopedAuthn<T>(
     path: string;
     schema: z.ZodType<T>;
   } & (
+    | {
+        method:
+          | "scoped.item.list"
+          | "scoped.connector.inventory"
+          | "scoped.profile.link";
+        payload?: never;
+      }
+    | { method: "scoped.item.preview"; payload: SettingPreviewRequest }
+    | { method: "scoped.item.commit"; payload: SettingCommitRequest }
+    | { method: "scoped.item.status"; payload: SettingStatusRequest }
+    | { method: "scoped.connector.setup"; payload: ConnectorSetup }
+    | { method: "scoped.connector.callback"; payload: ConnectorCallback }
+    | {
+        method: "scoped.connector.changeScope" | "scoped.connector.retire";
+        payload: ConnectorScopeChange | ConnectorRetire;
+      }
+    | {
+        method: "scoped.profile.link";
+        dispatchId: string;
+        payload: { expectedBindingVersion: number | null };
+      }
     | PeopleCommand
     | { method: "scoped.environment.previewMembers"; payload: RosterChange }
     | { method: "scoped.environment.accept"; payload: EnvironmentAcceptRequest }
@@ -125,6 +161,7 @@ export async function scopedAuthn<T>(
         method:
           | "scoped.environment.counts"
           | "scoped.host.directory"
+          | "scoped.credit.usage"
           | PeopleReadMethod;
         payload?: never;
       }
@@ -133,17 +170,27 @@ export async function scopedAuthn<T>(
         payload: EnvironmentCreateDraft;
       }
     | { method: "scoped.environment.create"; payload: EnvironmentCreate }
+    | {
+        method: "scoped.credit.policy";
+        payload: Extract<DiscoveryAction, { kind: "setSpendLimit" }>;
+      }
     | { method: "scoped.operation.status"; payload: StatusRequest }
   ),
 ): Promise<T> {
   requireCurrent(cloud, identity);
   const { method, path, schema, payload } = request;
+  let operationId: string = method;
+  if ("dispatchId" in request) operationId = request.dispatchId;
+  else if (payload && "change" in payload)
+    operationId = payload.change.operationId;
+  else if (payload && "operation" in payload)
+    operationId = payload.operation.operationId;
+  else if (payload && "operationId" in payload)
+    operationId = payload.operationId;
   const sent = dispatchScoped(
     method,
     identity.scopedMethods ?? new Map(),
-    payload && "change" in payload
-      ? payload.change.operationId
-      : (payload?.operationId ?? method),
+    operationId,
     () => sendSettings(cloud, payload ? "POST" : "GET", path, payload ?? null),
   );
   if ("kind" in sent)

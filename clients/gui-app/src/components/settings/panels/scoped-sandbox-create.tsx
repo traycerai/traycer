@@ -115,7 +115,7 @@ export function ScopedSandboxRetry({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Retry</DialogTitle>
+          <DialogTitle>Try again</DialogTitle>
           <DialogDescription>
             {summary.displayName} · {environmentLabel(home)}
           </DialogDescription>
@@ -160,7 +160,7 @@ function SandboxOffer({
           variant="link"
           onClick={() => void query.refetch()}
         >
-          Retry
+          Try again
         </Button>
       </div>
     );
@@ -265,7 +265,7 @@ function QuotedOffer({
         <div className="flex items-center justify-between">
           <span>{payer}</span>
           <Button disabled={create.isPending} onClick={submit}>
-            Retry
+            Try again
           </Button>
         </div>
       ) : (

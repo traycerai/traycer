@@ -22,7 +22,7 @@ export const PLAN_CHANGED_NOTICE =
 
 export type MoveReviewDestination =
   | { readonly kind: "local" }
-  | { readonly kind: "personal" }
+  | { readonly kind: "personal"; readonly label?: string }
   | { readonly kind: "team"; readonly label: string };
 
 export function destinationLabel(destination: MoveReviewDestination): string {
@@ -30,7 +30,7 @@ export function destinationLabel(destination: MoveReviewDestination): string {
     case "local":
       return "Local";
     case "personal":
-      return "Personal";
+      return destination.label ?? "Personal";
     case "team":
       return destination.label;
   }

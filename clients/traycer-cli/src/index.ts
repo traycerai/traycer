@@ -927,7 +927,7 @@ function registerEnvironmentCommands(program: Command): void {
         members: String(opts.members),
       }),
   );
-  for (const kind of ["request", "access"] as const) {
+  for (const kind of ["request", "access", "spend"] as const) {
     withRunner(
       environment.command(kind).argument("<environment>"),
       (_, [selector]) =>
@@ -956,6 +956,21 @@ function registerEnvironmentCommands(program: Command): void {
         revision: String(opts.revision),
       }),
   );
+  withRunner(
+    environment
+      .command("limit")
+      .argument("<environment>")
+      .requiredOption("--credits <credits>")
+      .requiredOption("--revision <revision>"),
+    (opts, [selector]) =>
+      buildEnvironmentCommand({
+        kind: "limit",
+        environment: selector ?? "",
+        credits: String(opts.credits),
+        revision: String(opts.revision),
+      }),
+  );
+
   withRunner(
     environment.command("status").argument("<operation-id>"),
     (_, [operationId]) =>
@@ -1107,6 +1122,51 @@ function registerAuthCommands(program: Command): void {
   );
 }
 
+function registerMove(parent: Command): void {
+  const move = parent
+    .command("move")
+    .argument("[id]")
+    .option("--from <environment>")
+    .option("--to <environment>")
+    .option("--confirm <operation-id>");
+
+  withRunner(move, (opts, [id]) => {
+    if (
+      typeof opts.confirm === "string" &&
+      opts.confirm.length > 0 &&
+      id === undefined &&
+      opts.from === undefined &&
+      opts.to === undefined &&
+      opts.host === undefined
+    )
+      return buildEnvironmentCommand({
+        kind: "confirmMove",
+        resource: "host",
+        operationId: opts.confirm,
+      });
+
+    if (
+      !id ||
+      typeof opts.from !== "string" ||
+      typeof opts.to !== "string" ||
+      opts.confirm !== undefined
+    )
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "Check the source and destination.",
+        details: { kind: "invalidArgument" },
+        exitCode: 1,
+      });
+    return buildEnvironmentCommand({
+      kind: "move",
+      resource: "host",
+      id,
+      from: opts.from,
+      to: opts.to,
+    });
+  });
+}
+
 function registerHostCommands(program: Command): void {
   // Mention both diagnostics and disruptive operations in the summary.
   const host = program
@@ -1115,6 +1175,7 @@ function registerHostCommands(program: Command): void {
       "Install, run, update, and troubleshoot the Traycer host on this machine",
     );
 
+  registerMove(host);
   withRunner(
     host.command("list").requiredOption("--environment <environment>"),
     (opts) =>
@@ -1359,6 +1420,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("install")
+      .option("--environment <environment>")
       .option(
         "--team <slug>",
         "Add this computer to the team identified by its slug after installing.",
@@ -1461,6 +1523,9 @@ function registerHostCommands(program: Command): void {
           });
         }
         return buildHostInstallCommand({
+          ...(typeof opts.environment === "string"
+            ? { environmentSelector: opts.environment }
+            : {}),
           team: typeof opts.team === "string" ? opts.team : null,
           attemptAdoption: attemptAdoptionNonce(opts),
           lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
@@ -3142,6 +3207,7 @@ function registerTaskCommands(program: Command): void {
   withRunner(
     task
       .command("create")
+      .option("--environment <environment>")
       .description(
         "Start a Task and send its first message. The first agent starts working at once and uses your provider plan.",
       )
@@ -3191,6 +3257,9 @@ function registerTaskCommands(program: Command): void {
       ),
     (opts) =>
       buildTaskCreateCommand({
+        ...(typeof opts.environment === "string"
+          ? { environmentSelector: opts.environment }
+          : {}),
         title: typeof opts.title === "string" ? opts.title : null,
         message: typeof opts.message === "string" ? opts.message : "",
         host: typeof opts.host === "string" ? opts.host : null,

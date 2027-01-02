@@ -36,7 +36,7 @@ export function useSandboxOffer(home: TaskHome, shape: StageShape | null) {
       !negotiated(route.identity, "scoped.host.directory")
     )
       throw new Error(CLOUD_UNAVAILABLE_MESSAGE);
-    return readDraftPreview(route);
+    return readDraftPreview(route, []);
   };
   const query = useQuery(
     queryOptions({

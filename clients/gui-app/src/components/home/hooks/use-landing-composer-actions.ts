@@ -1,5 +1,6 @@
 import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
 import {
+  DraftPreviewChanged,
   draftCreateTarget,
   replayDraftTarget,
   currentDraftPreview,
@@ -2670,6 +2671,14 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
+                if (error instanceof DraftPreviewChanged) {
+                  stopUnissued(() => {
+                    if (!sameSendingAccount() || clearPassed()) return;
+                    keepUnsentLandingContent(attempt);
+                    toast.error(error.message);
+                  });
+                  return;
+                }
                 if (unansweredOpening(error)) {
                   keepUnanswered();
                   return;

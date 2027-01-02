@@ -50,6 +50,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import {
   useInvitedTeamName,
+  usePickedTeamHandle,
   usePickedTeamLabel,
 } from "@/components/settings/environment/team-pick-label";
 import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/held-value-host-runtime";
@@ -516,6 +517,91 @@ function PickSibling({ id }: { id: string }) {
     </button>
   );
 }
+
+it("keeps a joined sibling on Members and Manage when the settings summary contains just Defaults", async () => {
+  const first = directory.authorized[0];
+  const sibling = {
+    ...first,
+    isDefault: false,
+    name: "Spring",
+    role: "editor",
+    orderKey: "b",
+    environmentId: "env_00000000000000000000000002",
+    capabilities: ["read", "readPeople", "changeSettings"],
+  };
+  const page = directoryPageSchema.parse({
+    ...directory,
+    authorized: [first, sibling],
+  });
+  const harness = mountTeamPage(poolSource("editor"), {
+    "environment.list": () => ({
+      environments: [
+        PERSONAL,
+        {
+          ...team("viewer"),
+          environmentId: first.environmentId,
+          ownerId: "team",
+          providerHandle: "acme",
+        },
+      ],
+    }),
+  });
+  answerInvitations(() => ({ invitations: [] }));
+  useAuthStore.setState({
+    status: "signed-in",
+    shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
+    contextMetadata: {
+      userId: PERSONAL.ownerId,
+      username: "Ravi",
+      directory: page,
+      scopedMethods: new Map([
+        ["scoped.environment.members", { major: 1, minor: 0 }],
+      ]),
+    },
+  });
+  useSettingsEnvironmentPickStore.setState({
+    pick: { kind: "team", environmentId: first.environmentId },
+  });
+  function TeamHandle() {
+    return <output>{usePickedTeamHandle(sibling.environmentId)}</output>;
+  }
+  function view(section: SettingsSectionId) {
+    return (
+      <HeldValueHostRuntime>
+        <NamedSettingsProvider>
+          <PickSibling id={sibling.environmentId} />
+          <TeamHandle />
+          <PersonalPageFrame section={section}>
+            <Probe />
+            <ConfigurationPermissionProbe />
+          </PersonalPageFrame>
+        </NamedSettingsProvider>
+      </HeldValueHostRuntime>
+    );
+  }
+  const { rerender } = render(view("members"), { wrapper: harness.Wrapper });
+  await screen.findByText(first.environmentId);
+  fireEvent.click(screen.getByRole("button", { name: "Default" }));
+  await screen.findByText(sibling.environmentId);
+  expect(
+    screen
+      .getByTestId("configuration-permission-probe")
+      .getAttribute("data-effective-role"),
+  ).toBe("editor");
+  expect(screen.getByText("acme")).toBeTruthy();
+  rerender(view("environments"));
+  await act(async () => {
+    await harness.queryClient.invalidateQueries({
+      predicate: (query) => query.queryKey.includes("environment.list"),
+    });
+  });
+  expect(screen.getByRole("button", { name: "Spring" })).toBeTruthy();
+  expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+    kind: "team",
+    environmentId: sibling.environmentId,
+  });
+  expect(hoisted.toasts).toEqual([]);
+});
 
 it("keeps the selected second-page Personal configuration on Host when the server lists only the first page", async () => {
   const owner = { kind: "personal", userId: PERSONAL.ownerId };

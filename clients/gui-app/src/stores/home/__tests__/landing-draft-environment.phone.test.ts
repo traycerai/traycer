@@ -1,4 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { authorizedHomes } from "@/components/environments/authorized-homes";
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
+import {
+  suggestDraftHome,
+  useLiveDraftTarget,
+} from "@/components/environments/use-live-draft-target";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
 import { spendSummarySchema } from "@traycer/protocol/environment/operation-codecs";
 import {
@@ -23,6 +32,27 @@ import {
   writeDraftEnvironment,
 } from "@/stores/home/landing-draft-environment";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+
+vi.mock("@/hooks/auth/use-host-ownership", () => ({
+  useHostOwnership: () => ({
+    data: { environmentId: DEFAULT_ID, owner: DEFAULT.owner },
+  }),
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({ auth: { environmentCloud: () => ({}) } }),
+}));
+vi.mock("@/hooks/environment/computer-placement", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/environment/computer-placement")
+  >()),
+  environmentBindings: (_cloud: unknown, _identity: unknown, id: string) =>
+    Promise.resolve(
+      id === PRODUCTION_ID
+        ? ["east", "west"].map((hostId) => ({ kind: "personal", hostId }))
+        : [],
+    ),
+}));
 
 const ACCOUNT = "phone-account";
 const DRAFT_ID = "old-phone-home-draft";
@@ -273,6 +303,7 @@ describe("phone draft dispatch", () => {
     useAuthStore.setState(original);
     setMobileApp(false);
     writeDraftEnvironment(ACCOUNT, DRAFT_ID, null);
+    window.localStorage.clear();
   });
 
   function signIn(directory: DirectoryPage) {
@@ -306,6 +337,78 @@ describe("phone draft dispatch", () => {
     hide = showDraftPreview(DRAFT_ID, { identity: signIn(directory), preview });
     return preview;
   }
+
+  function mountTarget(page: DirectoryPage) {
+    const client = new QueryClient();
+    const joined = authorizedHomes(
+      page,
+      [{ teamId: TEAM_ID, slug: "acme", avatarUrl: null }],
+      ACCOUNT,
+    );
+    const pin = vi.fn();
+    suggestDraftHome(DRAFT_ID, joined[0]);
+    const mounted = renderHook(
+      () =>
+        useLiveDraftTarget({
+          draftId: DRAFT_ID,
+          placement: {
+            target: { resolvedHostId: HOST_ID },
+            pin: { setSelection: pin },
+          },
+          staged: null,
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(
+              TaskEnvironmentContext.Provider,
+              { value: { joined, byTask: new Map() } },
+              children,
+            ),
+          ),
+      },
+    );
+    return { ...mounted, pin };
+  }
+
+  it("keeps a focused task suggestion in the sole Personal Default on the ordinary Send path", () => {
+    const owner = { kind: "personal" as const, userId: ACCOUNT };
+    const page: DirectoryPage = {
+      authorized: [{ ...DEFAULT, owner, role: "owner" }],
+      owners: [{ ...DIRECTORY.owners[0], owner, total: 1 }],
+      nextCursor: null,
+    };
+    signIn(page);
+    const view = mountTarget(page);
+    expect(view.result.current).toEqual({
+      target: null,
+      blocked: false,
+      scoped: false,
+    });
+    view.unmount();
+  });
+
+  it("restores a pre-Send Production choice with exactly its two computers and no automatic pin", async () => {
+    signIn(DIRECTORY);
+    const view = mountTarget(DIRECTORY);
+    const target = view.result.current.target;
+    if (!target) throw new Error("Missing destination menu");
+    act(() => target.choose(PRODUCTION_ID));
+    view.unmount();
+    expect(readDraftEnvironment(ACCOUNT, DRAFT_ID)).toBeNull();
+    const reopened = mountTarget(DIRECTORY);
+    expect(reopened.result.current.target?.preview.home.id).toBe(PRODUCTION_ID);
+    await waitFor(() =>
+      expect(reopened.result.current.target?.candidateHostIds).toEqual(
+        new Set(["east", "west"]),
+      ),
+    );
+    expect(reopened.pin).not.toHaveBeenCalled();
+    expect(reopened.result.current.blocked).toBe(true);
+    reopened.unmount();
+  });
 
   it("blocks both unscoped paths while another owner page may follow", () => {
     const page = {

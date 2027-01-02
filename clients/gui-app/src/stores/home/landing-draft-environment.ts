@@ -25,6 +25,33 @@ function placementKey(accountId: string, draftId: string): string {
   );
 }
 
+// A pre-send choice follows the draft across window and tab restarts.
+// Never overwrite the submitted operation used to recover an unanswered Send.
+function choiceKey(accountId: string, draftId: string) {
+  return scopedPersistKey(
+    "landing-draft-choice",
+    "v1",
+    encodeURIComponent(accountId),
+    encodeURIComponent(draftId),
+  );
+}
+
+export function draftChoice(accountId: string, draftId: string) {
+  try {
+    return window.localStorage.getItem(choiceKey(accountId, draftId));
+  } catch {
+    return null;
+  }
+}
+
+export function saveDraftChoice(
+  accountId: string,
+  draftId: string,
+  home: string,
+) {
+  window.localStorage.setItem(choiceKey(accountId, draftId), home);
+}
+
 function matchesPlacement(
   home: EnvironmentTarget,
   binding: EnvironmentBinding,

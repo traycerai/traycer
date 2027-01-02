@@ -15,7 +15,11 @@ import type { HostRpcRegistry } from "@/lib/host";
  *   to keep the fork target separate from the source tab.
  */
 export type HostWorkspaceControlsHostScope =
-  | { readonly kind: "active" }
+  | {
+      readonly kind: "active";
+      /** A draft with a chosen destination can only use computers bound there. */
+      readonly onlyHostIds?: ReadonlySet<string> | null;
+    }
   | {
       readonly kind: "fixed";
       readonly hostId: string;
@@ -109,7 +113,8 @@ export function hostWorkspaceControlsScopeRefusals(
 /**
  * The host rows a scope lists. `fixed` lists its one host; otherwise every
  * listed host, with the selected one first when the lists do not carry it,
- * narrowed to a `selected` scope's `onlyHostIds`.
+ * narrowed to the scope's `onlyHostIds`. Only a dialog-local selection can
+ * keep showing a computer outside that list.
  */
 export function hostPickerOptionsForScope(
   scope: HostWorkspaceControlsHostScope,
@@ -125,11 +130,11 @@ export function hostPickerOptionsForScope(
     selectedHostOption !== null && listedHostOption === null
       ? [selectedHostOption, ...hosts]
       : hosts;
-  const onlyHostIds = scope.kind === "selected" ? scope.onlyHostIds : null;
-  if (onlyHostIds === null) return listed;
+  const { onlyHostIds } = scope;
+  if (!onlyHostIds) return listed;
   return listed.filter(
     (host) =>
       onlyHostIds.has(host.hostId) ||
-      host.hostId === selectedHostOption?.hostId,
+      (scope.kind === "selected" && host.hostId === selectedHostOption?.hostId),
   );
 }

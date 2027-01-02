@@ -1,9 +1,12 @@
-import { createElement } from "react";
+import { createElement, use } from "react";
 import { renderHook, waitFor } from "@testing-library/react";
 import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
 import { directoryPageSchema } from "@traycer/protocol/environment/directory";
 import { LiveTaskEnvironments } from "@/components/environments/live-task-environments";
-import { useTaskHome } from "@/components/environments/task-environment-context";
+import {
+  TaskEnvironmentContext,
+  useTaskHome,
+} from "@/components/environments/task-environment-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   queryOptions,
@@ -96,21 +99,30 @@ it("updates the open task from this viewer’s newest unambiguous placement", as
       },
       shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
     });
-    const { result, unmount } = renderHook(() => useTaskHome("epic-a"), {
-      wrapper: ({ children }) =>
-        createElement(
-          QueryClientProvider,
-          { client },
-          createElement(LiveTaskEnvironments, { children }),
+    const { result, unmount } = renderHook(
+      () => ({
+        home: useTaskHome("epic-a"),
+        unavailable: use(TaskEnvironmentContext)?.unavailableTaskIds?.has(
+          "epic-a",
         ),
-    });
-    expect(result.current?.id).toBe(first.environmentId);
+      }),
+      {
+        wrapper: ({ children }) =>
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(LiveTaskEnvironments, { children }),
+          ),
+      },
+    );
+    expect(result.current.home?.id).toBe(first.environmentId);
     resolve("user-1", "7", sibling.environmentId);
-    await waitFor(() => expect(result.current).toBeNull());
+    await waitFor(() => expect(result.current.home).toBeNull());
     resolve("user-1", "8", sibling.environmentId);
-    await waitFor(() => expect(result.current?.name).toBe("Production"));
+    await waitFor(() => expect(result.current.home?.name).toBe("Production"));
     resolve("user-1", "9", "env_00000000000000000000000008");
-    await waitFor(() => expect(result.current).toBeNull());
+    await waitFor(() => expect(result.current.home).toBeNull());
+    expect(result.current.unavailable).toBe(true);
     unmount();
   } finally {
     useAuthStore.setState(before, true);
