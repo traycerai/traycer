@@ -372,11 +372,6 @@ export interface ChatLowerAccessState {
   readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
-  /**
-   * Whether the notice in the message box's place offers the move. A published
-   * copy's own tile offers it in the banner above the chat instead.
-   */
-  readonly noticeOffersMove?: boolean;
   /** The owner's published copy can give way to a live message box. */
   readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
@@ -2688,8 +2683,7 @@ function ViewerComposerSurface(props: {
               // Two buttons go under the sentence in a narrow bar. One stays
               // beside it.
               <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:has-[button+button]:basis-full @max-[36rem]/read-only-notice:has-[button+button]:basis-full">
-                {model.access.noticeOffersMove === true &&
-                model.access.readOnlyNotice !== null ? (
+                {model.access.readOnlyNotice !== null ? (
                   <ChatChangeHost model={model} size="xs" />
                 ) : null}
                 {assistantTask ? null : (

@@ -778,6 +778,7 @@ import {
   openingStopFor,
   stopOpening,
   localOpeningSeed,
+  selectChatCreateUnanswered,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -974,7 +975,8 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import {
-  canChangeOfflineHost,
+  canChangeHostFromBanner,
+  hostAnsweredForReason,
   chatPreContentStrip,
   type ChatOriginalComputerRetry,
   type ChatTilePreContentFrame,
@@ -2012,9 +2014,9 @@ function useChatTileOpenAdmission(input: {
   readonly liveMoveKnown: boolean;
 }): { readonly parked: boolean; readonly evidence: ChatTileOpenEvidence } {
   const { epicId, chatId, tabHostId, hasLocalRecord, liveMoveKnown } = input;
-  // A peer chat may never have a local record. Only same-host creation
-  // risks subscribing before the record arrives. Decide at mount because
-  // tabs keep their host even when the active host changes.
+  // A peer chat may never have a local record, so its tab opens without one.
+  // Decide at mount because tabs keep their host even when the active host
+  // changes.
   const hostBinding = useHostBinding();
   // Use the session's projection host like tab-group-view and route sync.
   // It can differ from the effective host during a re-point.
@@ -2031,6 +2033,12 @@ function useChatTileOpenAdmission(input: {
         : hostBinding.hostClient.resolveHostById(projectionHostId);
     return projectionEntry !== null && projectionEntry.hostId !== tabHostId;
   });
+  // The tab of a chat being created opens with the create's request, and its
+  // computer can read the two in either order. One it has not created yet is
+  // refused for good.
+  const createUnanswered = useInitialChatHandoffStore((state) =>
+    selectChatCreateUnanswered(state, epicId, chatId),
+  );
   // The record-less same-host case: a published cloud row is
   // existence evidence too, and it is the ONLY evidence a swept chat has
   // left locally. Consulted only when the two gates above have already
@@ -2065,7 +2073,7 @@ function useChatTileOpenAdmission(input: {
     evidence: {
       known:
         hasLocalRecord ||
-        isCrossHostOpen ||
+        (isCrossHostOpen && !createUnanswered) ||
         recordlessEvidence.known ||
         liveMoveKnown,
       retry: parked ? undefined : recordlessEvidence.retry,
@@ -3323,8 +3331,12 @@ function ChatDeadTileFallbackBanner(
 ): ReactNode {
   const openChangeHost = useOpenChangeHost();
   const { moves, offer } = props;
-  const gone = useHostGone(props.chat.sourceHostId) && moves;
+  const hostAnswered = hostAnsweredForReason(props.reason);
+  const gone = useHostGone(props.chat.sourceHostId) && moves && !hostAnswered;
   const clones = !useIsAssistantTask(props.chat.epicId);
+  const clone = (): void => {
+    if (!offer.readUnavailableOnPool()) offer.clone();
+  };
   const act = (): void => {
     if (moves) {
       openChangeHost({
@@ -3332,7 +3344,7 @@ function ChatDeadTileFallbackBanner(
         name: props.sourceTitle,
         pickedHostId: null,
       });
-    } else if (!offer.readUnavailableOnPool()) offer.clone();
+    } else clone();
   };
   return (
     <ChatDeadTileBanner
@@ -3347,6 +3359,8 @@ function ChatDeadTileFallbackBanner(
       onAction={moves || clones ? act : null}
       actionUnavailable={!moves && offer.unavailableOnPool}
       actionPending={offer.cloning}
+      onClone={moves && clones && hostAnswered ? clone : null}
+      cloneUnavailable={offer.unavailableOnPool}
       extraActions={props.extraActions}
       className={gone ? "order-last border-b-0 border-t" : undefined}
       testId={props.testId}
@@ -3368,9 +3382,7 @@ export function ChatDeadTileBannerContainer(
   } = useChatCloneOffer(props);
   // These reasons come from a reachable host's answer, so an awake sandbox
   // keeps the missing-history explanation and its Clone offer.
-  const hostAnswered =
-    props.reason === "chat-not-visible" ||
-    props.reason === "chat-not-on-this-host";
+  const hostAnswered = hostAnsweredForReason(props.reason);
   const sandboxState = useChatSandboxState(
     props.epicId,
     props.sourceHostId,
@@ -3425,7 +3437,7 @@ export function ChatDeadTileBannerContainer(
       cloneTargetLabel={cloneTargetLabel}
       environmentOwned={environmentOwned}
       showsPublishedCopy={props.showsPublishedCopy}
-      moves={canChangeOfflineHost(props.reason, {
+      moves={canChangeHostFromBanner(props.reason, {
         ownedByViewer,
         environmentOwned,
       })}
@@ -10051,7 +10063,6 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: showingCopy,
-      noticeOffersMove: !isCopy,
       reserveComposer,
       awayDraft,
       isViewer: readsOnly,
@@ -10069,7 +10080,6 @@ function useChatTileSessionViewModel(
     }),
     [
       showingCopy,
-      isCopy,
       reserveComposer,
       awayDraft,
       readsOnly,
