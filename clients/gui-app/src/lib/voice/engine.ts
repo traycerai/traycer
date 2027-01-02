@@ -26,9 +26,10 @@ export interface VoiceEngineEvents {
     text: string,
     beganAt: number | null,
   ) => void;
-  /** A fragment of what the voice said, and when it had said it. */
+  /** A fragment of what the voice said, when it began to say it and when it had. */
   readonly onOutputTranscriptDelta: (
     text: string,
+    beganAt: number | null,
     endedAt: number | null,
   ) => void;
   /**

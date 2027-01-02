@@ -75,11 +75,14 @@ let clock: Clock;
 let appended: Appended[];
 /** What was given to the voice and when it was turned off and on, in order. */
 let heard: string[];
-let scheduler: SpeechScheduler;
+/** The scheduler, given a transcript without the vendor's times. */
+let scheduler: Omit<SpeechScheduler, "noteOutputTranscript"> & {
+  readonly noteOutputTranscript: (text: string) => void;
+};
 
 /** A ready scheduler on the test's clock, owing `line` after an interruption. */
 function startScheduler(line: string | null): void {
-  scheduler = createSpeechScheduler({
+  const created = createSpeechScheduler({
     owedAcknowledgement: () => line,
     now: clock.now,
     setTimer: clock.setTimer,
@@ -91,6 +94,11 @@ function startScheduler(line: string | null): void {
     setAudible: (audible) => heard.push(audible ? "audible" : "silent"),
     acknowledgements: () => ["Okay.", "One moment.", "Got it."],
   });
+  scheduler = {
+    ...created,
+    noteOutputTranscript: (text) =>
+      created.noteOutputTranscript(text, null, null),
+  };
   scheduler.setLevelDetection(true);
   scheduler.setReady(true);
 }

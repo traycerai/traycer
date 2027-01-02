@@ -25,6 +25,7 @@ import {
 } from "./call-controller-harness";
 import {
   MUTED,
+  NOTHING_COUNTED,
   PROVING_MS,
   QUIET,
   SPEECH,
@@ -34,11 +35,11 @@ import {
   installMicrophone,
   microphone,
   readAloud,
+  watchCounts,
   workletNode,
 } from "./call-controller-microphone-support";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appLogger } from "@/lib/logger";
 import {
   callUnreachableLine,
   FIRST_HAND_OVER_DELAY_MS,
@@ -51,7 +52,6 @@ import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 const REPLY = "Deploy finished";
 const NEXT = "Tests passed";
 const LAST = "Release is out";
-const HELD_LOG = "[voice] held back while the person was heard";
 
 beforeEach(async () => {
   await setUpCall();
@@ -366,21 +366,21 @@ describe("the end of a call that listens to the microphone", () => {
     await holdReply();
     expect(phase()).toBe("live");
 
-    const info = vi.spyOn(appLogger, "info");
+    const counted = watchCounts();
 
     await endCall();
 
     expect(phase()).toBe("idle");
     expect(engine().close).toHaveBeenCalled();
     expect(engine().appendCommentary).not.toHaveBeenCalled();
-    expect(info.mock.calls.filter(([message]) => message === HELD_LOG)).toEqual(
-      [
-        [
-          HELD_LOG,
-          { texts: 1, endedByLimit: 0, longestMs: 500, wasReliable: true },
-        ],
-      ],
-    );
+    expect(counted()).toEqual([
+      {
+        ...NOTHING_COUNTED,
+        textsHeld: 1,
+        longestHoldMs: 500,
+        wasReliable: true,
+      },
+    ]);
   });
 
   it("does not wait for a loud microphone to say that the bot is unreachable", async () => {
@@ -395,9 +395,7 @@ describe("the end of a call that listens to the microphone", () => {
   });
 
   it("logs one line of counts for each call", async () => {
-    const info = vi.spyOn(appLogger, "info");
-    const heldLines = () =>
-      info.mock.calls.filter(([message]) => message === HELD_LOG);
+    const counted = watchCounts();
     // One hold of 2 s that ends in quiet, and one that ends at its limit.
     await holdReply();
     await speakingOn(300);
@@ -410,13 +408,16 @@ describe("the end of a call that listens to the microphone", () => {
     expect(appendedTexts()).toEqual([REPLY]);
     await speakingOn(100);
     expect(appendedTexts()).toEqual([REPLY, NEXT]);
-    expect(heldLines()).toEqual([]);
+    expect(counted()).toEqual([]);
     await endCall();
-    const first = [
-      HELD_LOG,
-      { texts: 2, endedByLimit: 1, longestMs: 3_400, wasReliable: true },
-    ];
-    expect(heldLines()).toEqual([first]);
+    const first = {
+      ...NOTHING_COUNTED,
+      textsHeld: 2,
+      endedByLimit: 1,
+      longestHoldMs: 3_400,
+      wasReliable: true,
+    };
+    expect(counted()).toEqual([first]);
 
     await dial(CALL);
     await hearLevels(MUTED, 2_000);
@@ -424,17 +425,11 @@ describe("the end of a call that listens to the microphone", () => {
     await speakingOn(500);
     await endCall();
 
-    expect(heldLines()).toEqual([
-      first,
-      [
-        HELD_LOG,
-        { texts: 0, endedByLimit: 0, longestMs: 0, wasReliable: false },
-      ],
-    ]);
+    expect(counted()).toEqual([first, NOTHING_COUNTED]);
   });
 
   it("logs a hold that ran to 4.9 s as ended by the limit", async () => {
-    const info = vi.spyOn(appLogger, "info");
+    const counted = watchCounts();
     await holdReply();
     await speakingOn(500);
     speak("and");
@@ -445,14 +440,15 @@ describe("the end of a call that listens to the microphone", () => {
 
     await endCall();
 
-    expect(info.mock.calls.filter(([message]) => message === HELD_LOG)).toEqual(
-      [
-        [
-          HELD_LOG,
-          { texts: 1, endedByLimit: 1, longestMs: 1_200, wasReliable: true },
-        ],
-      ],
-    );
+    expect(counted()).toEqual([
+      {
+        ...NOTHING_COUNTED,
+        textsHeld: 1,
+        endedByLimit: 1,
+        longestHoldMs: 1_200,
+        wasReliable: true,
+      },
+    ]);
   });
 
   it("lets go of everything it took to listen, and asked for the microphone once", async () => {

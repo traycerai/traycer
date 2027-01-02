@@ -1208,7 +1208,7 @@ export function speak(...deltas: ReadonlyArray<string>): void {
 }
 
 export function voiceSays(words: string): void {
-  act(() => events().onOutputTranscriptDelta(words, sessionNow()));
+  act(() => events().onOutputTranscriptDelta(words, null, sessionNow()));
 }
 
 /** The wait for the last word of what the voice acknowledged is over. */
@@ -1288,7 +1288,7 @@ export function readingMs(line: string): number {
 export async function voiceReads(line: string): Promise<void> {
   hearVoiceWithLevelDetection();
   remoteSpeaking(true);
-  act(() => events().onOutputTranscriptDelta(line, sessionNow()));
+  act(() => events().onOutputTranscriptDelta(line, null, sessionNow()));
   await advance(readingMs(line));
   remoteSpeaking(false);
 }
