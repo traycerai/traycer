@@ -19,6 +19,7 @@ import {
   vi,
 } from "vitest";
 import { toast } from "sonner";
+import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import {
   installHostDirectoryRows,
@@ -865,6 +866,43 @@ describe("Edit", () => {
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
       textDoc("fix the login bug", "newer draft"),
     );
+    expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
+  });
+
+  it("puts a message kept for a new owner in the box with its own settings and folders", async () => {
+    const { snapshotHostId: _snapshot, ...chat } = IDENTITY;
+    const kept = keepHeldBackMessage({
+      ...chat,
+      messageId: "held-back",
+      content: WIRE,
+      restoreContent: TYPED,
+      browserAnnotations: [],
+      sender: { type: "user", userId: IDENTITY.userId },
+      settings: SETTINGS,
+      accountContext: { type: "PERSONAL" },
+      sentFromHostId: null,
+      deliveryPolicy: "auto",
+      worktreeIntent: INTENT,
+      sentAt: 1,
+    });
+    expect(kept).toBe(true);
+    const session = harness.handle.store.getState();
+    session.setCurrentComposerSettings({ ...SETTINGS, model: "picked-since" });
+    const hook = mountUnsent(true);
+    expect(offerFor(hook, "held-back")).toMatchObject({
+      reason: HOST_OWNER_CHANGED_MESSAGE,
+      deliveryUnknown: false,
+    });
+    act(() => offerFor(hook, "held-back").edit());
+    await waitFor(() => expect(hook.result.current.ids).toEqual([]));
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(TYPED);
+    expect(
+      harness.handle.store.getState().currentComposerSettings,
+    ).toMatchObject({
+      model: SETTINGS.model,
+      permissionMode: SETTINGS.permissionMode,
+    });
     expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
   });
 

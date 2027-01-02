@@ -26,7 +26,7 @@ import {
 import { createMessageSessionHarness } from "./message-session-harness";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -38,7 +38,6 @@ import {
 } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
-import { toast } from "sonner";
 import { COMPOSER_DRAFTS_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
@@ -456,20 +455,6 @@ describe("a message for a chat whose sandbox is waking", () => {
     mountInChat();
   }
 
-  it("goes back to the chat's box, and says why once", async () => {
-    waitsInChat(undefined, null);
-    act(() => {
-      installHostDirectoryRows([TEAM]);
-      answerHost(SANDBOX_HOST, CODEX_READY);
-    });
-
-    await waitFor(() =>
-      expect(readComposerDraftSnapshot(CHAT).content).toEqual(MESSAGE_CONTENT),
-    );
-    await waitFor(() => expect(waiting()).toBeUndefined());
-    expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
-  });
-
   it.each(NOT_BACK)(
     "says nothing when it is $kind, not back",
     async (answer) => {
@@ -487,51 +472,38 @@ describe("a message for a chat whose sandbox is waking", () => {
     },
   );
 
-  it("says so only once a refused save of the box is tried again", async () => {
-    const warning = vi.spyOn(toast, "error");
-    onTestFinished(() => warning.mockRestore());
-    const refusing = { on: true };
-    const write = Storage.prototype.setItem;
-    const storage = vi
-      .spyOn(Storage.prototype, "setItem")
-      .mockImplementation(function (this: Storage, key: string, value: string) {
-        if (refusing.on && key.includes(COMPOSER_DRAFTS_KEY))
-          throw new DOMException("full", "QuotaExceededError");
-        write.call(this, key, value);
-      });
-    onTestFinished(() => storage.mockRestore());
+  it("stays in the chat as not sent when another tab has typed in its box", async () => {
+    const slot = () =>
+      Object.entries(localStorage).filter(
+        ([key, value]) =>
+          key.includes(COMPOSER_DRAFTS_KEY) && value.includes("typed since"),
+      );
+    useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
+    await waitFor(() => expect(slot()).toHaveLength(1));
+    const [[slotKey, typedInOtherTab]] = slot();
+    useComposerDraftStore.getState().clearDraft(CHAT);
+    await waitFor(() => expect(slot()).toEqual([]));
     waitsInChat(undefined, null);
+    // This tab has not heard of it.
+    localStorage.setItem(slotKey, typedInOtherTab);
     act(() => {
       installHostDirectoryRows([TEAM]);
       answerHost(SANDBOX_HOST, CODEX_READY);
     });
-    const notice = () =>
-      warning.mock.calls.find(
-        ([, options]) => options?.id === "phone-draft-save-failed",
-      )?.[1]?.action;
-    await waitFor(() => expect(notice()).toBeDefined());
-    await act(() => vi.advanceTimersByTimeAsync(1_000));
-    expect(waiting()).toBeDefined();
-    expect(shown.lines).toEqual([]);
 
-    refusing.on = false;
-    // The retry finishes the return with nothing of the send on screen.
-    cleanup();
-    const action = notice();
-    if (
-      !action ||
-      typeof action !== "object" ||
-      !("onClick" in action) ||
-      typeof action.onClick !== "function"
-    )
-      throw new Error("Missing draft save Retry");
-    Reflect.apply(action.onClick, action, [new MouseEvent("click")]);
     await waitFor(() => expect(waiting()).toBeUndefined());
-    expect(readComposerDraftSnapshot(CHAT).content).toEqual(MESSAGE_CONTENT);
-    expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+    expect(localStorage.getItem(slotKey)).toBe(typedInOtherTab);
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([{ content: MESSAGE_CONTENT }]);
   });
 
   it.each([
+    {
+      box: "is free",
+      take: () => undefined,
+      holds: readComposerDraftSnapshot(CHAT).content,
+    },
     {
       box: "holds another draft",
       take: () =>
@@ -633,23 +605,21 @@ describe("a message for a chat whose sandbox is waking", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
-  it("records that it belongs in the chat before it goes to a free box", async () => {
-    const recorded: unknown[] = [];
-    waitsInChat(undefined, null);
-    onTestFinished(
-      usePendingSandboxSendStore.subscribe(({ sends }) => {
-        if (Object.hasOwn(sends, SEND_ID))
-          recorded.push(sends[SEND_ID].returnRequested);
-      }),
-    );
-    act(() => {
-      installHostDirectoryRows([TEAM]);
-      answerHost(SANDBOX_HOST, CODEX_READY);
-    });
-    await waitFor(() => expect(waiting()).toBeUndefined());
-    expect(recorded).toContainEqual(
-      expect.objectContaining({ saveInDrafts: false, inChat: true }),
-    );
+  it("stays in the box when it was already there before the owner changed", async () => {
+    seedsInChat({ saveInDrafts: false, destination: null }, null);
+    await ownsTheSend();
+    const source = waiting();
+    await act(() => resumePendingSandboxMessageReturn(SEND_ID));
+    expect(readComposerDraftSnapshot(CHAT).content).toEqual(MESSAGE_CONTENT);
+    expect(waiting()).toBeUndefined();
+
+    // As a window that closed before the send was ended leaves it.
+    usePendingSandboxSendStore.setState({ sends: { [SEND_ID]: source } });
+    installHostDirectoryRows([TEAM]);
+    await act(() => resumePendingSandboxMessageReturn(SEND_ID));
+    expect(waiting()).toBeUndefined();
+    expect(readComposerDraftSnapshot(CHAT).content).toEqual(MESSAGE_CONTENT);
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
   });
 
   it("stays in the chat when its box was taken before it got there, with no owner to read", async () => {
@@ -677,12 +647,9 @@ describe("a message for a chat whose sandbox is waking", () => {
     const { beginReturn } = usePendingSandboxSendStore.getState();
     expect(beginReturn(SEND_ID, false, null, false)).toBe(true);
     installHostDirectoryRows([TEAM]);
-    expect(beginReturn(SEND_ID, false, null, true)).toBe(true);
+    expect(beginReturn(SEND_ID, true, null, true)).toBe(true);
     await reloadPendingSandboxStores();
-    expect(waiting().returnRequested).toMatchObject({
-      saveInDrafts: false,
-      inChat: true,
-    });
+    expect(waiting().returnRequested).toMatchObject({ inChat: true });
 
     installHostDirectoryRows([UNREADABLE]);
     useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);

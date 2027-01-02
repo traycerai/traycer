@@ -220,7 +220,7 @@ export interface PendingSandboxSend {
    * `destination` is the sandbox a draft it lands in keeps, decided when the
    * withdrawal began: whoever finishes it keeps that decision. Absent on
    * legacy records, which keep no sandbox. `inChat`: its computer had a new
-   * owner, so what its box can't take stays in the chat, not in Drafts.
+   * owner, so it stays in the chat as "Not sent", not in Drafts.
    */
   readonly returnRequested?: {
     readonly saveInDrafts: boolean;

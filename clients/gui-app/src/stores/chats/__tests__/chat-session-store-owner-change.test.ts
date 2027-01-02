@@ -1,6 +1,6 @@
 /**
  * A message its computer's transport still holds when that computer gets
- * another owner: the writer drops it and the person has it back.
+ * another owner: the writer drops it and the chat keeps it as "Not sent".
  */
 import {
   afterEach,
@@ -50,6 +50,7 @@ const ADDRESS = {
   userId: "owner",
 };
 const LINE = "This computer has a new owner, so your message wasn't sent.";
+const NOT_SENT = { content: CONTENT, settings: SETTINGS, reason: LINE };
 const PERSONAL = sandboxHostEntry(ADDRESS.hostId, null);
 const TEAM = sandboxHostEntry(ADDRESS.hostId, { id: "team-1", name: "Team" });
 const UNREADABLE = sandboxHostEntryWithoutOwner(ADDRESS.hostId);
@@ -73,6 +74,10 @@ const state = () => chat.handle.store.getState();
 const kept = () =>
   Object.values(useUnsentMessageStore.getState().messages).map(
     ({ content, settings, reason }) => ({ content, settings, reason }),
+  );
+const keptFolders = () =>
+  Object.values(useUnsentMessageStore.getState().messages).map(
+    ({ worktreeIntent }) => worktreeIntent,
   );
 
 beforeEach(() => {
@@ -176,7 +181,7 @@ describe.each([
   { kind: "typed", send: () => sendTyped(false) },
   { kind: "opening", send: () => sendSeeded(undefined) },
 ])("a $kind message the writer still holds", ({ send }) => {
-  it("is not written after the owner changes, and comes back once", async () => {
+  it("is not written after the owner changes, and stays in the chat as not sent, once", async () => {
     useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, FOLDER);
     send();
     const frame = held();
@@ -187,17 +192,22 @@ describe.each([
     expect(write(frame)).toBe(false);
     await settle();
 
-    expect(stagedFolder()).toEqual(FOLDER);
-    expect(state().pendingActions).toEqual({});
-    expect(state().pendingUserMessages).toEqual([]);
-    const restored = state().failedSendRestoration;
-    expect(restored?.content).toEqual(CONTENT);
-    expect(restored?.reason).toContain(LINE);
-    expect(kept()).toEqual([]);
+    const notSent = () => {
+      expect(kept()).toEqual([NOT_SENT]);
+      expect(keptFolders()).toEqual([FOLDER]);
+      // The chat's next message doesn't run in them.
+      expect(stagedFolder()).toBeUndefined();
+      expect(state().pendingActions).toEqual({});
+      expect(state().pendingUserMessages).toEqual([]);
+      expect(state().failedSendRestoration).toBeNull();
+      expect(state().errorNotices).toEqual([]);
+      expect(state().lastCopyPrompts).toEqual({});
+    };
+    notSent();
 
     expect(write(frame)).toBe(false);
     await settle();
-    expect(state().failedSendRestoration).toBe(restored);
+    notSent();
     expect(chat.sent).toHaveLength(1);
   });
 
@@ -228,9 +238,21 @@ describe.each([
   });
 });
 
-describe("a message held back while its box can't take it", () => {
-  const NOT_SENT = { content: CONTENT, settings: SETTINGS, reason: LINE };
+function returnOpening(reason: string): void {
+  state().returnSeededUserMessage({
+    browserAnnotations: [],
+    draftDeliveries: undefined,
+    accountContext: undefined,
+    messageId: "opening",
+    clientActionId: "send-opening",
+    content: CONTENT,
+    sender: SENDER,
+    settings: SETTINGS,
+    reason,
+  });
+}
 
+describe("a message held back for a new owner", () => {
   async function heldBack(sends: number): Promise<void> {
     const frames = Array.from({ length: sends }, () => {
       sendTyped(false);
@@ -241,143 +263,79 @@ describe("a message held back while its box can't take it", () => {
     await settle();
   }
 
-  it("stays in the chat as not sent when a newer draft has the box", async () => {
-    await heldBack(1);
-    const returned = state().failedSendRestoration;
-    if (returned === null) throw new Error("Expected the message back");
-    state().stateFailedSendRestoration(returned.clientActionId);
-
-    expect(kept()).toEqual([NOT_SENT]);
-    expect(state().failedSendRestoration).toBeNull();
-    expect(state().errorNotices).toEqual([]);
-    expect(state().lastCopyPrompts).toEqual({});
-  });
-
-  it("is in one place only once its box took it", async () => {
-    await heldBack(1);
-    const returned = state().failedSendRestoration;
-    if (returned === null) throw new Error("Expected the message back");
-    state().ackFailedSendRestoration(returned.clientActionId);
-    chat.handle.dispose();
-    expect(kept()).toEqual([]);
-  });
-
-  it("stays in the chat as not sent when another one is on its way to the box", async () => {
+  it("stays in the chat with every other one, also once the chat closes", async () => {
     await heldBack(2);
-    expect(state().failedSendRestoration?.content).toEqual(CONTENT);
-    expect(kept()).toEqual([NOT_SENT]);
-    expect(state().pendingActions).toEqual({});
-    expect(state().errorNotices).toEqual([]);
-  });
-
-  it("is left to the sandbox send that still holds it", async () => {
-    sendTyped(false);
-    const typed = held();
-    sendSeeded(undefined);
-    const opening = held();
-    sandboxOwned.add("send-opening");
-    onTestFinished(() => sandboxOwned.clear());
-    installHostDirectoryRows([TEAM]);
-    expect([typed, opening].map(write)).toEqual([false, false]);
-    await settle();
-
-    expect(kept()).toEqual([]);
-    expect(Object.keys(state().lastCopyPrompts)).toEqual(["send-opening"]);
-    state().ackFailedSendRestoration(
-      state().failedSendRestoration?.clientActionId ?? "",
-    );
+    expect(kept()).toEqual([NOT_SENT, NOT_SENT]);
     chat.handle.dispose();
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(kept()).toEqual([NOT_SENT, NOT_SENT]);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
-  it("is left to that sandbox send too when it is the one on its way to the box", async () => {
-    sendSeeded(undefined);
-    const opening = held();
-    sandboxOwned.add("send-opening");
-    onTestFinished(() => sandboxOwned.clear());
-    installHostDirectoryRows([TEAM]);
-    expect(write(opening)).toBe(false);
-    await settle();
-    expect(state().failedSendRestoration?.clientActionId).toBe("send-opening");
-
-    chat.handle.dispose();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(useLandingDraftStore.getState().drafts).toEqual([]);
-    expect(kept()).toEqual([]);
-  });
-
-  it("stays in the chat as not sent when the chat closes first", async () => {
+  it("stays in the chat while one returned for another reason is on its way to the box", async () => {
+    returnOpening("a.csv isn't available.");
     await heldBack(1);
-    chat.handle.dispose();
+    expect(state().failedSendRestoration?.clientActionId).toBe("send-opening");
     expect(kept()).toEqual([NOT_SENT]);
   });
 
-  describe("and it was sent with folders of its own", () => {
-    const pick = (folders: WorktreeIntent) =>
-      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, folders);
-
-    beforeEach(async () => {
-      pick(FOLDER);
-      await heldBack(1);
-      expect(stagedFolder()).toEqual(FOLDER);
-    });
-
-    it("keeps them when the chat closes, so the next message doesn't run in them", () => {
-      chat.handle.dispose();
-      expect(
-        Object.values(useUnsentMessageStore.getState().messages),
-      ).toMatchObject([{ worktreeIntent: FOLDER }]);
-      expect(stagedFolder()).toBeUndefined();
-    });
-
-    it("leaves other folders staged when they were picked since", () => {
-      const newer = {
-        entries: [{ ...FOLDER.entries[0], workspacePath: "/newer" }],
-      };
-      pick(newer);
-      chat.handle.dispose();
-      expect(kept()).toEqual([NOT_SENT]);
-      expect(stagedFolder()).toEqual(newer);
-    });
+  it("leaves other folders staged when they were picked since", async () => {
+    const newer = {
+      entries: [{ ...FOLDER.entries[0], workspacePath: "/newer" }],
+    };
+    const { setIntent } = useWorktreeIntentStagingStore.getState();
+    setIntent(STAGING_KEY, FOLDER);
+    sendTyped(false);
+    const frame = held();
+    setIntent(STAGING_KEY, newer);
+    installHostDirectoryRows([TEAM]);
+    expect(write(frame)).toBe(false);
+    await settle();
+    expect(keptFolders()).toEqual([FOLDER]);
+    expect(stagedFolder()).toEqual(newer);
   });
-});
-
-describe("an opening given back for its new owner before it was sent", () => {
-  function giveBack(reason: string): void {
-    state().returnSeededUserMessage({
-      browserAnnotations: [],
-      draftDeliveries: undefined,
-      accountContext: undefined,
-      messageId: "opening",
-      clientActionId: "send-opening",
-      content: CONTENT,
-      sender: SENDER,
-      settings: SETTINGS,
-      reason,
-    });
-    expect(state().failedSendRestoration?.clientActionId).toBe("send-opening");
-  }
 
   it.each([
-    {
-      how: "its box is taken",
-      leave: () => state().stateFailedSendRestoration("send-opening"),
-    },
-    { how: "the chat closes first", leave: () => chat.handle.dispose() },
-  ])("stays in the chat as not sent when $how", ({ leave }) => {
-    giveBack(LINE);
-    leave();
-    expect(kept()).toEqual([
-      { content: CONTENT, settings: SETTINGS, reason: LINE },
-    ]);
-  });
+    { how: "on its way back", behind: false },
+    { how: "behind another one", behind: true },
+  ])(
+    "is left to the sandbox send that still holds it, $how",
+    async ({ behind }) => {
+      sandboxOwned.add("sandbox-send");
+      onTestFinished(() => sandboxOwned.clear());
+      if (behind) returnOpening("a.csv isn't available.");
+      state().sendSeededUserMessage({
+        messageId: "sandbox",
+        clientActionId: "sandbox-send",
+        content: sendable(CONTENT),
+        sender: SENDER,
+        settings: SETTINGS,
+        worktreeIntent: FOLDER,
+        hostOwner: undefined,
+      });
+      const frame = held();
+      installHostDirectoryRows([TEAM]);
+      expect(write(frame)).toBe(false);
+      await settle();
+      expect(kept()).toEqual([]);
+      expect(state().failedSendRestoration?.clientActionId).toBe(
+        behind ? "send-opening" : "sandbox-send",
+      );
+      if (behind) state().ackFailedSendRestoration("send-opening");
 
-  it("is left as it was when it came back for another reason", () => {
-    giveBack("a.csv isn't available.");
-    state().stateFailedSendRestoration("send-opening");
-    expect(kept()).toEqual([]);
-  });
+      chat.handle.dispose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(kept()).toEqual([]);
+    },
+  );
+});
+
+it("leaves an opening that came back for another reason to its box", () => {
+  returnOpening("a.csv isn't available.");
+  expect(state().failedSendRestoration?.clientActionId).toBe("send-opening");
+  state().stateFailedSendRestoration("send-opening");
+  expect(kept()).toEqual([]);
 });
 
 it.each([TEAM, PERSONAL])(

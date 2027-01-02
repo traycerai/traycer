@@ -255,7 +255,8 @@ interface InitialChatHandoffStore {
   readonly settledFollowUpIds: ReadonlyMap<string, ReadonlySet<string>>;
   /**
    * Openings whose final `consume()` already ran in this window while desktop
-   * deletion failed or conflicted. Eligible only for cleanup, never re-send.
+   * deletion failed or conflicted, and those kept in the chat as "Not sent".
+   * Eligible only for cleanup, never re-send.
    */
   readonly pendingConsumeKeys: ReadonlySet<string>;
   readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
@@ -275,6 +276,8 @@ interface InitialChatHandoffStore {
     handoff: InitialChatHandoff,
     clientActionIds: readonly string[],
   ) => void;
+  /** The opening itself is done with; only its follow-ups are left. */
+  markOpeningSettled: (handoff: InitialChatHandoff) => void;
   markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
   markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
   markSending: (
@@ -811,6 +814,16 @@ const handoffState: StateCreator<
           return { settledFollowUpIds: next };
         });
       },
+      markOpeningSettled: (handoff) =>
+        setHandoffMemory((state) => {
+          const pendingConsumeKeys = withPendingConsumeKey(
+            state.pendingConsumeKeys,
+            handoff,
+          );
+          return pendingConsumeKeys === state.pendingConsumeKeys
+            ? state
+            : { pendingConsumeKeys };
+        }),
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
           if (

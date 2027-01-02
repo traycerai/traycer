@@ -1004,8 +1004,15 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       });
     });
 
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .map(({ state }) => state.status),
+      ).toEqual(["error"]),
+    );
     await waitFor(() => expect(giveBack).toHaveBeenCalledTimes(1));
-    await flushPending();
     expect(hasEpicCreateRequest()).toBe(false);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(shown.lines).toEqual([]);

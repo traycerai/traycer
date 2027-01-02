@@ -19,6 +19,7 @@ import {
 import {
   acknowledgeDesktopDraftRestore,
   consumeMainDraftHandBack,
+  observeDesktopChatDraftSends,
   peekMainDraftHandBack,
   type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
@@ -68,7 +69,6 @@ import {
   composerShowsHandBack,
   readComposerDraftSnapshot,
   restoreComposerDraft,
-  draftTookPrompt,
   restoreComposerDraftIdentity,
   selectComposerDraft,
   useComposerDraftStore,
@@ -118,11 +118,9 @@ import {
   hostOwnerChanged,
   type HostOwnerRead,
 } from "@/lib/host/host-owner";
-import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
-import { type UnsentMessage } from "@/stores/chats/unsent-message-store";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -201,6 +199,14 @@ export function useInitialChatHandoffDriver(
         };
       }),
     );
+  const keptNotSent = useUnsentMessageStore(
+    (state) =>
+      handoff?.chatId === nodeId &&
+      handoff.messageId !== null &&
+      !state.unsavedIds.has(handoff.messageId) &&
+      Object.hasOwn(state.messages, handoff.messageId) &&
+      state.messages[handoff.messageId].reason === HOST_OWNER_CHANGED_MESSAGE,
+  );
   // A chat can confirm the folded first message before the task has a
   // snapshot. Its canvas and sidebar still need this window's opening.
   const taskReady = useMaybeEpicStore((state) => state.snapshotLoaded, true);
@@ -287,6 +293,11 @@ export function useInitialChatHandoffDriver(
       )
     )
       return;
+    // Its row can be edited away before the follow-ups have gone.
+    if (keptNotSent && !openingSettled && handoff !== null) {
+      useInitialChatHandoffStore.getState().markOpeningSettled(handoff);
+      return;
+    }
     const draftAddress = draftTarget.resolve();
     const step = nextHandoffTransition(handoff, {
       nodeId,
@@ -342,6 +353,7 @@ export function useInitialChatHandoffDriver(
     handle.store,
     handoff,
     isQueueEditOpen,
+    keptNotSent,
     lifetime,
     messages,
     nodeId,
@@ -814,10 +826,7 @@ function followUpSend(
   index: number,
   input: ApplyInitialChatHandoffStepInput,
 ): SeededSend | null {
-  const content = item.content ?? {
-    type: "doc",
-    content: plainTextParagraphs(item.text),
-  };
+  const content = followUpContent(item);
   const sendable = sendableContent(content, NO_FILES);
   if (sendable !== null && hashOnlyImageHashes(content).length === 0)
     return { kind: "ready", content: sendable };
@@ -860,142 +869,83 @@ function ownerChangedSince(
   return hostId !== null && hostOwnerChanged(saved, hostId);
 }
 
-function followUpRun(
-  item: TaskFollowUp,
+/**
+ * Keeps a message of the handoff in the chat as "Not sent", with the choices
+ * it was sent with. `false` where that could not be saved.
+ */
+function keepHandoffMessage(
   handoff: InitialChatHandoff,
-): Pick<UnsentMessage, "settings" | "accountContext"> {
-  const settings = item.settings ?? handoff.settings;
-  return {
-    settings,
-    accountContext:
-      item.accountContext ??
-      handoff.accountContext ??
-      readMessageAccount(settings, handoff.hostId),
-  };
-}
-
-/** The first of `unsent` and those right behind it that go back with it. */
-function followUpsForLastOwner(
-  unsent: readonly TaskFollowUp[],
-  handoff: InitialChatHandoff,
-): readonly TaskFollowUp[] {
-  const first = followUpRun(unsent[0], handoff);
-  const end = unsent.findIndex(
-    (item) =>
-      !ownerChangedSince(item.hostOwner, handoff) ||
-      !jsonValuesEqual(followUpRun(item, handoff), first),
-  );
-  return end === -1 ? unsent : unsent.slice(0, end);
-}
-
-/** Whether the composer shows what `run` was sent with, and can take it. */
-function composerTakesRun(
-  input: ApplyInitialChatHandoffStepInput,
-  handoff: InitialChatHandoff,
-  first: TaskFollowUp,
-): boolean {
-  const sentWith = followUpRun(first, handoff);
-  const shown = input.readState().currentComposerSettings;
-  return (
-    !input.isQueueEditOpen() &&
-    (shown === null || jsonValuesEqual(shown, sentWith.settings)) &&
-    jsonValuesEqual(sentWith, followUpRun({ ...first, ...NO_OWN_RUN }, handoff))
-  );
-}
-
-/** Keeps each of `run` in the chat as "Not sent", and answers those saved. */
-function keepFollowUpsNotSent(
-  run: readonly TaskFollowUp[],
-  handoff: InitialChatHandoff,
-  chat: {
-    readonly userId: string;
-    readonly hostId: string;
-    readonly chatId: string;
+  message: Pick<
+    InitialChatHandoff,
+    "content" | "settings" | "accountContext" | "browserAnnotations"
+  > & {
+    readonly messageId: string;
+    readonly deliveryPolicy: ChatQueueDeliveryPolicy;
   },
-): readonly TaskFollowUp[] {
-  const notSaved = run.findIndex((item) => {
-    const content = item.content ?? {
-      type: "doc",
-      content: plainTextParagraphs(item.text),
-    };
-    return !keepHeldBackMessage({
-      ...followUpRun(item, handoff),
-      ...chat,
-      epicId: handoff.epicId,
-      messageId: item.messageId,
-      content,
-      restoreContent: content,
-      browserAnnotations: [],
-      sender: { type: "user", userId: chat.userId },
-      sentFromHostId: readLocalHostIdSnapshot(),
-      deliveryPolicy: item.deliveryPolicy ?? "after_turn",
-      worktreeIntent: null,
-      sentAt: Date.now(),
-    });
+): boolean {
+  const { userId, hostId, chatId, epicId } = handoff;
+  if (userId === null || hostId === null || chatId === null) return false;
+  const { content, settings, accountContext } = message;
+  return keepHeldBackMessage({
+    messageId: message.messageId,
+    userId,
+    hostId,
+    epicId,
+    chatId,
+    content,
+    restoreContent: content,
+    browserAnnotations: message.browserAnnotations ?? [],
+    sender: { type: "user", userId },
+    settings,
+    accountContext: accountContext ?? readMessageAccount(settings, hostId),
+    sentFromHostId: readLocalHostIdSnapshot(),
+    deliveryPolicy: message.deliveryPolicy,
+    // The chat already runs in the folders it was created with.
+    worktreeIntent: null,
+    sentAt: Date.now(),
   });
-  return notSaved === -1 ? run : run.slice(0, notSaved);
 }
 
 /**
- * Takes the front of `unsent` that was typed under an earlier owner off the
- * handoff, and answers what is left: what was typed since still goes. It
- * returns to the composer where that shows the settings it was sent with;
- * otherwise, and while a queue edit has the composer, each message stays in
- * the chat as "Not sent" with its own. `null` while neither can take it, or
- * the shorter queue could not be saved.
+ * Keeps the first of `unsent`, typed under an earlier owner, in the chat as
+ * "Not sent", and answers what is left on the handoff. `null` where either
+ * could not be saved.
  */
-function returnFollowUpsForNewOwner(
+function keepFollowUpNotSent(
   input: ApplyInitialChatHandoffStepInput,
-  userId: string,
   handoff: InitialChatHandoff,
   unsent: readonly TaskFollowUp[],
 ): readonly TaskFollowUp[] | null {
-  const { hostId, chatId, messageId } = handoff;
-  if (hostId === null || chatId === null || messageId === null) return null;
-  const changed = followUpsForLastOwner(unsent, handoff);
-  const draftAddress = composerTakesRun(input, handoff, changed[0])
-    ? input.draftAddress
-    : null;
-  const inBox = draftAddress !== null;
-  // Its own claim: the opening's other follow-ups can still go back later.
-  const claim = inBox
-    ? input.state.draftRestoreClaim("handoff-follow-ups", changed[0].messageId)
-    : null;
+  const item = unsent[0];
   if (
-    inBox &&
-    !draftTookPrompt(
-      restoreComposerDraft(
-        draftAddress,
-        () => restoreTaskFollowUps(draftAddress, changed, null),
-        claim,
-      ),
-    )
+    handoff.messageId === null ||
+    !keepHandoffMessage(handoff, {
+      ...followUpSeed(item, handoff),
+      content: followUpContent(item),
+      browserAnnotations: undefined,
+      deliveryPolicy: item.deliveryPolicy ?? "after_turn",
+    })
   )
     return null;
-  const run = inBox
-    ? changed
-    : keepFollowUpsNotSent(changed, handoff, { userId, hostId, chatId });
-  if (run.length === 0) return null;
-  const rest = unsent.slice(run.length);
-  releaseRestoredFollowUps(handoff, run);
+  const rest = unsent.slice(1);
+  releaseRestoredFollowUps(handoff, [item]);
   const store = useInitialChatHandoffStore.getState();
-  store.markFollowUpsSettled(
-    handoff,
-    run.map((item) => item.clientActionId),
-  );
-  const saved = store.attachFollowUps(
+  store.markFollowUpsSettled(handoff, [item.clientActionId]);
+  return store.attachFollowUps(
     input.scope,
     input.nodeId,
-    messageId,
+    handoff.messageId,
     rest,
-  );
-  if (saved && claim !== null) acknowledgeDesktopDraftRestore(claim);
-  if (inBox) tellHostOwnerChanged();
-  return saved ? rest : null;
+  )
+    ? rest
+    : null;
 }
 
-/** Reads a follow-up as one that took the chat's own settings. */
-const NO_OWN_RUN = { settings: undefined, accountContext: undefined };
+function followUpContent(item: TaskFollowUp): JsonContent {
+  return (
+    item.content ?? { type: "doc", content: plainTextParagraphs(item.text) }
+  );
+}
 
 function followUpPolicy(
   item: TaskFollowUp,
@@ -1020,8 +970,8 @@ function followUpSeed(item: TaskFollowUp, handoff: InitialChatHandoff) {
 }
 
 /**
- * Sends the follow-ups in order, and gives back, at their turn, those typed
- * under an earlier owner: the queue is saved only from its front. One that cannot go out puts it and the rest
+ * Sends the follow-ups in order. One typed under an earlier owner stays in the
+ * chat as "Not sent" at its turn. One that cannot go out puts it and the rest
  * back in the composer; while that composer cannot take them, the unsent
  * suffix stays on the handoff for the next pass, and the opening is not
  * consumed.
@@ -1039,7 +989,7 @@ function deliverFollowUps(
       sendsAsQueueOwner(sender, owner) &&
       ownerChangedSince(item.hostOwner, handoff)
     ) {
-      const rest = returnFollowUpsForNewOwner(input, owner, handoff, unsent);
+      const rest = keepFollowUpNotSent(input, handoff, unsent);
       return rest === null
         ? keepUnsentFollowUps(input, handoff, unsent, index > 0)
         : deliverFollowUps(input, owner, rest, handoff);
@@ -1165,7 +1115,12 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
   // the whole point of the `null`: the transition fires again when that
   // settles.
   const { seededSend } = input;
-  if (seededSend === null || !maySendSeed(input, input.handoff)) return;
+  if (!maySendSeed(input, input.handoff)) return;
+  if (ownerChangedSince(input.handoff.hostOwner, input.handoff)) {
+    keepOpeningNotSent(input.handoff, input.handoff.messageId);
+    return;
+  }
+  if (seededSend === null) return;
   const live = input.readState();
   if (
     live.connectionStatus !== "open" ||
@@ -1173,17 +1128,10 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
   )
     return;
   const sender: UserMessageSender = { type: "user", userId: owner };
-  if (ownerChangedSince(input.handoff.hostOwner, input.handoff)) {
-    returnStoppedOpening(live, input, input.handoff, {
-      sender,
-      reason: HOST_OWNER_CHANGED_MESSAGE,
-    });
-    return;
-  }
   if (seededSend.kind === "stopped") {
     returnStoppedOpening(live, input, input.handoff, {
       sender,
-      reason: messageFilesReturnReason(seededSend.refusal),
+      refusal: seededSend.refusal,
     });
     return;
   }
@@ -1213,19 +1161,45 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
     );
 }
 
-/** Ends an opening that is not to be sent as a refused send ends. */
+/**
+ * Keeps the opening in the chat as "Not sent"; its follow-ups then settle
+ * under their own choices. Left on the handoff while it could not be saved.
+ */
+function keepOpeningNotSent(
+  handoff: InitialChatHandoff,
+  messageId: string,
+): void {
+  const { userId: accountId, hostId, epicId, chatId } = handoff;
+  if (
+    accountId === null ||
+    hostId === null ||
+    chatId === null ||
+    !keepHandoffMessage(handoff, {
+      ...handoff,
+      messageId,
+      deliveryPolicy: "auto",
+    })
+  )
+    return;
+  // Main lets go of the draft it holds for the send.
+  observeDesktopChatDraftSends({ accountId, hostId, epicId, chatId }, [
+    messageId,
+  ]);
+}
+
+/** Ends an opening that was stopped for its files as a refused send ends. */
 function returnStoppedOpening(
   live: ChatSessionState,
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
   stop: {
     readonly sender: UserMessageSender;
-    readonly reason: string;
+    readonly refusal: MessageFilesRefusal;
   },
 ): void {
   const { messageId, clientActionId } = handoff;
   if (messageId === null || clientActionId === null) return;
-  const { reason } = stop;
+  const reason = messageFilesReturnReason(stop.refusal);
   live.returnSeededUserMessage({
     browserAnnotations: handoff.browserAnnotations ?? [],
     draftDeliveries: handoff.draftDeliveries,
@@ -1652,7 +1626,7 @@ function restoreRefusedComposerDraft(
       editing,
       claim,
     });
-  if (written !== "kept" && !draftTookPrompt(written)) return;
+  if (written === "refused") return;
   writtenRefusedSends.set(key, written);
   if (queued.length > 0) {
     releaseRestoredFollowUps(input.handoff, queued);
@@ -1660,17 +1634,20 @@ function restoreRefusedComposerDraft(
   }
   writtenRefusedSends.delete(key);
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
-  if (handBack?.outcome === "cleared")
+  consumeMainDraftHandBack(messageId, clientActionId);
+  if (handBack?.outcome === "cleared") {
     // Cleared on purpose: nothing went back, and nothing is said.
     input.state.ackRetainedRejectedSend(clientActionId);
-  else if (written === "kept" || handedBack === "elsewhere")
+    return;
+  }
+  if (written === "kept" || handedBack === "elsewhere") {
     // A newer draft or an active queue edit keeps the composer, or main holds
     // the prompt in a slot this composer does not show. Either way the
     // prompt stays in its recovery notice rather than being called restored.
     input.state.stateFailedSendRestoration(clientActionId);
-  else input.state.ackFailedSendRestoration(clientActionId);
-  // Last: the session reads it to know where main left the prompt.
-  consumeMainDraftHandBack(messageId, clientActionId);
+    return;
+  }
+  input.state.ackFailedSendRestoration(clientActionId);
 }
 
 /**

@@ -868,17 +868,7 @@ describe("an image sent again after its computer got another owner", () => {
     return { state, ids: sent.map(({ messageId }) => messageId) };
   }
 
-  it("stays in the chat as not sent when a newer draft has the box", async () => {
-    const { state, ids } = await refusedThenMoved(1);
-    const returned = state().failedSendRestoration;
-    if (returned === null) throw new Error("Expected the message back");
-    state().stateFailedSendRestoration(returned.clientActionId);
-
-    expect(readUnsentMessage(ids[0])?.reason).toBe(OWNER_LINE);
-    expect(state().lastCopyPrompts).toEqual({});
-  });
-
-  it("keeps its folders when the chat closes, so the next message doesn't run in them", async () => {
+  it("stays in the chat as not sent, with its folders, and so does the one behind it", async () => {
     const key: WorktreeStagingKey = {
       surface: "owner",
       hostId: HOST_ID,
@@ -900,27 +890,16 @@ describe("an image sent again after its computer got another owner", () => {
     onTestFinished(() =>
       useWorktreeIntentStagingStore.getState().resetForTests(),
     );
-    const { ids } = await refusedThenMoved(1);
-    expect(readStagedWorktreeIntent(key)).toEqual(folders);
-    harness?.handle.dispose();
-
-    expect(readUnsentMessage(ids[0])?.worktreeIntent).toEqual(folders);
-    expect(readStagedWorktreeIntent(key)).toBeNull();
-  });
-
-  it("stays in the chat as not sent behind another one on its way to the box", async () => {
     const { state, ids } = await refusedThenMoved(2);
-    const first = state().failedSendRestoration;
-    const kept = ids.filter((id) => readUnsentMessage(id) !== null);
-    expect(kept).toEqual(ids.filter((id) => id !== first?.messageId));
-    expect(kept).toHaveLength(1);
-    expect(state().lastCopyPrompts).toEqual({});
 
-    state().stateFailedSendRestoration(first?.clientActionId ?? "");
     expect(ids.map((id) => readUnsentMessage(id)?.reason)).toEqual([
       OWNER_LINE,
       OWNER_LINE,
     ]);
+    expect(readUnsentMessage(ids[0])?.worktreeIntent).toEqual(folders);
+    expect(readStagedWorktreeIntent(key)).toBeNull();
+    expect(state().failedSendRestoration).toBeNull();
+    expect(state().lastCopyPrompts).toEqual({});
   });
 });
 

@@ -714,80 +714,92 @@ describe("useEvictedChatSend", () => {
     const TEAM_A = { id: "team-a", name: "Team A" };
     const TEAM_B = { id: "team-b", name: "Team B" };
 
-    it("gives the message back instead of handing it over", async () => {
-      const { send } = mount({ served: true, held: true });
-      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
-      await parkAndHydrate(send, INPUT);
+    const LINE = "This computer has a new owner, so your message wasn't sent.";
+    const notSent = () =>
+      Object.values(useUnsentMessageStore.getState().messages);
+    const moves = () =>
       act(() => {
         installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
       });
+    const TYPED_SINCE = textDoc("typed since");
+    const QUEUE_EDIT = queueEditStagingKey(
+      CHAT.hostId,
+      CHAT.epicId,
+      CHAT.chatId,
+      { queueItemId: "queued", sessionId: "other-pane" },
+    );
 
-      expect(take(send)).toEqual([]);
-
-      expect(send.result.current.parked).toEqual([]);
-      expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
-      expect(draftOf(CHAT.chatId)?.browserAnnotations).toEqual([ANNOTATION]);
-      expect(
-        await screen.findAllByText(
-          "This computer has a new owner, so your message wasn't sent.",
-        ),
-      ).toHaveLength(1);
+    beforeEach(() => {
+      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+    });
+    afterEach(() => {
+      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     });
 
-    it("says so only once the box has the message, when the box has to wait for its account", async () => {
-      const LINE =
-        "This computer has a new owner, so your message wasn't sent.";
-      const told = () =>
-        toast
-          .getToasts()
-          .filter((shown) => "title" in shown && shown.title === LINE);
+    it.each([
+      { box: "is free", change: () => undefined },
+      {
+        box: "holds newer text",
+        change: () =>
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(epic1Chat(CHAT.chatId), TYPED_SINCE, null),
+      },
+      {
+        box: "has a queued message open",
+        change: () => openQueueEditStaging(QUEUE_EDIT),
+      },
+      {
+        box: "has to wait for its account",
+        change: () => useAuthStore.setState({ status: "unverified" }),
+      },
+    ])(
+      "stays in the chat as not sent, once, when its box $box",
+      async ({ change }) => {
+        const { status } = useAuthStore.getState();
+        onTestFinished(() => {
+          closeQueueEditStaging(QUEUE_EDIT);
+          useAuthStore.setState({ status });
+        });
+        const { send } = mount({ served: true, held: true });
+        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+        await parkAndHydrate(send, INPUT);
+        act(change);
+        const box = draftOf(CHAT.chatId)?.content;
+        moves();
+
+        expect(take(send)).toEqual([]);
+        expect(send.result.current.parked).toEqual([]);
+        send.unmount();
+        act(() => useAuthStore.setState({ status }));
+        expect(notSent()).toMatchObject([
+          {
+            settings: PICKED_SETTINGS,
+            restoreContent: INPUT.content,
+            browserAnnotations: [ANNOTATION],
+            reason: LINE,
+          },
+        ]);
+        expect(draftOf(CHAT.chatId)?.content).toEqual(box);
+        // The row says why itself.
+        expect(
+          toast
+            .getToasts()
+            .filter((shown) => "title" in shown && shown.title === LINE),
+        ).toEqual([]);
+      },
+    );
+
+    it("goes back to its box, as before, when the chat closes under the same owner", async () => {
       const { send } = mount({ served: true, held: true });
       installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
       await parkAndHydrate(send, INPUT);
-      const { status } = useAuthStore.getState();
-      act(() => {
-        useAuthStore.setState({ status: "unverified" });
-        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
-      });
-
-      expect(take(send)).toEqual([]);
-      expect(send.result.current.parked).toEqual([]);
-      expect(draftOf(CHAT.chatId)?.content).not.toEqual(INPUT.content);
-      expect(told()).toEqual([]);
-
-      act(() => useAuthStore.setState({ status }));
+      send.unmount();
       expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
-      expect(told()).toHaveLength(1);
-    });
-
-    it("stays in the chat as not sent while a queued message is edited in another pane", async () => {
-      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-      const { send } = mount({ served: true, held: true });
-      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
-      await parkAndHydrate(send, INPUT);
-      const edit = queueEditStagingKey(CHAT.hostId, CHAT.epicId, CHAT.chatId, {
-        queueItemId: "queued",
-        sessionId: "other-pane",
-      });
-      openQueueEditStaging(edit);
-      act(() => {
-        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
-      });
-
-      expect(take(send)).toEqual([]);
-      expect(send.result.current.parked).toEqual([]);
-      expect(
-        Object.values(useUnsentMessageStore.getState().messages),
-      ).toMatchObject([{ restoreContent: INPUT.content }]);
-      expect(draftOf(CHAT.chatId)?.content).not.toEqual(INPUT.content);
-      closeQueueEditStaging(edit);
-      useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+      expect(notSent()).toEqual([]);
     });
 
     describe("with other settings picked since", () => {
-      const notSent = () =>
-        Object.values(useUnsentMessageStore.getState().messages);
-
       async function movedAfterPick(
         send: SendRender,
         ...inputs: readonly ChatComposerSubmitInput[]
@@ -811,13 +823,7 @@ describe("useEvictedChatSend", () => {
         });
       }
 
-      beforeEach(() => {
-        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-      });
-      afterEach(() => {
-        useKeptPicksStore.setState({ byChat: {} });
-        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-      });
+      afterEach(() => useKeptPicksStore.setState({ byChat: {} }));
 
       it("stays in the chat as not sent, with its own", async () => {
         const { send } = mount({ served: true, held: true });
@@ -876,7 +882,7 @@ describe("useEvictedChatSend", () => {
           },
         );
 
-        it("leaves the box to the message sent with the folders it shows", async () => {
+        it("keeps with each message the folders it was sent with", async () => {
           installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
           setIntent(KEY, folders("/first"));
           const { send } = mount({ served: true, held: true });
@@ -894,9 +900,12 @@ describe("useEvictedChatSend", () => {
               restoreContent: INPUT.content,
               worktreeIntent: folders("/first"),
             },
+            {
+              restoreContent: SECOND_INPUT.content,
+              worktreeIntent: folders("/second"),
+            },
           ]);
-          expect(draftOf(CHAT.chatId)?.content).toEqual(SECOND_INPUT.content);
-          expect(readStagedWorktreeIntent(KEY)).toEqual(folders("/second"));
+          expect(readStagedWorktreeIntent(KEY)).toBeNull();
         });
 
         it("gives them to the first message waiting, not to each", async () => {

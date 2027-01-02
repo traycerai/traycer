@@ -1821,18 +1821,6 @@ export type ComposerDraftRestore =
   | "unacknowledged"
   | "refused";
 
-/** Whether the draft took the prompt, now or in an earlier restore. */
-export function draftTookPrompt(restore: ComposerDraftRestore): boolean {
-  switch (restore) {
-    case "restored":
-    case "claimed":
-    case "unacknowledged":
-      return true;
-    case "refused":
-      return false;
-  }
-}
-
 // Receipt replay can be the first publication after interruption, or the
 // user may already have consumed the restored row.
 function publishRestoredComposerDraft(

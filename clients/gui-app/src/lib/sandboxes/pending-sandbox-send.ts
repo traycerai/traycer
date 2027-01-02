@@ -32,7 +32,6 @@ import {
 } from "@/stores/chats/chat-queue-reconciler";
 import {
   partitionSweptIntent,
-  queueEditOpenForChat,
   stagedWorktreeIntentDiffersFrom,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -3359,7 +3358,6 @@ async function resumePhoneComposerReturn(
       revision: restored.revision,
     } as const;
     recordCancelledSandboxSend(send, returned);
-    deferredReturnRecorder(send)?.(returned);
     return returned;
   };
   const saving = pendingPhoneDraftWrite(draftId);
@@ -3407,16 +3405,12 @@ async function returnBoundMessage(
     : pendingSandboxRecoveryDraftId(`message:${id}`);
   const recovering =
     phoneId !== null && phoneComposerReturnPending(send, plan.address, phoneId);
-  const inChat = heldBackInChat(send);
+  // One the box has already taken, for whatever reason, stays there.
+  const inChat = !recovering && !plan.alreadyRestored && heldBackInChat(send);
   const toDraft =
-    !recovering &&
-    (boundMessageNeedsSavedDraft(send, saveInDrafts, plan.occupied) ||
-      (inChat &&
-        queueEditOpenForChat(
-          boundMessageHostId(send),
-          send.epicId,
-          request.chatId,
-        )));
+    inChat ||
+    (!recovering &&
+      boundMessageNeedsSavedDraft(send, saveInDrafts, plan.occupied));
   if (
     !usePendingSandboxSendStore
       .getState()
@@ -3468,7 +3462,7 @@ async function completeBoundMessage(
     return { kind: "none" };
   }
   let returned: ReturnedPendingSandboxSend;
-  if (toDraft && inChat) {
+  if (inChat) {
     keepBoundMessageInChat(send, request, prepared === "slot");
     return { kind: "none" };
   }
@@ -3534,8 +3528,8 @@ function heldBackInChat(send: PendingSandboxSend): boolean {
 }
 
 /**
- * Leaves a message its chat's box can't take in that chat as "Not sent", and
- * ends its send. `alreadyBack`: the desktop's main process has put it back.
+ * Leaves a held back message in its chat as "Not sent", and ends its send.
+ * `alreadyBack`: the desktop's main process has put it back.
  */
 function keepBoundMessageInChat(
   send: PendingSandboxSend,
@@ -3709,11 +3703,12 @@ export function afterSandboxReturn(
   }
   // Main can hold either destination until it learns the draft account.
   // A recorded capture withdrawal must keep its action across that wait, and
-  // a message to a chat across a draft write that is tried again.
+  // a message put away in Drafts across a write that is tried again.
   const queued =
     returned.kind === "none" &&
     source.returnRequested !== undefined &&
-    (source.request.kind === "message" ||
+    ((source.request.kind === "message" &&
+      source.returnRequested.saveInDrafts) ||
       (source.request.kind === "chat" &&
         (source.request.browserAnnotations?.length ?? 0) > 0));
   // A message put away in Drafts leaves its send once that draft is saved.

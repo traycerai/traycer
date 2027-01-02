@@ -31,7 +31,6 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   type ClaimedDraftExtras,
-  draftTookPrompt,
   persistClaimedCanvas,
   projectClaimedComposerDraft,
   readComposerDraftSnapshot,
@@ -295,7 +294,7 @@ function writeWaiting(
   const pending = {
     claim,
     extras: result === "claimed" ? null : extras,
-    saved: draftTookPrompt(result),
+    saved: result !== "refused",
   };
   take.pending = pending;
   if (pending.saved) persistClaimedCanvas(claim, pending.extras);
@@ -408,11 +407,7 @@ export function editReconnectDraft(
  * draft material and its image roots, with no way to dispatch the sends.
  * Desktop may refuse until its draft and delivery projections catch up.
  */
-function returnToOwner(
-  batch: DraftReturn,
-  holders: readonly string[],
-  onBack: () => void,
-): void {
+function returnToOwner(batch: DraftReturn, holders: readonly string[]): void {
   const stops: Array<() => void> = [];
   let writing = false;
   function finish(): void {
@@ -424,16 +419,13 @@ function returnToOwner(
     if (writing || stops.length === 0) return;
     writing = true;
     try {
-      if (!restoreWaiting(batch)) return;
-      finish();
-      onBack();
+      if (restoreWaiting(batch)) finish();
     } finally {
       writing = false;
     }
   }
   if (restoreWaiting(batch)) {
     finish();
-    onBack();
     return;
   }
   stops.push(
@@ -448,16 +440,8 @@ function returnToOwner(
 export function returnReconnectDrafts(
   address: ChatDraftAddress,
   sends: readonly ParkedEvictedSend[],
-  {
-    refused,
-    uncertain,
-    onBack,
-  }: {
-    readonly refused: ParkedEvictedSend | null;
-    readonly uncertain: ParkedEvictedSend | null;
-    /** Told once the box has its messages, which can wait for its owner or the desktop. */
-    readonly onBack: () => void;
-  },
+  refused: ParkedEvictedSend | null,
+  uncertain: ParkedEvictedSend | null,
 ): void {
   // A saved Edit already has a durable recovery source. Exclude it so
   // the other waiting messages get their own handback on close.
@@ -476,7 +460,6 @@ export function returnReconnectDrafts(
           uncertain: null,
         },
         [imageRootsHolder(send)],
-        onBack,
       );
       return false;
     }
@@ -510,7 +493,6 @@ export function returnReconnectDrafts(
             : null,
       },
       holders,
-      onBack,
     );
   }
 }

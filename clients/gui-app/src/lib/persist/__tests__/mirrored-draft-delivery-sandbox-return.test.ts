@@ -20,6 +20,7 @@ import { FaultyLandingSendsFs } from "./landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
+  PICKED_SETTINGS,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -325,7 +326,7 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
   },
 );
 
-it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
+async function savedSandboxMessage() {
   const { main, ledger } = await harness.startMain();
   const sends = await UndeliveredSendsTestMain.attach({
     service: main.service,
@@ -364,8 +365,15 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
     }),
   );
   await main.flush();
-
   expect(sends.read(mailboxKey)).not.toBeNull();
+  return { main, ledger, sends, renderer, draftId, sandboxSendId, mailboxKey };
+}
+
+it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
+  const { main, ledger, sends, renderer, draftId, sandboxSendId } =
+    await savedSandboxMessage();
+  const { usePendingSandboxSendStore } =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
   const reachedSave = vi.spyOn(main.service, "awaitDurable");
   const { returnPendingSandboxMessage } =
     await import("@/lib/sandboxes/pending-sandbox-send");
@@ -416,5 +424,66 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
     await sends.close();
     if (originalLocks === undefined) Reflect.deleteProperty(navigator, "locks");
     else Object.defineProperty(navigator, "locks", originalLocks);
+  }
+});
+
+it("leaves a sandbox's message in its chat as not sent when the sandbox has a new owner", async () => {
+  const saved = await savedSandboxMessage();
+  const { main, ledger, sends, renderer, sandboxSendId } = saved;
+  cleanup.push(installFifoTakeLocks().restore);
+  const { pendingSendSurfaceKey } =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
+  const { useStagedSandboxStore } =
+    await import("@/stores/composer/staged-sandbox-store");
+  const { HOST_OWNER_CHANGED_MESSAGE } = await import("@/lib/host/host-owner");
+  const { useUnsentMessageStore } =
+    await import("@/stores/chats/unsent-message-store");
+  const { installHostDirectoryRows, sandboxHostEntry } =
+    await import("@/lib/sandboxes/__tests__/sandbox-host-directory-fixture");
+  const { returnPendingSandboxMessage } =
+    await import("@/lib/sandboxes/pending-sandbox-send");
+  const surface = pendingSendSurfaceKey(sandboxSendId);
+  useStagedSandboxStore.getState().stage(surface, {
+    kind: "existing",
+    hostId: target.hostId,
+    sandboxId: "sandbox-1",
+    name: "build-box",
+    configuration: { kind: "personal" },
+    verb: "resume",
+  });
+  useStagedSandboxStore.getState().report(surface, {
+    phase: "handoff",
+    createdSandboxId: "sandbox-1",
+    createdHostId: target.hostId,
+  });
+  installHostDirectoryRows([
+    sandboxHostEntry(target.hostId, { id: "team-b", name: "Team B" }),
+  ]);
+  try {
+    expect(
+      await returnPendingSandboxMessage(sandboxSendId, false, true),
+    ).toEqual({ kind: "none" });
+    await main.flush();
+
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      {
+        ...address,
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        reason: HOST_OWNER_CHANGED_MESSAGE,
+      },
+    ]);
+    expect(sends.read(saved.mailboxKey)).toBe("null");
+    expect(savedLandingSends(main.directory)).not.toContain(sandboxSendId);
+    expect(
+      renderer.composer.readComposerDraftSnapshot(address).content,
+    ).not.toEqual(MESSAGE_CONTENT);
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId: saved.draftId, deleteTarget: target },
+    ]);
+  } finally {
+    await sends.close();
   }
 });

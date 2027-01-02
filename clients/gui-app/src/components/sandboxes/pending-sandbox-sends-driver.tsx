@@ -2197,9 +2197,10 @@ function heldBackUnsent(send: PendingSandboxSend): boolean {
 }
 
 /**
- * Gives a message back that waited while its sandbox changed owner: to its
- * chat's box, or its task's, still on that sandbox. A claimed one is not
- * touched, and a terminal or a fork carries no message.
+ * Gives a message back that waited while its sandbox changed owner: one to a
+ * chat stays there as "Not sent", a first message goes to its box, still on
+ * that sandbox. A claimed one is not touched, and a terminal or a fork carries
+ * no message.
  */
 function returnForNewOwner(id: string): void {
   const send = readPendingSandboxSend(id);

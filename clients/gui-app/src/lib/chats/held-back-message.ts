@@ -15,9 +15,9 @@ import {
  * What becomes of a message held back because its computer changed owner,
  * wherever it was waiting:
  *
- * - `return`: it never left. It goes back to its message box, or stays in its
- *   chat as "Not sent" ({@link keepHeldBackMessage}) where the box can't take
- *   it.
+ * - `return`: it never left. It stays in its chat as "Not sent"
+ *   ({@link keepHeldBackMessage}). A first message, whose chat is not there,
+ *   goes back to the box it was written in.
  * - `unconfirmed`: it may have arrived, also because an earlier try did. It
  *   keeps its ids and is never called unsent.
  * - `end`: there is nothing to give back, as of a reaction.

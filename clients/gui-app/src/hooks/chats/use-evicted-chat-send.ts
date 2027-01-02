@@ -1,10 +1,6 @@
 import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
-import { agentOf, readKeptPicks } from "@/stores/composer/kept-picks-store";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
-import {
-  queueEditOpenForChat,
-  readStagedWorktreeIntent,
-} from "@/stores/worktree/worktree-intent-staging-store";
+import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import {
@@ -13,6 +9,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
+  hasSavedEdit,
   readUnsentMessage,
   useUnsentMessageStore,
 } from "@/stores/chats/unsent-message-store";
@@ -56,7 +53,6 @@ import {
   hostOwnerChanged,
   type HostOwnerRead,
 } from "@/lib/host/host-owner";
-import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -323,32 +319,6 @@ function handBack(
   return restored;
 }
 
-/** Whether one set of choices in the box stands for both messages. */
-function sameRun(a: ParkedEvictedSend, b: ParkedEvictedSend): boolean {
-  return (
-    jsonValuesEqual(a.row.settings, b.row.settings) &&
-    jsonValuesEqual(a.row.accountContext, b.row.accountContext)
-  );
-}
-
-/** Whether the box can take `send`, and shows the choices it was sent with. */
-function boxShowsRun(
-  address: ChatDraftAddress & { readonly hostId: string },
-  { row }: ParkedEvictedSend,
-): boolean {
-  const userId = row.sender.type === "user" ? row.sender.userId : null;
-  const picks = readKeptPicks({ ...address, userId });
-  if (queueEditOpenForChat(address.hostId, address.epicId, address.chatId))
-    return false;
-  return (
-    picks === null ||
-    ((picks.agent === null ||
-      jsonValuesEqual(picks.agent, agentOf(row.settings))) &&
-      (picks.permissionMode ?? row.settings.permissionMode) ===
-        row.settings.permissionMode)
-  );
-}
-
 /**
  * Leaves a message that never went out in its chat as "Not sent". `false`
  * where that could not be saved: it then keeps waiting here, unsent.
@@ -358,7 +328,7 @@ function keepNotSent(
   send: ParkedEvictedSend,
 ): boolean {
   const { row, input } = send;
-  const saved = keepHeldBackMessage({
+  return keepHeldBackMessage({
     ...address,
     userId: row.sender.type === "user" ? row.sender.userId : null,
     messageId: row.messageId,
@@ -373,31 +343,20 @@ function keepNotSent(
     worktreeIntent: send.folders,
     sentAt: row.timestamp,
   });
-  if (!saved) return false;
-  finishReconnectDraft(input.restore);
-  releaseComposerContentImageRoots(imageRootsHolder(send));
-  return true;
 }
 
-function stagedFolders({
-  epicId,
-  chatId,
-  hostId,
-}: ChatDraftAddress & { readonly hostId: string }): WorktreeIntent | null {
-  return readStagedWorktreeIntent({
+/** The chat's staged folders, unless an earlier waiting message has them. */
+function foldersAtPress(
+  { epicId, chatId, hostId }: ChatDraftAddress & { readonly hostId: string },
+  waiting: readonly ParkedEvictedSend[],
+): WorktreeIntent | null {
+  const staged = readStagedWorktreeIntent({
     surface: "owner",
     hostId,
     epicId,
     ownerKind: "chat",
     ownerId: chatId,
   });
-}
-
-function foldersAtPress(
-  address: ChatDraftAddress & { readonly hostId: string },
-  waiting: readonly ParkedEvictedSend[],
-): WorktreeIntent | null {
-  const staged = stagedFolders(address);
   return waiting.some(({ folders }) => jsonValuesEqual(folders, staged))
     ? null
     : staged;
@@ -511,25 +470,56 @@ export function useEvictedChatSend(input: {
       owner.release();
   }, [owner]);
 
+  /**
+   * Leaves the waiting messages typed for the computer's last owner in the
+   * chat as "Not sent". Later ones keep their place. One that could not be
+   * saved keeps waiting, unsent.
+   */
+  const returnForNewOwner = useCallback((): void => {
+    const kept = parkedRef.current.filter(
+      (send) =>
+        !editing.current.has(send) &&
+        staged.current?.send !== send &&
+        !reconnectEditBlocksSend(send.input.restore) &&
+        send.onOriginSignIn() &&
+        hostOwnerChanged(send.hostOwner, hostId) &&
+        // A saved Edit owns the text already.
+        (hasSavedEdit(send.row.messageId) ||
+          keepNotSent({ epicId, chatId, hostId }, send)),
+    );
+    if (kept.length === 0) return;
+    for (const send of kept) {
+      takenRef.current.delete(send);
+      // Never went out, so a later turn in another window may still go.
+      send.turn?.finish("removed");
+      finishReconnectDraft(send.input.restore);
+      releaseComposerContentImageRoots(imageRootsHolder(send));
+    }
+    replaceParked(parkedRef.current.filter((send) => !kept.includes(send)));
+    releaseIfIdle();
+  }, [chatId, epicId, hostId, releaseIfIdle, replaceParked]);
+
   const returnWaiting = useCallback(
     (reason: string | null) => {
       staged.current?.finish();
+      returnForNewOwner();
       const sends = parkedRef.current;
       if (sends[0]?.session === undefined) return;
       takenRef.current.clear();
       replaceParked([]);
       for (const send of sends)
         send.turn?.finish(reason === CHAT_CLOSED ? "removed" : "refused");
-      returnReconnectDrafts({ epicId, chatId }, sends, {
-        refused: lastDispatch.current,
-        uncertain: null,
-        onBack: () => undefined,
-      });
+      returnReconnectDrafts(
+        { epicId, chatId },
+        sends,
+        lastDispatch.current,
+        null,
+      );
       releaseIfIdle();
       if (reason !== null)
         reportableWarningToast(reason, undefined, CHAT_ACTION_REPORT_CONTEXT);
     },
-    [chatId, epicId, releaseIfIdle, replaceParked],
+    [chatId, epicId, releaseIfIdle, replaceParked, returnForNewOwner],
   );
 
   const withdraw = useCallback(
@@ -640,13 +630,14 @@ export function useEvictedChatSend(input: {
   }, [auth, hasParked, retireEndedOrigins, returnWaiting]);
 
   const handBackParked = useCallback((): void => {
+    returnForNewOwner();
     const sends = parkedRef.current;
     if (sends.length === 0) return;
     if (sends[0].session !== undefined) return returnWaiting(CHAT_CLOSED);
     takenRef.current.clear();
     replaceParked([]);
     for (const failed of sends) failSend({ epicId, chatId }, failed);
-  }, [chatId, epicId, replaceParked, returnWaiting]);
+  }, [chatId, epicId, replaceParked, returnForNewOwner, returnWaiting]);
 
   const refuse = useCallback(() => {
     setAskFirst(true);
@@ -815,8 +806,9 @@ export function useEvictedChatSend(input: {
             else awaitOwner(message, sender.userId);
           },
           onError: (error) => {
-            const sends = parkedRef.current;
             if (hydration.current !== request) return;
+            returnForNewOwner();
+            const sends = parkedRef.current;
             if (!send.onOriginSignIn()) {
               retireEndedOrigins();
               return;
@@ -836,6 +828,7 @@ export function useEvictedChatSend(input: {
     [
       auth,
       askFirst,
+      returnForNewOwner,
       returnWaiting,
       chatId,
       epicId,
@@ -860,52 +853,8 @@ export function useEvictedChatSend(input: {
     [enqueue],
   );
 
-  /**
-   * Gives back the waiting messages typed for the computer's last owner. Later
-   * ones keep their place. Words typed since stay behind them in the box.
-   */
-  const returnForNewOwner = useCallback((): void => {
-    const changed = parkedRef.current.filter(
-      (send) =>
-        !editing.current.has(send) &&
-        staged.current?.send !== send &&
-        hostOwnerChanged(send.hostOwner, hostId),
-    );
-    if (changed.length === 0) return;
-    const address = { epicId, chatId, hostId };
-    // The box has one set of choices, folders included. A message sent with
-    // others stays in the chat as "Not sent", with its own.
-    const shownFolders = stagedFolders(address);
-    const last = changed[changed.length - 1];
-    const inBox = boxShowsRun(address, last)
-      ? changed.filter(
-          (send) =>
-            sameRun(send, last) &&
-            (send.folders === null ||
-              jsonValuesEqual(send.folders, shownFolders)),
-        )
-      : [];
-    const returned = changed.filter(
-      (send) => inBox.includes(send) || keepNotSent(address, send),
-    );
-    if (returned.length === 0) return;
-    for (const send of returned) {
-      takenRef.current.delete(send);
-      // Never went out, so a later turn in another window may still go.
-      send.turn?.finish("removed");
-    }
-    replaceParked(parkedRef.current.filter((send) => !returned.includes(send)));
-    // A "Not sent" row says why itself.
-    returnReconnectDrafts({ epicId, chatId }, inBox, {
-      refused: null,
-      uncertain: null,
-      onBack: tellHostOwnerChanged,
-    });
-    releaseIfIdle();
-  }, [chatId, epicId, hostId, releaseIfIdle, replaceParked]);
-
   // A message handed to the connection can wait there. Take it back while it
-  // does; its next turn then gives it back.
+  // does; it then stays in the chat.
   useEffect(() => {
     if (!hasParked) return;
     return subscribeHostRowChanged(hostId, () => {
@@ -1044,6 +993,8 @@ export function useEvictedChatSend(input: {
     (send: ParkedEvictedSend, refusal: MessageFilesRefusal): void => {
       retireEndedOrigins();
       if (!takenRef.current.delete(send)) return;
+      returnForNewOwner();
+      if (hostOwnerChanged(send.hostOwner, hostId)) return;
       if (send.session !== undefined) {
         returnWaiting(messageFilesReturnReason(refusal));
         return;
@@ -1055,7 +1006,15 @@ export function useEvictedChatSend(input: {
         showMessageFilesRefusal(refusal, "message");
       for (const waiting of behind) failSend(address, waiting);
     },
-    [chatId, epicId, replaceParked, retireEndedOrigins, returnWaiting],
+    [
+      chatId,
+      epicId,
+      hostId,
+      replaceParked,
+      retireEndedOrigins,
+      returnForNewOwner,
+      returnWaiting,
+    ],
   );
 
   // Only hydrated sends use the dropped-chat refusal. A reconnecting
@@ -1080,6 +1039,7 @@ export function useEvictedChatSend(input: {
   useEffect(() => {
     const close = () => {
       staged.current?.finish();
+      returnForNewOwner();
       const lost = uncertain.current;
       const dispatched =
         lastDispatch.current ??
@@ -1103,11 +1063,12 @@ export function useEvictedChatSend(input: {
         replaceParked([]);
         for (const send of waiting) send.turn?.finish("removed");
         dispatched.turn?.finish("refused");
-        returnReconnectDrafts({ epicId, chatId }, [dispatched, ...waiting], {
-          refused: null,
-          uncertain: dispatched,
-          onBack: () => undefined,
-        });
+        returnReconnectDrafts(
+          { epicId, chatId },
+          [dispatched, ...waiting],
+          null,
+          dispatched,
+        );
       } else handBackParked();
       owner.release();
     };
@@ -1118,7 +1079,7 @@ export function useEvictedChatSend(input: {
       releaseHoldRef.current?.();
       releaseHoldRef.current = null;
     };
-  }, [chatId, epicId, handBackParked, owner, replaceParked]);
+  }, [chatId, epicId, handBackParked, owner, replaceParked, returnForNewOwner]);
 
   const parks = served || askFirst || parked.length > 0;
   return useMemo(
