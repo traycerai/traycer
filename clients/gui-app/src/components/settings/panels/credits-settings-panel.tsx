@@ -54,7 +54,7 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
   formatCreditAmount,
-  offerWords,
+  offerName,
   selectCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -506,17 +506,20 @@ function ClaimableOfferRow(props: {
   );
 }
 
-/** What the offer is, in its own words, which name no price in the installed app. */
+/**
+ * What the offer is, in its own words. Its description is free text that may
+ * tell the person to buy, so the installed app leaves it out.
+ */
 function OfferText(props: {
   readonly offer: Pick<CreditOffer, "name" | "description">;
   readonly installedApp: boolean;
 }): ReactNode {
   const { offer, installedApp } = props;
-  const description = offerWords(offer.description, installedApp);
+  const description = installedApp ? null : offer.description;
   return (
     <div className="min-w-0 space-y-0.5">
       <p className="text-ui-sm font-medium text-foreground">
-        {offerWords(offer.name, installedApp) ?? CREDITS_PAGE.offerUnnamed}
+        {offerName(offer.name, installedApp) ?? CREDITS_PAGE.offerUnnamed}
       </p>
       {description === null ? null : (
         <p className="text-ui-xs text-muted-foreground">{description}</p>

@@ -268,16 +268,16 @@ export function formatTransactionAmount(
 const MAY_NAME_A_PRICE = /[\p{Sc}\p{N}]/u;
 
 /**
- * An offer's name or description as this app may show it: null for one that may
- * name a price in the installed app, which shows none (`formatCreditsPlain`).
+ * An offer's name as this app may show it: null for one that may name a price
+ * in the installed app, which shows none (`formatCreditsPlain`).
  */
-export function offerWords(
-  words: string | null,
+export function offerName(
+  name: string | null,
   installedApp: boolean,
 ): string | null {
-  return words !== null && installedApp && MAY_NAME_A_PRICE.test(words)
+  return name !== null && installedApp && MAY_NAME_A_PRICE.test(name)
     ? null
-    : words;
+    : name;
 }
 
 /** The same for one part of what an account has left. People name bundles. */
@@ -287,7 +287,7 @@ export function creditPartName(
 ): string | null {
   return installedApp && part.source === "bundle"
     ? null
-    : offerWords(part.name, installedApp);
+    : offerName(part.name, installedApp);
 }
 
 // Local mirror of the extension's `getCreditBreakdown` (the helper lives in

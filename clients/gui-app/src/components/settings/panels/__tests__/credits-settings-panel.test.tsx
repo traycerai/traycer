@@ -2088,29 +2088,16 @@ describe("CreditsSettingsPanel claiming offers", () => {
     },
   );
 
-  it.each(
-    BUYING_CASES.flatMap((buyingCase) => [
-      {
-        buyingCase,
-        app: buyingCase.name,
-        title: "$10 launch credit",
-        description: "Get $10 today",
-      },
-      {
-        buyingCase,
-        app: buyingCase.name,
-        title: "$.50 launch credit",
-        description: "Save $$$",
-      },
-    ]),
-  )(
-    "handles $title in the balance and both offer rows on $app",
-    async ({ buyingCase, title, description }) => {
+  it.each(BUYING_CASES)(
+    "shows an offer's words in the balance and both offer rows on $name only as that place may",
+    async (buyingCase) => {
       mocks.storefront = enterBuyingCase(buyingCase);
       const mobile = buyingCase.platform !== null;
+      // Names no price, and still tells the person to buy.
+      const description = "Buy a bundle today to keep going";
       const priced = claimed(
         listed({
-          name: title,
+          name: "$10 launch credit",
           description,
           grantCredits: 10,
         }),
@@ -2137,10 +2124,9 @@ describe("CreditsSettingsPanel claiming offers", () => {
           .sort(),
       ).toEqual(["Claim", "Claimed"]);
       expect(detail).toContain(mobile ? "offer, ends in" : priced.name);
+      expect(screen.queryAllByText(description)).toHaveLength(mobile ? 0 : 2);
       if (mobile) {
-        expect(document.body.textContent).not.toMatch(/\$|launch credit|Save /);
-      } else {
-        expect(screen.getAllByText(description)).toHaveLength(2);
+        expect(document.body.textContent).not.toMatch(/\$|launch credit/);
       }
     },
   );
