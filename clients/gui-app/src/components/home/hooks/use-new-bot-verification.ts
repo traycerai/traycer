@@ -170,10 +170,8 @@ export function useNewBotVerification(input: {
         // Host query keys survive account changes. Discard even partial
         // answers and resume an outstanding check under the new account.
         account = next;
-        if (owed.current) refresh?.();
-        return;
-      }
-      if (event.currentHostId !== hostId) return;
+        if (!owed.current) return;
+      } else if (event.currentHostId !== hostId) return;
       owed.current = afterRecovery(owed.current);
       refresh?.();
     });

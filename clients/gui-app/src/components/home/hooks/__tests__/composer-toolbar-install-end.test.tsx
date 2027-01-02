@@ -879,7 +879,7 @@ describe("New bot with a remembered Pi model", () => {
     bot.pick("codex");
     expect(bot.shown()).toBe("codex");
   });
-  it("requires a new verdict and catalog when the installed version changes", async () => {
+  async function startVersionCheck() {
     const installed = (version: string) => ({
       providers: [providerRow("pi", { status: "installed", version })],
     });
@@ -897,6 +897,58 @@ describe("New bot with a remembered Pi model", () => {
     bot.rerender();
     await waitFor(() => expect(models).toHaveLength(2));
     expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    return bot;
+  }
+
+  it.each(["visible", "hidden"] as const)(
+    "waits for the new account's providers when switching during an installation check while %s",
+    async (visibility) => {
+      const bot = await startVersionCheck();
+      act(() => reads[1].answer([]));
+      await queriesNotified();
+      expect(providerList.reads).toBe(0);
+      if (visibility === "hidden") {
+        bot.surface.active = false;
+        bot.rerender();
+      }
+
+      const providers = Promise.withResolvers<void>();
+      providerList.blocked = providers.promise;
+      const context = createRequestContextFixture({ origin: "renderer" });
+      act(() =>
+        bot.clients["host-a"].setRequestContext(
+          createRequestContextFixture({
+            origin: "renderer",
+            identity: { ...context.identity, userId: "other" },
+          }),
+        ),
+      );
+      if (visibility === "hidden") {
+        await queriesNotified();
+        expect([reads.length, models.length, providerList.reads]).toEqual([
+          2, 2, 0,
+        ]);
+        bot.surface.active = true;
+        bot.rerender();
+      }
+
+      await waitFor(() => expect(models).toHaveLength(3));
+      act(() => {
+        reads[2].answer([]);
+        models[2](true);
+      });
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+      expect(providerList.reads).toBe(1);
+      providers.resolve();
+      await waitFor(() =>
+        expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+      );
+    },
+  );
+
+  it("requires a new verdict and catalog when the installed version changes", async () => {
+    const bot = await startVersionCheck();
     // Activation clears the old verdict. The first probe has no answer yet.
     act(() => {
       reads[1].probingPi();
