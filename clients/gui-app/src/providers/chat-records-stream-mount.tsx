@@ -25,7 +25,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
-import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  invalidateArchivedChatRecords,
+  invalidateCloudChatListOnRecordDelta,
+} from "@/lib/chats/cloud-chat-list-cache";
 import {
   noteRecordStream,
   noteRecordListPositionLost,
@@ -195,6 +198,12 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
       applyRecordDeltas(handle, deltas, answeredForViewer);
       if (answeredForViewer !== null) {
+        if (
+          deltas.some(
+            (delta) => delta.kind === "remove" || delta.record.archived,
+          )
+        )
+          invalidateArchivedChatRecords(queryClient, epicId);
         for (const delta of deltas) {
           invalidateCloudChatListOnRecordDelta(
             queryClient,

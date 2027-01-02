@@ -116,7 +116,10 @@ import {
   confirmCloudChatDeletion,
   settleCloudChatDeletion,
 } from "@/lib/chats/cloud-chat-deletions";
-import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  cloudChatListQueryKey,
+  invalidateArchivedChatRecords,
+} from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
@@ -1253,6 +1256,7 @@ function useEpicArchiveChatMutation(
         };
       },
       onSuccess: async (data, variables, ctx) => {
+        invalidateArchivedChatRecords(queryClient, variables.epicId);
         // Every follow-up below is keyed to the host whose record changed.
         const ownerHostId = enactedOwnerHostId(data, ctx);
         const handle = getOpenEpicRegistry().peek(variables.epicId);
@@ -1336,6 +1340,7 @@ function useEpicArchiveChatMutation(
           if (ctx.servingHostId !== null && hostOfFailedCall(error) === null) {
             recordHostOfFailedCall(error, ctx.servingHostId);
           }
+          invalidateArchivedChatRecords(queryClient, variables.epicId);
           const handle = getOpenEpicRegistry().peek(variables.epicId);
           for (const hostId of new Set([
             ctx.hostId,
@@ -1598,6 +1603,7 @@ function refreshChatDeletionLists(
   ctx: DeleteChatMutationContext,
   ownerHostId: string | null,
 ): void {
+  invalidateArchivedChatRecords(queryClient, epicId);
   for (const hostId of new Set([
     ctx.hostId,
     ownerHostId,

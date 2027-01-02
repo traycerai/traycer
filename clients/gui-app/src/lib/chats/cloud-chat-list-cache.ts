@@ -104,6 +104,21 @@ export function invalidateCloudChatList(
   });
 }
 
+/** Refresh archived counts and windows for the changed task. */
+export function invalidateArchivedChatRecords(
+  queryClient: QueryClient,
+  epicId: string,
+): void {
+  void queryClient.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      hostQueryKeys.matchesTaskMethodOnAnyHost(
+        queryKey,
+        "epic.listArchivedChatRecords",
+        epicId,
+      ),
+  });
+}
+
 /** The cached answer, with what this app noted beside it. */
 export interface CachedCloudChatList extends ListCloudChatsResponseV17 {
   /**
