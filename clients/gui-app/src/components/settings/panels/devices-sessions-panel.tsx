@@ -17,6 +17,11 @@ import {
   Terminal,
 } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import {
+  alsoSignsOut,
+  presentText,
+  sessionNames,
+} from "@/components/settings/panels/session-computers";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -49,7 +54,11 @@ import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { savedEmailOrNull, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  accountUserId,
+  savedEmailOrNull,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 
 interface SessionMutation {
   readonly isPending: boolean;
@@ -59,41 +68,33 @@ interface SessionMutation {
 }
 
 interface SessionSignOut {
-  readonly session: UserSessionListItem;
+  readonly familyId: string;
   readonly mutation: SessionMutation;
-  /** As listed when the confirm opened: a refresh behind it changes nothing. */
-  readonly computers: readonly string[] | null;
 }
-
-const computerNames = new Intl.ListFormat("en", { type: "conjunction" });
 
 /**
- * The computers that sign out with this session because it set them up, by
- * name; `null` when the server doesn't say which.
+ * The sign-out a confirm is open for, its session as the newest list has it.
+ * It ends with that session: a later list must not ask again.
  */
-function computersSetUpBy(
-  session: UserSessionListItem,
-  sessions: readonly UserSessionListItem[],
-): readonly string[] | null {
-  // These set no computer up.
-  if (session.clientKind === "host" || session.clientKind === "sandbox") {
-    return [];
+function useSignOutConfirm(
+  sessions: readonly UserSessionListItem[] | null,
+): readonly [
+  {
+    readonly session: UserSessionListItem;
+    readonly mutation: SessionMutation;
+  } | null,
+  (signOut: SessionSignOut | null) => void,
+] {
+  const [signOut, setSignOut] = useState<SessionSignOut | null>(null);
+  const session = sessions?.find(
+    ({ familyId, revoked }) => familyId === signOut?.familyId && !revoked,
+  );
+  if (signOut === null) return [null, setSignOut];
+  if (session === undefined) {
+    setSignOut(null);
+    return [null, setSignOut];
   }
-  if (session.setUpBy === undefined) return null;
-  return sessions
-    .filter(({ setUpBy, revoked }) => setUpBy === session.familyId && !revoked)
-    .map(
-      ({ displayLabel }) => presentText(displayLabel) ?? "an unnamed computer",
-    );
-}
-
-function alsoSignsOutLine(computers: readonly string[] | null): string {
-  if (computers === null) {
-    return "This also signs out any computer this session set up. To use that computer again, sign in to Traycer on it.";
-  }
-  const [it, them] =
-    computers.length === 1 ? ["it", "it"] : ["each of them", "them"];
-  return `This also signs out ${computerNames.format(computers)}, because this session set ${them} up. To use ${them} again, sign in to Traycer on ${it}.`;
+  return [{ session, mutation: signOut.mutation }, setSignOut];
 }
 
 function sessionClientLabel(session: UserSessionListItem): string {
@@ -117,16 +118,19 @@ function sessionClientLabel(session: UserSessionListItem): string {
   }
 }
 
-function presentText(value: string | null): string | null {
-  if (value === null) return null;
-  const trimmed = value.trim();
-  return trimmed.length === 0 ? null : trimmed;
+/** What a computer's row is called when nothing names it. */
+function unnamedSession(session: UserSessionListItem): string | null {
+  if (session.clientKind === "host") return "Unnamed computer";
+  return session.clientKind === "sandbox" ? "Unnamed sandbox" : null;
 }
 
-function sessionDisplayLine(session: UserSessionListItem): string {
+function sessionDisplayLine(
+  session: UserSessionListItem,
+  name: string | null,
+): string {
   const version = presentText(session.appVersion);
   const parts = [
-    presentText(session.displayLabel),
+    name ?? unnamedSession(session),
     presentText(session.platform),
     version === null ? null : `App ${version}`,
     // Coarse place is the strongest "is this me?" signal on the row.
@@ -210,7 +214,12 @@ function sessionIcon(session: UserSessionListItem): ReactNode {
   }
 }
 
+/** One per signed-in person: what one has open or under way ends with them. */
 export function DevicesSessionsPanel() {
+  return <SessionsPanel key={useAuthStore(accountUserId)} />;
+}
+
+function SessionsPanel() {
   const queryClient = useQueryClient();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const savedEmail = useAuthStore((s) => savedEmailOrNull(s.profile?.email));
@@ -224,15 +233,17 @@ export function DevicesSessionsPanel() {
   const [activeSessionFamilyId, setActiveSessionFamilyId] = useState<
     string | null
   >(null);
-  const [confirming, setConfirming] = useState<SessionSignOut | null>(null);
   const stepUpCredentialRef = useRef<StepUpCredential | null>(null);
   const listed = query.data?.sessions;
   const sessions = useMemo(
     () => (listed === undefined ? null : sortSessions(listed)),
     [listed],
   );
-  // An unread list may hold one, and the sign-out reads it afresh.
-  const mayStopSandboxes = sessions === null || sessions.some(isSandboxSession);
+  const names = useMemo(() => sessionNames(sessions ?? []), [sessions]);
+  // Only a list read just now can rule them out, and the sign-out reads afresh.
+  const mayStopSandboxes =
+    sessions === null || query.isError || sessions.some(isSandboxSession);
+  const [confirming, setConfirming] = useSignOutConfirm(sessions);
   // `null` is a sign-in the server has not confirmed: nothing was read.
   const failed = (query.isError || query.data === null) && !query.isFetching;
   const actionBusy =
@@ -301,13 +312,12 @@ export function DevicesSessionsPanel() {
       session: UserSessionListItem,
       mutation: SessionMutation,
     ): Promise<void> => {
-      const computers = computersSetUpBy(session, sessions ?? []);
-      if (computers?.length === 0) {
+      if (alsoSignsOut(session, sessions ?? [], names) === null) {
         return handleRevokeSession(session, mutation);
       }
-      setConfirming({ session, mutation, computers });
+      setConfirming({ familyId: session.familyId, mutation });
     },
-    [handleRevokeSession, sessions],
+    [handleRevokeSession, names, sessions, setConfirming],
   );
 
   const handleRevokeAll = useCallback(async (): Promise<void> => {
@@ -385,6 +395,7 @@ export function DevicesSessionsPanel() {
             failed={failed}
             onRetry={() => void query.refetch()}
             sessions={sessions}
+            names={names}
             actionBusy={actionBusy}
             activeSessionFamilyId={activeSessionFamilyId}
             actionError={actionError}
@@ -399,7 +410,10 @@ export function DevicesSessionsPanel() {
             if (!open) setConfirming(null);
           }}
           title="Sign out this session?"
-          description={alsoSignsOutLine(confirming.computers)}
+          description={
+            alsoSignsOut(confirming.session, sessions ?? [], names) ??
+            "Nothing else signs out with it."
+          }
           cascadeSummary={null}
           actionLabel="Sign out"
           isPending={false}
@@ -428,6 +442,7 @@ function DevicesSessionsBody(props: {
   readonly onRetry: () => void;
   /** The last list read, which a failed refresh keeps; `null` with none. */
   readonly sessions: readonly UserSessionListItem[] | null;
+  readonly names: ReadonlyMap<string, string>;
   readonly actionBusy: boolean;
   readonly activeSessionFamilyId: string | null;
   readonly actionError: string | null;
@@ -443,28 +458,8 @@ function DevicesSessionsBody(props: {
       </div>
     );
   }
-  if (props.sessions === null) {
-    return !props.failed ? (
-      <DevicesSessionsSkeleton />
-    ) : (
-      <div className="px-5 py-6">
-        <TeamReadFailed
-          message="Couldn't read your sessions."
-          onRetry={props.onRetry}
-        />
-      </div>
-    );
-  }
   return (
     <div className="flex flex-col">
-      {props.failed ? (
-        <div className="border-b border-border/60 px-5 py-3">
-          <TeamReadFailed
-            message="Couldn't refresh your sessions."
-            onRetry={props.onRetry}
-          />
-        </div>
-      ) : null}
       {props.actionError === null ? null : (
         <div
           className="flex items-start gap-3 border-b border-warning/20 bg-warning/10 px-5 py-3 text-ui-sm text-warning-foreground"
@@ -474,24 +469,55 @@ function DevicesSessionsBody(props: {
           <span>{props.actionError}</span>
         </div>
       )}
-      {props.sessions.length === 0 ? (
-        <div className="px-5 py-6 text-ui-sm text-muted-foreground">
-          No signed-in sessions found.
-        </div>
+      {props.sessions === null ? (
+        <SessionsUnread failed={props.failed} onRetry={props.onRetry} />
       ) : (
-        <ul className="divide-y divide-border/60">
-          {props.sessions.map((session) => (
-            <SessionRow
-              key={session.familyId}
-              session={session}
-              actionBusy={props.actionBusy}
-              activeSessionFamilyId={props.activeSessionFamilyId}
-              onRevokeSession={props.onRevokeSession}
-            />
-          ))}
-        </ul>
+        <>
+          {props.failed ? (
+            <div className="border-b border-border/60 px-5 py-3">
+              <TeamReadFailed
+                message="Couldn't refresh your sessions."
+                onRetry={props.onRetry}
+              />
+            </div>
+          ) : null}
+          {props.sessions.length === 0 ? (
+            <div className="px-5 py-6 text-ui-sm text-muted-foreground">
+              No signed-in sessions found.
+            </div>
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {props.sessions.map((session) => (
+                <SessionRow
+                  key={session.familyId}
+                  session={session}
+                  name={props.names.get(session.familyId) ?? null}
+                  actionBusy={props.actionBusy}
+                  activeSessionFamilyId={props.activeSessionFamilyId}
+                  onRevokeSession={props.onRevokeSession}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
+  );
+}
+
+function SessionsUnread(props: {
+  readonly failed: boolean;
+  readonly onRetry: () => void;
+}) {
+  return props.failed ? (
+    <div className="px-5 py-6">
+      <TeamReadFailed
+        message="Couldn't read your sessions."
+        onRetry={props.onRetry}
+      />
+    </div>
+  ) : (
+    <DevicesSessionsSkeleton />
   );
 }
 
@@ -507,6 +533,7 @@ function DevicesSessionsSkeleton() {
 
 function SessionRow(props: {
   readonly session: UserSessionListItem;
+  readonly name: string | null;
   readonly actionBusy: boolean;
   readonly activeSessionFamilyId: string | null;
   readonly onRevokeSession: (
@@ -539,7 +566,7 @@ function SessionRow(props: {
             {session.revoked ? <Badge variant="muted">Signed out</Badge> : null}
           </div>
           <p className="wrap-anywhere text-ui-sm text-muted-foreground">
-            {sessionDisplayLine(session)}
+            {sessionDisplayLine(session, props.name)}
           </p>
           <p className="min-w-0 wrap-anywhere text-ui-xs text-muted-foreground">
             <Clock className="mr-1.5 inline size-3.5 align-text-bottom" />
@@ -553,7 +580,11 @@ function SessionRow(props: {
         size="sm"
         className="max-w-full"
         disabled={disabled}
-        onClick={() => void props.onRevokeSession(session, mutation)}
+        // Not `disabled`, which would take the focus off the row.
+        aria-disabled={pending ? true : undefined}
+        onClick={() => {
+          if (!pending) void props.onRevokeSession(session, mutation);
+        }}
       >
         <LogOut className="size-3.5" />
         Sign out

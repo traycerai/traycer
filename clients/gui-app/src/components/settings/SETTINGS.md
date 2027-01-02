@@ -1090,13 +1090,20 @@ Account; the rest is the app itself.
   the row; **Sign out everywhere** is on the list. Signing out a session also
   signs out the computers it set up, so a confirm first names them from the
   list's `setUpBy`, or says so in words when the server sends none; a session
-  that set none up has no such confirm. Computers themselves are in Hosts, which
+  that set none up has no such confirm. An open confirm follows the newest list
+  and closes with its session. A computer goes by the same name in its row and
+  in the confirm (`session-computers.ts`): the server's, with the short ID of
+  the Hosts page when two share one. The confirm counts those without a name.
+  It says that the person **may** need to sign in there again, as another
+  signed-in app can sign a computer in. Computers themselves are in Hosts, which
   a line under the heading opens. A failed read has **Retry**, and a failed
-  refresh keeps the list. A **Sandbox** row is one of
+  refresh keeps the list. The page is keyed by person, so the next one on this
+  window finds nothing open. A **Sandbox** row is one of
   the person's own sandboxes while it is awake: signing it out stops it, so its
   row goes, and a sandbox in use stays awake and says so. Signing out
   everywhere stops each of them first, one in use too, ending its running
-  work, which the verification dialog says, and signs out even when a stop
+  work, which the verification dialog says unless a list read just now has no
+  sandbox, and signs out even when a stop
   fails: a toast then names the sandboxes that may still be running, the
   person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with

@@ -732,6 +732,8 @@ describe("<DevicesSessionsPanel />", () => {
       email: "ada@example.com",
       control: "Sign out everywhere",
       sandbox: true,
+      data: "list",
+      isError: false,
       says: true,
     },
     {
@@ -739,6 +741,8 @@ describe("<DevicesSessionsPanel />", () => {
       email: "",
       control: "Sign out everywhere",
       sandbox: true,
+      data: "list",
+      isError: false,
       says: true,
     },
     {
@@ -746,6 +750,8 @@ describe("<DevicesSessionsPanel />", () => {
       email: "ada@example.com",
       control: "Sign out",
       sandbox: true,
+      data: "list",
+      isError: false,
       says: false,
     },
     {
@@ -753,11 +759,33 @@ describe("<DevicesSessionsPanel />", () => {
       email: "ada@example.com",
       control: "Sign out everywhere",
       sandbox: false,
+      data: "list",
+      isError: false,
       says: false,
     },
-  ])(
+    {
+      dialog: "the code dialog with no list read yet",
+      email: "ada@example.com",
+      control: "Sign out everywhere",
+      sandbox: false,
+      data: "none",
+      isError: false,
+      says: true,
+    },
+    {
+      dialog: "the code dialog after a failed refresh of a list with none",
+      email: "ada@example.com",
+      control: "Sign out everywhere",
+      sandbox: false,
+      data: "list",
+      isError: true,
+      says: true,
+    },
+  ] as const)(
     "$dialog says whether sandboxes stop too: $says",
-    async ({ email, control, sandbox, says }) => {
+    async ({ email, control, sandbox, data, isError, says }) => {
+      sessionsState.data = data;
+      sessionsState.isError = isError;
       dialogState.useRealDialog = true;
       requestStepUpChallenge.mockResolvedValue({
         kind: "ok",
@@ -830,7 +858,7 @@ describe("<DevicesSessionsPanel />", () => {
           computer("Old box", "family-laptop", true),
           computer("Other box", "family-elsewhere", false),
         ],
-        says: "This also signs out Studio, because this session set it up. To use it again, sign in to Traycer on it.",
+        says: "This also signs out Studio, because this session set it up. You may need to sign in there again.",
       },
       {
         title: "names both computers",
@@ -838,7 +866,7 @@ describe("<DevicesSessionsPanel />", () => {
           computer("Studio", "family-laptop", false),
           computer("Tower", "family-laptop", false),
         ],
-        says: "This also signs out Studio and Tower, because this session set them up. To use them again, sign in to Traycer on each of them.",
+        says: "This also signs out Studio and Tower, because this session set them up. You may need to sign in there again.",
       },
     ])("$title", ({ computers, says }) => {
       sessionsState.sessions = [LAPTOP, ...computers];
@@ -861,7 +889,7 @@ describe("<DevicesSessionsPanel />", () => {
 
       expect(
         within(screen.getByRole("dialog")).getByText(
-          "This also signs out any computer this session set up. To use that computer again, sign in to Traycer on it.",
+          "This also signs out any computer this session set up. You may need to sign in there again.",
         ),
       ).toBeDefined();
       expect(revokeMutateAsync).not.toHaveBeenCalled();
@@ -891,25 +919,176 @@ describe("<DevicesSessionsPanel />", () => {
       );
     });
 
-    it("goes on naming the computers when the list changes under the open confirm", () => {
+    function relist(
+      rerender: (ui: ReactNode) => void,
+      sessions: readonly UserSessionListItem[],
+    ): void {
+      sessionsState.sessions = sessions;
+      rerender(withProviders(<DevicesSessionsPanel />));
+    }
+
+    it("follows the newest list under the open confirm", () => {
       sessionsState.sessions = [
         LAPTOP,
         computer("Studio", "family-laptop", false),
-        computer("Tower", "family-laptop", false),
       ];
       const { rerender } = render(<DevicesSessionsPanel />);
       signOutLaptop();
 
-      sessionsState.sessions = [LAPTOP];
-      rerender(withProviders(<DevicesSessionsPanel />));
+      relist(rerender, [LAPTOP, computer("Tower", "family-laptop", false)]);
 
       expect(
-        screen.queryByText("Studio / macOS / App 1.2.3 / San Francisco"),
-      ).toBeNull();
+        screen.getByRole("dialog", {
+          description:
+            "This also signs out Tower, because this session set it up. You may need to sign in there again.",
+        }),
+      ).toBeDefined();
+    });
+
+    it.each([
+      { title: "gone from the newest list", newest: [] },
+      {
+        title: "signed out there",
+        newest: [{ ...LAPTOP, revoked: true }],
+      },
+    ])(
+      "closes the confirm for good once its session is $title",
+      ({ newest }) => {
+        const listed = [LAPTOP, computer("Studio", "family-laptop", false)];
+        sessionsState.sessions = listed;
+        const { rerender } = render(<DevicesSessionsPanel />);
+        signOutLaptop();
+
+        relist(rerender, newest);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        relist(rerender, listed);
+
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(revokeMutateAsync).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps the confirm when no computer is left for the session", () => {
+      sessionsState.sessions = [
+        LAPTOP,
+        computer("Studio", "family-laptop", false),
+      ];
+      const { rerender } = render(<DevicesSessionsPanel />);
+      signOutLaptop();
+
+      relist(rerender, [LAPTOP]);
+
       expect(
-        within(screen.getByRole("dialog")).getByText(
-          "This also signs out Studio and Tower, because this session set them up. To use them again, sign in to Traycer on each of them.",
-        ),
+        screen.getByRole("dialog", {
+          name: "Sign out this session?",
+          description: "Nothing else signs out with it.",
+        }),
+      ).toBeDefined();
+    });
+
+    it("opens no second confirm and sends nothing while a row's sign-out is under way", async () => {
+      const sent = createDeferred<void>();
+      revokeMutateAsync.mockImplementation(() => {
+        sent.resolve();
+        return new Promise(() => undefined);
+      });
+      sessionsState.sessions = [
+        LAPTOP,
+        computer("Studio", "family-laptop", false),
+      ];
+      render(<DevicesSessionsPanel />);
+      signOutLaptop();
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Sign out",
+        }),
+      );
+      await act(async () => {
+        await sent.promise;
+      });
+      const row = screen
+        .getByText("Laptop / macOS / App 1.2.3 / San Francisco")
+        .closest("li");
+      if (row === null) throw new Error("expected the laptop's row");
+      const button = within(row).getByRole("button", { name: "Sign out" });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+
+      fireEvent.click(button);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(revokeMutateAsync).toHaveBeenCalledTimes(1);
+    });
+
+    function unnamed(id: string): UserSessionListItem {
+      return makeSession({
+        familyId: `family-unnamed-${id}`,
+        clientKind: "host",
+        displayLabel: null,
+        setUpBy: "family-laptop",
+      });
+    }
+
+    it.each([
+      {
+        title: "counts the unnamed beside a named one",
+        computers: [
+          computer("Studio", "family-laptop", false),
+          unnamed("a"),
+          unnamed("b"),
+        ],
+        says: "This also signs out Studio and 2 other computers, because this session set them up. You may need to sign in there again.",
+      },
+      {
+        title: "counts computers none of which has a name",
+        computers: [unnamed("a"), unnamed("b")],
+        says: "This also signs out 2 computers, because this session set them up. You may need to sign in there again.",
+      },
+      {
+        title: "counts one computer with no name",
+        computers: [unnamed("a")],
+        says: "This also signs out 1 computer, because this session set it up. You may need to sign in there again.",
+      },
+    ])("$title", ({ computers, says }) => {
+      sessionsState.sessions = [LAPTOP, ...computers];
+      render(<DevicesSessionsPanel />);
+
+      signOutLaptop();
+
+      expect(screen.getByRole("dialog", { description: says })).toBeDefined();
+    });
+
+    it.each([
+      {
+        title: "tells two computers of one name apart by short ID",
+        names: ["Studio", "Studio"],
+        shown: ["Studio (aaaa)", "Studio (bbbb)"],
+      },
+      {
+        title: "adds no ID to computers of different names",
+        names: ["Studio", "Tower"],
+        shown: ["Studio", "Tower"],
+      },
+    ])("$title, in the confirm and in their rows", ({ names, shown }) => {
+      sessionsState.sessions = [
+        LAPTOP,
+        ...names.map((name, index) => ({
+          ...computer(name, "family-laptop", false),
+          familyId: `family-computer-${index}`,
+          hostId: ["aaaa-1111", "bbbb-2222"][index],
+        })),
+      ];
+      render(<DevicesSessionsPanel />);
+
+      for (const label of shown) {
+        expect(
+          screen.getByText(`${label} / macOS / App 1.2.3 / San Francisco`),
+        ).toBeDefined();
+      }
+      signOutLaptop();
+      expect(
+        screen.getByRole("dialog", {
+          description: `This also signs out ${shown.join(" and ")}, because this session set them up. You may need to sign in there again.`,
+        }),
       ).toBeDefined();
     });
 
@@ -951,6 +1130,103 @@ describe("<DevicesSessionsPanel />", () => {
         expect.objectContaining({ familyId: "family-laptop" }),
       );
     });
+  });
+
+  it.each([
+    { clientKind: "host" as const, says: "Unnamed computer" },
+    { clientKind: "sandbox" as const, says: "Unnamed sandbox" },
+  ])(
+    "calls a nameless $clientKind session's row $says",
+    ({ clientKind, says }) => {
+      sessionsState.sessions = [
+        makeSession({
+          familyId: "family-nameless",
+          clientKind,
+          displayLabel: null,
+        }),
+      ];
+      render(<DevicesSessionsPanel />);
+
+      expect(
+        screen.getByText(`${says} / macOS / App 1.2.3 / San Francisco`),
+      ).toBeDefined();
+    },
+  );
+
+  function switchPerson(): void {
+    act(() => {
+      useAuthStore.setState({
+        profile: {
+          userId: "user-2",
+          userName: "Grace",
+          email: "grace@example.com",
+        },
+        contextMetadata: { userId: "user-2", username: "grace" },
+      });
+    });
+  }
+
+  it("closes a session's confirm when the signed-in person changes", () => {
+    sessionsState.sessions = [
+      makeSession({ familyId: "family-laptop" }),
+      makeSession({
+        familyId: "family-studio",
+        clientKind: "host",
+        displayLabel: "Studio",
+        setUpBy: "family-laptop",
+      }),
+    ];
+    render(<DevicesSessionsPanel />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
+    expect(screen.getByRole("dialog")).toBeDefined();
+
+    switchPerson();
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(revokeMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("ends a waiting step-up confirm as a cancel when the signed-in person changes", async () => {
+    render(<DevicesSessionsPanel />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+    const request = await waitForPrompt();
+    const reject = vi.spyOn(request, "reject");
+
+    switchPerson();
+
+    expect(reject).toHaveBeenCalledExactlyOnceWith(
+      expect.any(StepUpCanceledError),
+    );
+    expect(dialogState.request).toBeNull();
+    expect(revokeAllMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("shows a failed Sign out everywhere also when the list could not be read", async () => {
+    sessionsState.data = "none";
+    sessionsState.isError = true;
+    revokeAllMutateAsync.mockRejectedValue(new Error("Try again later."));
+    const promptReady = createDeferred<void>();
+    dialogState.onPrompt = () => promptReady.resolve();
+    render(<DevicesSessionsPanel />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+    await act(async () => {
+      await promptReady.promise;
+    });
+    act(() => {
+      dialogState.onVerified?.({ expiresAtMs: Date.now() + 10_000 });
+    });
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Try again later.",
+    );
+    expect(screen.getByRole("status").textContent).toBe(
+      "Couldn't read your sessions.Retry",
+    );
   });
 
   it("opens Hosts from the line under the heading", () => {

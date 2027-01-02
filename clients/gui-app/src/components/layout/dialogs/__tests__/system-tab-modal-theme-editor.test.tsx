@@ -409,6 +409,7 @@ describe("SystemTabModalHost theme editor integration", () => {
       revokedAt: null,
       revokedBy: null,
       current: true,
+      setUpBy: null,
     };
     sessionState.sessions = [currentSession];
     useAuthStore.setState({ status: "signed-in" });
