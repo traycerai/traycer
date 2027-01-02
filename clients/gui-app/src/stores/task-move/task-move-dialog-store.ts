@@ -6,8 +6,11 @@ import { samePausedThreads } from "@/stores/task-move/task-move-setup-store";
 
 type MoveEnd = "watched" | "told";
 
-/** The task and the team the overview dialog moves it to. */
+/** The reviewed destination and, for scoped moves, the home at selection time. */
 export interface TaskMoveDialogTarget {
+  readonly sourceEnvironmentId?: string;
+  readonly personalDestinationId?: string | undefined;
+  readonly preselectSelf?: boolean;
   readonly taskId: string;
   /** `null`: the dialog reads the open task's title itself. */
   readonly taskTitle: string | null;
