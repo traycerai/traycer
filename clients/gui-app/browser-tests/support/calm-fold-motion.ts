@@ -43,10 +43,28 @@ function measured(frame: PaintedRow): frame is PaintedRow & {
   );
 }
 
+function glideError(
+  start: PaintedRow,
+  after: PaintedRow & { prefix: number },
+  glide: number,
+) {
+  if (!glide) return null;
+  if (start.prefix === null) return "missing glide origin";
+  // The first 33.4 ms are the steepest possible frame of the 200 ms
+  // cubic ease-out, even after a stall. Measure the whole tool overflow
+  // from the held viewport in row coordinates, excluding prefix changes.
+  const overflow = after.maxTop - start.top - (after.prefix - start.prefix);
+  const remaining = overflow * (1 - 33.4 / 200) ** 3;
+  // The glide snaps to the end when at most 1.5 px would remain.
+  const limit = Math.round(remaining <= 1.5 ? overflow : overflow - remaining);
+  return glide > limit ? "oversized glide" : null;
+}
+
 export function unexplainedStep(
   before: PaintedRow,
   after: PaintedRow,
   writes: readonly WriterEvent[],
+  start: PaintedRow,
 ): string | null {
   if (!measured(before) || !measured(after)) return "missing row measurement";
   const prefix = after.prefix - before.prefix;
@@ -65,6 +83,8 @@ export function unexplainedStep(
       glide = delta;
     }
   }
+  const error = glideError(start, after, glide);
+  if (error) return error;
   // A shorter natural end (including a closing reserve) can clamp the
   // offset. Only the part of the range change that reaches the view counts.
   const scroll = Math.min(before.top + compensation + glide, after.maxTop);

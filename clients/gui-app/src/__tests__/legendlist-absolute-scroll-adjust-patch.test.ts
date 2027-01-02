@@ -502,20 +502,21 @@ function loadPrepareEdgePass(source: string): {
       ? installedResolveAnchorLock(state, enabled, mvcpData, now, effect)
       : state.mvcpAnchorLock;
     const getStartOffsetAdjustment = (ctx) => ctx.startOffset ?? 0;
-    const commandHoldingScroller = ctx => ctx.command;
-    const getId = (state, i) => state.props.data[i];
-    const getItemSize = () => undefined;
+    ${sliceFunction(source, "commandHoldingScroller")}
+    ${sliceFunction(source, "commandPlacedAtItsTarget")}
+    ${sliceFunction(source, "getId")}
+    ${sliceFunction(source, "getItemSize")}
     const getContentSize = (ctx) => ctx.contentSize ?? 10000;
     const EDGE_POSITION_EPSILON = 1;
     const releaseAnchorLockForReaderScroll = (ctx, _, pixels) => ctx.readerTravel.push(pixels);
     const beginReachedEdgeUserScroll = () => undefined;
-    const resolvePendingNativeMVCPAdjust = () => false;
+    ${sliceFunction(source, "resolvePendingNativeMVCPAdjust")}
     const getScrollVelocity = () => 0;
     const updateAdaptiveRender = () => {};
-    const isInMVCPActiveMode = () => false;
+    ${sliceFunction(source, "hasActiveMVCPAnchorLock")}
+    ${sliceFunction(source, "isInMVCPActiveMode")}
     ${sliceFunction(source, "updateScroll")}
     const Platform = { OS: "web" };
-    const commandPlacedAtItsTarget = () => undefined;
     ${sliceFunction(source, "isEndScrollTarget")}
     ${sliceFunction(source, "getReaderAnchorScroller")}
     ${sliceFunction(source, "clampScrollOffset")}
@@ -525,8 +526,8 @@ function loadPrepareEdgePass(source: string): {
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_TTL_MS")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_QUIET_PASSES_TO_RELEASE")}
     ${sliceFunction(source, "updateAnchorLock")}
-    const shouldQueueNativeMVCPAdjust = () => false;
-    const MVCP_POSITION_EPSILON = 0;
+    ${sliceFunction(source, "shouldQueueNativeMVCPAdjust")}
+    ${moduleVar(source, "MVCP_POSITION_EPSILON")}
     const peek$ = (ctx, signal) => signal === "readyToRender" ? true : ctx[signal];
     const requestAdjust = (ctx, ...args) => ctx.scroller
       ? installedAdjust(ctx, ...args) : adjustments.push(args[0]);
@@ -1803,7 +1804,7 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
     const resumeReaderAnchor = () => {};
     const scheduleEdgeAnchorRetake = () => {};
     const getReaderAnchorScroller = () => undefined;
-    const deferredSizePassWaits = () => false;
+    ${sliceFunction(source, "deferredSizePassWaits")}
     const setAdaptiveRender = () => {};
     const scheduleFullDrawDistancePrewarm = () => {};
     ${sliceScheduledWork(source)}
@@ -2590,8 +2591,10 @@ function installFoldWriter(source: string, ctx: object) {
     const useValueListener$ = (key, listener) => listeners.set(key, listener);
     const peek$ = (_, key) => values.get(key);
     const set$ = (_, key, value) => { values.set(key, value); listeners.get(key)?.(); };
-    const getScrollAdjustTarget = () => ({ scrollElement: ctx.scroller });
-    const moveScrollerAnnounced = (_, target, write) => write();
+    ${moduleVar(source, "LEGEND_LIST_CONTENT_CONTAINER_CLASS")}
+    ${sliceFunction(source, "getScrollAdjustTarget")}
+    ${sliceFunction(source, "announcesScrollerMoves")}
+    ${sliceFunction(source, "moveScrollerAnnounced")}
     ctx.scroller.scrollTo = ({top}) => {
       ctx.writes.push(top - ctx.scroller.scrollTop);
       ctx.scroller.scrollTop = top;
@@ -2608,6 +2611,7 @@ function installFoldWriter(source: string, ctx: object) {
 function foldAdjustment(top: number, max: number) {
   const scroller = {
     scrollTop: top,
+    querySelector: () => null,
     scrollHeight: max + 400,
     clientHeight: 400,
   };
@@ -2626,7 +2630,13 @@ function foldAdjustment(top: number, max: number) {
     scheduledWork: { frameData: () => undefined, has: () => false },
     itemTypeChangedInBatch: new Set<string>(),
     indexByKey: new Map(data.map((key, i) => [key, i])),
-    props: { data, maintainVisibleContentPosition: { data: true, size: true } },
+    props: {
+      data,
+      keyExtractor: (key: string) => key,
+      maintainVisibleContentPosition: { data: true, size: true },
+    },
+    idCache: [],
+    sizesKnown: new Map(data.map((key) => [key, 52])),
     rowExtentOwner: () => true,
     rowTracking: { anchor: () => "fold" },
     refScroller: { current: { getScrollableNode: () => scroller } },
@@ -2660,19 +2670,28 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.mjs",
   ]) {
     it.each([
-      [2, 1, false, false, 0],
-      [1, 1, false, false, -20],
-      [2, 0, false, false, -20],
-      [2, 1, true, false, -20],
-      [2, 1, false, true, -20],
+      [2, 1, false, false, 1000, 0],
+      [2, 1, false, false, 999, 0],
+      [2, 1, false, false, 998, -20],
+      [1, 1, false, false, 1000, -20],
+      [2, 0, false, false, 1000, -20],
+      [2, 1, true, false, 1000, -20],
+      [2, 1, false, true, 1000, -20],
     ] as const)(
-      `${file} holds only the shrinking end command %i/%i animated %s data %s`,
-      (...[index, viewPosition, animated, changed, expected]) => {
+      `${file} holds only the shrinking end command %i/%i animated %s data %s at %i`,
+      (...[index, viewPosition, animated, changed, top, expected]) => {
         const { prepare, adjust } = loadPrepareEdgePass(
           readFileSync(join(packageDir, file), "utf8"),
         );
-        const command = { index, viewPosition, viewOffset: -5, animated };
-        const ctx = { ...foldAdjustment(1000, 1200), command, rowReserve: 20 };
+        const command = {
+          index,
+          viewPosition,
+          viewOffset: -5,
+          animated,
+          targetOffset: 1000,
+          itemSize: 52,
+        };
+        const ctx = { ...foldAdjustment(top, 1200), rowReserve: 20 };
         Object.assign(ctx.state, { scrollingTo: command });
         const shrink = () => {
           ctx.state.positions[index] -= 20;
@@ -2685,12 +2704,25 @@ describe("@legendapp/list web patch", () => {
           apply?.();
         }
         expect(ctx.writes).toEqual(expected ? [expected] : []);
+        // Only a placed command carries its target through an adjustment.
+        expect(command.targetOffset).toBe(
+          1000 + (animated || Math.abs(top - 1000) > 1 ? 0 : expected),
+        );
       },
     );
 
     it(`${file} lets the fold handle a returning inset even with an opening correction queued`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const body = [
+        "hasActiveInitialScroll",
+        "readerAnchorHasOtherOwner",
+        "getReaderAnchor",
+        "readerAnchorCandidateSurvives",
+        "hasReaderAnchorCandidate",
+        "getContentInsetEndAdjustmentEnd",
+        "getContentInsetEnd",
+        "isOffsetInitialScrollSession",
+        "getObservedBootstrapInitialScrollOffset",
         "getPreservedEndAnchorOffsetDiff",
         "schedulePreservedEndAnchorCorrection",
         "schedulePreservedEndAnchorCorrectionFrame",
@@ -2701,11 +2733,17 @@ describe("@legendapp/list web patch", () => {
         .join("\n");
       const requestAdjust = vi.fn();
       const recheck = vi.fn();
-      let anchored = false;
       const advance = vi.fn(() => true);
       const frames: Array<() => void> = [];
       const state = {
-        props: { data: ["end"] },
+        props: {
+          data: ["end"],
+          keyExtractor: (key: string) => key,
+          contentInsetEndAdjustment: 188,
+        },
+        indexByKey: new Map([["end", 0]]),
+        refScroller: { current: null },
+        scheduledWork: { has: () => false },
         didFinishInitialScroll: false,
         initialScroll: { viewPosition: 1 },
         scroll: 1060,
@@ -2718,15 +2756,9 @@ describe("@legendapp/list web patch", () => {
             state,
             requestAdjust,
             advanceCurrentInitialScrollSession: advance,
-            getReaderAnchor: () => (anchored ? {} : undefined),
-            hasReaderAnchorCandidate: () => true,
             scheduleReaderAnchorRecheck: recheck,
-            getContentInsetEnd: (_ctx: unknown, old: number | undefined) =>
-              old ?? 188,
             updateScroll: () => undefined,
             peek$: () => true,
-            isOffsetInitialScrollSession: () => false,
-            getObservedBootstrapInitialScrollOffset: () => 1060,
             resolveInitialScrollOffset: () => 1160,
             getContentSize: () => 1660,
             DEFAULT_BOOTSTRAP_REVEAL_EPSILON: 1,
@@ -2743,11 +2775,15 @@ describe("@legendapp/list web patch", () => {
       state.props.data.push("one", "two");
       frames.shift()?.();
       inset();
-      anchored = true;
+      Object.assign(state, {
+        readerAnchorCommitted: { candidates: [{ key: "end" }] },
+      });
       inset();
       expect(recheck).toHaveBeenCalledOnce();
-      anchored = false;
-      Object.assign(state, { initialScroll: undefined });
+      Object.assign(state, {
+        readerAnchorCommitted: undefined,
+        initialScroll: undefined,
+      });
       inset();
       expect(frames).toHaveLength(0);
       expect(requestAdjust).not.toHaveBeenCalled();

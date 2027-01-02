@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import { FoldClock } from "@/components/chat/activity-fold-motion";
+import { glideTarget } from "@/components/chat/activity-fold-reserve";
 import {
   checkArrival,
   settledEnd,
@@ -40,11 +42,63 @@ test("rejects a stranded end and a completion written by ordinary follow", () =>
     from: 2048,
     to: 2108,
   };
-  expect(unexplainedStep(before, after, [list, follow])).toBe("end reissue");
-  expect(unexplainedStep(before, after, [{ ...list, to: 2045 }])).toBe(
+  expect(unexplainedStep(before, after, [list, follow], before)).toBe(
+    "end reissue",
+  );
+  expect(unexplainedStep(before, after, [{ ...list, to: 2045 }], before)).toBe(
     "list remainder",
   );
   expect(settledEnd({ top: 17222, maxTop: 17643 })).toBe(false);
+});
+
+test("caps each glide frame even after a stall and a large prefix adjustment", () => {
+  const start = {
+    top: 1000,
+    maxTop: 1000,
+    prefix: 1200,
+    upperRowTop: 200,
+    upperHeight: 60,
+    steerTop: 260,
+  };
+  const list = {
+    frame: 1,
+    order: 0,
+    source: "list",
+    path: "scrollAdjustBy",
+    from: 1000,
+    to: 1421,
+  };
+  const sample = (paid: number) => ({
+    ...start,
+    prefix: 1621,
+    maxTop: 1481,
+    top: 1421 + paid,
+    upperRowTop: 200 - paid,
+    steerTop: 260 - paid,
+  });
+  const glide = (from: number, to: number) => ({
+    frame: from ? 2 : 1,
+    order: from ? 2 : 1,
+    source: "app",
+    path: "advance ← glide",
+    from: 1421 + from,
+    to: 1421 + to,
+  });
+  // A 60 px overflow can pay 25 px in a capped frame. Even a 59 + 1
+  // split has an intermediate offset, but its first step must fail.
+  const clock = new FoldClock();
+  clock.tick(0, true);
+  const elapsed = clock.tick(225, true);
+  const capped = Math.round(glideTarget(0, 60, 1 - elapsed / 200));
+  expect(capped).toBe(25);
+  for (const step of [capped, 26, 59, 60]) {
+    expect(
+      unexplainedStep(start, sample(step), [list, glide(0, step)], start),
+    ).toBe(step === 25 ? null : "oversized glide");
+  }
+  expect(
+    unexplainedStep(sample(59), sample(60), [glide(59, 60)], start),
+  ).toBeNull();
 });
 
 test("only the running command can settle its indicator or round the end before shrink", () => {

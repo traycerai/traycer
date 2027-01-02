@@ -136,10 +136,10 @@ async function startCapture(page: Page): Promise<void> {
         upperRowTop: upper
           ? upper.getBoundingClientRect().top - bounds.top
           : null,
-        // The CSS box may be a frame ahead of the size used to position
-        // the next row. Read that size independently of both painted edges.
         endInset: scroller.style.getPropertyValue("--transcript-end-inset"),
         indicator: measuredSize("assistant:turn-burst-1:part:1"),
+        // The CSS box may be a frame ahead of the size used to position
+        // the next row. Read that size independently of both painted edges.
         upperHeight: key ? measuredSize(key) : null,
         prefix: above
           ? above.getBoundingClientRect().bottom -
@@ -279,10 +279,12 @@ function checkMotion(
   frames: readonly FrameSample[],
   writers: readonly WriterEvent[],
   shrink: number,
+  nextTool: number,
 ) {
+  const start = frames[nextTool - 1];
   for (let i = shrink; i < frames.length; i++) {
     const writes = writers.filter((w) => w.frame === i);
-    const error = unexplainedStep(frames[i - 1], frames[i], writes);
+    const error = unexplainedStep(frames[i - 1], frames[i], writes, start);
     if (error)
       throw new Error(
         JSON.stringify({
@@ -419,7 +421,7 @@ for (const firstSteer of ["during a command", "between commands"] as const) {
       body: JSON.stringify({ frameCount, shrink: fold.shrink, ...trace }),
       contentType: "application/json",
     });
-    checkMotion(trace.frames, trace.writers, fold.shrink);
+    checkMotion(trace.frames, trace.writers, fold.shrink, frameCount);
     const glide = trace.frames.slice(frameCount);
     const offsets = [trace.frames[frameCount - 1], ...glide].map(
       (f) => f.top - (f.prefix ?? 0),

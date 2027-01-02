@@ -57,7 +57,6 @@ export interface ChatScrollProbe {
   readonly mode: () => string | null;
   readonly pillShown: () => boolean;
   readonly rowTop: (messageId: string) => number | null;
-  /** The latest measured size for this physical key in the windowed list. */
   readonly foldState?: () =>
     | {
         tracking: boolean;
@@ -67,6 +66,7 @@ export interface ChatScrollProbe {
       }
     | null
     | undefined;
+  /** The latest measured size for this physical key in the windowed list. */
   readonly measuredSize?: (key: string) => number | undefined;
   /** The height of the mounted row or placeholder on the windowed fixture. */
   readonly rowHeight?: (
