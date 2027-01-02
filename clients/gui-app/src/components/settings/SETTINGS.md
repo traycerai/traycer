@@ -1249,6 +1249,10 @@ person began, nothing is sent: what was typed stays, the form says that saving
 replaces that change, and **Use the newer rules** drops what was typed. Only
 **Hosts › Overview** knows whether a running sandbox has taken the rules.
 
+A picked team whose environment id is unread is never shown as Personal
+(`configurationForPick`): the page waits, or names the team it couldn't read with
+**Retry** (`panels/sandboxes-unread-team.tsx`), and mounts none of its tabs.
+
 On **Setup**, **Setup script** is one box of a fixed height with a tab per
 system. Its header says what became of the script's image and holds **History**
 and the script's menu (**Rebuild image**, **Set up with an agent**). **History**

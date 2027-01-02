@@ -190,6 +190,7 @@ import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memo
 import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SandboxDefaultsSection } from "@/components/settings/panels/sandbox-defaults-section";
 import { SandboxNetworkSection } from "@/components/settings/panels/sandbox-network-section";
+import { SandboxesUnreadTeam } from "@/components/settings/panels/sandboxes-unread-team";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -201,63 +202,79 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  * a task's host picker, and the empty list's `New task` goes there.
  */
 export function SandboxesSettingsPanel(): ReactNode {
-  const sandboxConfigurations = useSandboxConfigurations();
-  const { configurations, personalEnvironmentId } = sandboxConfigurations;
+  const configurations = useSandboxConfigurations();
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
-  const configuration = configurationForPick(configurations, pick);
-  const listed = useConfigurationSandboxes(
-    configuration,
-    sandboxConfigurations,
+  const configuration = configurationForPick(
+    configurations.configurations,
+    pick,
   );
-  const configurationKey = configurationKeyOf(configuration);
-  const { tab, selectTab } = useSandboxesTab(configurationKey);
   return (
     <SettingsPanelShell
       title={SANDBOXES.page.label}
       description={
-        configuration.kind === "team"
+        pick.kind === "team"
           ? "Cloud machines your team's agents and shells run on."
           : "Cloud machines your agents and shells run on."
       }
       bodyClassName="overflow-visible rounded-none border-0 bg-transparent"
     >
-      <SandboxesTabs
-        // A list's order and held rows, an unsaved script or network rule, and
-        // a defaults form and its save outcome are one configuration's own.
-        key={configurationKey}
-        tab={tab}
-        onSelectTab={selectTab}
-        listLabel={
-          configuration.kind === "team"
-            ? `${configuration.teamName}'s sandboxes`
-            : SANDBOXES_TAB_GROUPS.list.label
-        }
-        listCount={listed.total}
-        list={
-          <SandboxListSection
-            configurationKey={configurationKey}
-            configuration={configuration}
-            configurations={sandboxConfigurations}
-            listed={listed}
-            tabSelected={tab === "list"}
-          />
-        }
-        setupEnvironmentId={
-          configuration.kind === "team"
-            ? configuration.environmentId
-            : personalEnvironmentId
-        }
-        defaults={<SandboxDefaultsSection configuration={configuration} />}
-        network={
-          <SandboxNetworkSection
-            configuration={configuration}
-            shown={tab === "network"}
-          />
-        }
-      />
+      {configuration === null ? (
+        <SandboxesUnreadTeam pick={pick} />
+      ) : (
+        <ConfigurationSandboxesTabs
+          configuration={configuration}
+          configurations={configurations}
+        />
+      )}
     </SettingsPanelShell>
+  );
+}
+
+function ConfigurationSandboxesTabs(props: {
+  readonly configuration: SandboxPageConfiguration;
+  readonly configurations: SandboxConfigurations;
+}): ReactNode {
+  const { configuration, configurations } = props;
+  const listed = useConfigurationSandboxes(configuration, configurations);
+  const configurationKey = configurationKeyOf(configuration);
+  const { tab, selectTab } = useSandboxesTab(configurationKey);
+  return (
+    <SandboxesTabs
+      // A list's order and held rows, an unsaved script, and a defaults form
+      // and its save outcome are one configuration's own.
+      key={configurationKey}
+      tab={tab}
+      onSelectTab={selectTab}
+      listLabel={
+        configuration.kind === "team"
+          ? `${configuration.teamName}'s sandboxes`
+          : SANDBOXES_TAB_GROUPS.list.label
+      }
+      listCount={listed.total}
+      list={
+        <SandboxListSection
+          configurationKey={configurationKey}
+          configuration={configuration}
+          configurations={configurations}
+          listed={listed}
+          tabSelected={tab === "list"}
+        />
+      }
+      setupEnvironmentId={
+        configuration.kind === "team"
+          ? configuration.environmentId
+          : configurations.personalEnvironmentId
+      }
+      defaults={<SandboxDefaultsSection configuration={configuration} />}
+      network={
+        <SandboxNetworkSection
+          configuration={configuration}
+          shown={tab === "network"}
+        />
+      }
+    />
   );
 }
 

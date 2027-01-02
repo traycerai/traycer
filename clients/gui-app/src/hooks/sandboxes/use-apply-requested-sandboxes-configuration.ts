@@ -153,10 +153,12 @@ export function useApplyRequestedSandboxesConfiguration(): void {
       reads.configurations,
       readEnvironmentPickSnapshot(),
     );
-    const shownKey = configurationKeyOf(shown);
-    selectSandboxesTab(shownKey, tab);
-    if (pick !== null && requested.kind === "filter") {
-      filterSandboxesList(shownKey, requested.filter);
+    if (shown !== null) {
+      const shownKey = configurationKeyOf(shown);
+      selectSandboxesTab(shownKey, tab);
+      if (pick !== null && requested.kind === "filter") {
+        filterSandboxesList(shownKey, requested.filter);
+      }
     }
     clearRequestedSandboxesConfiguration();
   }, [personalEnvironmentId, personalRead, reads, requested]);
