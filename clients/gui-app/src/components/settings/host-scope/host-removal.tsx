@@ -17,6 +17,7 @@ import {
   useRemovalConfirmOpen,
   useTraycerRemoval,
 } from "@/components/settings/host-scope/use-traycer-removal";
+import { ConfirmFacts } from "@/components/settings/confirm-facts";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -149,10 +150,13 @@ function TraycerRemovalNotice(props: HostRemovalProps): ReactNode {
   );
 }
 
+const WORK_STOPS =
+  "Work running on it stops, and the profiles and keys an environment put there are removed.";
+
 /**
- * Deregistration marks the host absent and tries to clear its lease.
- * It leaves credentials and local settings intact. Rejoining with the same
- * ID requires a later sign-in.
+ * The computer's id stays valid, so its next sign-in brings it back as it was.
+ * Its host learns of the removal only while its last access token is good, so
+ * one that was offline for longer stops nothing and takes nothing back.
  */
 function RemoveFromAccount(props: HostRemovalProps): ReactNode {
   const { host, hostName } = props;
@@ -161,7 +165,11 @@ function RemoveFromAccount(props: HostRemovalProps): ReactNode {
       {...props}
       removal={useDeregisterHostFromAccount(host.hostId)}
       title={`Remove ${hostName} from this account?`}
-      description={`${hostName} stops appearing in your host list and stops reporting presence. Nothing on that computer changes - Traycer stays installed and no agents, history or credentials are deleted. It won't rejoin on its own. Signing in again on that computer adds it back, with the same name and settings.`}
+      facts={[
+        WORK_STOPS,
+        "If it's offline now, that may not happen.",
+        "If you sign in on it again, it comes back with the same name and settings.",
+      ]}
       actionLabel="Remove from account"
       removedMessage={`Removed ${hostName} from this account`}
     />
@@ -169,8 +177,8 @@ function RemoveFromAccount(props: HostRemovalProps): ReactNode {
 }
 
 /**
- * Ends the computer's id as well. The computer then deletes its identity and
- * sign-in, so this never says that nothing on it is deleted.
+ * Ends the computer's id as well, so its next sign-in makes a new one. Its
+ * host learns of this whenever it is next online.
  */
 function RemoveForGood(props: HostRemovalProps): ReactNode {
   const { host, hostName } = props;
@@ -179,7 +187,13 @@ function RemoveForGood(props: HostRemovalProps): ReactNode {
       {...props}
       removal={useRemoveHostForGood(host.hostId)}
       title={`Remove ${hostName} for good?`}
-      description={`This signs ${hostName} out and takes it out of your account. You can't undo it: if you sign in on that computer again, it comes back as a new one. To keep its name and settings for the next sign-in, use Remove from account instead.`}
+      facts={[
+        "It signs out.",
+        WORK_STOPS,
+        "If it's offline, all this happens once it's online again.",
+        "A Traycer app on it stays signed in. Sign that out in Sessions.",
+        "You can't undo this. If you sign in on it again, it comes back as a new computer.",
+      ]}
       actionLabel="Remove for good"
       removedMessage={`Removed ${hostName} for good`}
     />
@@ -194,7 +208,7 @@ function AccountRemovalDialog(
       "isPending" | "mutate"
     >;
     readonly title: string;
-    readonly description: string;
+    readonly facts: readonly string[];
     readonly actionLabel: string;
     readonly removedMessage: string;
   },
@@ -212,7 +226,8 @@ function AccountRemovalDialog(
       open={open}
       onOpenChange={onOpenChange}
       title={props.title}
-      description={props.description}
+      description={null}
+      asksInLists
       cascadeSummary={null}
       actionLabel={props.actionLabel}
       isPending={removal.isPending}
@@ -227,6 +242,8 @@ function AccountRemovalDialog(
           },
         });
       }}
-    />
+    >
+      <ConfirmFacts facts={props.facts} />
+    </ConfirmDestructiveDialog>
   );
 }

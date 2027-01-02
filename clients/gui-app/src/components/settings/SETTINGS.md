@@ -7497,13 +7497,19 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     with its name and settings. The sign-in service decides this, not the
     client. **Remove for good** is `DELETE /api/v3/hosts/:id`: it ends the id, so
     the computer signs out, deletes its identity, and a later sign-in on it
-    makes a new computer. Its dialog says so, and points to Remove from account
-    for keeping the name and settings. A team's computer (404) and a sandbox
-    (409) are refused, and the toast says nothing was removed. The Remove from
-    account dialog says it won't rejoin on its own and that signing in
-    again on that computer adds it back, and the test pins self-recovery as
-    ABSENT - a dialog that promises self-recovery is the reason someone would
-    leave a host removed and expect it back. A successful removal returns Settings to the active
+    makes a new computer. A team's computer (404) and a sandbox (409) are
+    refused, and the toast says nothing was removed.
+    Each dialog lists its facts one per line (`ConfirmFacts`), and each fact is
+    what the computer's host does when it learns of the removal: it stops the
+    work running there and removes what an environment put on it. After Remove
+    for good it learns of it whenever it is next online. After Remove from
+    account it learns of it only while its last access token is good, so that
+    dialog says what may not happen on an offline computer. Neither may promise
+    that the computer comes back by itself: that is the reason someone would
+    leave a host removed and expect it back.
+    When the answer to a removal is lost, the account's list is read again:
+    gone is a success, still there is a failure, and a list that can't be read
+    gets **Couldn't confirm that this host was removed**. A successful removal returns Settings to the active
     host (`scope.returnToActive`): left pinned to the removed id, the page fell
     to the `vanished` notice ("<uuid> is no longer registered") as soon as the
     lists refreshed. `vanished` stays the answer for a host that disappears

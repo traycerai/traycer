@@ -218,4 +218,4 @@ If the host is too old to check or there's no removal button, [update the CLI](#
 
 If the dialog says **Stop the host before removing Traycer**, run `traycer host stop`, then reopen the dialog. Without the app, run `traycer host uninstall --all`. If the host won't respond, use `traycer host uninstall --all --force` only if you're prepared to lose that work. Opening the app after command-line removal can reinstall the host. To keep the app without a host, finish removal in the app.
 
-**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, finish its work and close its terminals, then run `traycer host uninstall --all` on that machine. Check the result for any service left behind.
+**A host on another machine:** **Remove from account** in that host's **⋯** menu takes it off your account and stops the work running on it; Traycer stays installed. To uninstall there, finish its work and close its terminals, then run `traycer host uninstall --all` on that machine. Check the result for any service left behind.

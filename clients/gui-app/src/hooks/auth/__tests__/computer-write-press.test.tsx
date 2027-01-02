@@ -27,7 +27,11 @@ vi.mock("@/lib/host/fleet-refresh", () => ({
   requestFleetRefresh: vi.fn(),
 }));
 
-import { useDeregisterHostFromAccount } from "@/hooks/auth/use-deregister-host-mutation";
+import {
+  useDeregisterHostFromAccount,
+  useRemoveHostForGood,
+} from "@/hooks/auth/use-deregister-host-mutation";
+import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import {
   claimFailureText,
   useTeamComputerClaim,
@@ -220,3 +224,61 @@ describe("removing a computer from the account whose press's sign-in ended while
     expect(deregister).not.toHaveBeenCalled();
   });
 });
+
+describe.each([
+  {
+    removal: "from the account",
+    useRemoval: useDeregisterHostFromAccount,
+    holdAnswer: (answer: Promise<{ kind: "network-error" }>) =>
+      vi
+        .spyOn(held().auth, "deregisterHostFromAccount")
+        .mockReturnValue(answer),
+  },
+  {
+    removal: "for good",
+    useRemoval: useRemoveHostForGood,
+    holdAnswer: (answer: Promise<{ kind: "network-error" }>) =>
+      vi.spyOn(held().auth, "removeHostForGood").mockReturnValue(answer),
+  },
+])(
+  "removing a computer $removal whose sign-in ended while the removal was out",
+  ({ useRemoval, holdAnswer }) => {
+    /** Loses the removal's answer after `signInAgain`, then lists no such host. */
+    async function loseTheAnswerAfter(signInAgain: () => Promise<void>) {
+      vi.mocked(requestFleetRefresh).mockClear();
+      const reply = Promise.withResolvers<{ kind: "network-error" }>();
+      const send = holdAnswer(reply.promise);
+      const list = vi
+        .spyOn(held().auth, "fetchRegisteredHosts")
+        .mockResolvedValue({ hosts: [] });
+      const queryClient = newQueryClient();
+      const { result } = renderHook(() => useRemoval(HOST_ID), {
+        wrapper: clientWrapper(queryClient),
+      });
+      act(() => result.current.mutate());
+      await waitFor(() => expect(send).toHaveBeenCalled());
+
+      await signInAgain();
+      reply.resolve({ kind: "network-error" });
+
+      await waitFor(() => expect(result.current.isPending).toBe(false));
+      expect(list).toHaveBeenCalled();
+      expect(result.current.isError).toBe(true);
+      expect(requestFleetRefresh).not.toHaveBeenCalled();
+    }
+
+    it("is no success once another person signed in, and tells them nothing", async () => {
+      await loseTheAnswerAfter(() => held().switchTo("user-b"));
+
+      expect(storedToastTitles()).toEqual([]);
+    });
+
+    it("says it can't confirm the removal once the same person signed in again", async () => {
+      await loseTheAnswerAfter(() => held().reenter());
+
+      expect(storedToastTitles()).toEqual([
+        "Couldn't confirm that this host was removed.",
+      ]);
+    });
+  },
+);

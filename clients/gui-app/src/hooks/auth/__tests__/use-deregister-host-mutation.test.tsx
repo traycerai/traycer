@@ -16,6 +16,8 @@ import {
 import type { RemoveHostFetchResult } from "@traycer-clients/shared/auth/remove-host";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type { DeregisterHostFetchResult } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
+import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -25,6 +27,8 @@ const deregisterHostFromAccount =
 const removeHostForGood =
   vi.fn<(hostId: string) => Promise<RemoveHostFetchResult>>();
 const refresh = vi.fn<() => Promise<readonly []>>();
+const fetchRegisteredHosts = vi.fn<AuthService["fetchRegisteredHosts"]>();
+const currentAuthEra = vi.fn<AuthService["currentAuthEra"]>();
 
 // F6: the shell capability the success path announces a membership change on.
 // Deliberately reached off the runner host, NOT the selection-authority
@@ -32,9 +36,17 @@ const refresh = vi.fn<() => Promise<readonly []>>();
 // path this change narrowed.
 const refreshHostFleet = vi.fn<() => Promise<FleetRefreshOutcome>>();
 
-const auth = { deregisterHostFromAccount, removeHostForGood } as Pick<
+const auth = {
+  deregisterHostFromAccount,
+  removeHostForGood,
+  fetchRegisteredHosts,
+  currentAuthEra,
+} as Pick<
   AuthService,
-  "deregisterHostFromAccount" | "removeHostForGood"
+  | "deregisterHostFromAccount"
+  | "removeHostForGood"
+  | "fetchRegisteredHosts"
+  | "currentAuthEra"
 >;
 const directory = { refresh } as Pick<HostDirectoryService, "refresh">;
 
@@ -59,6 +71,32 @@ function wrapperFor(queryClient: QueryClient) {
   return ({ children }: { readonly children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
+}
+
+/** The reads a removal has to bring up to date, seeded as already read. */
+function seededReads() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const keys = {
+    registry: authQueryKeys.registeredHosts(auth, null),
+    claim: authQueryKeys.claimPlacement(auth, null, "host-b"),
+    status: ["host", "host-b", "environment.status", {}] as const,
+    list: [
+      "host",
+      "cloud",
+      "environment.host.list",
+      { environmentId: "team-1" },
+    ] as const,
+  };
+  queryClient.setQueryData(keys.registry, ["host-b"]);
+  queryClient.setQueryData(keys.claim, { placed: true });
+  queryClient.setQueryData(keys.status, { status: "held" });
+  queryClient.setQueryData(keys.list, { hosts: [] });
+  return { queryClient, keys };
 }
 
 describe("useDeregisterHostFromAccount", () => {
@@ -268,32 +306,6 @@ describe("useRemoveHostForGood", () => {
     cleanup();
   });
 
-  /** The reads a removal has to bring up to date, seeded as already read. */
-  function seededReads() {
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const keys = {
-      registry: authQueryKeys.registeredHosts(auth, null),
-      claim: authQueryKeys.claimPlacement(auth, null, "host-b"),
-      status: ["host", "host-b", "environment.status", {}] as const,
-      list: [
-        "host",
-        "cloud",
-        "environment.host.list",
-        { environmentId: "team-1" },
-      ] as const,
-    };
-    queryClient.setQueryData(keys.registry, ["host-b"]);
-    queryClient.setQueryData(keys.claim, { placed: true });
-    queryClient.setQueryData(keys.status, { status: "held" });
-    queryClient.setQueryData(keys.list, { hosts: [] });
-    return { queryClient, keys };
-  }
-
   it("removes this host and refreshes what the account removal refreshes", async () => {
     removeHostForGood.mockResolvedValue({ kind: "ok" });
     const { queryClient, keys } = seededReads();
@@ -327,10 +339,6 @@ describe("useRemoveHostForGood", () => {
       says: "Nothing was removed. This is a sandbox: destroy it instead.",
     },
     { kind: "unauthorized", says: "Sign in again to try that." },
-    {
-      kind: "network-error",
-      says: "Couldn't reach Traycer to remove this host.",
-    },
   ] as const)(
     "says what a $kind answer means and takes nothing away",
     async ({ kind, says }) => {
@@ -355,6 +363,131 @@ describe("useRemoveHostForGood", () => {
       expect(queryClient.getQueryState(keys.registry)?.isInvalidated).toBe(
         false,
       );
+    },
+  );
+});
+
+describe.each([
+  {
+    removal: "Remove from account",
+    useRemoval: useDeregisterHostFromAccount,
+    loseTheAnswer: () =>
+      deregisterHostFromAccount.mockResolvedValue({ kind: "network-error" }),
+  },
+  {
+    removal: "Remove for good",
+    useRemoval: useRemoveHostForGood,
+    loseTheAnswer: () =>
+      removeHostForGood.mockResolvedValue({ kind: "network-error" }),
+  },
+])("$removal whose answer was lost", ({ useRemoval, loseTheAnswer }) => {
+  const stillThere: RegisteredHostList = {
+    hosts: [{ ...HOST_LIST_ITEM_GOLDEN_FIXTURE, hostId: "host-b" }],
+  };
+  const gone: RegisteredHostList = {
+    hosts: [{ ...HOST_LIST_ITEM_GOLDEN_FIXTURE, hostId: "host-c" }],
+  };
+
+  beforeEach(() => {
+    deregisterHostFromAccount.mockReset();
+    removeHostForGood.mockReset();
+    loseTheAnswer();
+    fetchRegisteredHosts.mockReset();
+    currentAuthEra.mockReset();
+    currentAuthEra.mockReturnValue({
+      identity: "user-a",
+      credentialGeneration: 1,
+    });
+    refresh.mockReset();
+    refresh.mockResolvedValue([]);
+    refreshHostFleet.mockReset();
+    refreshHostFleet.mockResolvedValue({ kind: "published" });
+    bindingRef.value = { auth, directory };
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function remove() {
+    const toastError = vi.spyOn(toast, "error");
+    onTestFinished(() => toastError.mockRestore());
+    const reads = seededReads();
+    const { result } = renderHook(() => useRemoval("host-b"), {
+      wrapper: wrapperFor(reads.queryClient),
+    });
+    result.current.mutate();
+    await waitFor(() => expect(result.current.isIdle).toBe(false));
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+    return { ...reads, result, toastError };
+  }
+
+  it.each([
+    { title: "the list no longer has the host", reads: [gone] },
+    {
+      title: "only a list read that joined an older one still has it",
+      reads: [stillThere, gone],
+    },
+  ])("is a removal when $title", async ({ reads }) => {
+    for (const list of reads) fetchRegisteredHosts.mockResolvedValueOnce(list);
+
+    const { result, queryClient, keys, toastError } = await remove();
+
+    expect(result.current.isSuccess).toBe(true);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refreshHostFleet).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(keys.claim)).toBeUndefined();
+    await waitFor(() => {
+      expect(queryClient.getQueryState(keys.registry)?.isInvalidated).toBe(
+        true,
+      );
+      expect(queryClient.getQueryState(keys.status)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(keys.list)?.isInvalidated).toBe(true);
+    });
+  });
+
+  it("is a failure when the account still lists the host", async () => {
+    fetchRegisteredHosts.mockResolvedValue(stillThere);
+
+    const { result, toastError } = await remove();
+
+    expect(result.current.isError).toBe(true);
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't remove this host.",
+      expect.objectContaining({
+        description: "It's still in your account. Try again.",
+      }),
+    );
+    expect(refreshHostFleet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      title: "answers nothing",
+      answer: () => fetchRegisteredHosts.mockResolvedValue(null),
+    },
+    {
+      title: "fails",
+      answer: () =>
+        fetchRegisteredHosts.mockRejectedValue(new Error("fetch failed")),
+    },
+  ])(
+    "is unconfirmed, not refused, when the list read $title",
+    async ({ answer }) => {
+      answer();
+
+      const { result, toastError } = await remove();
+
+      expect(result.current.isError).toBe(true);
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        "Couldn't confirm that this host was removed.",
+        expect.objectContaining({
+          description:
+            "Check whether it's still in Hosts before you try again.",
+        }),
+      );
+      expect(refreshHostFleet).not.toHaveBeenCalled();
     },
   );
 });

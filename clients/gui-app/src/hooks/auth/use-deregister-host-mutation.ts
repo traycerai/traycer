@@ -3,6 +3,7 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
   useWritePress,
+  writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
@@ -10,6 +11,8 @@ import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { RemoveHostFetchResult } from "@traycer-clients/shared/auth/remove-host";
 import type { DeregisterHostFetchResult } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
@@ -21,6 +24,64 @@ interface HostRemovalMutationContext {
   readonly auth: AuthService | null;
   readonly directory: HostDirectoryService | null;
   readonly userId: string | null;
+}
+
+const NOT_REMOVED = "Couldn't remove this host.";
+
+/** The removal's answer was lost, and so was the list that would have told. */
+class RemovalUnconfirmedError extends Error {
+  constructor() {
+    super("Check whether it's still in Hosts before you try again.");
+    this.name = "RemovalUnconfirmedError";
+  }
+}
+
+/** What to say of a removal that didn't end as one. */
+function notRemovedText(error: Error): string {
+  const unconfirmed =
+    error instanceof RemovalUnconfirmedError ||
+    (error instanceof SettingsSaveSignInEndedError &&
+      hostWriteFailureOutcome(error, null) === "unknown");
+  return unconfirmed
+    ? "Couldn't confirm that this host was removed."
+    : NOT_REMOVED;
+}
+
+/** Whether the account still lists the host; `null` when that can't be read. */
+async function stillListed(
+  auth: AuthService,
+  hostId: string,
+): Promise<boolean | null> {
+  try {
+    const list = await auth.fetchRegisteredHosts(
+      auth.currentAuthEra(),
+      "registry-query:mutation",
+    );
+    return list === null
+      ? null
+      : list.hosts.some((host) => host.hostId === hostId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A removal whose answer was lost may have been made, so the account's list
+ * says: gone is done, and only a list that still has the host is a failure.
+ */
+async function settleLostRemoval(
+  auth: AuthService,
+  hostId: string,
+  write: WritePress,
+): Promise<void> {
+  let listed = await stillListed(auth, hostId);
+  // That read can have joined one sent before the removal.
+  if (listed === true) listed = await stillListed(auth, hostId);
+  // The list of whoever has signed in since says nothing of this removal.
+  if (listed === null || writePressEnded(write)) {
+    throw new RemovalUnconfirmedError();
+  }
+  if (listed) throw new Error("It's still in your account. Try again.");
 }
 
 /**
@@ -36,20 +97,21 @@ interface HostRemovalMutationContext {
  * `revoked` is the one refusal that must be said out loud: a revoked row is a
  * dead tombstone, not a benign removal.
  */
-function unwrapDeregisterHostResult(result: DeregisterHostFetchResult): void {
+function unwrapDeregisterHostResult(
+  result: Exclude<DeregisterHostFetchResult, { kind: "network-error" }>,
+): void {
   if (result.kind === "ok" || result.kind === "not-found") {
     return;
   }
   if (result.kind === "revoked") {
     throw new Error("This host was revoked and can't be removed this way.");
   }
-  if (result.kind === "unauthorized") {
-    throw new Error("Sign in again to try that.");
-  }
-  throw new Error("Couldn't reach Traycer to remove this host.");
+  throw new Error("Sign in again to try that.");
 }
 
-function unwrapRemoveHostResult(result: RemoveHostFetchResult): void {
+function unwrapRemoveHostResult(
+  result: Exclude<RemoveHostFetchResult, { kind: "network-error" }>,
+): void {
   switch (result.kind) {
     case "ok":
       return;
@@ -63,8 +125,6 @@ function unwrapRemoveHostResult(result: RemoveHostFetchResult): void {
       );
     case "unauthorized":
       throw new Error("Sign in again to try that.");
-    case "network-error":
-      throw new Error("Couldn't reach Traycer to remove this host.");
   }
 }
 
@@ -83,8 +143,12 @@ export function useDeregisterHostFromAccount(
   return useHostRemovalMutation(hostId, {
     mutationKey: authMutationKeys.deregisterHostFromAccount(hostId),
     writeName: "hosts.deregister",
-    remove: async (auth) =>
-      unwrapDeregisterHostResult(await auth.deregisterHostFromAccount(hostId)),
+    remove: async (auth, write) => {
+      const result = await auth.deregisterHostFromAccount(hostId);
+      if (result.kind === "network-error")
+        await settleLostRemoval(auth, hostId, write);
+      else unwrapDeregisterHostResult(result);
+    },
   });
 }
 
@@ -98,8 +162,12 @@ export function useRemoveHostForGood(
   return useHostRemovalMutation(hostId, {
     mutationKey: authMutationKeys.removeHostForGood(hostId),
     writeName: "hosts.remove",
-    remove: async (auth) =>
-      unwrapRemoveHostResult(await auth.removeHostForGood(hostId)),
+    remove: async (auth, write) => {
+      const result = await auth.removeHostForGood(hostId);
+      if (result.kind === "network-error")
+        await settleLostRemoval(auth, hostId, write);
+      else unwrapRemoveHostResult(result);
+    },
   });
 }
 
@@ -120,7 +188,7 @@ function useHostRemovalMutation(
   removal: {
     readonly mutationKey: readonly unknown[];
     readonly writeName: string;
-    readonly remove: (auth: AuthService) => Promise<void>;
+    readonly remove: (auth: AuthService, write: WritePress) => Promise<void>;
   },
 ): UseMutationResult<void, Error, void, HostRemovalMutationContext> {
   const binding = useHostBinding();
@@ -141,12 +209,12 @@ function useHostRemovalMutation(
       onWritePress(
         write,
         removal.writeName,
-        "Couldn't remove this host.",
+        NOT_REMOVED,
         async (): Promise<void> => {
           if (binding === null) {
             throw new Error("Sign in to remove this host.");
           }
-          await removal.remove(binding.auth);
+          await removal.remove(binding.auth, write);
         },
       ),
     onSuccess: (_data, _variables, context) => {
@@ -175,6 +243,6 @@ function useHostRemovalMutation(
       });
     },
     onSettled: () => refreshComputerPlacementReads(queryClient, hostId),
-    onError: (error) => toastFromAuthError(error, "Couldn't remove this host."),
+    onError: (error) => toastFromAuthError(error, notRemovedText(error)),
   });
 }
