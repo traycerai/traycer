@@ -92,12 +92,12 @@ export type ComposerImagePreparation =
  * toasts per image, an annotation crop reports through its own attach result).
  *
  * Preparation failing is not the same as the image being unusable: a format
- * this preparer does not model (AVIF, HEIC, BMP, SVG), bytes that disagree
- * with their declared type, or a codec that will not encode all land in the
- * catch, and every one of them attaches fine today. So a failure falls back to
- * the source bytes whenever they are already under the OUTPUT ceiling — the
- * only limit that is hard downstream — and refuses only when they are not.
- * Nothing that fits is ever dropped, and nothing over the ceiling is ever sent.
+ * this preparer does not model (AVIF, HEIC, BMP, SVG) or a codec that will not
+ * encode both land in the catch, and every one of them attaches fine today. So
+ * a failure falls back to the source bytes whenever they are already under the
+ * OUTPUT ceiling — the only limit that is hard downstream — and refuses only
+ * when they are not. Nothing that fits is ever dropped, and nothing over the
+ * ceiling is ever sent.
  */
 export async function prepareComposerImageBytesOrRefuse(
   session: ImagePreparationSession,
