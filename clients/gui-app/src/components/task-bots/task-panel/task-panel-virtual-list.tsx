@@ -102,6 +102,12 @@ function measureRow(
   const size = stale
     ? Number.parseFloat(getComputedStyle(element).height)
     : (box?.blockSize ?? measureElement(element, entry, instance));
+  if (
+    size === 0 &&
+    element.hasAttribute("data-empty-row-can-collapse") &&
+    element.getClientRects().length > 0
+  )
+    return 0;
   return Number.isFinite(size) && size > 0
     ? size
     : (instance.measurementsCache.at(instance.indexFromElement(element))
@@ -1180,6 +1186,7 @@ function VirtualPanelItem(props: {
       ref={bindShell}
       data-index={index}
       data-row-key={row.key}
+      data-empty-row-can-collapse={row.estimate === 0 ? "" : undefined}
       className={cn(
         "absolute left-0 w-full",
         lift?.rowKey === row.key && "z-5",

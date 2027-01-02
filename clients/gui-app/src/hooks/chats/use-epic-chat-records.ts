@@ -1014,7 +1014,11 @@ export function invalidateTaskChatRecords(
   invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
-      hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listChatRecords") &&
+      (hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listChatRecords") ||
+        hostQueryKeys.matchesMethodOnAnyHost(
+          queryKey,
+          "epic.listArchivedChatRecords",
+        )) &&
       queryKey.at(-1) === ingestFenceIdentity,
   });
 }

@@ -1,3 +1,4 @@
+import { SidebarArchiveActive } from "./task-rail-context";
 import type { WorkerCounts } from "./worker-branches";
 import "./worker-touch-targets.css";
 import { useWorkerIndex, useWorkerOrder } from "./use-worker-index";
@@ -355,7 +356,9 @@ export function PanelWorkerProvider(props: {
   showArchived: boolean;
   children: ReactNode;
 }) {
-  const { epicId, tabId, sessionHostId, showArchived } = props;
+  const { epicId, tabId, sessionHostId } = props;
+  const pagedArchive = use(SidebarArchiveActive);
+  const showArchived = props.showArchived && !pagedArchive;
   const current = use(WorkerStatusContext);
   if (!current) throw new Error("Missing worker status");
   const { order } = current;
