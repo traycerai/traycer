@@ -1,5 +1,6 @@
 import type {
   Capabilities,
+  EnvironmentActor,
   EnvironmentBinding,
   EnvironmentVersion,
   TargetedOperation,
@@ -216,6 +217,17 @@ export type SpendView = {
     | "resumeFailed";
   schedulesWaiting: boolean;
 };
+export type WorkContextRequest = {
+  taskId: string;
+  chatId: string;
+  hostId: string;
+};
+export type WorkContext = {
+  home: TaskHome;
+  actor: EnvironmentActor;
+  target: EnvironmentVersion;
+  binding: EnvironmentBinding;
+};
 export type WorkStart = {
   operation: TargetedOperation;
   workId: string;
@@ -249,7 +261,14 @@ export type SettingList = {
 export type SettingPreviewRequest = SettingKey & {
   operation: TargetedOperation;
   scope: ShareScope;
-  action: "share" | "onlyHere" | "remove" | "follow" | "replace" | "retire";
+  action:
+    | "share"
+    | "onlyHere"
+    | "remove"
+    | "follow"
+    | "create"
+    | "replace"
+    | "retire";
 };
 export type SettingPreviewResult = {
   preview: ScopePreview;
@@ -259,7 +278,7 @@ export type SettingCommitRequest = SettingPreviewRequest & {
   previewRef: string;
 } & (
     | { action: "onlyHere"; value?: string }
-    | { action: "replace"; value: string }
+    | { action: "create" | "replace"; value: string }
     | { action: "share" | "remove" | "follow" | "retire"; value?: never }
   );
 export type SettingStatusRequest = Pick<TargetedOperation, "operationId">;

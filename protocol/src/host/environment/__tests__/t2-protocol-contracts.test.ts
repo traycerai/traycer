@@ -682,6 +682,19 @@ describe("environment.move.execute@1.1 and legacy move RPCs", () => {
       environmentMoveExecuteV10.requestSchema.safeParse(sibling).success,
     ).toBe(false);
     expect(current.parse(sibling)).toEqual(sibling);
+    expect(current.parse({ ...sibling, activeTurns: 0 })).toHaveProperty(
+      "activeTurns",
+      0,
+    );
+    expect(current.safeParse({ ...sibling, activeTurns: -1 }).success).toBe(
+      false,
+    );
+    expect(
+      environmentMoveExecuteV10.requestSchema.parse({
+        ...request,
+        activeTurns: 2,
+      }),
+    ).not.toHaveProperty("activeTurns");
     expect(
       current.safeParse({ ...sibling, targetEnvironmentId: null }).success,
     ).toBe(false);

@@ -183,6 +183,7 @@ describe("one-plan-move authn client", () => {
       targetEnvironmentId: null,
       targetTeamId: null,
       sourceSnapshot: snapshot,
+      activeTurns: 0,
       isThisHost: true,
     };
     const { cloud, requests } = fakeCloud(() => ({
@@ -289,6 +290,7 @@ describe("one-plan-move authn client", () => {
         targetEnvironmentId: null,
         targetTeamId,
         sourceSnapshot: snapshot,
+        activeTurns: 2,
         isThisHost: true,
       };
       const expectedAnswer = {
@@ -324,6 +326,7 @@ describe("one-plan-move authn client", () => {
         targetEnvironmentId: null,
         targetTeamId,
         sourceSnapshot: snapshot,
+        activeTurns: 2,
         isThisHost: true,
         expectedPlanHash: plan.planHash,
         expectedDestRevision: plan.destRevision,

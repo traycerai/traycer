@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  actorSchema,
   bindingSchema,
   capabilitiesSchema,
   ownerSchema,
@@ -312,6 +313,17 @@ export const spendViewSchema = lazySchema(() =>
 const work = lazySchema(() =>
   z.strictObject({ workId: id, admissionId: id, stopEpisode: revision }),
 );
+export const workContextRequestSchema = lazySchema(() =>
+  z.strictObject({ taskId: id, chatId: id, hostId: id }),
+) satisfies z.ZodType<Wire.WorkContextRequest>;
+export const workContextSchema = lazySchema(() =>
+  z.strictObject({
+    home: taskHomeSchema,
+    actor: actorSchema,
+    target,
+    binding: bindingSchema,
+  }),
+) satisfies z.ZodType<Wire.WorkContext>;
 export const workStartSchema = lazySchema(() =>
   z.strictObject({
     operation,
@@ -356,6 +368,7 @@ export const settingPreviewRequestSchema = lazySchema(() =>
       "onlyHere",
       "remove",
       "follow",
+      "create",
       "replace",
       "retire",
     ]),
@@ -372,7 +385,7 @@ export const settingCommitRequestSchema = lazySchema(() =>
       value: z.string().optional(),
     }),
     settingPreviewRequestSchema.extend({
-      action: z.literal("replace"),
+      action: z.enum(["create", "replace"]),
       previewRef: id,
       value: z.string(),
     }),

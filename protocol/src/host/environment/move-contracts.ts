@@ -1046,7 +1046,10 @@ const environmentMoveExecuteRequestSchemaV10 = lazySchema(() =>
 // The legacy reader keeps its original set of directions.
 export const environmentMoveExecuteRequestSchemaV11 = lazySchema(() =>
   environmentMoveExecuteRequestSchemaV10
-    .extend({ direction: moveDirectionSchema })
+    .extend({
+      direction: moveDirectionSchema,
+      activeTurns: z.int().nonnegative().optional(),
+    })
     .refine(
       (request) =>
         request.direction !== "personal_to_personal" ||

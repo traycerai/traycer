@@ -109,6 +109,8 @@ export interface OnePlanMoveTarget {
   readonly targetTeamId: string | null;
   /** The computer's own snapshot; null only for a team computer that cannot answer. */
   readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
+  /** The subject computer's report. Omit when the count is unknown. */
+  readonly activeTurns?: number;
   /** The computer the app runs on; part of the plan, so the same on both calls. */
   readonly isThisHost: boolean;
 }
@@ -193,6 +195,9 @@ function targetBody(target: OnePlanMoveTarget): Record<string, unknown> {
     targetEnvironmentId: target.targetEnvironmentId,
     targetTeamId: target.targetTeamId,
     sourceSnapshot: target.sourceSnapshot,
+    ...(target.activeTurns === undefined
+      ? {}
+      : { activeTurns: target.activeTurns }),
     isThisHost: target.isThisHost,
   };
 }
