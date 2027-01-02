@@ -38,6 +38,8 @@ import {
   memo,
   use,
   useCallback,
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -587,6 +589,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   // at: it can become ready on a first measure its rows have since left, and
   // move them a frame later when it takes their new size.
   const loadedRef = useRef(false);
+  const heldTooLongRef = useRef(false);
   const reportShownOnceMeasured = useCallback((): void => {
     const list = listRef.current;
     if (
@@ -595,7 +598,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       !visible ||
       shownListener.isShown() ||
       list === null ||
-      !listHoldsDrawnSizes(list, rows.length)
+      (!heldTooLongRef.current && !listHoldsDrawnSizes(list, rows.length))
     )
       return;
     shownListener.shown();
@@ -615,6 +618,20 @@ export const ChatTimeline = memo(function ChatTimeline({
     // when the listener attaches and when a retained tab becomes visible.
     reportShownOnceMeasured();
   }, [drawsList, shownListener, reportShownOnceMeasured]);
+  // Nothing measures again on its own, so a height the list never takes would
+  // hold the rows for good. Rows that may still move beat rows nobody sees.
+  const reportHeldTooLong = useEffectEvent((): void => {
+    heldTooLongRef.current = true;
+    reportShownOnceMeasured();
+  });
+  useEffect(() => {
+    if (!waitingForRows || !visible) return;
+    const timer = setTimeout(reportHeldTooLong, ROWS_HELD_MAX_MS);
+    return () => {
+      clearTimeout(timer);
+      heldTooLongRef.current = false;
+    };
+  }, [waitingForRows, visible]);
   useHoldChatPaint(waitingForRows);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
@@ -1115,7 +1132,15 @@ function useRowsHeldUnseen(listener: TranscriptShownListener | null): boolean {
   );
 }
 
-/** Whether the list holds each row it draws at the height it is drawn at. */
+/** How long a chat on screen holds its rows for a height the list lacks. */
+const ROWS_HELD_MAX_MS = 2_000;
+
+/**
+ * Whether the list holds each row it draws at the height it is drawn at. The
+ * list keeps whole pixels, and under page zoom a row it measured at 487.5
+ * reads back a hair less, more than half a pixel from the 488 it keeps. Only
+ * a whole pixel is a height the list does not have yet.
+ */
 function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
   const state = list.getState();
   let drawn = false;
@@ -1126,7 +1151,7 @@ function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
     const size = state.sizeAtIndex(index);
     if (
       size === undefined ||
-      Math.abs(size - element.getBoundingClientRect().height) > 0.5
+      Math.abs(size - element.getBoundingClientRect().height) >= 1
     )
       return false;
   }
