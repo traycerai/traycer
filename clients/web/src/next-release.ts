@@ -1,5 +1,7 @@
 /** How often an open page asks whether the website has changed. */
 const CHECK_EVERY_MS = 30 * 60_000;
+/** More requests than a page sends for files: a browser lists only 250. */
+const LISTED_REQUESTS = 3_000;
 
 type FileNames = Readonly<Record<string, string>>;
 
@@ -18,6 +20,7 @@ interface Page {
 export function keepNextReleaseReady(): void {
   const running = readPage(document);
   if (running === null) return;
+  performance.setResourceTimingBufferSize(LISTED_REQUESTS);
   const fetched = new Set<string>();
   const check = async (): Promise<void> => {
     if (savesData()) return;

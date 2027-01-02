@@ -41,6 +41,7 @@ function owner(
   return {
     binding: bound,
     acceptsLiveSlot: true,
+    earlyBox: true,
     dock: null,
     dockRows: null,
     lowerRowsDrawn: () => undefined,

@@ -769,4 +769,42 @@ describe("stream flush coordinator", () => {
 
     expect(fake.frameCount()).toBe(1);
   });
+
+  it("keeps the rest after a slow piece when another chat draws a quick one meanwhile", () => {
+    const fake = createFakeTimers();
+    const coordinator = createStreamFlushCoordinator(fake.timers);
+    const slow = registerFakeStore(coordinator);
+    const quick = registerFakeStore(coordinator);
+    slow.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(90);
+    slow.bufferDelta();
+    quick.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(1);
+    expect(quick.flushCount()).toBe(1);
+
+    slow.bufferDelta();
+    fake.advance(88);
+    expect(fake.frameCount()).toBe(0);
+    fake.advance(1);
+    fake.fireFrame();
+    expect(slow.flushCount()).toBe(2);
+  });
+
+  it("rests no longer than after a slow piece once the page has slept", () => {
+    const fake = createFakeTimers();
+    const store = registerFakeStore(createStreamFlushCoordinator(fake.timers));
+    store.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(600_000);
+    store.bufferDelta();
+    fake.advance(FRAME_TIMEOUT_FALLBACK_MS);
+    fake.advance(FRAME_TIMEOUT_FALLBACK_MS);
+    expect(store.flushCount()).toBe(2);
+    store.bufferDelta();
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+    fake.fireFrame();
+    expect(store.flushCount()).toBe(3);
+  });
 });

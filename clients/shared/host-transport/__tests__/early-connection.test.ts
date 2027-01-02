@@ -112,6 +112,29 @@ it("sends the app's own request when the early one never completed", async () =>
   ).resolves.toMatchObject({ kind: "ok" });
 });
 
+it("sends the app's own request when the early one was refused", async () => {
+  network.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  begin(null);
+  await expect(
+    fetchRegisteredHostsViaHttp(AUTHN, "sign-in"),
+  ).resolves.toMatchObject({ kind: "ok" });
+  expect(countOf("/hosts")).toBe(2);
+});
+
+it("hands over the grant for as long as its leg is kept", async () => {
+  begin("host-1");
+  await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1));
+  vi.advanceTimersByTime(19_000);
+  await expect(
+    mintRelayPassWithHostTokenViaHttp(AUTHN, "host-1", "sign-in"),
+  ).resolves.toMatchObject({ grant: { grant: "early-grant" } });
+  // The app dials a while after it took the grant.
+  vi.advanceTimersByTime(5_000);
+  createWhatwgStreamWebSocketFactory().create(LEG, "interactive");
+  expect(FakeSocket.made).toHaveLength(1);
+  expect(FakeSocket.made[0].readyState).not.toBe(FakeSocket.CLOSED);
+});
+
 it("hands over one grant and the leg it opened, with all the leg has said", async () => {
   begin("host-1");
   await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1));
@@ -179,7 +202,7 @@ it("closes its leg when the app comes too late for the grant", async () => {
   begin("host-1");
   await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1));
   const [early] = FakeSocket.made;
-  vi.advanceTimersByTime(5_000);
+  vi.advanceTimersByTime(20_000);
   await expect(
     mintRelayPassWithHostTokenViaHttp(AUTHN, "host-1", "sign-in"),
   ).resolves.toMatchObject({ grant: { grant: "later" } });
