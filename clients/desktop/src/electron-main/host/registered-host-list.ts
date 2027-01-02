@@ -1,3 +1,8 @@
+import {
+  directoryRegistrationStore,
+  hostVerificationCode,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import { registration } from "@traycer-clients/shared/host-client/host-registration";
 import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import type { RegistryAuthority } from "@traycer-clients/shared/host-client/host-registration";
 import {
@@ -5,6 +10,7 @@ import {
   type DirectoryResult,
 } from "@traycer-clients/shared/host-client/ordered-directory";
 import {
+  hostRegistryUrl,
   readHostDirectory,
   type BlockedHost,
   type HostRegistryCheck,
@@ -98,6 +104,51 @@ export function directoryLogin(
   return login;
 }
 
+// Only live dialogs need observations. A conflicting pair can leave the
+// same "withheld" lookup, so compare the actual directory row.
+const reviews = new Set<{
+  login: DirectoryLogin;
+  hostId: string;
+  code: string;
+  current: boolean;
+}>();
+
+export function watchKeyReview(
+  login: DirectoryLogin,
+  hostId: string,
+  code: string,
+) {
+  const review = { login, hostId, code, current: true };
+  reviews.add(review);
+  return {
+    current: () => review.current,
+    dispose: () => {
+      reviews.delete(review);
+    },
+  };
+}
+
+function canReviewHostKey(
+  row: HostListItem,
+  userId: string,
+  registry: string,
+): boolean {
+  if (
+    row.owner?.kind !== "user" ||
+    row.owner.id !== userId ||
+    row.registrationRevision !== undefined
+  )
+    return false;
+  const prior = directoryRegistrationStore()?.legacy(registry, row.hostId);
+  const offered = registration(row);
+  return (
+    !!prior &&
+    !!offered &&
+    prior.publicKey !== offered.publicKey &&
+    (prior.pqPublicKey === null || offered.pqPublicKey !== null)
+  );
+}
+
 export function readDesktopDirectory(options: {
   service: string;
   login: DirectoryLogin;
@@ -133,12 +184,33 @@ export function readDesktopDirectory(options: {
       check,
       info: (line) => log.info(line),
       coverageLost: (revision) => login.coverageLost?.(revision),
+      checkReviews(lookup) {
+        for (const review of reviews) {
+          if (review.login !== login || !review.current) continue;
+          const row = lookup(review.hostId);
+          if (row === undefined) continue;
+          review.current =
+            row !== null &&
+            row.owner?.kind === "user" &&
+            row.owner.id === authority.userId &&
+            row.registrationRevision === undefined &&
+            hostVerificationCode(
+              row.hostId,
+              row.publicKey,
+              row.pqPublicKey ?? null,
+            ) === review.code;
+        }
+      },
       listedRefusal(row) {
         blocked.push({
           hostId: row.hostId,
           displayName: row.displayName,
           staging: config.environment === "staging",
-          canVerify: false,
+          canVerify: canReviewHostKey(
+            row,
+            authority.userId,
+            hostRegistryUrl(options.service),
+          ),
         });
       },
       live: changed

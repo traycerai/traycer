@@ -83,6 +83,9 @@ export interface DirectoryRead extends RegistrationRead {
   coverageLost?(revision: number): void;
   /** Desktop can show an authorized refusal even with no admitted row. */
   listedRefusal?(row: HostListItem): void;
+  /** Check in-flight desktop approvals before pin settlement can queue behind them.
+   * Null means absent or invalid. Undefined means this read cannot decide. */
+  checkReviews?(lookup: (id: string) => HostListItem | null | undefined): void;
   /** Live interest owns its own correction. A one-shot only spends a due check at issue. */
   readonly live?: {
     current(): boolean;
@@ -735,6 +738,14 @@ export class DirectoryIssue {
       if (!eligible() || scope.coverage.revision !== revision)
         return { kind: "discarded" };
     }
+    read.checkReviews?.((id) => {
+      if (!raw.has(id)) return proves(id) ? null : undefined;
+      const row = valid.get(id)?.row;
+      const right = initial(id, row?.owner ?? undefined);
+      if (right === "excluded" || right === "lost" || right === "disputed")
+        return undefined;
+      return row ?? null;
+    });
     const coverage = scope.coverage;
     const generation = scope.generation;
     const authority = read.authority;

@@ -13,6 +13,7 @@ import { z } from "zod";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   applyHostKeyPins,
+  hostVerificationCode,
   clearHostKeyPinStore,
   type HostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -20,7 +21,10 @@ import {
   pqKeyWire,
   staticKeyHex,
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
-import { installDesktopHostKeyPins } from "../host-key-pins";
+import {
+  installDesktopHostKeyPins,
+  verifyDesktopHostKey,
+} from "../host-key-pins";
 
 const savedPins = z.looseObject({
   pins: z.record(z.string(), z.string()),
@@ -120,6 +124,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 vi.mock("electron", () => ({
+  dialog: { showMessageBox: async () => ({ response: 1 }) },
   app: { getPath: () => electronState.userDataPath },
 }));
 
@@ -648,6 +653,36 @@ describe("desktop registration settlement", () => {
       ),
     ).toEqual([["[host-key-pin] accepted changed key host=durable-host"]]);
   });
+  it("cancels manual approval when the first number arrives before rename", async () => {
+    const original = { ...hostRow(pqKeyWire("old")), owner };
+    const replacement = {
+      ...hostRow(fifteen.pqPublicKey),
+      owner,
+      publicKey: fifteen.publicKey,
+    };
+    expect(await list(original)).toMatchObject({ kind: "present" });
+    const staged = pause("before-rename");
+    const approval = verifyDesktopHostKey({
+      hostId: original.hostId,
+      code: hostVerificationCode(
+        original.hostId,
+        replacement.publicKey,
+        fifteen.pqPublicKey,
+      ),
+      isCurrent: () => true,
+      readHost: async () => replacement,
+    });
+    await staged.entered;
+    const numbered = list({ ...original, registrationRevision: "0" });
+    staged.release();
+    expect(await approval).toBe(false);
+    expect(await numbered).toMatchObject({ kind: "present" });
+    reopen();
+    expect(
+      await list({ ...replacement, registrationRevision: "0" }),
+    ).toMatchObject({ reason: "conflict" });
+  });
+
   function pause(at: string) {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();

@@ -187,6 +187,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "A local pin pair awaiting directory sync after rename. The store drops it on exact readback after sync or when the store closes. No account data or access decision carries across sign-ins.",
   },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The code confirmed before an interrupted pin save. Recovery verifies the installed pair against that code and reports success only for the matching offer.",
+  },
   "shared/host-client/ordered-directory.ts::legacy": {
     class: "NOT-AN-ANSWER",
     reason:

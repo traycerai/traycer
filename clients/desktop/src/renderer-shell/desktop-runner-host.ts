@@ -146,6 +146,7 @@ import type {
   DisplayTopology,
   FileDownloadUrlInput,
   FileSaveResult,
+  HostKeyPinMismatch,
   InstalledFont,
   PendingCertificateError,
   ProcessMetricsSnapshot,
@@ -165,6 +166,7 @@ export type {
   CertificateTrustScope,
   DisplaySnapshot,
   DisplayTopology,
+  HostKeyPinMismatch,
   PendingCertificateError,
   ProcessMetricsSnapshot,
   TrustedCertificateEntry,
@@ -823,9 +825,13 @@ export interface DesktopPlatformBridge {
     };
   };
   hostKeyPin: {
+    onMismatch(handler: (entry: HostKeyPinMismatch) => void): {
+      dispose: () => void;
+    };
     onPqSignal(handler: (entry: HostPqKeySignal) => void): {
       dispose: () => void;
     };
+    verify(hostId: string, code: string): Promise<boolean>;
     snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
   };
   display: {
@@ -1432,6 +1438,10 @@ export class DesktopRunnerHost implements IRunnerHost {
     } finally {
       signal?.removeEventListener("abort", cancel);
     }
+  }
+
+  verifyHostKey(hostId: string, code: string): Promise<boolean> {
+    return this.platform.hostKeyPin.verify(hostId, code);
   }
 
   private publishFleet(push: RegisteredHostsPush) {

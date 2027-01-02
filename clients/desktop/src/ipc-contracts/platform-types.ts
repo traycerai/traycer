@@ -132,6 +132,10 @@ export interface PendingCertificateError {
   readonly observedAt: number;
 }
 
+export interface HostKeyPinMismatch {
+  readonly hostId: string;
+}
+
 export interface DisplaySnapshot {
   readonly id: number;
   readonly bounds: { x: number; y: number; width: number; height: number };
