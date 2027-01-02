@@ -113,7 +113,10 @@ function undecidedHost(): FakeRelayHost {
   const relay = new FakeRelayHost();
   relay.floorRpcManifest = { "host.status": V1 };
   relay.streamManifest = { "cursor.subscribe": V1 };
-  relay.openAckCapabilities = [SESSION_CAPABILITY_EARLY_REQUESTS];
+  relay.openAckCapabilities = [
+    SESSION_CAPABILITY_EARLY_REQUESTS,
+    SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
+  ];
   relay.openAckHostInstanceId = "process-1";
   relay.stallOpens = true;
   return relay;
@@ -227,6 +230,14 @@ describe("requests behind the first open", () => {
       "the host discards what comes early",
       (relay: FakeRelayHost) =>
         helloOf(relay).replace(SESSION_CAPABILITY_EARLY_REQUESTS, "other"),
+    ],
+    [
+      "the host takes no correction of the cloud verdict",
+      (relay: FakeRelayHost) =>
+        helloOf(relay).replace(
+          SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
+          "other",
+        ),
     ],
     ["what is kept is damaged", () => "{"],
   ])("wait for the answer when %s", async (_why, keptFor) => {
@@ -413,10 +424,6 @@ describe("requests behind the first open", () => {
 
   it("wait behind the correction when the cloud verdict changed after the open", async () => {
     const relay = undecidedHost();
-    relay.openAckCapabilities = [
-      SESSION_CAPABILITY_EARLY_REQUESTS,
-      SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
-    ];
     let authorized = true;
     const { session } = startSessionWith(
       relay,

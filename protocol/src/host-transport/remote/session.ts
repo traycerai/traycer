@@ -10637,7 +10637,15 @@ export class RemoteSession<
 const CREDENTIAL_CHUNKS_RESENDABLE =
   2 * Math.floor(RESUME_RING_BYTES / BULK_CHUNK_SIZE_BYTES) + 1;
 
-/** The kept hello of a host that serves what follows its `open`, or `null`. */
+const EARLY_CAPABILITIES = [
+  SESSION_CAPABILITY_EARLY_REQUESTS,
+  SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
+] as const;
+
+/**
+ * The kept hello of a host that serves what follows its `open`, or `null`. Such
+ * a host also takes a correction of the cloud verdict that `open` carried.
+ */
 function readKeptHello(
   kept: KeptHostHello | null,
 ): SessionOpenAckPayload | null {
@@ -10646,7 +10654,7 @@ function readKeptHello(
   try {
     const hello = sessionOpenAckPayloadSchema.safeParse(JSON.parse(raw));
     return hello.success &&
-      hello.data.capabilities.includes(SESSION_CAPABILITY_EARLY_REQUESTS)
+      EARLY_CAPABILITIES.every((tag) => hello.data.capabilities.includes(tag))
       ? hello.data
       : null;
   } catch {
@@ -10656,7 +10664,7 @@ function readKeptHello(
 
 /** The capabilities a request goes by. Every other one waits for the `openAck`. */
 const REQUEST_CAPABILITIES = [
-  SESSION_CAPABILITY_EARLY_REQUESTS,
+  ...EARLY_CAPABILITIES,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY,
