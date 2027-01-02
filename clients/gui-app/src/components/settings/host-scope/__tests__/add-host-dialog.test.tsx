@@ -383,21 +383,23 @@ describe("Installing in a named environment", () => {
     useAuthStore.setState(initial);
   });
   function openInstall(
-    kind: "personal" | "team",
+    kind: "personal" | "team" | "default",
     negotiated: boolean,
     allowed: boolean,
   ) {
     scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: false };
     const { source } = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
     const owner =
-      kind === "team" ? { kind, teamId: "team" } : { kind, userId: "person" };
+      kind === "team"
+        ? { kind, teamId: "team" }
+        : { kind: "personal" as const, userId: "person" };
     const page: DirectoryPage = {
       nextCursor: null,
       owners: [
         {
           owner,
           directoryRevision: source.directoryRevision,
-          total: 2,
+          total: kind === "default" ? 1 : 2,
           seatId: null,
           capabilities: [],
         },
@@ -406,10 +408,10 @@ describe("Installing in a named environment", () => {
         {
           ...source,
           owner,
-          name: "Projects",
+          name: kind === "default" ? "Default" : "Projects",
           audience: kind === "team" ? "chosen" : "personal",
           role: "editor",
-          isDefault: false,
+          isDefault: kind === "default",
           orderKey: "1",
           capabilities: allowed
             ? ["read", "installComputer", "useComputer"]
@@ -417,9 +419,9 @@ describe("Installing in a named environment", () => {
         },
       ],
     };
-    const methods = new Map([
-      ["scoped.host.directory", { major: 1, minor: 0 }],
-    ]);
+    const methods = new Map<string, { major: number; minor: number }>();
+    if (kind !== "default" || negotiated)
+      methods.set("scoped.host.directory", { major: 1, minor: 0 });
     if (negotiated) methods.set("scoped.host.install", { major: 1, minor: 0 });
     useAuthStore.setState({
       status: "signed-in",
@@ -432,9 +434,30 @@ describe("Installing in a named environment", () => {
       shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
     });
     useAddHostDialogStore.getState().openDialog([]);
-    mountAddHostDialog();
-    return source.environmentId;
+    return { id: source.environmentId, ...mountAddHostDialog() };
   }
+  it.each([true, false])(
+    "keeps Set up host without another question for Personal Default alone (methods=%s)",
+    async (negotiated) => {
+      const { rerender } = openInstall("default", negotiated, true);
+      expect(screen.queryByRole("combobox", { name: "Connect to" })).toBeNull();
+      const host = await hostOption({
+        hostId: "host-new",
+        name: "Office",
+        registered: true,
+        connectable: true,
+      });
+      scopeMocks.scope = {
+        hosts: [host],
+        isLoading: false,
+        listsFailed: false,
+      };
+      rerender(<AddHostDialog />);
+      expect(screen.getByRole("button", { name: "Set up host" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    },
+  );
+
   it("withholds legacy setup while the directory is still paging", () => {
     useAuthStore.setState({
       status: "signed-in",
@@ -454,7 +477,7 @@ describe("Installing in a named environment", () => {
     ).toBe(true);
   });
   it("uses the selected team environment ID in the install command", async () => {
-    const id = openInstall("team", true, true);
+    const { id } = openInstall("team", true, true);
     await selectHome("Acme / Projects");
     expect(screen.getByTestId("add-host-steps").textContent).toContain(
       `traycer host install --environment '${id}'`,

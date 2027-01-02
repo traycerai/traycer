@@ -92,7 +92,7 @@ export function ConnectComputer(props: {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Connect {name}</DialogTitle>
+        <DialogTitle className="wrap-anywhere">Connect {name}</DialogTitle>
         <DialogDescription>
           Choose an environment for this computer.
         </DialogDescription>

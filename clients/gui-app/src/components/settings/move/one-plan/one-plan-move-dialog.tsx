@@ -1,7 +1,11 @@
 import { scopedComputerReview } from "./scoped-computer-route";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { ScopedComputerMove } from "./scoped-computer-move";
-import type { ComputerAddress } from "@/hooks/environment/computer-placement";
+import { scopedIdentity } from "@/hooks/environment/scoped-authn";
+import {
+  onlyPersonalDefault,
+  type ComputerAddress,
+} from "@/hooks/environment/computer-placement";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { environmentLabel } from "@/components/environments/environment-view";
 import {
@@ -261,13 +265,30 @@ interface ConfirmSlot {
 function useScopedOpening(
   request: MoveDialogRequest,
   destination: MoveDestination | null,
+  mode: OnePlanMoveMode,
 ) {
+  const single = useAuthStore((state) =>
+    onlyPersonalDefault(scopedIdentity(state.contextMetadata)),
+  );
   const hasDirectory = useAuthStore(
     (state) =>
       !!state.contextMetadata?.directory ||
       !!state.contextMetadata?.directoryIncomplete,
   );
   const [scopedOpening] = useState(hasDirectory);
+  const [openedSingle] = useState(single);
+  if (
+    mode === "legacy" &&
+    single &&
+    openedSingle &&
+    request.sourceEnvironmentId === undefined &&
+    request.from !== "team" &&
+    (destination === null ||
+      destination.kind === "local" ||
+      (destination.kind === "personal" &&
+        destination.environmentId === undefined))
+  )
+    return false;
   return (
     scopedOpening ||
     hasDirectory ||
@@ -300,7 +321,6 @@ function OpenOnePlanMoveDialog(props: {
   const client = useHostClientForHostId(request.hostId);
   const scope = useNamedHostScope(request.hostId);
   const destination = reviewedDestination(request);
-  const scoped = useScopedOpening(request, destination);
   const direction =
     destination === null ? null : moveDirectionOf(request.from, destination);
   const availableMode = useOnePlanMoveMode(
@@ -313,6 +333,7 @@ function OpenOnePlanMoveDialog(props: {
   // the reply. Dismissal or a new opening still retires that session.
   const confirmSlot = useWriteSlot<PlanSource>();
   const mode = confirmSlot.holder ?? availableMode;
+  const scoped = useScopedOpening(request, destination, mode);
 
   // Older host moving Local -> Personal: hand off directly to legacy MoveSheet.
   const handoffLegacyMoveSheet =
@@ -477,11 +498,12 @@ function NamedComputerRoute(props: Omit<RouteProps, "mode">) {
     "environment.previewLocalFacts",
   );
   let mode = available;
-  if (mode === "stored")
-    mode =
-      scope.status === "unreachable" || scope.status === "vanished"
-        ? "unreachable"
-        : "needs_update";
+  if (
+    mode === "stored" &&
+    scope.status !== "unreachable" &&
+    scope.status !== "vanished"
+  )
+    mode = "needs_update";
   if (
     mode === "legacy" ||
     (mode === "live" &&
@@ -1224,9 +1246,10 @@ function PlannedRouteSession(props: {
     });
     return {
       reading: planQuery.data,
-      review: address
-        ? scopedComputerReview(review, address, planQuery.data)
-        : review,
+      review:
+        address && planQuery.data.target.sourceSnapshot
+          ? scopedComputerReview(review, address, planQuery.data)
+          : review,
     };
   }, [
     address,
@@ -1587,7 +1610,7 @@ function PlannedRouteSession(props: {
             hostId={request.hostId}
             direction={direction}
             currentEnvironmentId={currentEnvironmentId ?? targetTeamEnvId}
-            scoped={!!address}
+            scoped={!!address && source === "live"}
             personalProfiles={leave.personalProfiles}
             previewError={leave.previewError}
             onRetryPreview={leave.retryPreview}
