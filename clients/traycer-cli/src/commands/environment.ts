@@ -18,6 +18,8 @@ import {
 import type { CommandFn, CommandResult } from "../runner/runner";
 
 export type EnvironmentCommand =
+  | { kind: "spend"; environment: string }
+  | { kind: "limit"; environment: string; credits: string; revision: string }
   | { kind: "list" }
   | { kind: "create"; team: string | null; name: string; members: string }
   | { kind: "status"; operationId: string }
@@ -44,6 +46,14 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
       return input.kind === "move"
         ? move(session, input)
         : confirmMove(session, input.operationId);
+    }
+    if (input.kind === "spend" || input.kind === "limit") {
+      const { spend } = await import("./environment-spend");
+      return spend(
+        session,
+        input.environment,
+        input.kind === "limit" ? input : null,
+      );
     }
     if (input.kind !== "hostList") {
       const { people } = await import("./environment-people");

@@ -927,7 +927,7 @@ function registerEnvironmentCommands(program: Command): void {
         members: String(opts.members),
       }),
   );
-  for (const kind of ["request", "access"] as const) {
+  for (const kind of ["request", "access", "spend"] as const) {
     withRunner(
       environment.command(kind).argument("<environment>"),
       (_, [selector]) =>
@@ -956,6 +956,21 @@ function registerEnvironmentCommands(program: Command): void {
         revision: String(opts.revision),
       }),
   );
+  withRunner(
+    environment
+      .command("limit")
+      .argument("<environment>")
+      .requiredOption("--credits <credits>")
+      .requiredOption("--revision <revision>"),
+    (opts, [selector]) =>
+      buildEnvironmentCommand({
+        kind: "limit",
+        environment: selector ?? "",
+        credits: String(opts.credits),
+        revision: String(opts.revision),
+      }),
+  );
+
   withRunner(
     environment.command("status").argument("<operation-id>"),
     (_, [operationId]) =>
