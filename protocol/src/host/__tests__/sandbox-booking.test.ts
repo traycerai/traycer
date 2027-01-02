@@ -19,6 +19,7 @@ import {
 import {
   ACCESS_ORDER,
   ACCESS_REFUSAL,
+  AGENT_PURCHASE_REQUEST,
   BALANCE_REFUSAL,
   BOOKED_MAC_ROW,
   BOOKING_CATALOGUE,
@@ -306,6 +307,36 @@ describe("booking requests", () => {
       ),
     ]) {
       expect(sandboxBookingRequestSchema.safeParse(request).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("accepts a chat id only on a purchase with an originating task", () => {
+    for (const agentId of [
+      "c",
+      AGENT_PURCHASE_REQUEST.agentId,
+      "c".repeat(64),
+    ]) {
+      const request = { ...AGENT_PURCHASE_REQUEST, agentId };
+      expect(sandboxBookingRequestSchema.parse(request)).toStrictEqual(request);
+    }
+    for (const invalid of [
+      {
+        ...AGENT_PURCHASE_REQUEST,
+        createdByTaskId: null,
+        quote: {
+          ...TERM_OFFER,
+          intent: { ...TERM_OFFER.intent, createdByTaskId: null },
+        },
+      },
+      { ...REUSE_REQUEST, agentId: AGENT_PURCHASE_REQUEST.agentId },
+      ...["", "c".repeat(65), null, 3].map((agentId) => ({
+        ...PURCHASE_REQUEST,
+        agentId,
+      })),
+    ]) {
+      expect(sandboxBookingRequestSchema.safeParse(invalid).success).toBe(
         false,
       );
     }

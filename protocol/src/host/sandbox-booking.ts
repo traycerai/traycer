@@ -267,11 +267,20 @@ export const sandboxBookingRequestSchema = lazySchema(() => {
       .strictObject({
         ...fields,
         createdByTaskId,
+        // The server verifies the chat against the quoted task and caller.
+        agentId: z.string().min(1).max(64).optional(),
         quote: purchaseQuote,
         autoRenew: z.boolean().optional(),
       })
       .refine(
-        ({ quote, clientRequestId, environmentId, createdByTaskId: taskId }) =>
+        ({
+          quote,
+          clientRequestId,
+          environmentId,
+          createdByTaskId: taskId,
+          agentId,
+        }) =>
+          (agentId === undefined || taskId !== null) &&
           quote.intent.clientRequestId === clientRequestId &&
           quote.intent.environmentId === environmentId &&
           quote.intent.createdByTaskId === taskId,
