@@ -6,7 +6,11 @@ vi.mock("sonner", () => ({
     (message: string, options: { id?: string } | undefined) => {
       hoisted.toasts.push({ message, options });
     },
-    { success: () => undefined, info: () => undefined },
+    {
+      success: () => undefined,
+      info: () => undefined,
+      dismiss: () => undefined,
+    },
   ),
 }));
 
