@@ -295,6 +295,111 @@ function blockingOf(
   }).blocking;
 }
 
+describe("per-slot JSON Schema documents", () => {
+  function slots(request: z.ZodType, response: z.ZodType) {
+    return surfaceOfUnary({ "host.echo": unaryV10(request, response) }).unary[
+      "host.echo"
+    ].schemas["1.0"];
+  }
+
+  it("blocks a nested type change when request and response enter a cycle at different objects", () => {
+    const a = z.object({
+      x: z.string(),
+      get child(): z.ZodOptional<typeof b> {
+        return b.optional();
+      },
+      get sibling(): z.ZodOptional<typeof b> {
+        return b.optional();
+      },
+    });
+    const b = z.object({
+      get a(): z.ZodOptional<typeof a> {
+        return a.optional();
+      },
+    });
+    const p = z.object({
+      x: z.number(),
+      get child(): z.ZodOptional<typeof q> {
+        return q.optional();
+      },
+    });
+    const q = z.object({
+      get a(): z.ZodOptional<typeof p> {
+        return p.optional();
+      },
+    });
+    const request = z.object({ data: a });
+    const released = z.object({ a: p.optional() });
+    const result = checkSurfaceCompatibility({
+      mine: surfaceOfUnary({ "host.echo": unaryV10(request, b) }),
+      theirs: surfaceOfUnary({ "host.echo": unaryV10(request, released) }),
+      theirsLabel: "released",
+      exceptions: [],
+    });
+    expect(result.blocking.map(({ payload, path }) => [payload, path])).toEqual(
+      [["response", "properties.a"]],
+    );
+  });
+
+  it("distinguishes a recursive field named default from a literal $ref in default data", () => {
+    const request = z.object({ default: z.json() });
+    const response = z.union([
+      z.object({ schema: z.unknown().default({ $ref: "#/$defs/__schema0" }) }),
+      z.object({ error: z.string() }),
+    ]);
+    expect(slots(request, response)).toEqual({
+      request: slots(request, request).request,
+      response: slots(response, response).response,
+    });
+  });
+
+  it("keeps definitions local to each root and preserves standalone key order", () => {
+    const recursive = z.json();
+    const wrapper = z.object({ data: recursive, note: z.string().nullable() });
+    const standalone = slots(wrapper, wrapper).request;
+    const mixed = slots(wrapper, baseResponse);
+    expect(JSON.stringify(mixed.request)).toBe(JSON.stringify(standalone));
+    expect(mixed.response).toEqual(slots(baseResponse, baseResponse).response);
+    const other = z.array(z.json());
+    expect(slots(wrapper, other)).toEqual({
+      request: standalone,
+      response: slots(other, other).response,
+    });
+  });
+
+  it("reads a shared default once per build and again on the next build", () => {
+    let reads = 0;
+    let name = "first";
+    const shared = z.string().default(() => {
+      reads++;
+      return name;
+    });
+    const left = z.object({ name: shared });
+    const right = z.object({ alias: shared });
+    const first = slots(left, right);
+    expect(first.request).toMatchObject({
+      properties: { name: { default: "first" } },
+    });
+    expect(first.response).toMatchObject({
+      properties: { alias: { default: "first" } },
+    });
+    expect(reads).toBe(1);
+    name = "second";
+    expect(slots(left, right).response).toMatchObject({
+      properties: { alias: { default: "second" } },
+    });
+  });
+
+  it("isolates conversion errors to the failing slot", () => {
+    const invalid = z.string().meta({ example: 1n });
+    const mixed = slots(invalid, baseResponse);
+    expect(mixed.request).toEqual({
+      $unavailable: expect.stringContaining("toJSONSchema failed"),
+    });
+    expect(mixed.response).toEqual(slots(baseResponse, baseResponse).response);
+  });
+});
+
 describe("surface self-compatibility", () => {
   // A surface compared with itself diffs every schema against an identical
   // copy, so no schema finding is possible here; what can fail is the

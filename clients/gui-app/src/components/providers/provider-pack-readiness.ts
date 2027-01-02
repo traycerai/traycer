@@ -4,6 +4,7 @@ import type {
   ProviderCliCandidate,
   ProviderCliState,
   ProviderManagedLine,
+  ProviderManagedVersionsUnavailable,
   ProviderManagedInstallState,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerPackReasonRetryable } from "@traycer-clients/shared/providers/provider-pack-retry";
@@ -46,6 +47,7 @@ export interface ProviderPackPreparing {
    */
   readonly fallbackRunnable: boolean;
   readonly retryUnavailable?: boolean;
+  readonly trustCause?: ProviderManagedVersionsUnavailable["reason"] | "pack";
 }
 
 function selectedExternalCandidate(
@@ -183,22 +185,17 @@ function sandboxManagedLinePreparing(
     !managedLine.candidate.available
   )
     return SANDBOX_AGENT_WAITING;
-  return sandboxPackPreparingFromState(managedLine?.managedInstallState);
+  return sandboxPackPreparingFromState(managedLine);
 }
 
 /** Missing managed OpenCode line proof is waiting, never successful setup. */
 function sandboxPackPreparingFromState(
-  state: ProviderManagedInstallState | null | undefined,
+  line: ProviderManagedLine | undefined,
 ): ProviderPackPreparing | null {
+  const state = line?.managedInstallState;
   if (state?.status === "installed") return null;
-  if (state?.status === "error") {
-    return {
-      kind: "error",
-      percent: null,
-      retryAtMs: state.retryAtMs,
-      reason: state.reason,
-      fallbackRunnable: false,
-    };
+  if (state?.status === "error" && line !== undefined) {
+    return packProgress(state, false, line);
   }
   return state?.status === "downloading"
     ? { ...SANDBOX_AGENT_WAITING, percent: state.percent }
@@ -307,12 +304,55 @@ export function providerPackPreparingForProvider(
             provider.candidates.some(
               (candidate) => candidate.kind === "path" && candidate.available,
             )));
-  return packProgress(state, fallbackRunnable);
+  return packProgress(state, fallbackRunnable, managedLine ?? provider);
+}
+
+// A version list requires a verified keyring and a running installer. Older
+// hosts can omit both fields. Never borrow an adjacent line's explanation.
+export function packTrustCause(
+  row: ProviderCliState | ProviderManagedLine,
+): ProviderPackPreparing["trustCause"] {
+  return (
+    row.managedVersionsUnavailable?.reason ??
+    (row.managedVersions ? "pack" : undefined)
+  );
+}
+
+// A manual update checks every pack the provider owns. Its top-level slot
+// describes line 1, even when the second OpenCode line failed.
+export function providerUpdateSlot(
+  providers: readonly ProviderCliState[] | undefined,
+  providerId: ProviderCliState["providerId"] | null,
+) {
+  const provider = providers?.find(
+    (candidate) => candidate.providerId === providerId,
+  );
+  if (
+    !provider ||
+    provider.managedInstallState?.status === "downloading" ||
+    provider.managedInstallState?.status === "error"
+  )
+    return provider;
+  const engine =
+    provider.providerId === "opencode"
+      ? provider
+      : providers?.find(
+          (row) =>
+            row.providerId === "opencode" &&
+            typeof row.packId === "string" &&
+            row.packId === provider.packId,
+        );
+  return (
+    engine?.managedLines?.find(
+      (line) => line.line === 2 && line.managedInstallState?.status === "error",
+    ) ?? provider
+  );
 }
 
 function packProgress(
   state: ProviderManagedInstallState,
   fallbackRunnable: boolean,
+  row: ProviderCliState | ProviderManagedLine,
 ): ProviderPackPreparing | null {
   if (state.status === "downloading") {
     return {
@@ -329,6 +369,9 @@ function packProgress(
       percent: null,
       retryAtMs: state.retryAtMs,
       reason: state.reason,
+      ...(state.reason === "trust-unavailable"
+        ? { trustCause: packTrustCause(row) }
+        : {}),
       fallbackRunnable,
     };
   }
@@ -401,12 +444,12 @@ export function providerPackPreparingLabel(
 ): string {
   if (!providerPackBlocksExecution(preparing)) {
     if (preparing.kind === "error") {
-      return `${providerLabel} update failed - ${providerPackErrorDetail(preparing.reason)}`;
+      return `${providerLabel} update failed - ${providerPackErrorDetail(preparing.reason, preparing.trustCause)}`;
     }
     return `Updating ${providerLabel} in background`;
   }
   if (preparing.kind === "error") {
-    return `${providerLabel} setup failed - ${providerPackErrorDetail(preparing.reason)}`;
+    return `${providerLabel} setup failed - ${providerPackErrorDetail(preparing.reason, preparing.trustCause)}`;
   }
   if (preparing.percent !== null) {
     return `Preparing ${providerLabel}… ${preparing.percent}%`;
@@ -433,11 +476,12 @@ export function providerPackSendOffReason(
 export function providerPackPreparingShortLabel(
   preparing: ProviderPackPreparing,
 ): string {
-  if (!providerPackBlocksExecution(preparing)) {
-    if (preparing.kind === "error") return "Update failed";
-    return "Updating in background";
+  const blocking = providerPackBlocksExecution(preparing);
+  if (preparing.kind === "error") {
+    const status = blocking ? "Setup failed" : "Update failed";
+    return `${status} - ${providerPackErrorDetail(preparing.reason, preparing.trustCause)}`;
   }
-  if (preparing.kind === "error") return "Setup failed";
+  if (!blocking) return "Updating in background";
   if (preparing.percent !== null) return `Preparing… ${preparing.percent}%`;
   return "Preparing…";
 }
@@ -469,6 +513,7 @@ export function providerPackRetryable(
  */
 export function providerPackErrorDetail(
   reason: ProviderPackPreparing["reason"],
+  trustCause: ProviderPackPreparing["trustCause"],
 ): string {
   switch (reason) {
     case "disk-full":
@@ -510,11 +555,21 @@ export function providerPackErrorDetail(
       // a disk problem because that is the only thing the user can act on.
       return "this device stored the download and read it back changed. Check the disk for errors - until then, install the CLI yourself and select it in Settings → Providers.";
     case "trust-unavailable":
-      // Not about this pack, and not something a retry can move: the host
-      // could not verify the registry's keyring, so it has no install
-      // machinery at all. The host checks periodically or on restart.
-      // Reconnecting does not trigger a check, and there is no retry button.
-      return "this device could not verify the provider registry's signing keys, so managed downloads are unavailable here. Traycer re-checks periodically; restarting Traycer checks straight away. A CLI you install yourself keeps working in the meantime.";
+      switch (trustCause) {
+        case "registry-unreachable":
+          return "this device could not verify the provider registry's signing keys, so managed downloads are unavailable here. Traycer re-checks periodically; restarting Traycer checks straight away. A CLI you install yourself keeps working in the meantime.";
+        case "registry-unconfigured":
+          return "This build has no provider registry configured, so there are no versions to manage. Waiting will not change it.";
+        case "registry-not-yet-checked":
+          return "Traycer has not finished checking the provider registry yet. This should resolve on its own in a moment.";
+        // With a verified keyring, trust-unavailable describes the pack.
+        // A key rotation can also hide the previous installer.
+        case "install-manager-unavailable":
+        case "pack":
+          return "Traycer could not verify the available versions of this provider.";
+        default:
+          return "Traycer could not verify this provider download.";
+      }
     default:
       return "retry to try again.";
   }
@@ -628,7 +683,7 @@ function selectedPack(
   )
     return DISCOVERING;
   if (!state || state.status === "absent") return null;
-  const preparing = packProgress(state, fallback);
+  const preparing = packProgress(state, fallback, managed ?? product);
   return {
     pack,
     line,

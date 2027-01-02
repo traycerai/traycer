@@ -395,6 +395,7 @@ function TaskMoveAcceptDialog(props: {
         taskTitle,
         environmentId: request.personalEnvironmentId ?? "",
         teamName: "Personal",
+        ...(target.inBackground ? { inBackground: target.inBackground } : {}),
       }}
       acceptContext={acceptContext}
       onClose={onClose}
@@ -1114,9 +1115,13 @@ function useStartedMoveHandOff(
   const viewerId = useCloudChatViewerId();
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const discardPending = useTaskMoveSetupStore((state) => state.discardPending);
-  const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
+  const { showing, openTask } = useMovingTaskOnScreen(
+    target.taskId,
+    target.taskTitle,
+  );
   const queryClient = useQueryClient();
-  const { taskId, teamName } = target;
+  const { taskId, taskTitle, teamName } = target;
+  const staysBehind = target.inBackground === true && !showing;
   const handOff = useCallback(() => {
     const dialogs = useTaskMoveDialogStore.getState();
     // Both the poll and the reply can win. Showing progress consumes
@@ -1137,9 +1142,33 @@ function useStartedMoveHandOff(
       return;
     }
     showStarted({ viewerId, taskId, moveId, teamName });
-    if (!dialogs.hiddenMoveIds.has(taskMoveInstanceKey(taskId, moveId)))
+    if (dialogs.hiddenMoveIds.has(taskMoveInstanceKey(taskId, moveId))) return;
+    if (!staysBehind) {
       openTask();
-  }, [target, viewerId, taskId, moveId, teamName, showStarted, openTask]);
+      return;
+    }
+    const shownTitle = moveTaskTitle(taskId, taskTitle, null);
+    // The move can already have ended by the first poll that shows it.
+    toast(`Started moving “${shownTitle}” to ${teamName}.`, {
+      action: {
+        label: "Show the move",
+        onClick: () => {
+          dialogs.setMoveHidden(taskId, moveId, false);
+          openTask();
+        },
+      },
+    });
+  }, [
+    target,
+    viewerId,
+    taskId,
+    taskTitle,
+    moveId,
+    teamName,
+    showStarted,
+    staysBehind,
+    openTask,
+  ]);
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
@@ -1177,13 +1206,16 @@ function useStartedMoveHandOff(
   return send;
 }
 
-function useOpenMovingTask(taskId: string, title: string | null): () => void {
+function useMovingTaskOnScreen(
+  taskId: string,
+  title: string | null,
+): { readonly showing: boolean; readonly openTask: () => void } {
   const navigate = useNavigate();
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
   const showing = readActiveEpicIdFromPath(pathname) === taskId;
-  return useCallback(() => {
+  const openTask = useCallback(() => {
     closeSystemOverlay();
     if (showing) return;
     activateTabIntent(
@@ -1197,6 +1229,7 @@ function useOpenMovingTask(taskId: string, title: string | null): () => void {
       undefined,
     );
   }, [navigate, showing, taskId, title]);
+  return { showing, openTask };
 }
 
 function roleLabel(role: TeamRole): string {
@@ -1306,7 +1339,12 @@ function TaskMoveRequestDialog(props: {
     const dialogs = useTaskMoveDialogStore.getState();
     if (!resume || dialogs.requestTarget !== target) return;
     dialogs.closeRequest();
-    dialogs.openAccept({ taskId: target.taskId, moveId: resume, taskTitle });
+    dialogs.openAccept({
+      taskId: target.taskId,
+      moveId: resume,
+      taskTitle,
+      ...(target.inBackground ? { inBackground: target.inBackground } : {}),
+    });
   }, [resume, target, taskTitle]);
   const facts = buildMoveFacts(reads.inputs, INITIAL_MOVE_CHOICES);
   const context = useRemedyContext(reads);
@@ -1391,7 +1429,7 @@ function BlockedDialog(props: {
   readonly onTakeBack: (chatId: string) => void;
 }): ReactNode {
   const { target, mode, review } = props;
-  const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
+  const { openTask } = useMovingTaskOnScreen(target.taskId, target.taskTitle);
   const { taskId, environmentId } = target;
   const navigateToChat = useTaskMoveNavigation(taskId, target.taskTitle);
   const botsReachable = useTaskPanelViewReachable("bots");

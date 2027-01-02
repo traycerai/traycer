@@ -1171,6 +1171,8 @@ import {
   epicListChatRecordsV117,
   epicListChatRecordsUpgradeV117ToV118,
   epicListChatRecordsV118,
+  epicListChatRecordsUpgradeV118ToV119,
+  epicListChatRecordsV119,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1376,6 +1378,7 @@ import {
 } from "@traycer/protocol/host/epic/chat-role-change";
 import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import { epicChatChoicesV10 } from "@traycer/protocol/host/epic/chat-choices";
+import { epicListArchivedChatRecordsV10 } from "@traycer/protocol/host/epic/archived-chat-pages";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12199,10 +12202,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.17 adds the request's `select`, which reads chats by id, and the reply
   // arm that answers it.
   // @1.18 adds the select of the list without agents, and `appliedSelect` on
-  // the reply that answers it.
+  // the reply that answers it. @1.19 adds the unarchived selection.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 18,
+      latestMinor: 19,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -12258,6 +12261,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV117ToV118,
           // No `responseGrowthProjectionGated`: `appliedSelect` answers a
           // select that only a 1.18 caller can send.
+        },
+        19: {
+          contract: epicListChatRecordsV119,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV118ToV119,
+          // The new enum value is emitted only for the 1.19 request select.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -12395,6 +12404,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicChatChoicesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.listArchivedChatRecords": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListArchivedChatRecordsV10,
           upgradeFromPreviousVersion: null,
         },
       },

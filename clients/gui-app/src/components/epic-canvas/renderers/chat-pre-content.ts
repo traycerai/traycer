@@ -875,7 +875,7 @@ function fatalDetail(
 }
 
 // A collaborator can copy shared history but cannot move someone else's chat.
-export function canChangeOfflineHost(
+export function canChangeHostFromBanner(
   reason: ChatDeadTileBannerReason,
   owner: {
     readonly ownedByViewer: boolean;
@@ -883,6 +883,14 @@ export function canChangeOfflineHost(
   },
 ): boolean {
   return (
-    reason === "host-offline" && (owner.ownedByViewer || owner.environmentOwned)
+    (reason === "host-offline" || hostAnsweredForReason(reason)) &&
+    (owner.ownedByViewer || owner.environmentOwned)
   );
+}
+
+/** A reply proving missing history rules out a connectivity failure. */
+export function hostAnsweredForReason(
+  reason: ChatDeadTileBannerReason,
+): boolean {
+  return reason === "chat-not-visible" || reason === "chat-not-on-this-host";
 }

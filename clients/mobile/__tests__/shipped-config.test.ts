@@ -14,10 +14,7 @@ describe("shipped mobile config", () => {
       const baked = shippedConfig(environment, crashOff, "", origin);
       expect(baked).toMatchObject({
         webAppBaseUrl: origin,
-        poolBaseUrl:
-          environment === "production"
-            ? ""
-            : "wss://pool.sandbox.dev.traycer.ai/v1/session",
+        poolBaseUrl: `wss://pool.sandbox.${domain}/v1/session`,
         signInUrl: `https://${domain}/sign-in`,
         returnScheme,
       });

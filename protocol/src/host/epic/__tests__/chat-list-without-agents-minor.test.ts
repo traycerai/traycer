@@ -233,3 +233,48 @@ describe("host.chatRecords.subscribe@1.16", () => {
     );
   });
 });
+
+describe("the epic.listChatRecords@1.19 unarchived selection", () => {
+  const selected = {
+    ...wholeRead,
+    knownRevision: stamp,
+    select: { kind: "unarchived" },
+  } as const;
+  const contract = listLine.versions[19].contract;
+
+  it("accepts the new select while 1.18 rejects it", () => {
+    expect(contract.requestSchema.parse(selected)).toEqual(selected);
+    expect(requestSchema.safeParse(selected).success).toBe(false);
+    expect(contract.requestSchema.parse(withoutAgents)).toEqual(withoutAgents);
+    expect(contract.requestSchema.parse(idsRead)).toEqual(idsRead);
+  });
+
+  it("requires a stamp and unarchived rows on the new selection alone", () => {
+    const answer = {
+      ...snapshot,
+      appliedSelect: "unarchived",
+      chats: [{ ...row, chatKind: "agent" }],
+    };
+    expect(contract.responseSchema.parse(answer)).toEqual(answer);
+    expect(responseSchema.safeParse(answer).success).toBe(false);
+    expect(
+      contract.responseSchema.safeParse({ ...answer, listStamp: null }).success,
+    ).toBe(false);
+    const archived = [{ ...row, archived: true }];
+    expect(
+      contract.responseSchema.safeParse({ ...answer, chats: archived }).success,
+    ).toBe(false);
+    expect(
+      contract.responseSchema.parse({ ...snapshot, chats: archived }),
+    ).toEqual({
+      ...snapshot,
+      chats: archived,
+    });
+    expect(
+      contract.responseSchema.parse({
+        ...unchanged,
+        appliedSelect: "unarchived",
+      }),
+    ).toEqual({ ...unchanged, appliedSelect: "unarchived" });
+  });
+});

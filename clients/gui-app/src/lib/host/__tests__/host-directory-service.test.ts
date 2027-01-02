@@ -1,3 +1,4 @@
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -237,6 +238,82 @@ const accountBHostEntry: HostDirectoryEntry = {
   version: "0.0.0-mock",
   transportDialability: "dialable",
 };
+
+describe("sandbox listing probes", () => {
+  const host = sandboxHostEntry("sandbox", null);
+
+  async function startDirectory(remoteFetcher: RemoteHostFetcher) {
+    vi.useFakeTimers();
+    const directory = makeDirectory({
+      authContextId: () => "viewer",
+      credentialGeneration: null,
+      runnerHost: makeHost(null),
+      localHostIdSeeder: null,
+      remoteFetcher,
+    });
+    await directory.start();
+    return directory;
+  }
+
+  it.each([
+    { when: "before", accept: true, state: "awake" },
+    { when: "during", accept: true, state: "destroying" },
+    { when: "before", accept: false, state: "destroying" },
+  ])(
+    "a destroy answer $when a probe leaves the sandbox $state when acceptance is $accept",
+    async ({ when, accept, state }) => {
+      const { fetcher } = queuedFetcher([
+        { kind: "hosts", entries: [host] },
+        { kind: "hosts", entries: [{ ...host, label: "New listing" }] },
+      ]);
+      const directory = await startDirectory(fetcher);
+      const note = () =>
+        directory.noteAnsweredSandboxState(host.hostId, "destroying");
+      if (when === "before") note();
+      const decide = vi.fn(() => accept);
+      expect(directory.refreshIf(decide)).toBe(true);
+      if (when === "during") note();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(decide).toHaveBeenCalledOnce();
+      expect(directory.findById(host.hostId)).toMatchObject({
+        label: accept ? "New listing" : host.label,
+        sandbox: { state },
+      });
+    },
+  );
+
+  it.each(["arrival", "joined miss"])(
+    "a probe started as a shared read settles leaves the %s follow-up due",
+    async (kind) => {
+      const empty = { kind: "hosts", entries: [] } as const;
+      const { fetcher, callCount } = queuedFetcher([
+        empty,
+        empty,
+        empty,
+        { kind: "hosts", entries: [host] },
+      ]);
+      const directory = await startDirectory(fetcher);
+      const missing = () => directory.findById(host.hostId) === null;
+      const shared = directory.refresh();
+      if (kind === "arrival") void directory.refresh({ missing });
+      else directory.refreshAfterJoinedMiss(missing);
+
+      let started = false;
+      const subscription = directory.onRefreshStateChange((refreshing) => {
+        if (refreshing) return;
+        subscription.dispose();
+        started = directory.refreshIf(() => false);
+      });
+      await shared;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(started).toBe(true);
+      expect(callCount()).toBe(4);
+      expect(missing()).toBe(false);
+    },
+  );
+});
 
 describe("HostDirectoryService", () => {
   afterEach(() => {

@@ -112,8 +112,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * dispatching one on a pool requester is refused before anything leaves.
  *
  * THE "NO POOL" BRANCH IS A BUILD-CONFIGURATION FACT, NOT A FALLBACK. A build
- * carries a pool address or it does not (production until the pool's
- * production address is published, and every dev build without one). That is
+ * carries a pool address or it does not (a dev build without one). That is
  * read once, when the process builds its {@link HostRpcTierPlan}, and frozen:
  * a build with no pool serves the account-wide and pool-only families from
  * the caller's host, as before this table existed, for the whole process
@@ -844,6 +843,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
   "epic.listChatPublicationTargets": "target-host",
+  "epic.listArchivedChatRecords": "addressed-peer",
   "epic.listChatRecords": "addressed-peer",
   "epic.listChatsDuringMigration": "target-host",
   "epic.listCloudChatPayloads": "target-host",

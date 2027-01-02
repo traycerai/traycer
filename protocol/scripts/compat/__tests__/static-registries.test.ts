@@ -202,9 +202,8 @@ function plantedRecordEntry(): StaticRegistry {
 }
 
 describe("STATIC_REGISTRIES CI check", () => {
-  // The one whole-registry validation in this package; the host registries
-  // alone take about a second of CPU. A contract test elsewhere validates only
-  // the lines it claims, and the planted tests below plant in a small registry.
+  // This is the only whole-registry validation. Contract tests elsewhere
+  // validate just the lines they cover, as do the planted cases below.
   it("names exactly the six static registries and they all pass full validation", () => {
     expect(STATIC_REGISTRIES.map((entry) => entry.name)).toEqual([
       ...STATIC_REGISTRY_NAMES,

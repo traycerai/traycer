@@ -6,12 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import {
-  QueryClient,
-  QueryClientProvider,
-  queryOptions,
-  useQuery,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { userEvent } from "@testing-library/user-event";
 import { useSyncExternalStore, type ReactNode } from "react";
 import {
@@ -24,15 +19,10 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  hostRpcRegistry,
-  type HostRpcRegistry,
-} from "@traycer/protocol/host/index";
-import {
-  isFoundTaskContext,
-  type GetTaskContextsResponse,
+import type {
+  GetTaskContextsResponse,
+  ListTaskLight,
+  PermissionDto,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
@@ -48,16 +38,25 @@ import {
   OrganizationContext,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
-import { organizationViewSource } from "@/__tests__/organization-view-source";
-import type {
-  EpicTaskContexts,
-  UseEpicGetTaskContextsOptions,
-} from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  ACME,
+  activeHostId,
+  moveHarness,
+  NORTH,
+  organizationFixture,
+  resetMoveHarness,
+} from "./task-menu-test-support";
 import {
   directHistoryGrant,
+  organizationHistoryGrant,
   taskContextsAt14,
   type TaskContextScenarioAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
@@ -87,57 +86,24 @@ const organizationState = vi.hoisted((): OrganizationFixtureState => ({
   listeners: new Set(),
   loadTaskContext: vi.fn<() => Promise<GetTaskContextsResponse>>(),
 }));
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: (
-    taskIds: readonly string[],
-    userId: string | null,
-    options: UseEpicGetTaskContextsOptions,
-  ): EpicTaskContexts => {
-    const query = useQuery(
-      queryOptions({
-        queryKey: hostQueryKeys.epicTaskContexts(
-          "host-1",
-          userId ?? "unknown-user",
-          taskIds,
-        ),
-        queryFn: organizationState.loadTaskContext,
-        enabled: options.enabled && userId !== null,
-        retry: false,
-      }),
-    );
-    // The query cache holds the wire response, as the real hook's does, so
-    // readers that scan other surfaces' cached batches see the real shape.
-    const tasksById = new Map<string, HistoryListedTask>();
-    for (const [taskId, resolution] of Object.entries(
-      query.data?.tasks ?? {},
-    )) {
-      if (isFoundTaskContext(resolution))
-        tasksById.set(taskId, { ...resolution.task, listedByPeerId: "host-1" });
-    }
-    return {
-      tasksById,
-      resolutionsById: new Map(),
-      pendingTaskIds: new Set<string>(),
-      localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
-      homeAnsweredTaskIds: new Set<string>(),
-      ownerEnvironmentAnsweredTaskIds: new Set<string>(),
-      taskIdsWithHomeAnswer: new Set(
-        Object.entries(query.data?.tasks ?? {}).flatMap(
-          ([taskId, resolution]) =>
-            resolution.status === "confirmed-absent" ||
-            (isFoundTaskContext(resolution) &&
-              query.data?.localHomedTaskIds !== undefined)
-              ? [taskId]
-              : [],
-        ),
-      ),
-      isFetching: query.isFetching,
-      isPending: query.isPending,
-      error: query.error,
-      refetch: () => Promise.resolve(),
-      refetchBatches: [],
-    };
-  },
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", async () => {
+  const support = await import("./task-menu-test-support");
+  return {
+    useEpicGetTaskContexts: support.taskContextsHookFrom(() =>
+      organizationState.loadTaskContext(),
+    ),
+  };
+});
+vi.mock("@/hooks/task-move/use-task-move-teams", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/task-move/use-task-move-teams")
+  >()),
+  useTaskMoveTeams: () => moveHarness.teams,
+}));
+vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
+  useSendTaskMoveRequest: () => ({ sending: false }),
+  useTaskMoveAvailable: (taskId: string | null) =>
+    taskId === null ? false : moveHarness.available,
 }));
 
 const TAB: HeaderTab = {
@@ -169,13 +135,17 @@ function PublishedOrganization(props: { readonly children: ReactNode }) {
 }
 
 function renderMenu(): void {
+  renderMenuFor(TAB);
+}
+
+function renderMenuFor(tab: HeaderTab): void {
   render(
     <QueryClientProvider client={queryClient}>
       <PublishedOrganization>
         <ContextMenu open>
           <ContextMenuTrigger>Open</ContextMenuTrigger>
           <ContextMenuContent>
-            <TabAppearanceMenu tab={TAB} />
+            <TabAppearanceMenu tab={tab} />
           </ContextMenuContent>
         </ContextMenu>
       </PublishedOrganization>
@@ -186,22 +156,6 @@ function renderMenu(): void {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false } },
 });
-const organizationClient = new HostClient<HostRpcRegistry>({
-  registry: hostRpcRegistry,
-  invalidator: { invalidateHostScope: () => undefined },
-  messenger: new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => "request-1",
-    handlers: {},
-  }),
-});
-const activeHostId = vi
-  .spyOn(organizationClient, "getActiveHostId")
-  .mockReturnValue("host-1");
-vi.spyOn(organizationClient, "getRequestContextUserId").mockReturnValue(
-  "user-1",
-);
-
 const OWN_LABEL: LabelDefinition = {
   ownerId: "user-1",
   labelId: "mine",
@@ -223,23 +177,6 @@ function accountView(): OrganizationView {
     authenticationRequired: false,
     pending: [],
     failures: [],
-  };
-}
-
-function organizationFixture(
-  view: OrganizationView | undefined,
-): OrganizationContextValue {
-  return {
-    client: organizationClient,
-    supported: true,
-    hostSupport: true,
-    userId: "user-1",
-    createsTeamLabels: true,
-    ...organizationViewSource(view),
-    register: () => () => undefined,
-    command: () => Promise.resolve(undefined),
-    refresh: () => Promise.resolve(undefined),
-    openDialog: vi.fn(),
   };
 }
 
@@ -321,10 +258,17 @@ describe("tab appearance controls", () => {
       contextMetadata: { userId: "user-1", username: "user-1" },
     });
     organizationState.loadTaskContext.mockReset();
+    activeHostId.mockReturnValue("host-1");
+    resetMoveHarness();
+    useTaskMoveDialogStore.setState(
+      useTaskMoveDialogStore.getInitialState(),
+      true,
+    );
   });
-  afterEach(() => cleanup());
-
   afterEach(() => {
+    // Unmount first: a menu still mounted can start a lookup in the cleared
+    // cache, which the next test would then join.
+    cleanup();
     organizationState.organization = null;
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     queryClient.clear();
@@ -873,5 +817,297 @@ describe("tab appearance controls", () => {
       await screen.findByRole("menuitem", { name: "Labels" }),
     ).toBeTruthy();
     expect(screen.queryByTestId("stub-task-type-menu")).toBeNull();
+  });
+
+  describe("Move to…", () => {
+    /**
+     * The task's lookup already cached: the menu reads it at first paint, and
+     * the same answer comes back from the refetch.
+     */
+    function cacheTaskAnswer(response: GetTaskContextsResponse): void {
+      organizationState.organization = organizationFixture(accountView());
+      organizationState.loadTaskContext.mockResolvedValue(response);
+      queryClient.setQueryData(
+        hostQueryKeys.epicTaskContexts("host-1", "user-1", ["epic-a"]),
+        response,
+      );
+    }
+
+    function cloudTask(grant: PermissionDto): GetTaskContextsResponse {
+      return taskContextsResponse([
+        {
+          kind: "cloud-found",
+          taskId: "epic-a",
+          title: "Alpha",
+          grant,
+          recentAt: undefined,
+          pinned: false,
+        },
+      ]);
+    }
+
+    const ownTask = () => cloudTask(directHistoryGrant("owner", "user-1"));
+    const teamTask = () =>
+      cloudTask(organizationHistoryGrant("owner", ACME.teamId, "user-2"));
+
+    const moveItem = (): HTMLElement | null =>
+      screen.queryByRole("menuitem", { name: "Move to…" });
+
+    it("opens the overview for the right-clicked tab's task and leaves the active tab alone", async () => {
+      useTabsStore.setState({
+        items: ["tab-a", "tab-b"].map((id) => ({
+          kind: "tab" as const,
+          id: `tab:epic:${id}`,
+          ref: { kind: "epic" as const, id },
+        })),
+        stripOrder: [
+          { kind: "epic", id: "tab-a" },
+          { kind: "epic", id: "tab-b" },
+        ],
+        activeItemId: "tab:epic:tab-a",
+      });
+      const before = useTabsStore.getState();
+      organizationState.organization = organizationFixture(accountView());
+      organizationState.loadTaskContext.mockResolvedValue(
+        taskContextsResponse([
+          {
+            kind: "cloud-found",
+            taskId: "epic-b",
+            title: "Before the rename",
+            grant: directHistoryGrant("owner", "user-1"),
+            recentAt: undefined,
+            pinned: false,
+          },
+        ]),
+      );
+      const user = userEvent.setup();
+      renderMenuFor({
+        ...TAB,
+        id: "tab-b",
+        epicId: "epic-b",
+        route: "/epics/epic-b",
+        name: "Bravo",
+      });
+
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      );
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: NORTH.name }),
+      );
+
+      expect(useTaskMoveDialogStore.getState().target).toEqual({
+        taskId: "epic-b",
+        taskTitle: "Bravo",
+        environmentId: NORTH.environmentId,
+        teamName: NORTH.name,
+        inBackground: true,
+      });
+      expect(useTabsStore.getState().activeItemId).toBe(before.activeItemId);
+      expect(useTabsStore.getState().items).toEqual(before.items);
+    });
+
+    it("is offered on a task the person created", () => {
+      cacheTaskAnswer(ownTask());
+      renderMenu();
+
+      expect(moveItem()).not.toBeNull();
+    });
+
+    it("is not offered on a task shared with the person as an editor", () => {
+      cacheTaskAnswer(cloudTask(directHistoryGrant("editor", "user-2")));
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("offers a team's task to an Admin of that team, with Personal and A person…", async () => {
+      moveHarness.teams = {
+        ...moveHarness.teams,
+        adminOf: new Set([ACME.teamId]),
+      };
+      cacheTaskAnswer(teamTask());
+      renderMenu();
+
+      const user = userEvent.setup();
+      await waitFor(() =>
+        expect(moveItem()?.getAttribute("aria-disabled")).not.toBe("true"),
+      );
+      await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Personal" }),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("menuitem", { name: "A person…" }));
+      expect(useTaskMoveDialogStore.getState().requestTarget).toMatchObject({
+        taskId: "epic-a",
+        inBackground: true,
+      });
+    });
+
+    it("is not offered on a team's task to an Editor of that team", () => {
+      cacheTaskAnswer(teamTask());
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is not offered on a task still on this computer", () => {
+      cacheTaskAnswer(
+        taskContextsResponse([
+          {
+            kind: "local-home-found",
+            taskId: "epic-a",
+            title: "Alpha",
+            userId: "user-1",
+            recentAt: 1,
+            pinned: false,
+          },
+        ]),
+      );
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is not offered on a phase", () => {
+      const phase: ListTaskLight = {
+        epic: null,
+        phase: {
+          light: {
+            id: "epic-a",
+            title: "Alpha",
+            userQuery: "",
+            phaseLength: 1,
+            status: "active",
+            createdAt: 1,
+            updatedAt: 1,
+            createdBy: "user-1",
+            version: "1",
+          },
+          permission: directHistoryGrant("owner", "user-1"),
+          repos: [],
+          workspaces: [],
+          roomInfo: null,
+        },
+        pinned: false,
+      };
+      cacheTaskAnswer({
+        tasks: { "epic-a": { status: "found", task: phase } },
+        localHomedTaskIds: [],
+      });
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is not offered on an open task whose cloud copy was deleted with local edits kept", () => {
+      onTestFinished(coolAllEpics);
+      warmEpic("epic-a", []);
+      const handle = __getOpenEpicRegistryForTests().peek("epic-a");
+      if (handle === null) throw new Error("epic-a is not warm");
+      act(() => {
+        handle.store.setState({
+          durabilityPauseReason: "orphaned-local-edits-after-cloud-delete",
+        });
+      });
+      cacheTaskAnswer(ownTask());
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is not offered when the server allows no new move", () => {
+      moveHarness.available = false;
+      cacheTaskAnswer(ownTask());
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is offered when the computer cannot organize tasks", async () => {
+      organizationState.organization = {
+        ...organizationFixture(accountView()),
+        supported: false,
+      };
+      organizationState.loadTaskContext.mockResolvedValue(ownTask());
+      renderMenu();
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).toBeTruthy();
+    });
+
+    it("is not offered, and the task is not looked up, while the sign-in is unverified, whatever is cached", () => {
+      cacheTaskAnswer(ownTask());
+      useAuthStore.setState({ status: "unverified" });
+      organizationState.organization = {
+        ...organizationFixture(accountView()),
+        supported: false,
+      };
+      renderMenu();
+
+      expect(organizationState.loadTaskContext).not.toHaveBeenCalled();
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is not offered while the app's account is not the one the host answers for", () => {
+      cacheTaskAnswer(ownTask());
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-2", username: "user-2" },
+      });
+      renderMenu();
+
+      expect(moveItem()).toBeNull();
+    });
+
+    it("is disabled while the task's lookup is on its way again, then enabled", async () => {
+      const refetch = Promise.withResolvers<GetTaskContextsResponse>();
+      cacheTaskAnswer(ownTask());
+      organizationState.loadTaskContext.mockReturnValue(refetch.promise);
+      renderMenu();
+
+      expect(moveItem()?.getAttribute("aria-disabled")).toBe("true");
+
+      refetch.resolve(ownTask());
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("menuitem", { name: "Move to…" })
+            .getAttribute("aria-disabled"),
+        ).not.toBe("true"),
+      );
+    });
+
+    it("is disabled on the strip's answer while the task's own lookup cannot run", () => {
+      moveHarness.computerReachable = false;
+      organizationState.organization = organizationFixture(accountView());
+      queryClient.setQueryData(
+        hostQueryKeys.epicTaskContexts("host-1", "user-1", [
+          "epic-a",
+          "epic-b",
+        ]),
+        ownTask(),
+      );
+      renderMenu();
+
+      expect(
+        screen
+          .getByRole("menuitem", { name: "Move to…" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+
+    it("is withdrawn when looking the task up again fails", async () => {
+      const refetch = Promise.withResolvers<GetTaskContextsResponse>();
+      cacheTaskAnswer(ownTask());
+      organizationState.loadTaskContext.mockReturnValue(refetch.promise);
+      renderMenu();
+      expect(moveItem()).not.toBeNull();
+
+      refetch.reject(new Error("task context failed"));
+
+      await waitFor(() => expect(moveItem()).toBeNull());
+    });
   });
 });

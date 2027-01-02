@@ -10,6 +10,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -49,6 +50,17 @@ const state = vi.hoisted(() => ({
   hasDashboard: true,
   exportMutate: vi.fn(),
 }));
+
+// "Move to…" looks the task up, which here never answers: no move is offered.
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", async () => {
+  const support =
+    await import("@/components/layout/tabs/__tests__/task-menu-test-support");
+  return {
+    useEpicGetTaskContexts: support.taskContextsHookFrom(
+      () => new Promise(() => undefined),
+    ),
+  };
+});
 
 vi.mock("@/components/epic-canvas/panels/epic-connection-pill", async () => {
   const actual = await vi.importActual<
@@ -234,6 +246,16 @@ function holdWrites(
   ensureSessionHandle().store.setState({ writeCommands: writes });
 }
 
+function QueryWrapper(props: { readonly children: ReactNode }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
+const queryClient = new QueryClient();
+
 function renderMenu(drawer: boolean): RenderResult {
   const handle = ensureSessionHandle();
   const tree = (
@@ -259,6 +281,7 @@ function renderMenu(drawer: boolean): RenderResult {
     ) : (
       tree
     ),
+    { wrapper: QueryWrapper },
   );
 }
 

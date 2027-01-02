@@ -131,6 +131,23 @@ vi.mock(
   },
 );
 
+// "Move to…" looks the task up, which here never answers: no move is offered.
+vi.mock(
+  "@/hooks/epic/use-epic-get-task-contexts-query",
+  async (importOriginal) => {
+    const support =
+      await import("@/components/layout/tabs/__tests__/task-menu-test-support");
+    return {
+      ...(await importOriginal<
+        typeof import("@/hooks/epic/use-epic-get-task-contexts-query")
+      >()),
+      useEpicGetTaskContexts: support.taskContextsHookFrom(
+        () => new Promise(() => undefined),
+      ),
+    };
+  },
+);
+
 // The footer asks the task list whether this task is a factory.
 vi.mock("@/components/task-bots/listed-task", () => ({
   useListedTask: () => ({ row: null, reading: false }),

@@ -93,9 +93,13 @@ describe("createGptLiveEngine", () => {
       context_window: { usage_ratio: 0.4 },
     });
 
-    // The person's words by when they began, the voice's by when they ended.
+    // The person's words by when they began, the voice's by both.
     expect(events.onInputTranscriptDelta).toHaveBeenCalledWith("hel", 1_200);
-    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith("hi", 2_400);
+    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith(
+      "hi",
+      2_000,
+      2_400,
+    );
     expect(events.onDelegationCreated).toHaveBeenCalledWith("d-1");
     expect(events.onUsage).toHaveBeenCalledWith({
       seconds: 12,
@@ -111,7 +115,11 @@ describe("createGptLiveEngine", () => {
     push({ type: "session.output_transcript.delta", delta: "hi" });
 
     expect(events.onInputTranscriptDelta).toHaveBeenCalledWith("hel", null);
-    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith("hi", null);
+    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith(
+      "hi",
+      null,
+      null,
+    );
   });
 
   it("sends commentary to be read word for word, under the delegation id and an id of its own", async () => {

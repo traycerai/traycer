@@ -1,6 +1,18 @@
 import { SPEAKING_HANGOVER_MS } from "./audio-level";
 import { hasSpokenWords } from "./said-words";
-import { aroundWhole, type MayPrecede } from "./said-whole";
+import {
+  createPersonSound,
+  LAST_LEVEL_OF_A_WAIT_MS,
+  LAST_LEVEL_WITHOUT_WORDS_MS,
+} from "./person-sound";
+import { aroundWhole, type MayPrecede, type SaidWhole } from "./said-whole";
+import {
+  isTimed,
+  soundedThrough,
+  type Silence,
+  type TimedWords,
+  type VoicedWords,
+} from "./sounded-through";
 import { spokenLength } from "./spoken-length";
 import { ONES, spokenInteger, TENS } from "./spoken-numbers";
 import {
@@ -20,7 +32,8 @@ import {
  * full duplex and any two can overlap:
  *
  *  - input activity: the person is speaking (an input transcript delta landed
- *    within {@link INPUT_ACTIVE_WINDOW_MS});
+ *    within {@link INPUT_ACTIVE_WINDOW_MS}, or the microphone carries a sound
+ *    of theirs, {@link createPersonSound});
  *  - output playback: the voice is speaking (the remote track carries sound,
  *    or an output transcript delta landed within {@link OUTPUT_HANGOVER_MS});
  *  - a pending acknowledgement: a delegation was created and the model's
@@ -33,6 +46,13 @@ import {
  * handed over during a reading cuts it short at the next clause). So a text the
  * vendor refuses has nothing after it to be read first, and one that a lost
  * connection cut off is known, with all that follows it.
+ *
+ * A sound of the person's only holds back what is not handed over yet: a text,
+ * or the line owed for their words, for {@link LAST_LEVEL_WITHOUT_WORDS_MS} in
+ * all, and not once {@link LAST_LEVEL_OF_A_WAIT_MS} have passed since it first
+ * did after the last hand-over. From then on only words hold it back, and no
+ * word gives it more time. Whether a text in flight was said is judged without
+ * the sound.
  *
  * The voice is done with a text once it has read it through
  * ({@link TextReading}), or has fallen quiet for longer than a reading pauses
@@ -98,7 +118,8 @@ export interface SpeechItem {
    * closes with. It then counts as said only once the voice has said the text
    * whole, across the texts it goes as ({@link aroundWhole}), and has sounded
    * for as long as that takes ({@link WHOLE_SOUND_MS_PER_LETTER}, {@link
-   * isShortReading}), which only a trusted detector can tell. One the
+   * isShortReading}), which only a trusted detector can tell, and to its end
+   * where the times on the voice's words tell ({@link soundedThrough}). One the
    * voice is done with short of that goes again from its start, up to
    * {@link MAX_DELIVERY_ATTEMPTS}, whoever spoke over it.
    */
@@ -125,6 +146,33 @@ export interface SpeechActivity {
   readonly outputPlaying: boolean;
   readonly ackPending: boolean;
 }
+
+/** What was counted in a call. */
+export interface SpeechCounts {
+  /** The texts that waited for a sound of the person's alone. */
+  readonly textsHeld: number;
+  /** The holds that ended because a limit was reached, not in quiet or words. */
+  readonly endedByLimit: number;
+  readonly longestHoldMs: number;
+  /** Whether the microphone's level could be relied on at any time. */
+  readonly wasReliable: boolean;
+  /** The readings that only the times on the voice's words kept from counting. */
+  readonly cutReadings: number;
+  /** The readings that counted though those times did not tell of them. */
+  readonly untimedReadings: number;
+  /** The sounds in the microphone that outlasted the voice and brought no word. */
+  readonly soundsPastVoice: number;
+}
+
+const NO_COUNTS: SpeechCounts = {
+  textsHeld: 0,
+  endedByLimit: 0,
+  longestHoldMs: 0,
+  wasReliable: false,
+  cutReadings: 0,
+  untimedReadings: 0,
+  soundsPastVoice: 0,
+};
 
 export interface SpeechSchedulerDeps {
   /** Hands the voice one text; its id, or `null` for one that did not go. */
@@ -172,7 +220,20 @@ export interface SpeechScheduler {
    */
   relabel(itemId: string, delegationId: string | null): void;
   noteInputTranscript(): void;
-  noteOutputTranscript(text: string): void;
+  /** Each level of the microphone, while it is relied on: whether it carries a sound. */
+  noteInputLevel(sounding: boolean): void;
+  /**
+   * Whether the microphone's level can be relied on. Without it, or without the
+   * voice's ({@link setLevelDetection}), only their words tell that the person
+   * is speaking.
+   */
+  setInputLevelDetection(available: boolean): void;
+  /** The voice said more, and when it began to and had, on its session's clock. */
+  noteOutputTranscript(
+    text: string,
+    beganAt: number | null,
+    endedAt: number | null,
+  ): void;
   /**
    * The vendor refused an append: nothing of it is said. Its text goes again in
    * its place, in halves if it was long, while it has attempts left. A no-op for
@@ -211,7 +272,10 @@ export interface SpeechScheduler {
    */
   handoff(): void;
   activity(): SpeechActivity;
-  /** Whether nobody speaks, no text is out, and no acknowledgement is owed. */
+  /**
+   * Whether nobody speaks, by the words and by the microphone's level, no text
+   * is out, and no acknowledgement is owed.
+   */
   isClear(): boolean;
   /** Items waiting or in flight. */
   pendingCount(): number;
@@ -220,6 +284,8 @@ export interface SpeechScheduler {
    * acknowledgement it owed is no item.
    */
   lastAppended(): string | null;
+  /** What was counted since the last `reset`. */
+  counts(): SpeechCounts;
   subscribe(listener: (activity: SpeechActivity) => void): () => void;
   /**
    * A session ended: forgets every item and timer and clears the facts, and
@@ -415,6 +481,21 @@ interface QueuedItem {
   first: boolean;
   /** An append of it happened. */
   appended: boolean;
+  /** How long texts had waited for the person's sounds when it was queued. */
+  readonly heldBeforeMs: number;
+  /** When it first waited for one since the last hand-over; `null` while it has not. */
+  firstHeldAt: number | null;
+}
+
+/** A line the voice may have to be given for the person's words. */
+interface OwedLine {
+  /** When it first waited for a sound of theirs; `null` while it has not. */
+  firstHeldAt: number | null;
+}
+
+/** A part of the transcript, and how long the whole was with it. */
+interface Arrival extends VoicedWords {
+  readonly length: number;
 }
 
 /** The first text of an item, from its append until the voice is done with it. */
@@ -429,8 +510,8 @@ interface InFlight {
    */
   readonly acknowledges: boolean;
   transcript: string;
-  /** When each part of the transcript came, and how long it was by then. */
-  readonly arrivals: { readonly at: number; readonly length: number }[];
+  /** The parts of the transcript as they came. */
+  readonly arrivals: Arrival[];
   readonly handedOverAt: number;
   /** Until when the voice is waited on to say any of it. */
   readonly awaitedUntil: number;
@@ -440,8 +521,8 @@ interface InFlight {
   soundBeganAt: number | null;
   /** When it first did. */
   firstSoundAt: number | null;
-  /** When it last began after a pause too long to be one in what was being said. */
-  resumedAt: number | null;
+  /** Its pauses since then that were too long to be one in what was being said. */
+  readonly silences: Silence[];
   /** When it last began or ended. */
   soundAt: number | null;
   /** How long it sounded, but for a sound still going on. */
@@ -484,6 +565,8 @@ export function createSpeechScheduler(
   let speech = NO_SPEECH;
   /** When the sound going on began. */
   let levelBeganAt = 0;
+  /** The first words of the session with both times on them. */
+  let firstTimed: TimedWords | null = null;
   /** The last text the voice was done with. */
   let textBefore = "";
   let inFlight: InFlight | null = null;
@@ -502,8 +585,20 @@ export function createSpeechScheduler(
    * over a reading, or the voice they spoke to was replaced. It outlives the
    * engine, as their words do, and holds only while words of theirs are open.
    */
-  let lineOwed = false;
+  let owed: OwedLine | null = null;
   let owedTimer: unknown = null;
+  const personSound = createPersonSound(deps.now, () => {
+    counts = { ...counts, soundsPastVoice: counts.soundsPastVoice + 1 };
+  });
+  let inputLevelDetection = false;
+  /** Whether the person's sound counted when that was last told. */
+  let isSoundTold = false;
+  /** Since when a text waits for the person's sound alone; `null` while none does. */
+  let heldSince: number | null = null;
+  /** How long texts had so waited before, and up to the person's last word. */
+  let heldMs = 0;
+  let heldToLastWordMs = 0;
+  let counts = NO_COUNTS;
 
   const outputHangoverMs = (): number =>
     levelDetection ? OUTPUT_HANGOVER_MS : OUTPUT_HANGOVER_WITHOUT_LEVEL_MS;
@@ -512,28 +607,23 @@ export function createSpeechScheduler(
     outputLevelPlaying ||
     (outputTranscriptUntil !== null && outputTranscriptUntil > deps.now());
 
+  const isHeardInWords = (): boolean =>
+    inputActiveUntil !== null && inputActiveUntil > deps.now();
+
   const activity = (): SpeechActivity => ({
-    inputActiveUntil:
-      inputActiveUntil !== null && inputActiveUntil > deps.now()
-        ? inputActiveUntil
-        : null,
+    inputActiveUntil: isHeardInWords() ? inputActiveUntil : personSound.until(),
     outputPlaying: outputPlaying(),
     ackPending,
   });
 
-  const nobodySpeaks = (): boolean => {
-    const current = activity();
-    return (
-      current.inputActiveUntil === null &&
-      !current.outputPlaying &&
-      !current.ackPending
-    );
-  };
+  /** By the words alone: a text in flight is judged by this. */
+  const nobodySpeaks = (): boolean =>
+    !isHeardInWords() && !outputPlaying() && !ackPending;
 
   const canHandOver = (): boolean => inFlight === null && nobodySpeaks();
 
   const owedLine = (): string | null =>
-    lineOwed ? deps.owedAcknowledgement() : null;
+    owed === null ? null : deps.owedAcknowledgement();
 
   /** Whether the voice's latest words can still sound. */
   const isAwaitingSound = (): boolean =>
@@ -570,6 +660,10 @@ export function createSpeechScheduler(
     return null;
   };
 
+  /** By when the voice has said the words of the run, at a usual pace. */
+  const runSaidBy = (): number =>
+    outputRun.began + estimateSpeechMs(outputRun.said);
+
   /**
    * Arms the quiet deadline: the hangover in force, measured from the last
    * transcript delta, and with no detector not before what was transcribed can
@@ -578,12 +672,9 @@ export function createSpeechScheduler(
    */
   function armOutputQuiet(): void {
     if (lastOutputTranscriptAt === null) return;
-    const saidBy = levelDetection
-      ? 0
-      : outputRun.began + estimateSpeechMs(outputRun.said);
     const deadline = Math.max(
       lastOutputTranscriptAt + outputHangoverMs(),
-      saidBy,
+      levelDetection ? 0 : runSaidBy(),
     );
     outputTranscriptUntil = deadline;
     if (outputTimer !== null) deps.clearTimer(outputTimer);
@@ -670,7 +761,7 @@ export function createSpeechScheduler(
       current.owedMs = owedMs;
       current.firstSoundAt = deps.now();
     } else if (quietMs >= SAME_SPEECH_GAP_MS) {
-      current.resumedAt = deps.now();
+      current.silences.push({ from: deps.now() - quietMs, to: deps.now() });
     }
   };
 
@@ -691,28 +782,70 @@ export function createSpeechScheduler(
     current.interrupted ? soundOf(current) : null;
 
   /**
-   * Whether the voice has said the item whole, up to the end of the text in
-   * flight, and sounded for as long as that text takes. What else it said since
-   * the append, or had not sounded by then, takes its share of the sound first.
+   * The item as the voice has said it whole, up to the end of the text in
+   * flight, if it sounded for as long as that text takes; `null` if not. What
+   * else it said since the append, or had not sounded by then, takes its share
+   * of the sound first.
    */
-  const isHeardWhole = (current: InFlight): boolean => {
+  const saidForLongEnough = (current: InFlight): SaidWhole | null => {
     const { queued, text, transcript, soundMs, owedMs } = current;
     const sound = soundOf(current);
-    if (sound === null) return false;
+    if (sound === null) return null;
     const soFar = [...queued.done, text].map((part) => part.text).join(" ");
     const said = `${queued.transcript} ${transcript}`;
     const around = aroundWhole(said, soFar, queued.mayPrecede);
-    if (around === null) return false;
+    if (around === null) return null;
     const { front, own, after } = around;
     const isFirst = queued.done.length === 0;
     const others = spokenLength(isFirst ? front + after : after, "");
     const ofText = spokenLength(isFirst ? own : transcript, text.text);
-    if (!others.isKnown || !ofText.isKnown) return false;
+    if (!others.isKnown || !ofText.isKnown) return null;
     const letters = ofText.letters - (isFirst ? 0 : others.letters);
     const ownMs = soundMs - owedMs - others.letters * OTHER_SOUND_MS_PER_LETTER;
-    if (ownMs >= letters * WHOLE_SOUND_MS_PER_LETTER) return true;
+    if (ownMs >= letters * WHOLE_SOUND_MS_PER_LETTER) return around;
     const isAlone = isFirst && others.letters === 0;
-    return isAlone && isShortReading(current, own, sound);
+    return isAlone && isShortReading(current, own, sound) ? around : null;
+  };
+
+  /**
+   * Whether the sound of a text went on to its last word, by the vendor's times
+   * on the words; `null` where they do not tell.
+   */
+  const soundedToItsEnd = (
+    current: InFlight,
+    { after }: SaidWhole,
+  ): boolean | null => {
+    const { firstSoundAt, silences, text, transcript } = current;
+    const sound = soundOf(current);
+    const words = wordsBefore(current, after);
+    const last = words.at(-1);
+    if (sound === null || firstSoundAt === null) return null;
+    if (firstTimed === null || last === undefined) return null;
+    const said = spokenLength(transcript.slice(0, last.length), text.text);
+    return soundedThrough(
+      words,
+      said.letters,
+      { beganAt: firstSoundAt, silences, endedAt: sound.endedAt },
+      firstTimed,
+    );
+  };
+
+  /** Whether the voice was heard to say the item whole, up to the end of the text in flight. */
+  const isHeardWhole = (current: InFlight): boolean => {
+    const whole = saidForLongEnough(current);
+    return whole !== null && soundedToItsEnd(current, whole) !== false;
+  };
+
+  /** Counts a reading that only the times on its words refused, or that they did not tell of. */
+  const countByTimes = (current: InFlight): void => {
+    const whole = saidForLongEnough(current);
+    if (whole === null) return;
+    const isToItsEnd = soundedToItsEnd(current, whole);
+    if (isToItsEnd === false) {
+      counts = { ...counts, cutReadings: counts.cutReadings + 1 };
+    } else if (isToItsEnd === null) {
+      counts = { ...counts, untimedReadings: counts.untimedReadings + 1 };
+    }
   };
 
   /**
@@ -822,6 +955,7 @@ export function createSpeechScheduler(
     takeInFlight();
     textBefore = current.text.text;
     if (current.withdrawn) return;
+    if (current.queued.item.closing !== null) countByTimes(current);
     // An interruption ends the text in flight once any of that text has sounded.
     // Where only something else was heard, the person spoke over that: the text
     // was never read, and goes again.
@@ -863,6 +997,7 @@ export function createSpeechScheduler(
 
   /** The same for an item that only counts whole: all of it is left. */
   const cutOffWhole = (current: InFlight): void => {
+    countByTimes(current);
     if (isHeardWhole(current)) {
       finishText(current);
       return;
@@ -877,9 +1012,58 @@ export function createSpeechScheduler(
     goAgainOrGiveUp(current);
   };
 
-  const dispatch = (): void => {
-    if (disposed || !ready || !canHandOver()) return;
+  /** How long the hold going on has lasted. */
+  const holdMs = (): number =>
+    heldSince === null ? 0 : deps.now() - heldSince;
+
+  /** Whether what has waited for the person's sounds since then did so long enough. */
+  const isHeldLongEnough = (heldBeforeMs: number): boolean =>
+    heldMs + holdMs() - heldBeforeMs >= LAST_LEVEL_WITHOUT_WORDS_MS;
+
+  /** Whether only words hold it back from here on. */
+  const hasWaitedEnough = ({
+    heldBeforeMs,
+    firstHeldAt,
+  }: Pick<QueuedItem, "heldBeforeMs" | "firstHeldAt">): boolean =>
+    isHeldLongEnough(heldBeforeMs) ||
+    (firstHeldAt !== null &&
+      deps.now() - firstHeldAt >= LAST_LEVEL_OF_A_WAIT_MS);
+
+  /** Whether it has waited for a sound of the person's and never went. */
+  const wasHeldBack = (queued: QueuedItem): boolean =>
+    !queued.appended && heldMs + holdMs() > queued.heldBeforeMs;
+
+  const endHold = (): void => {
+    const ms = holdMs();
+    heldSince = null;
+    heldMs += ms;
+    counts = { ...counts, longestHoldMs: Math.max(counts.longestHoldMs, ms) };
+  };
+
+  /**
+   * Whether what is due waits for a sound of the person's. It is asked again
+   * with each level, so a limit ends a hold at the last one before it. What is
+   * queued waits behind a line, so its limits are the line's too. The line's own
+   * hold adds up from the person's last word on, but no word gives it more time.
+   */
+  const isHeldForSound = (): boolean => {
+    if (owed === null && queue.length === 0) return false;
+    const isOverLimit =
+      personSound.isNoSpeech() ||
+      queue.some(hasWaitedEnough) ||
+      (owed !== null &&
+        hasWaitedEnough({ ...owed, heldBeforeMs: heldToLastWordMs }));
+    if (!isOverLimit && personSound.until() !== null) return true;
+    if (isOverLimit && heldSince !== null) {
+      counts = { ...counts, endedByLimit: counts.endedByLimit + 1 };
+    }
+    return false;
+  };
+
+  /** Takes what the voice is given now, if anything is due and nothing holds it back. */
+  const takeDue = (): { next: QueuedItem; acknowledges: boolean } | null => {
     const line = owedLine();
+    if (line === null) owed = null;
     // The voice's own usually comes within the wait, and what is queued goes
     // after it: a text handed over before it would leave the words open.
     const waitMs =
@@ -887,16 +1071,40 @@ export function createSpeechScheduler(
         ? 0
         : heardAt + OWED_LINE_QUIET_MS - deps.now();
     if (waitMs > 0) {
+      endHold();
       armOwedLine(waitMs);
+      return null;
+    }
+    if (isHeldForSound()) {
+      heldSince ??= deps.now();
+      for (const waiting of owed === null ? queue : [owed, ...queue]) {
+        waiting.firstHeldAt ??= deps.now();
+      }
+      return null;
+    }
+    owed = null;
+    endHold();
+    const next =
+      line === null ? takeNext() : acknowledgementOf(line, heldToLastWordMs);
+    return next === null ? null : { next, acknowledges: line !== null };
+  };
+
+  const dispatch = (): void => {
+    if (disposed || !ready || !canHandOver()) {
+      endHold();
       return;
     }
-    lineOwed = false;
-    const next = line === null ? takeNext() : acknowledgementOf(line);
-    if (next === null) return;
+    const due = takeDue();
+    if (due === null) return;
+    const { next, acknowledges } = due;
+    for (const entry of [next, ...queue]) entry.firstHeldAt = null;
     const text = next.texts[0];
     text.attempts += 1;
+    if (wasHeldBack(next)) {
+      counts = { ...counts, textsHeld: counts.textsHeld + 1 };
+    }
     next.appended = true;
-    if (line === null) lastAppendedId = next.item.id;
+    if (!acknowledges) lastAppendedId = next.item.id;
     // What the voice says of the text is no part of the word it said last.
     unsounded += " ";
     if (next.done.length === 0) {
@@ -909,7 +1117,7 @@ export function createSpeechScheduler(
       text,
       appendId: deps.append(text.text, next.item.delegationId),
       reading: createTextReading(text.text),
-      acknowledges: line !== null,
+      acknowledges,
       transcript: "",
       arrivals: [],
       handedOverAt: deps.now(),
@@ -917,7 +1125,7 @@ export function createSpeechScheduler(
       wordsAt: null,
       soundBeganAt: null,
       firstSoundAt: null,
-      resumedAt: null,
+      silences: [],
       soundAt: null,
       soundMs: 0,
       owedMs: 0,
@@ -948,6 +1156,22 @@ export function createSpeechScheduler(
     dispatch();
   };
 
+  /** What the person's sound tells has changed: it settles no text in flight. */
+  const onSoundChanged = (): void => {
+    const isSoundHeard = personSound.until() !== null;
+    if (isSoundHeard !== isSoundTold) {
+      isSoundTold = isSoundHeard;
+      notify();
+    }
+    if (heldSince !== null) dispatch();
+  };
+
+  const trustSound = (): void => {
+    const isTrusted = inputLevelDetection && levelDetection;
+    personSound.setTrusted(isTrusted);
+    if (isTrusted) counts = { ...counts, wasReliable: true };
+  };
+
   return {
     enqueue(item) {
       if (disposed) return;
@@ -955,7 +1179,7 @@ export function createSpeechScheduler(
         item.onGivenUp?.(false);
         return;
       }
-      queue.push(queuedItem(item, false));
+      queue.push(queuedItem(item, false, heldMs + holdMs()));
       dispatch();
     },
     enqueueFirst(item) {
@@ -964,7 +1188,7 @@ export function createSpeechScheduler(
         item.onGivenUp?.(false);
         return;
       }
-      queue.unshift(queuedItem(item, true));
+      queue.unshift(queuedItem(item, true, heldMs + holdMs()));
       dispatch();
     },
     withdraw,
@@ -987,13 +1211,16 @@ export function createSpeechScheduler(
     },
     noteInputTranscript() {
       heardAt = deps.now();
+      personSound.noteWord();
+      endHold();
+      heldToLastWordMs = heldMs;
       const spokeAt = inFlight === null ? null : lastHeardAt(inFlight);
       // Over a reading, once the voice was heard since it was handed over.
       if (inFlight !== null && !inFlight.acknowledges && spokeAt !== null) {
         // A voice quiet for longer than a reading pauses had stopped by itself.
         inFlight.interrupted ||=
           outputPlaying() || deps.now() - spokeAt < READING_PAUSE_MS;
-        lineOwed = true;
+        owed ??= { firstHeldAt: null };
       }
       inputActiveUntil = deps.now() + INPUT_ACTIVE_WINDOW_MS;
       if (inputTimer !== null) deps.clearTimer(inputTimer);
@@ -1005,14 +1232,26 @@ export function createSpeechScheduler(
       settleInFlight();
       notify();
     },
-    noteOutputTranscript(text) {
+    noteInputLevel(sounding) {
+      personSound.noteLevel(sounding);
+      onSoundChanged();
+    },
+    setInputLevelDetection(available) {
+      if (inputLevelDetection === available) return;
+      inputLevelDetection = available;
+      trustSound();
+      onSoundChanged();
+    },
+    noteOutputTranscript(text, beganAt, endedAt) {
+      const voiced = { at: deps.now(), beganAt, endedAt };
+      if (firstTimed === null && isTimed(voiced)) firstTimed = voiced;
       if (levelDetection) unsounded += text;
       if (inFlight !== null) {
         inFlight.transcript += text;
         inFlight.reading.hear(text);
         inFlight.wordsAt = deps.now();
         inFlight.arrivals.push({
-          at: deps.now(),
+          ...voiced,
           length: inFlight.transcript.length,
         });
       }
@@ -1059,7 +1298,12 @@ export function createSpeechScheduler(
         unsounded = "";
       }
       if (inFlight !== null) inFlight.soundAt = deps.now();
+      // A pause in the sound is no new run while its words can still be said.
+      if (!outputPlaying() && deps.now() >= runSaidBy()) {
+        outputRun = { began: deps.now(), said: "" };
+      }
       outputLevelPlaying = playing;
+      personSound.noteVoice(playing);
       if (inFlight !== null) {
         if (playing) inFlight.soundBeganAt = deps.now();
         // Judged at its end: a sound can begin before its words are transcribed.
@@ -1072,6 +1316,7 @@ export function createSpeechScheduler(
     setLevelDetection(available) {
       if (levelDetection === available) return;
       levelDetection = available;
+      trustSound();
       unsounded = "";
       speech = NO_SPEECH;
       // The quiet deadline follows the rule in force: lost health moves it to
@@ -1081,6 +1326,7 @@ export function createSpeechScheduler(
       if (available) return;
       if (inFlight !== null) inFlight.unwatched = true;
       outputLevelPlaying = false;
+      personSound.noteVoice(false);
       onFactsChanged();
     },
     setReady(next) {
@@ -1092,7 +1338,7 @@ export function createSpeechScheduler(
       const current = takeInFlight();
       // The next voice heard none of what is still open, whatever became of a
       // line the last one was given for it.
-      lineOwed = true;
+      owed ??= { firstHeldAt: null };
       if (current !== null && !current.withdrawn) {
         if (current.queued.item.closing === null) cutOff(current);
         else cutOffWhole(current);
@@ -1116,9 +1362,15 @@ export function createSpeechScheduler(
       notify();
     },
     activity,
-    isClear: () => canHandOver() && owedLine() === null,
+    isClear: () =>
+      canHandOver() && owedLine() === null && personSound.until() === null,
     pendingCount: () => queue.length + (inFlight === null ? 0 : 1),
     lastAppended: () => lastAppendedId,
+    counts: () => ({
+      ...counts,
+      textsHeld: counts.textsHeld + queue.filter(wasHeldBack).length,
+      longestHoldMs: Math.max(counts.longestHoldMs, holdMs()),
+    }),
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -1139,15 +1391,21 @@ export function createSpeechScheduler(
     if (owedTimer !== null) deps.clearTimer(owedTimer);
     owedTimer = null;
     heardAt = null;
-    lineOwed = false;
+    owed = null;
     queue.length = 0;
     lastAppendedId = null;
     ready = false;
+    inputLevelDetection = false;
+    heldSince = null;
+    heldMs = 0;
+    heldToLastWordMs = 0;
+    counts = NO_COUNTS;
     notify();
   }
 
   /** Forgets every fact and timer of the engine that produced them. */
   function retireFacts(): void {
+    endHold();
     for (const timer of [inputTimer, outputTimer, ackTimer]) {
       if (timer !== null) deps.clearTimer(timer);
     }
@@ -1158,16 +1416,23 @@ export function createSpeechScheduler(
     outputTranscriptUntil = null;
     lastOutputTranscriptAt = null;
     outputLevelPlaying = false;
+    personSound.noteVoice(false);
     levelDetection = false;
+    trustSound();
     ackPending = false;
     ackHeardSpeech = false;
     unsounded = "";
     speech = NO_SPEECH;
+    firstTimed = null;
     textBefore = "";
   }
 }
 
-function queuedItem(item: SpeechItem, first: boolean): QueuedItem {
+function queuedItem(
+  item: SpeechItem,
+  first: boolean,
+  heldBeforeMs: number,
+): QueuedItem {
   const texts = chunkText(item.text, CHUNK_MAX_CHARS);
   return {
     item,
@@ -1184,11 +1449,13 @@ function queuedItem(item: SpeechItem, first: boolean): QueuedItem {
     mayPrecede: { lines: [], text: "" },
     first,
     appended: false,
+    heldBeforeMs,
+    firstHeldAt: null,
   };
 }
 
 /** An acknowledgement the voice is given to say, once, whether it does or not. */
-function acknowledgementOf(line: string): QueuedItem {
+function acknowledgementOf(line: string, heldBeforeMs: number): QueuedItem {
   return queuedItem(
     {
       id: "acknowledgement",
@@ -1202,6 +1469,7 @@ function acknowledgementOf(line: string): QueuedItem {
       onGivenUp: null,
     },
     false,
+    heldBeforeMs,
   );
 }
 
@@ -1283,6 +1551,25 @@ function wordsSounded(
   return reading.wordsRead();
 }
 
+/** What holds a word of the transcript, but for the words of `after` at its end. */
+function wordsBefore(
+  { arrivals, transcript }: InFlight,
+  after: string,
+): ReadonlyArray<Arrival> {
+  let left = countLetters(after);
+  const words = arrivals.flatMap((part, index) => {
+    const from = index === 0 ? 0 : arrivals[index - 1].length;
+    const letters = countLetters(transcript.slice(from, part.length));
+    return letters === 0 ? [] : [{ part, letters }];
+  });
+  while (left > 0 && words.length > 0) left -= words.pop()?.letters ?? 0;
+  return words.map(({ part }) => part);
+}
+
+function countLetters(text: string): number {
+  return text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+}
+
 /**
  * Whether an item the voice said whole as `own`, and nothing else with it, is a
  * short one read quicker than {@link WHOLE_SOUND_MS_PER_LETTER}. Words are
@@ -1293,7 +1580,7 @@ function wordsSounded(
  */
 function isShortReading(current: InFlight, own: string, sound: Sound): boolean {
   const { queued, transcript, arrivals, soundMs, owedMs } = current;
-  const { firstSoundAt, resumedAt } = current;
+  const { firstSoundAt, silences } = current;
   const { text } = queued.item;
   const written = spokenLength(text, text);
   const letters = Math.max(written.letters, spokenLength(own, text).letters);
@@ -1311,7 +1598,7 @@ function isShortReading(current: InFlight, own: string, sound: Sound): boolean {
     lastWordAt - firstWordAt >= letters * SHORT_READING_WORDS_MS_PER_LETTER &&
     firstSoundAt !== null &&
     Math.abs(firstSoundAt - firstWordAt) <= SOUND_BEGINS_WITHIN_MS &&
-    (resumedAt === null || resumedAt < lastWordAt) &&
+    silences.every(({ to }) => to < lastWordAt) &&
     sound.endedAt - lastWordAt >= SOUND_AFTER_LAST_WORD_MS
   );
 }

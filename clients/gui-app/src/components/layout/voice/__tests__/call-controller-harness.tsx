@@ -147,6 +147,8 @@ const fake = vi.hoisted(() => {
       readonly speaking: (speaking: boolean) => void;
       readonly healthy: (healthy: boolean) => void;
     } | null,
+    /** Set for a case that runs the real watch on the microphone's level. */
+    watchesMicrophone: false,
     /** The engine whose sound that watch is on. */
     watched: null as FakeEngine | null,
   };
@@ -188,6 +190,15 @@ vi.mock("@/lib/voice/audio-level", async (importOriginal) => ({
     return { stop: () => undefined };
   },
 }));
+vi.mock("@/lib/voice/microphone-level", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@/lib/voice/microphone-level")>();
+  const watch: typeof real.watchMicrophoneLevel = (...watched) =>
+    fake.watchesMicrophone
+      ? real.watchMicrophoneLevel(...watched)
+      : { setCapturing: () => undefined, stop: () => undefined };
+  return { watchMicrophoneLevel: watch };
+});
 vi.mock("@/lib/voice/gpt-live-engine", async (importOriginal) => {
   const real =
     await importOriginal<typeof import("@/lib/voice/gpt-live-engine")>();
@@ -228,6 +239,11 @@ export const audios = fake.audios;
 /** Every dial from here to the case's end runs the real engine over `peer`. */
 export function runRealEngine(peer: GptLivePeer): void {
   fake.peer = peer;
+}
+
+/** Every dial from here to the case's end watches the microphone's level. */
+export function watchRealMicrophone(): void {
+  fake.watchesMicrophone = true;
 }
 
 export const onBothLists = describe.each([
@@ -975,6 +991,7 @@ export async function setUpCall(): Promise<void> {
   fake.focused = false;
   fake.level = null;
   fake.watched = null;
+  fake.watchesMicrophone = false;
   fake.order.length = 0;
   track.enabled = true;
   track.stop.mockReset();
@@ -1191,7 +1208,7 @@ export function speak(...deltas: ReadonlyArray<string>): void {
 }
 
 export function voiceSays(words: string): void {
-  act(() => events().onOutputTranscriptDelta(words, sessionNow()));
+  act(() => events().onOutputTranscriptDelta(words, null, sessionNow()));
 }
 
 /** The wait for the last word of what the voice acknowledged is over. */
@@ -1238,6 +1255,13 @@ export function hearVoiceWithLevelDetection(): void {
   });
 }
 
+/** The watch on the voice's sound can no longer be trusted. */
+export function loseVoiceLevelDetection(): void {
+  const level = fake.level;
+  if (level === null) throw new Error("no level watch was started");
+  act(() => level.healthy(false));
+}
+
 /** The voice's sound crosses the speaking threshold, or falls under it. */
 export function remoteSpeaking(speaking: boolean): void {
   const level = fake.level;
@@ -1264,7 +1288,7 @@ export function readingMs(line: string): number {
 export async function voiceReads(line: string): Promise<void> {
   hearVoiceWithLevelDetection();
   remoteSpeaking(true);
-  act(() => events().onOutputTranscriptDelta(line, sessionNow()));
+  act(() => events().onOutputTranscriptDelta(line, null, sessionNow()));
   await advance(readingMs(line));
   remoteSpeaking(false);
 }

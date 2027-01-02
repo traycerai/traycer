@@ -154,6 +154,39 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(0);
   });
 
+  it("reports a catch value that fails JSON conversion under the default key on a new minor", () => {
+    const invalid = z.unknown().catch({
+      toJSON(key: string) {
+        if (key === "default") throw new Error("invalid default");
+        return "ok";
+      },
+    });
+    const registry = {
+      "handshake.subscribe": {
+        1: {
+          latestMinor: 1,
+          versions: {
+            0: {
+              contract: {
+                ...handshakeV10,
+                serverFrameSchema: z.object({ id: z.string() }),
+              },
+            },
+            1: {
+              contract: {
+                ...handshakeV11,
+                serverFrameSchema: z.object({ id: z.string(), x: invalid }),
+              },
+            },
+          },
+        },
+      },
+    };
+    expect(() => validateVersionedStreamRpcRegistry(registry)).toThrow(
+      "Error converting schema to JSON.",
+    );
+  });
+
   it("rejects a minor that drops a server-frame field from an earlier minor", () => {
     const snapshotV10 = defineStreamRpcContract({
       method: "stream.test",

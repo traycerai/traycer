@@ -735,6 +735,11 @@ function diffSchemasAtSameVersion(
   path: string,
   hostToClient: boolean,
 ): SchemaDivergence[] {
+  // Dumps have canonical key order. An exact match needs no variant
+  // pairing or path construction. A difference still needs the full diff.
+  if (path === "" && JSON.stringify(theirs) === JSON.stringify(mine)) {
+    return [];
+  }
   if (isUnavailableSentinel(theirs) || isUnavailableSentinel(mine)) {
     // One side could not serialize this schema - nothing to compare. Layer-1
     // handshake checking still applies to the method.

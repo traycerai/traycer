@@ -75,11 +75,14 @@ let clock: Clock;
 let appended: Appended[];
 /** What was given to the voice and when it was turned off and on, in order. */
 let heard: string[];
-let scheduler: SpeechScheduler;
+/** The scheduler, given a transcript without the vendor's times. */
+let scheduler: Omit<SpeechScheduler, "noteOutputTranscript"> & {
+  readonly noteOutputTranscript: (text: string) => void;
+};
 
 /** A ready scheduler on the test's clock, owing `line` after an interruption. */
 function startScheduler(line: string | null): void {
-  scheduler = createSpeechScheduler({
+  const created = createSpeechScheduler({
     owedAcknowledgement: () => line,
     now: clock.now,
     setTimer: clock.setTimer,
@@ -91,6 +94,11 @@ function startScheduler(line: string | null): void {
     setAudible: (audible) => heard.push(audible ? "audible" : "silent"),
     acknowledgements: () => ["Okay.", "One moment.", "Got it."],
   });
+  scheduler = {
+    ...created,
+    noteOutputTranscript: (text) =>
+      created.noteOutputTranscript(text, null, null),
+  };
   scheduler.setLevelDetection(true);
   scheduler.setReady(true);
 }
@@ -514,6 +522,46 @@ describe("delivery confirmation", () => {
     clock.advance(1);
     expect(first.delivered()).toBe(1);
     expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it("times the transcribed words from when the sound began in silence, if the detector is then lost", () => {
+    const text = `Tracy ${"has checked the build ".repeat(17)}`.trim();
+    // Longer than the words take, so an older start would already be past.
+    clock.advance(30_000);
+    scheduler.enqueue(item("a", { text }));
+    scheduler.enqueue(item("b", {}));
+
+    scheduler.noteOutputLevel(true);
+    clock.advance(200);
+    scheduler.noteOutputTranscript(text);
+    clock.advance(1_000);
+    scheduler.setLevelDetection(false);
+
+    clock.advance(estimateSpeechMs(text) - 1_200 - 1);
+    expect(appended.map((entry) => entry.text)).toEqual([text]);
+    clock.advance(1);
+    expect(appended.map((entry) => entry.text)).toEqual([text, "reply b"]);
+  });
+
+  it("does not forget the transcribed words for a pause in the sound, if the detector is then lost", () => {
+    const text = `Tracy ${"has checked the build ".repeat(17)}`.trim();
+    // Longer than the words take, so an older start would already be past.
+    clock.advance(30_000);
+
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript(text);
+    clock.advance(1_000);
+    scheduler.noteOutputLevel(false);
+    clock.advance(500);
+    scheduler.noteOutputLevel(true);
+    clock.advance(500);
+    scheduler.setLevelDetection(false);
+    scheduler.enqueue(item("b", {}));
+
+    clock.advance(estimateSpeechMs(text) - 2_000 - 1);
+    expect(appended).toEqual([]);
+    clock.advance(1);
+    expect(appended.map((entry) => entry.text)).toEqual(["reply b"]);
   });
 
   it("runs onDelivered once when the transcript holds a confirm word", () => {

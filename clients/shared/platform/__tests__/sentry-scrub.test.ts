@@ -51,6 +51,76 @@ describe("shared client Sentry scrub", () => {
     ]);
   });
 
+  it("masks plain and encoded worktree separators in URLs, queries and workspace ids", () => {
+    const root = encodeURIComponent("/data/worktrees/example__sample/topic");
+    const event: ClientSentryEvent = {
+      message: "Reading /data/worktrees-backup/other",
+      request: {
+        url: `https://api.invalid/find/${root}`,
+        query_string: "cwd=/data/worktrees/example__sample/topic",
+      },
+      tags: { path: "C%3A%5Cdata%5Cworktrees%5Cexample__sample%5Ctopic" },
+      breadcrumbs: [
+        {
+          data: {
+            url: "https://api.invalid/data/worktrees%2fexample__sample/topic",
+            nested: {
+              id: `workspace-file:h:${root}:file.ts`,
+              path: "data%5cworktrees/example__sample",
+            },
+          },
+        },
+      ],
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.request).toEqual({
+      url: "https://api.invalid/find/%2Fdata%2Fworktrees%2F<redacted>",
+      query_string: "cwd=/data/worktrees/<redacted>",
+    });
+    expect(event.tags).toEqual({
+      path: "C%3A%5Cdata%5Cworktrees%5C<redacted>",
+    });
+    expect(event.breadcrumbs?.[0]?.data).toEqual({
+      url: "https://api.invalid/data/worktrees%2f<redacted>",
+      nested: {
+        id: "workspace-file:h:%2Fdata%2Fworktrees%2F<redacted>",
+        path: "data%5cworktrees/<redacted>",
+      },
+    });
+    expect(event.message).toBe("Reading /data/worktrees-backup/other");
+  });
+
+  it("scrubs each worktree path and keeps Git and cause lines between them", () => {
+    const event: ClientSentryEvent = {
+      message: [
+        "resume with --cursor /data/worktrees/sample__repo/feature",
+        "fatal: unable to read index",
+        String.raw`open C:\data\worktrees\other__repo\topic\file.ts`,
+        "Cause: EBUSY",
+        "worktrees/local__sample__123/another",
+      ].join("\r\n"),
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.message).toBe(
+      [
+        "resume with --cursor <redacted>",
+        "fatal: unable to read index",
+        String.raw`open C:\data\worktrees\<redacted>`,
+        "Cause: EBUSY",
+        "worktrees/<redacted>",
+      ].join("\r\n"),
+    );
+  });
+
+  it("does not mistake a quote inside a path for the end of the filename", () => {
+    const event: ClientSentryEvent = {
+      message:
+        "open '/data/worktrees/sample__repo/topic/file': private name': EBUSY\nCause: busy",
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.message).toBe("open '/data/worktrees/<redacted>\nCause: busy");
+  });
+
   it("redacts the exception message an unhandled error uploads", () => {
     const event: ClientSentryEvent = {
       exception: {
@@ -399,8 +469,10 @@ describe("shared client Sentry scrub", () => {
               stacktrace: {
                 frames: [
                   {
-                    filename: "/Users/synthetic-user/.traycer/cli/main.js",
-                    abs_path: "/Users/synthetic-user/.traycer/cli/main.js",
+                    filename:
+                      "/Users/synthetic-user/worktrees/sample/cli/main.js",
+                    abs_path:
+                      "/Users/synthetic-user/worktrees/sample/cli/main.js",
                   },
                 ],
               },
@@ -411,7 +483,7 @@ describe("shared client Sentry scrub", () => {
           images: [
             {
               type: "sourcemap",
-              code_file: "/Users/synthetic-user/.traycer/cli/main.js",
+              code_file: "/Users/synthetic-user/worktrees/sample/cli/main.js",
               debug_id: "11111111-1111-4111-8111-111111111111",
             },
             {
@@ -426,7 +498,7 @@ describe("shared client Sentry scrub", () => {
         },
       };
       scrubSentryEventInPlace(event);
-      const redacted = "/Users/<redacted>/.traycer/cli/main.js";
+      const redacted = "/Users/<redacted>/worktrees/sample/cli/main.js";
       const frame = event.exception?.values?.[0]?.stacktrace?.frames?.[0];
       expect(frame?.abs_path).toBe(redacted);
       expect(frame?.filename).toBe(redacted);

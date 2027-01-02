@@ -78,7 +78,7 @@ export function speakAt(words: string, beganAt: number): void {
 
 /** The voice's words, which it had said by then on the session's clock. */
 export function voiceSaysAt(words: string, endedAt: number): void {
-  act(() => events().onOutputTranscriptDelta(words, endedAt));
+  act(() => events().onOutputTranscriptDelta(words, null, endedAt));
 }
 
 export function routes(outcome: VoiceAnswerOutcome): void {
