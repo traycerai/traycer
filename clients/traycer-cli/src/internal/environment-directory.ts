@@ -139,7 +139,8 @@ type DirectoryMethod =
   | "scoped.operation.status"
   | "scoped.work.createTarget"
   | "scoped.epic.create"
-  | "scoped.epic.list";
+  | "scoped.epic.list"
+  | "scoped.epic.move";
 
 export function requireMethod(
   session: EnvironmentSession,

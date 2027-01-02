@@ -68,6 +68,7 @@ export async function previewInstalledMove(
     {
       kind: "move",
       resource: "host",
+      host: null,
       id: hostId,
       from,
       to: destination.environmentId,
