@@ -169,19 +169,27 @@ export function PagedArtifactReadError(props: {
     pages?.store.subscribe ?? noPageSubscription,
     () => pages?.store.getState().status === "unavailable",
   );
-  if (pages === undefined || !failed) return props.fallback;
-  const error = (
-    <ArtifactReadError
-      retry={() => pages.refresh()}
-      testId="epic-artifact-page-read-error"
-    />
-  );
-  // A mounted viewport keeps its measurements when the error comes and goes.
-  return props.fallback !== null ? (
-    error
-  ) : (
-    <div className="sticky top-0 z-10 h-0 shrink-0">
-      <div className="bg-background">{error}</div>
+  return (
+    <div className="shrink-0 [overflow-anchor:none]">
+      {pages !== undefined && failed ? (
+        <div
+          role="status"
+          data-testid="epic-artifact-page-read-error"
+          className="flex items-center justify-between gap-2 px-1 pb-1 text-ui-sm text-muted-foreground"
+        >
+          <span>Couldn’t load artifacts.</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => pages.refresh()}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : (
+        props.fallback
+      )}
     </div>
   );
 }

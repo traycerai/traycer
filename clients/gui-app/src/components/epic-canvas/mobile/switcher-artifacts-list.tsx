@@ -496,6 +496,7 @@ function useSwitcherIndexWindow(
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element === null) return;
+    const errorRow = element.firstElementChild;
     const update = (): void => {
       const rootFontSize = readRootFontSizePx();
       const rowHeight = Math.max(
@@ -503,7 +504,10 @@ function useSwitcherIndexWindow(
         ARTIFACT_ROW_HEIGHT_REM * rootFontSize,
       );
       const stride = rowHeight + ARTIFACT_ROW_GAP_REM * rootFontSize;
-      const top = Math.max(0, element.scrollTop);
+      const top = Math.max(
+        0,
+        element.scrollTop - (errorRow?.clientHeight ?? 0),
+      );
       const start = Math.max(
         0,
         Math.floor(top / stride) - ARTIFACT_ROW_OVERSCAN,
@@ -522,6 +526,7 @@ function useSwitcherIndexWindow(
     update();
     const resize = new ResizeObserver(update);
     resize.observe(element);
+    if (errorRow !== null) resize.observe(errorRow);
     // Changing the UI font size can change the stride without resizing the
     // scrollport. This rem-sized element wakes the observer in that case.
     const probe = fontProbe.current;
