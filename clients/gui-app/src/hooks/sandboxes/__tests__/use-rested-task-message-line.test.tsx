@@ -15,8 +15,13 @@ const capability = vi.hoisted(() => ({
   count: undefined as number | undefined,
   incomplete: false,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+const viewer = vi.hoisted(() => ({
+  getRequestContextUserId: () => "user-1",
+  onChange: () => () => undefined,
+}));
+vi.mock("@/hooks/host/use-named-host-client", () => ({
+  useNamedHostClient: (hostId: string | null) =>
+    hostId === "test-host" ? viewer : null,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => capability.archive,
@@ -42,9 +47,6 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     },
   }),
 }));
-vi.mock("@/hooks/host/use-request-context-user-id", () => ({
-  useRequestContextUserId: () => "user-1",
-}));
 
 const EPIC_ID = "epic-task-has-no-chats";
 
@@ -69,6 +71,32 @@ describe("useTaskHasNoChats", () => {
     capability.archive = false;
     capability.count = undefined;
     capability.incomplete = false;
+  });
+
+  it("subscribes to the client only while the task needs an archive count", () => {
+    const unsubscribe = vi.fn(() => undefined);
+    const subscribe = vi.spyOn(viewer, "onChange").mockReturnValue(unsubscribe);
+    const task = mountConfirmedEmptyTask();
+    capability.archive = null;
+    capability.count = 0;
+    const { result, rerender } = renderHook(() =>
+      useTaskHasNoChats(EPIC_ID, true),
+    );
+    expect(result.current).toBe(false);
+    expect(subscribe).not.toHaveBeenCalled();
+
+    capability.archive = true;
+    rerender();
+    expect(result.current).toBe(true);
+    expect(subscribe).toHaveBeenCalledOnce();
+
+    act(() => {
+      task.store
+        .getState()
+        .applyChatRecords([chatListRow("chat-1", "A chat", 1)], null);
+    });
+    expect(result.current).toBe(false);
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
   it("needs a complete zero archived bot count on a capable peer", () => {

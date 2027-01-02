@@ -4,7 +4,7 @@ import {
   type ArchivedChatGroup,
   type ArchivedChatPagesResponse,
 } from "@traycer/protocol/host/epic/archived-chat-pages";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useNamedHostClient } from "@/hooks/host/use-named-host-client";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { useArchiveWindowRefresh } from "@/hooks/chats/use-archive-window-refresh";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -16,18 +16,18 @@ const METHOD = "epic.listArchivedChatRecords";
 const BOT_GROUPS: [ArchivedChatGroup] = [{ kind: "bots" }];
 const noSubscription = () => () => undefined;
 
-export function useArchivedChatCounts(args: {
+function useArchivedChatCounts(args: {
   readonly epicId: string;
   readonly hostId: string | null;
   readonly viewerId: string | null;
   readonly groups: ArchivedChatGroup[];
   readonly enabled: boolean;
 }) {
-  const client = useHostClientForHostId(args.hostId);
+  const enabled = args.enabled && args.viewerId !== null;
+  const client = useNamedHostClient(enabled ? args.hostId : null);
   const requestUserId = useRequestContextUserId(client);
-  const supported = useHostMethodSupport(args.hostId, METHOD);
   return useArchiveWindowRefresh({
-    client: args.hostId === null ? null : client,
+    client,
     cacheKeyIdentity: [args.viewerId],
     params: {
       kind: "counts",
@@ -36,11 +36,7 @@ export function useArchivedChatCounts(args: {
       groups: args.groups,
     },
     options: {
-      enabled:
-        args.enabled &&
-        supported === true &&
-        args.viewerId !== null &&
-        requestUserId === args.viewerId,
+      enabled: enabled && requestUserId === args.viewerId,
       staleTime: 0,
     },
   });

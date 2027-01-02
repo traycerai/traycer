@@ -88,6 +88,7 @@ import type {
   CreateChatMutationInput,
   PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
+import { confirmLegacyChatList } from "@/lib/registries/test-support/confirm-legacy-chat-list";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -2542,7 +2543,7 @@ export async function reloadPendingSandboxStores(): Promise<void> {
   await usePendingSandboxSendStore.persist.rehydrate();
 }
 
-/** The task's real open-epic store, its snapshot loaded or not, holding `chatIds`. */
+/** A complete chat list on a legacy host, independently of the task snapshot. */
 export function openTask(
   snapshotLoaded: boolean,
   chatIds: readonly string[],
@@ -2555,6 +2556,7 @@ export function openTask(
       writeCommand: null,
     }),
   );
+  confirmLegacyChatList("epic-1");
   act(() => {
     handle.store.setState({
       snapshotLoaded,

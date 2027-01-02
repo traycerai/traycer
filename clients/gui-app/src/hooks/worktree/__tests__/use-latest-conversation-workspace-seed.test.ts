@@ -84,13 +84,12 @@ describe("latestCreatedConversationOwner", () => {
   const onHost = chat("on-host", 1, 1);
   const newerElsewhere = { ...chat("elsewhere", 2, 2), hostId: "host-2" };
 
-  it("passes over a newer chat on another computer", () => {
-    expect(
-      latestCreatedConversationOwner(
-        projectionOf([onHost, newerElsewhere]),
-        "host-1",
-      )?.id,
-    ).toBe(onHost.id);
+  it("passes over a newer chat on another computer only when a host is specified", () => {
+    const task = projectionOf([onHost, newerElsewhere]);
+    expect(latestCreatedConversationOwner(task, "host-1")?.id).toBe(onHost.id);
+    expect(latestCreatedConversationOwner(task, null)?.id).toBe(
+      newerElsewhere.id,
+    );
   });
 
   it("counts a legacy chat that names no computer", () => {

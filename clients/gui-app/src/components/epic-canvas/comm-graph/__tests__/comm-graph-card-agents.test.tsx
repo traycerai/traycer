@@ -129,6 +129,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { confirmLegacyChatList } from "@/lib/registries/test-support/confirm-legacy-chat-list";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
@@ -575,6 +576,7 @@ describe("the graph with nobody to draw", () => {
     "says nobody is there at this point, over the transport, while $what",
     async ({ parts }) => {
       mountTile(parts);
+      confirmLegacyChatList(EPIC_ID);
 
       const canvas = await screen.findByTestId("comm-graph-canvas");
       expect(
@@ -587,6 +589,7 @@ describe("the graph with nobody to draw", () => {
 
   it("says the task has no agents, with no transport, when there is no message either", async () => {
     mountTile({ events: [] });
+    confirmLegacyChatList(EPIC_ID);
 
     expect(
       (await screen.findByTestId("comm-graph-empty")).textContent,
@@ -604,6 +607,7 @@ describe("the graph with nobody to draw", () => {
       }),
     );
     const tile = mountTile({ events: drawn, older: "more" });
+    confirmLegacyChatList(EPIC_ID);
     await screen.findByTestId(`comm-graph-node-${WORKER_ID}`);
     expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
     const bar = screen.getByTestId("comm-graph-transport");

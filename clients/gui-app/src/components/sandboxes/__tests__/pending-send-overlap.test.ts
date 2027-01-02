@@ -24,7 +24,15 @@ import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/ho
 import { useHostBinding } from "@/lib/host";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  composerSurfaceKey,
+  newConversationSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
 import { STAGED_TAKING_LONGER_MS } from "@/lib/sandboxes/staged-sandbox-run";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 
@@ -219,7 +227,7 @@ it.each(scenarios)(
     );
     controlPlane(path, start + (path === "short wake" ? 1800 : 3800), record);
     answerHost(SANDBOX_HOST, CODEX_READY);
-    const surface = newConversationSurfaceKey("epic-1");
+    const surface = composerSurfaceKey(null);
     useStagedSandboxStore
       .getState()
       .stage(surface, path === "create" ? NEW_TARGET : RESUME_TARGET);
@@ -231,7 +239,22 @@ it.each(scenarios)(
       return push(...calls);
     });
     record("Send");
-    sendFromTaskComposer(surface);
+    act(() => {
+      const handoff = handLandingSandboxSend({
+        landingMode: "browser",
+        desktopSource: null,
+        refused: () => undefined,
+        fromSurfaceKey: surface,
+        epicId: "epic-1",
+        taskHostId: "origin",
+        content: MESSAGE_CONTENT,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        now: Date.now(),
+      });
+      if (!handoff) throw new Error("Expected the landing send to hand over");
+      handoff.confirm();
+    });
     // Let mounted observers render between control-plane and host events.
     while (Date.now() - start < 7500 && mocks.createChatCalls.length === 0) {
       await act(async () => {

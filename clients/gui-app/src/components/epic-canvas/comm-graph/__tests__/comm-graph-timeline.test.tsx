@@ -131,6 +131,7 @@ import type {
   EpicCommunicationGraphEvent,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
+import { confirmLegacyChatList } from "@/lib/registries/test-support/confirm-legacy-chat-list";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
@@ -1636,6 +1637,7 @@ describe("comm-graph transport", () => {
     store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
     store.setPlaying(EPIC_ID, true);
     await renderTile();
+    confirmLegacyChatList(EPIC_ID);
 
     deliverSnapshot([]);
 

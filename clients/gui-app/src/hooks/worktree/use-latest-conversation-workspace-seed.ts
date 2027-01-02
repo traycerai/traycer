@@ -56,7 +56,10 @@ export function useLatestConversationWorkspaceSeed(
   const seedHostId = pin === null ? activeHostId : pin.hostId;
   const client = pin === null ? activeClient : pin.hostClient;
   const latestOwner = useMemo(
-    () => latestConversationOwner(projection, seedHostId, true),
+    () =>
+      seedHostId === null
+        ? null
+        : latestConversationOwner(projection, seedHostId, true),
     [projection, seedHostId],
   );
   const canReadBinding =
@@ -115,7 +118,10 @@ export function useLatestConversationWorkspaceSeed(
   };
 }
 
-/** Run settings can come from an archived chat still held on this computer. */
+/**
+ * Run settings can come from any chat still held, including archived chats.
+ * A null host considers every computer in the task.
+ */
 export function latestCreatedConversationOwner(
   projection: Pick<OpenEpicState, "chats"> | null,
   hostId: string | null,
@@ -128,12 +134,12 @@ function latestConversationOwner(
   hostId: string | null,
   unarchivedOnly: boolean,
 ): ConversationWorkspaceOwner | null {
-  if (projection === null || hostId === null) return null;
+  if (projection === null) return null;
   let latest: ConversationWorkspaceOwner | null = null;
   for (const id of projection.chats.allIds) {
     const chat = projection.chats.byId[id];
     if (unarchivedOnly && chat.archivedAt !== null) continue;
-    if (chat.hostId !== null && chat.hostId !== hostId) {
+    if (hostId !== null && chat.hostId !== null && chat.hostId !== hostId) {
       continue;
     }
     const owner: ConversationWorkspaceOwner = {

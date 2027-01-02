@@ -39,7 +39,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useNamedHostClient } from "@/hooks/host/use-named-host-client";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
@@ -273,7 +273,7 @@ function useExactMoveChatRows(
 ): ReadonlyArray<ChatRecordSummaryV116> {
   // The cloud view can name rows from every source computer in the same move.
   const hostId = enabled && move !== null ? POOL_HOST_ID : null;
-  const client = useHostClientForHostId(hostId);
+  const client = useNamedHostClient(hostId);
   const version = useHostMethodSchemaVersion(hostId, CHAT_RECORDS);
   const requestUserId = useRequestContextUserId(client);
   const chats = move?.chats;
@@ -323,7 +323,7 @@ function useExactMoveChatRows(
     typeof CHAT_RECORDS,
     ReadonlyArray<ChatRecordSummaryV116>
   >({
-    client: hostId === null ? null : client,
+    client,
     cacheKeyIdentity: undefined,
     requests,
     requiredHostMethodVersion: () => EXACT_CHAT_RECORDS,

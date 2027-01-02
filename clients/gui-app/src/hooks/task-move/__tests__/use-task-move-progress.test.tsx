@@ -68,8 +68,8 @@ const namedRows = vi.hoisted(() => ({
 vi.mock("@/lib/chats/ensure-chats-held", () => ({
   ensureChatsHeld: namedRows.hold,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
+vi.mock("@/hooks/host/use-named-host-client", () => ({
+  useNamedHostClient: (hostId: string | null) =>
     hostId === null ? null : { hostId },
 }));
 vi.mock("@/hooks/host/use-host-queries", () => ({

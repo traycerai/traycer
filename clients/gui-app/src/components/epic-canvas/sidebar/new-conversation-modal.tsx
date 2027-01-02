@@ -3636,7 +3636,7 @@ function useNewConversationModalSeed(
   hostId: string | null,
   latestWorkspaceSeed: LatestConversationWorkspaceSeed | null,
 ): NewConversationModalSeed {
-  const latestSettingsSeed = useLatestConversationSettingsSeed(hostId);
+  const latestSettingsSeed = useLatestConversationSettingsSeed();
   const globalWorkspace = useGlobalWorkspaceSnapshot(hostId);
   // Carry forward the last settings used on this epic ON THIS HOST (the
   // chat-tile composer writes `setEpicRunSettings` on send), then the same
@@ -3656,16 +3656,14 @@ function useNewConversationModalSeed(
   );
 }
 
-function useLatestConversationSettingsSeed(
-  hostId: string | null,
-): ChatRunSettings | null {
+function useLatestConversationSettingsSeed(): ChatRunSettings | null {
   const chats = useEpicStore((state) => state.chats);
   return useMemo(() => {
-    const latest = latestCreatedConversationOwner({ chats }, hostId);
+    const latest = latestCreatedConversationOwner({ chats }, null);
     if (latest === null) return null;
     const settings = chats.byId[latest.id].settings ?? null;
     return settings === null ? null : { ...settings, ultracode: false };
-  }, [chats, hostId]);
+  }, [chats]);
 }
 
 function useGlobalWorkspaceSnapshot(
