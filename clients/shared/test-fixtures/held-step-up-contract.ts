@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StepUpPurpose } from "../auth/step-up-holder";
 import type { InPageRunnerHost } from "../host-client/in-page-runner-host";
 
 const STORED = "access-token";
@@ -10,6 +11,12 @@ export interface SentRequest {
   readonly url: string;
   readonly authorization: string | null;
 }
+
+/** One of each purpose a confirm can have. */
+export const PURPOSES: Record<StepUpPurpose["kind"], StepUpPurpose> = {
+  "session-sign-out": { kind: "session-sign-out" },
+  "email-change": { kind: "email-change", email: CHANGE.email },
+};
 
 /** Every public method of `T`. */
 export type MethodName<T> = {
@@ -31,6 +38,8 @@ type Row<Host> =
 type HeldName = "revokeUserSession" | "updateUserEmail" | "revokeAllSessions";
 
 interface HeldRow {
+  /** The purpose its credential has to be confirmed for. */
+  readonly purpose: StepUpPurpose;
   readonly asked: Call<InPageRunnerHost>;
   /** The same call not asking for the credential, where the method can. */
   readonly unasked: Call<InPageRunnerHost> | null;
@@ -46,14 +55,17 @@ const policy = {
 
 const HELD_ROWS: Record<HeldName, HeldRow> = {
   revokeUserSession: {
+    purpose: PURPOSES["session-sign-out"],
     asked: (h, b) => h.revokeUserSession(b, "family-1", true),
     unasked: (h, b) => h.revokeUserSession(b, "family-1", false),
   },
   updateUserEmail: {
+    purpose: PURPOSES["email-change"],
     asked: (h, b) => h.updateUserEmail(b, CHANGE, true),
     unasked: (h, b) => h.updateUserEmail(b, CHANGE, false),
   },
   revokeAllSessions: {
+    purpose: PURPOSES["session-sign-out"],
     asked: (h, b) => h.revokeAllSessions(b),
     unasked: null,
   },
@@ -88,11 +100,15 @@ const SHARED_ROWS: Record<
   },
   requestStepUpChallenge: {
     sends: "caller",
-    call: (h, b) => h.requestStepUpChallenge(b),
+    call: (h, b) => h.requestStepUpChallenge(b, PURPOSES["session-sign-out"]),
   },
   verifyStepUpChallenge: {
     sends: "caller",
-    call: (h, b) => h.verifyStepUpChallenge(b, "123456"),
+    // A code with no confirm started is refused before anything is sent.
+    call: async (h, b) => {
+      await h.requestStepUpChallenge(b, PURPOSES["session-sign-out"]);
+      await h.verifyStepUpChallenge(b, "123456");
+    },
   },
   mintLinkLoginCode: {
     sends: "caller",
@@ -369,18 +385,12 @@ export function describeHeldStepUpContract<
   const sent = shell.sent;
   const authorizations = () => sent.map((request) => request.authorization);
 
-  function signIn(host: Host, token: string, userId: string): Promise<unknown> {
-    return host.tokenStore.signIn(
-      { token, refreshToken: `${token}-refresh` },
-      { id: userId, email: `${userId}@example.com`, name: userId },
-    );
-  }
-
   /**
-   * A host signed in as `ada` that holds a step-up credential, with `sent`
-   * emptied. `answer` is what the next requests through `fetch` get.
+   * A host signed in as `ada` that holds a step-up credential confirmed for
+   * `purpose`, with `sent` emptied. `answer` is what the next requests through
+   * `fetch` get.
    */
-  async function holdingStepUp() {
+  async function holdingStepUp(purpose: StepUpPurpose) {
     const network = { answer: () => Response.json({}) };
     vi.stubGlobal(
       "fetch",
@@ -402,8 +412,13 @@ export function describeHeldStepUpContract<
       }),
     );
     const host = shell.createHost();
-    await signIn(host, STORED, "ada");
+    await host.tokenStore.signIn(
+      { token: STORED, refreshToken: `${STORED}-refresh` },
+      // A failed cost read is remembered per account, across tests.
+      { id: `ada-${purpose.kind}`, email: CHANGE.email, name: "Ada" },
+    );
     await host.refreshHostFleet();
+    await host.requestStepUpChallenge(STORED, purpose);
     await expect(
       host.verifyStepUpChallenge(STORED, "123456"),
     ).resolves.toMatchObject({ kind: "ok" });
@@ -415,14 +430,20 @@ export function describeHeldStepUpContract<
     method,
     ...row,
   }));
-  const droppable = held.flatMap(({ method, asked, unasked }) =>
-    unasked === null ? [] : [{ method, asked, unasked }],
+  const droppable = held.flatMap(({ method, purpose, asked, unasked }) =>
+    unasked === null ? [] : [{ method, purpose, asked, unasked }],
   );
   const others = Object.entries<Row<Host>>({
     ...SHARED_ROWS,
     ...shell.ownRows,
   }).flatMap(([method, row]) =>
-    row.sends === "no-bearer" ? [] : [{ method, ...row }],
+    row.sends === "no-bearer"
+      ? []
+      : Object.values(PURPOSES).map((purpose) => ({
+          method,
+          ...row,
+          purpose,
+        })),
   );
 
   describe(`${shell.name} step-up credential`, () => {
@@ -432,8 +453,8 @@ export function describeHeldStepUpContract<
 
     it.each(held)(
       "sends the held credential from $method when asked",
-      async ({ asked }) => {
-        const { host } = await holdingStepUp();
+      async ({ asked, purpose }) => {
+        const { host } = await holdingStepUp(purpose);
 
         await asked(host, CALLER);
 
@@ -443,8 +464,8 @@ export function describeHeldStepUpContract<
 
     it.each(droppable)(
       "sends the caller's bearer from $method when not asked",
-      async ({ unasked }) => {
-        const { host } = await holdingStepUp();
+      async ({ unasked, purpose }) => {
+        const { host } = await holdingStepUp(purpose);
 
         await unasked(host, CALLER);
 
@@ -454,8 +475,8 @@ export function describeHeldStepUpContract<
 
     it.each(droppable)(
       "drops a credential the server answers step_up_required to on $method",
-      async ({ asked }) => {
-        const { host, network } = await holdingStepUp();
+      async ({ asked, purpose }) => {
+        const { host, network } = await holdingStepUp(purpose);
         network.answer = () =>
           Response.json({ reason: "step_up_required" }, { status: 401 });
 
@@ -470,9 +491,9 @@ export function describeHeldStepUpContract<
     );
 
     it.each(others)(
-      "sends the $sends bearer from $method",
-      async ({ sends, call }) => {
-        const { host } = await holdingStepUp();
+      "sends the $sends bearer from $method with a $purpose.kind credential held",
+      async ({ sends, call, purpose }) => {
+        const { host } = await holdingStepUp(purpose);
         const bearer = sends === "stored" ? STORED : CALLER;
 
         await call(host, bearer);
@@ -482,17 +503,5 @@ export function describeHeldStepUpContract<
         );
       },
     );
-
-    it("forgets the credential when another account signs in", async () => {
-      const { host } = await holdingStepUp();
-
-      await signIn(host, "second-token", "grace");
-      expect(host.selectionIdentity.current().identityKey).toBe("grace");
-      await host.refreshHostFleet();
-      sent.length = 0;
-      await host.updateUserEmail("second-token", CHANGE, true);
-
-      expect(authorizations()).toEqual(["Bearer second-token"]);
-    });
   });
 }

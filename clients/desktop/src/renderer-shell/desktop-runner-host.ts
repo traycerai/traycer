@@ -190,6 +190,7 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import type {
   UpdateUserEmailFetchResult,
   UserEmailChange,
@@ -506,6 +507,7 @@ export interface DesktopPreloadBridge {
   ): Promise<MintHostCredentialFetchResult>;
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult>;
   verifyStepUpChallenge(
     bearerToken: string,
@@ -1564,8 +1566,9 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult> {
-    return this.bridge.requestStepUpChallenge(bearerToken);
+    return this.bridge.requestStepUpChallenge(bearerToken, purpose);
   }
 
   verifyStepUpChallenge(

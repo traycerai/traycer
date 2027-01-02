@@ -76,7 +76,6 @@ import {
   requestStepUpChallengeViaHttp,
   revokeAllSessionsViaHttp,
   revokeUserSessionViaHttp,
-  toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
   type ListUserSessionsFetchResult,
   type MintHostCredentialFetchResult,
@@ -85,6 +84,7 @@ import {
   type RevokeUserSessionFetchResult,
   type StepUpChallengeFetchResult,
 } from "../auth/devices-sessions-fetcher";
+import { StepUpHolder, type StepUpPurpose } from "../auth/step-up-holder";
 import {
   updateUserEmailViaHttp,
   type UpdateUserEmailFetchResult,
@@ -285,13 +285,6 @@ function sameFleetHosts(
   );
 }
 
-const STEP_UP_EXPIRY_SKEW_MS = 5_000;
-
-interface RetainedStepUpCredential {
-  readonly accessToken: string;
-  readonly expiresAtMs: number;
-}
-
 /** `ITokenStore` plus what the computer list needs to drop an out-of-date answer. */
 interface InPageTokenStore extends ITokenStore {
   /**
@@ -405,7 +398,9 @@ export abstract class InPageRunnerHost {
     ): Promise<readonly string[]> => paths,
     readNativeClipboardFilePaths: async (): Promise<readonly string[]> => [],
   };
-  private retainedStepUpCredential: RetainedStepUpCredential | null = null;
+  private readonly stepUp = new StepUpHolder(
+    () => this.selectionIdentity.current().identityKey,
+  );
   /**
    * How many fleet reads (`refreshHostFleet`, `listRegisteredHosts`) have
    * started; each read's ordinal.
@@ -527,7 +522,7 @@ export abstract class InPageRunnerHost {
     }
     this.listChecks.clear();
     // It acts as the person who confirmed, whoever asks.
-    this.retainedStepUpCredential = null;
+    this.stepUp.clear();
     this.selectionIdentity.set(userId);
     void this.refreshHostFleet();
   }
@@ -975,7 +970,7 @@ export abstract class InPageRunnerHost {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult> {
     const stepUpToken = useStepUpCredential
-      ? this.activeRetainedStepUpToken()
+      ? this.stepUp.give({ kind: "session-sign-out" })
       : null;
     const result = await revokeUserSessionViaHttp(
       this.authnBaseUrl,
@@ -987,7 +982,7 @@ export abstract class InPageRunnerHost {
     // rejected it, so holding it would re-send a credential known to be dead
     // and re-prompt in a loop.
     if (result.kind === "step-up-required" && useStepUpCredential) {
-      this.retainedStepUpCredential = null;
+      this.stepUp.end({ kind: "session-sign-out" });
     }
     return result;
   }
@@ -997,16 +992,22 @@ export abstract class InPageRunnerHost {
     change: UserEmailChange,
     useStepUpCredential: boolean,
   ): Promise<UpdateUserEmailFetchResult> {
-    const stepUpToken = useStepUpCredential
-      ? this.activeRetainedStepUpToken()
-      : null;
+    const purpose: StepUpPurpose = {
+      kind: "email-change",
+      email: change.email,
+    };
+    const stepUpToken = useStepUpCredential ? this.stepUp.give(purpose) : null;
     const result = await updateUserEmailViaHttp(
       this.authnBaseUrl,
       stepUpToken ?? bearerToken,
       change,
     );
-    if (result.kind === "step-up-required" && useStepUpCredential) {
-      this.retainedStepUpCredential = null;
+    // Used up by the change. A wrong code or a lost answer keeps it for the retry.
+    if (
+      result.kind === "ok" ||
+      (result.kind === "step-up-required" && useStepUpCredential)
+    ) {
+      this.stepUp.end(purpose);
     }
     return result;
   }
@@ -1016,9 +1017,9 @@ export abstract class InPageRunnerHost {
   ): Promise<RevokeAllSessionsFetchResult> {
     const result = await revokeAllSessionsViaHttp(
       this.authnBaseUrl,
-      this.activeRetainedStepUpToken() ?? bearerToken,
+      this.stepUp.give({ kind: "session-sign-out" }) ?? bearerToken,
     );
-    this.retainedStepUpCredential = null;
+    this.stepUp.clear();
     return result;
   }
 
@@ -1038,8 +1039,11 @@ export abstract class InPageRunnerHost {
 
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult> {
-    return requestStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken);
+    return this.stepUp.start(purpose, null, () =>
+      requestStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken),
+    );
   }
 
   mintLinkLoginCode(
@@ -1071,43 +1075,13 @@ export abstract class InPageRunnerHost {
     );
   }
 
-  async verifyStepUpChallenge(
+  verifyStepUpChallenge(
     bearerToken: string,
     code: string,
   ): Promise<RetainedStepUpVerifyFetchResult> {
-    const result = await verifyStepUpChallengeViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      code,
+    return this.stepUp.verify(null, () =>
+      verifyStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken, code),
     );
-    if (result.kind === "ok") {
-      this.retainedStepUpCredential = {
-        accessToken: result.response.access_token,
-        expiresAtMs:
-          Date.now() +
-          Math.max(
-            0,
-            result.response.expires_in * 1_000 - STEP_UP_EXPIRY_SKEW_MS,
-          ),
-      };
-    }
-    // Only expiry metadata crosses back out; the bearer stays in here.
-    return toRetainedStepUpVerifyResult(result);
-  }
-
-  /**
-   * Self-nulls on expiry so a dead credential is never re-sent, matching the
-   * desktop closure and `MockRunnerHost` - the three must not drift.
-   */
-  private activeRetainedStepUpToken(): string | null {
-    if (this.retainedStepUpCredential === null) {
-      return null;
-    }
-    if (this.retainedStepUpCredential.expiresAtMs <= Date.now()) {
-      this.retainedStepUpCredential = null;
-      return null;
-    }
-    return this.retainedStepUpCredential.accessToken;
   }
 
   updateHostVersionPolicy(

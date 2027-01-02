@@ -1,6 +1,10 @@
 import { beforeEach } from "vitest";
 import { installWebLocks } from "@traycer-clients/shared/auth/web-session/__tests__/web-page";
 import { describeHeldStepUpContract } from "@traycer-clients/shared/test-fixtures/held-step-up-contract";
+import {
+  describeStepUpSpendContract,
+  tokenStoreStepUpShell,
+} from "@traycer-clients/shared/test-fixtures/step-up-spend-contract";
 import { WebRunnerHost } from "../src/web-runner-host";
 import { WEB_RUNNER_HOST_OPTIONS } from "./web-runner-host-options";
 
@@ -30,4 +34,11 @@ describeHeldStepUpContract<WebRunnerHost>({
     setVoiceSessionLive: { sends: "no-bearer" },
     reportVisibleScreen: { sends: "no-bearer" },
   },
+});
+
+describeStepUpSpendContract({
+  name: "WebRunnerHost",
+  createShell: async () =>
+    tokenStoreStepUpShell(new WebRunnerHost(WEB_RUNNER_HOST_OPTIONS)),
+  logged: () => [],
 });

@@ -17,6 +17,7 @@ import {
 import { StrictMode } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   createRealSignInBinding,
   type RealSignInBinding,
@@ -24,6 +25,7 @@ import {
 import type { OpenLink } from "@/lib/links/open-link";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -677,6 +679,29 @@ describe("changing the account's email", () => {
     );
   });
 
+  it.each([
+    { email: OLD, shown: OLD, control: "Change on website" },
+    { email: null, shown: "No email", control: "Add on website" },
+  ])(
+    "offers $control, and no form, in a shell that can't change an email",
+    async ({ email, shown, control }) => {
+      Object.assign(realSignIn().runnerHost, { updateUserEmail: undefined });
+      server().read.mockResolvedValue(holds(email));
+      await renderPanel("plain");
+
+      expect(emailRow().getByText(shown)).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Change email" })).toBeNull();
+      fireEvent.click(emailRow().getByRole("button", { name: control }));
+
+      expect(screen.queryByRole("form", { name: "Change email" })).toBeNull();
+      expect(openLink).toHaveBeenCalledExactlyOnceWith(
+        WEBSITE,
+        "account",
+        expect.anything(),
+      );
+    },
+  );
+
   it("shows the next person nothing of what the last one typed", async () => {
     server();
     await renderPanel("plain");
@@ -702,5 +727,149 @@ describe("changing the account's email", () => {
     expect(screen.queryByRole("form", { name: "Change email" })).toBeNull();
     expect(screen.queryByDisplayValue(NEW)).toBeNull();
     expect(screen.queryByDisplayValue("123456")).toBeNull();
+  });
+});
+
+/** One request to change the email, as authn got it. */
+interface ChangeRequest {
+  readonly email: string;
+  readonly bearer: string | null;
+}
+
+const RIGHT_CODE = "222222";
+const WRONG_CODE = "111111";
+
+const changeBodySchema = z.object({ email: z.string(), otp: z.string() });
+
+function json(status: number, body: object): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
+ * Authn behind the real auth service and shell. It asks who it is unless a
+ * request carries a confirm credential, and takes any it gave: holding each to
+ * its address is the shell's part.
+ */
+function authn(): { readonly changes: ChangeRequest[] } {
+  const changes: ChangeRequest[] = [];
+  const given: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    (input: string | URL | Request, init: RequestInit | undefined) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      switch (url.pathname) {
+        case "/api/user/email-verification":
+          return Promise.resolve(json(200, { success: true }));
+        case "/api/v3/user/step-up/challenge":
+          return Promise.resolve(json(200, { ok: true, expires_in: 600 }));
+        case "/api/v3/user/step-up/verify": {
+          const credential = `credential-${given.length + 1}`;
+          given.push(credential);
+          return Promise.resolve(
+            json(200, {
+              access_token: credential,
+              token_type: "Bearer",
+              expires_in: 300,
+            }),
+          );
+        }
+        case "/api/user/update-email": {
+          const body = changeBodySchema.parse(
+            JSON.parse(z.string().parse(init?.body)),
+          );
+          const bearer =
+            new Headers(init?.headers)
+              .get("Authorization")
+              ?.replace("Bearer ", "") ?? null;
+          changes.push({ email: body.email, bearer });
+          if (bearer === null || !given.includes(bearer)) {
+            return Promise.resolve(json(403, { reason: "step_up_required" }));
+          }
+          return Promise.resolve(
+            body.otp === RIGHT_CODE
+              ? json(200, { success: true })
+              : json(400, { reason: "code_wrong" }),
+          );
+        }
+        default:
+          return Promise.resolve(profileResponse("user-a"));
+      }
+    },
+  );
+  return { changes };
+}
+
+async function confirm(): Promise<void> {
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Confirm it's you" }),
+  );
+  await dialog.findByText(`Enter the code we sent to ${OLD} to change it.`);
+  type(
+    dialog.getByRole<HTMLInputElement>("textbox", { name: "Email code" }),
+    "654321",
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "Verify" }));
+}
+
+describe("the confirm of an email change, through the shell", () => {
+  /** Confirms for `NEW`, and has the change refused for a wrong code. */
+  async function confirmedWithAWrongCode() {
+    const { changes } = authn();
+    const { runnerHost } = realSignIn();
+    vi.spyOn(runnerHost, "validateAuthTokenIdentity").mockResolvedValue(
+      holds(OLD),
+    );
+    const started = vi.spyOn(runnerHost, "requestStepUpChallenge");
+    await renderPanel("plain");
+    await typeAChange();
+    type(codeField(), WRONG_CODE);
+    submitChange();
+    await confirm();
+    expect(await alertText()).toBe(
+      "That code is wrong. Check the email and try again.",
+    );
+    return { changes, started };
+  }
+
+  it("is started for the address in the form, and covers a second try at its code", async () => {
+    const { changes, started } = await confirmedWithAWrongCode();
+
+    type(codeField(), RIGHT_CODE);
+    submitChange();
+    await formClosed();
+
+    expect(started).toHaveBeenCalledExactlyOnceWith("token-a", {
+      kind: "email-change",
+      email: NEW,
+    });
+    expect(changes).toEqual([
+      { email: NEW, bearer: "token-a" },
+      { email: NEW, bearer: "credential-1" },
+      { email: NEW, bearer: "credential-1" },
+    ]);
+  });
+
+  it("asks again for another address, and sends it no credential of the last one", async () => {
+    const { changes, started } = await confirmedWithAWrongCode();
+    changes.length = 0;
+
+    type(addressField(), ELSEWHERE);
+    await sendCodeTo(ELSEWHERE);
+    type(codeField(), RIGHT_CODE);
+    submitChange();
+    await confirm();
+    await formClosed();
+
+    expect(started.mock.calls).toEqual([
+      ["token-a", { kind: "email-change", email: NEW }],
+      ["token-a", { kind: "email-change", email: ELSEWHERE }],
+    ]);
+    expect(changes).toEqual([
+      { email: ELSEWHERE, bearer: "token-a" },
+      { email: ELSEWHERE, bearer: "credential-2" },
+    ]);
   });
 });

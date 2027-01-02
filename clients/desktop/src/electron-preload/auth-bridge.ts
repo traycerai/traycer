@@ -31,6 +31,7 @@ import {
   RunnerHostSync,
 } from "../ipc-contracts/ipc-channels";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import type {
   DeregisterHostFetchResult,
   DesktopHostListFetchResult,
@@ -194,6 +195,7 @@ export interface AuthBridgeSurface {
   ): Promise<MintHostCredentialFetchResult>;
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult>;
   verifyStepUpChallenge(
     bearerToken: string,
@@ -434,10 +436,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<MintHostCredentialFetchResult>,
 
-    requestStepUpChallenge: (bearerToken) =>
+    requestStepUpChallenge: (bearerToken, purpose) =>
       invokeRunnerHost(
         RunnerHostInvoke.requestStepUpChallenge,
         bearerToken,
+        purpose,
       ) as Promise<StepUpChallengeFetchResult>,
 
     verifyStepUpChallenge: (bearerToken, code) =>

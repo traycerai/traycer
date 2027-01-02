@@ -599,6 +599,21 @@ describe("one-shot auth mutation inputs", () => {
       await waitFor(() =>
         expect(authServiceHasSignedInProfile(harness.auth)).toBe(true),
       );
+      // The shell verifies a code only for a confirm that was started.
+      const started = installAuthHttpBoundary(
+        [
+          {
+            path: "/api/v3/user/step-up/challenge",
+            status: 200,
+            body: '{"ok":true,"expires_in":600}',
+          },
+        ],
+        secret,
+      );
+      expect(
+        await harness.auth.requestStepUpChallenge({ kind: "session-sign-out" }),
+      ).toMatchObject({ kind: "ok" });
+      started.restore();
       const boundary = installAuthHttpBoundary(
         [{ path: "/api/v3/user/step-up/verify", status, body }],
         secret,

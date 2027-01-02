@@ -7,6 +7,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { ExternalLink } from "lucide-react";
+import { isSameEmail } from "@traycer-clients/shared/auth/same-email";
 import type { UserEmailChange } from "@traycer-clients/shared/auth/update-user-email";
 import { StepUpChallengeDialog } from "@/components/auth/step-up-challenge-dialog";
 import { PROFILE } from "@/components/settings/panels/profile-settings.definitions";
@@ -22,8 +23,8 @@ import {
   useAuthUpdateUserEmail,
 } from "@/hooks/auth/use-update-user-email-mutation";
 import { useOnceOnReturn } from "@/hooks/use-once-on-return";
+import { useAuthService } from "@/lib/host";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import { isSameEmail } from "@/lib/auth/same-email";
 import {
   actionErrorFromStepUpError,
   normalizeStepUpCodeInput,
@@ -55,22 +56,23 @@ export function ProfileEmail(props: {
     if (wasEditing.current && !editing) changeRef.current?.focus();
     wasEditing.current = editing;
   }, [editing]);
+  const auth = useAuthService();
   // The app confirms who it is with a code to the saved address, so a first
-  // address is added on the website.
-  if (email === null) {
+  // address is added on the website. An older shell changes none.
+  if (email === null || !auth.canUpdateUserEmail()) {
     return (
       <SettingsRow
         row={PROFILE.definitions.email}
         dataTestId="profile-email"
         control={
-          <ProfileEmailValue email="No email">
+          <ProfileEmailValue email={email ?? "No email"}>
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={onOpenWebsite}
             >
-              Add on website
+              {email === null ? "Add on website" : "Change on website"}
               <ExternalLink aria-hidden />
             </Button>
           </ProfileEmailValue>
@@ -147,8 +149,8 @@ function ProfileEmailForm(props: {
   const prompt = useStepUpPrompt();
   const submitted = useSubmittedSecretInput<UserEmailChange>(CODE_MISSING);
   const sendCode = useAuthSendEmailCode();
-  const update = useAuthUpdateUserEmail(submitted.read, () =>
-    prompt.ask("email-change"),
+  const update = useAuthUpdateUserEmail(submitted.read, (confirmed) =>
+    prompt.ask({ kind: "email-change", email: confirmed }),
   );
   const codeSent = sentTo !== null && isSameEmail(address, sentTo);
   const busy = sendCode.isPending || update.isPending;

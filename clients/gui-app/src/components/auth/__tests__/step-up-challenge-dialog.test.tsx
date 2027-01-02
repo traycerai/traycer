@@ -72,7 +72,7 @@ function renderDialog(
   const options: DialogOptions = {
     onVerified: () => undefined,
     savedEmail: "person@example.com",
-    purpose: "session-revoke",
+    purpose: { kind: "session-revoke" },
     onSignInAgain: () => undefined,
     ...overrides,
   };
@@ -224,7 +224,7 @@ describe("<StepUpChallengeDialog /> code copy", () => {
   });
 
   it("words a sent code for signing out every session", async () => {
-    renderDialog(Fragment, { purpose: "global-revoke" });
+    renderDialog(Fragment, { purpose: { kind: "global-revoke" } });
 
     expect(
       await screen.findByText(
@@ -237,7 +237,10 @@ describe("<StepUpChallengeDialog /> code copy", () => {
 describe("<StepUpChallengeDialog /> for an email change", () => {
   it("names the saved address once the code is sent, and offers the website", async () => {
     const onSignInAgain = vi.fn();
-    renderDialog(Fragment, { purpose: "email-change", onSignInAgain });
+    renderDialog(Fragment, {
+      purpose: { kind: "email-change", email: "new@example.com" },
+      onSignInAgain,
+    });
 
     screen.getByRole("dialog", { name: "Confirm it's you" });
     await screen.findByText(
@@ -250,17 +253,17 @@ describe("<StepUpChallengeDialog /> for an email change", () => {
     expect(onSignInAgain).toHaveBeenCalledTimes(1);
   });
 
-  it.each<StepUpPromptPurpose>(["session-revoke", "global-revoke"])(
-    "offers no website change for %s",
-    async (purpose) => {
-      renderDialog(Fragment, { purpose });
+  it.each<StepUpPromptPurpose>([
+    { kind: "session-revoke" },
+    { kind: "global-revoke" },
+  ])("offers no website change for $kind", async (purpose) => {
+    renderDialog(Fragment, { purpose });
 
-      await screen.findByText("Check your email for the verification code.");
-      expect(
-        screen.queryByRole("button", { name: "Change it on the website" }),
-      ).toBeNull();
-    },
-  );
+    await screen.findByText("Check your email for the verification code.");
+    expect(
+      screen.queryByRole("button", { name: "Change it on the website" }),
+    ).toBeNull();
+  });
 });
 
 describe("<StepUpChallengeDialog /> when the server counts too many requests", () => {
@@ -295,11 +298,11 @@ describe("<StepUpChallengeDialog /> with no saved address", () => {
     readonly title: string;
   }>([
     {
-      purpose: "session-revoke",
+      purpose: { kind: "session-revoke" },
       title: "Verify session sign-out",
     },
     {
-      purpose: "global-revoke",
+      purpose: { kind: "global-revoke" },
       title: "Verify sign out everywhere",
     },
   ])(

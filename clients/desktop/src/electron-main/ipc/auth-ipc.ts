@@ -76,9 +76,12 @@ import {
   claimWhatsNewViaHttp,
   revokeAllSessionsViaHttp,
   revokeUserSessionViaHttp,
-  toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import {
+  StepUpHolder,
+  type StepUpPurpose,
+} from "@traycer-clients/shared/auth/step-up-holder";
 import { updateUserEmailViaHttp } from "@traycer-clients/shared/auth/update-user-email";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
@@ -139,6 +142,7 @@ import {
   assertNullableString,
   assertString,
   parseMintHostCredentialRequest,
+  parseStepUpPurpose,
   parseUserEmailChange,
   parseRequiredId,
   parseSandboxAutomationEnvironmentId,
@@ -158,13 +162,6 @@ import {
   registerAuthSessionIpc,
   type RegisteredAuthSessionIpc,
 } from "./auth-session-ipc";
-
-const STEP_UP_EXPIRY_SKEW_MS = 5_000;
-
-interface RetainedStepUpCredential {
-  readonly accessToken: string;
-  readonly expiresAtMs: number;
-}
 
 function assertBoolean(
   value: unknown,
@@ -1333,27 +1330,10 @@ export function registerAuthIpc(
   bridge: RunnerIpcBridge,
 ): RegisteredAuthSessionIpc {
   registerLocalAuthSessionRestore(bridge);
-  let retainedStepUpCredential: RetainedStepUpCredential | null = null;
-  /**
-   * The retained step-up bearer if it is still usable, dropping an expired one
-   * on the way out.
-   *
-   * The drop is the point. An expired token is already refused by the server, so
-   * holding it grants nothing - but it is still a secret sitting in main-process
-   * memory with no remaining reason to be there, kept alive until some later
-   * `step-up-required`, `revokeAllSessions`, or session change happens to clear
-   * it.
-   */
-  const activeRetainedStepUpToken = (nowMs: number): string | null => {
-    if (retainedStepUpCredential === null) {
-      return null;
-    }
-    if (retainedStepUpCredential.expiresAtMs <= nowMs) {
-      retainedStepUpCredential = null;
-      return null;
-    }
-    return retainedStepUpCredential.accessToken;
-  };
+  // One for every window. The person is main's own session, not a page's word.
+  const stepUp = new StepUpHolder(
+    () => bridge.authSession.get().profile?.userId ?? null,
+  );
 
   // An `AbortSignal` cannot cross the context bridge, so the renderer names
   // each validation and cancels it by that name.
@@ -1721,7 +1701,7 @@ export function registerAuthIpc(
         "revokeUserSession.useStepUpCredential",
       );
       const stepUpToken = useStepUpCredential
-        ? activeRetainedStepUpToken(Date.now())
+        ? stepUp.give({ kind: "session-sign-out" })
         : null;
       const result = await revokeUserSessionViaHttp(
         bridge.options.authnBaseUrl,
@@ -1729,7 +1709,7 @@ export function registerAuthIpc(
         familyId,
       );
       if (result.kind === "step-up-required" && useStepUpCredential) {
-        retainedStepUpCredential = null;
+        stepUp.end({ kind: "session-sign-out" });
       }
       return result;
     },
@@ -1746,16 +1726,23 @@ export function registerAuthIpc(
       assertString(bearerToken, "updateUserEmail.bearerToken");
       assertBoolean(useStepUpCredential, "updateUserEmail.useStepUpCredential");
       const parsed = parseUserEmailChange(change);
-      const stepUpToken = useStepUpCredential
-        ? activeRetainedStepUpToken(Date.now())
-        : null;
+      const purpose: StepUpPurpose = {
+        kind: "email-change",
+        email: parsed.email,
+      };
+      const stepUpToken = useStepUpCredential ? stepUp.give(purpose) : null;
       const result = await updateUserEmailViaHttp(
         bridge.options.authnBaseUrl,
         stepUpToken ?? bearerToken,
         parsed,
       );
-      if (result.kind === "step-up-required" && useStepUpCredential) {
-        retainedStepUpCredential = null;
+      // Used up by the change. A wrong code or a lost answer keeps it for the
+      // retry.
+      if (
+        result.kind === "ok" ||
+        (result.kind === "step-up-required" && useStepUpCredential)
+      ) {
+        stepUp.end(purpose);
       }
       return result;
     },
@@ -1765,12 +1752,11 @@ export function registerAuthIpc(
     RunnerHostInvoke.revokeAllSessions,
     async (_event, bearerToken: unknown) => {
       assertString(bearerToken, "revokeAllSessions.bearerToken");
-      const stepUpToken = activeRetainedStepUpToken(Date.now());
       const result = await revokeAllSessionsViaHttp(
         bridge.options.authnBaseUrl,
-        stepUpToken ?? bearerToken,
+        stepUp.give({ kind: "session-sign-out" }) ?? bearerToken,
       );
-      retainedStepUpCredential = null;
+      stepUp.clear();
       return result;
     },
   );
@@ -1808,42 +1794,31 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.requestStepUpChallenge,
-    async (_event, bearerToken: unknown) => {
+    async (event, bearerToken: unknown, purpose: unknown) => {
       assertString(bearerToken, "requestStepUpChallenge.bearerToken");
-      return requestStepUpChallengeViaHttp(
-        bridge.options.authnBaseUrl,
-        bearerToken,
+      return stepUp.start(parseStepUpPurpose(purpose), event.sender.id, () =>
+        requestStepUpChallengeViaHttp(bridge.options.authnBaseUrl, bearerToken),
       );
     },
   );
 
   bridge.handleInvoke(
     RunnerHostInvoke.verifyStepUpChallenge,
-    async (_event, bearerToken: unknown, code: unknown) => {
+    async (event, bearerToken: unknown, code: unknown) => {
       assertString(bearerToken, "verifyStepUpChallenge.bearerToken");
       assertString(code, "verifyStepUpChallenge.code");
-      const result = await verifyStepUpChallengeViaHttp(
-        bridge.options.authnBaseUrl,
-        bearerToken,
-        code,
+      return stepUp.verify(event.sender.id, () =>
+        verifyStepUpChallengeViaHttp(
+          bridge.options.authnBaseUrl,
+          bearerToken,
+          code,
+        ),
       );
-      if (result.kind === "ok") {
-        retainedStepUpCredential = {
-          accessToken: result.response.access_token,
-          expiresAtMs:
-            Date.now() +
-            Math.max(
-              0,
-              result.response.expires_in * 1_000 - STEP_UP_EXPIRY_SKEW_MS,
-            ),
-        };
-      }
-      return toRetainedStepUpVerifyResult(result);
     },
   );
 
   return registerAuthSessionIpc(bridge, () => {
     retireChecks();
-    retainedStepUpCredential = null;
+    stepUp.clear();
   });
 }

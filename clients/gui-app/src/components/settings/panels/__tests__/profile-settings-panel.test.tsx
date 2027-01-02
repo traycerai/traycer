@@ -34,6 +34,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => mocks.openLink }));
 
+// The Email row asks the auth service whether this shell can change one.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => ({ canUpdateUserEmail: () => true }),
+}));
+
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
     data: mocks.data,

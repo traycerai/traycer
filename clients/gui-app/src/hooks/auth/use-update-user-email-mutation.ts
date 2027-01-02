@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { isSameEmail } from "@traycer-clients/shared/auth/same-email";
 import type { SendEmailCodeFetchResult } from "@traycer-clients/shared/auth/send-email-code";
 import type {
   UpdateUserEmailFetchResult,
@@ -19,10 +20,8 @@ import {
   runStepUpProtectedAction,
   StepUpRequiredError,
   type StepUpCredential,
-  type StepUpCredentialProvider,
 } from "@/lib/auth/step-up-flow";
 import { useAuthService } from "@/lib/host";
-import { isSameEmail } from "@/lib/auth/same-email";
 import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
 
 const SEND_FAILED = "Couldn't send the code. Try again.";
@@ -89,13 +88,14 @@ const MAY_BE_MADE: ReadonlySet<UpdateUserEmailFetchResult["kind"]> = new Set([
 
 /**
  * Changes the account's email, asking who it is when the server wants to
- * know. One mutation covers both, so it stays pending under that dialog. It
- * says itself that the change was made, as its page may be gone by then.
- * Fails with the line to show, or with the dialog's own cancellation.
+ * know. That confirm is for this address alone. One mutation covers both, so
+ * it stays pending under that dialog. It says itself that the change was made,
+ * as its page may be gone by then. Fails with the line to show, or with the
+ * dialog's own cancellation.
  */
 export function useAuthUpdateUserEmail(
   readChange: () => UserEmailChange,
-  requestCredential: StepUpCredentialProvider,
+  requestCredential: (email: string) => Promise<StepUpCredential>,
 ): UseMutationResult<void, Error, void> {
   const auth = useAuthService();
   const queryClient = useQueryClient();
@@ -112,7 +112,7 @@ export function useAuthUpdateUserEmail(
         setCredential: (credential) => {
           credentialRef.current = credential;
         },
-        requestCredential,
+        requestCredential: () => requestCredential(change.email),
         action: (useStepUpCredential) =>
           onWritePress(write, "email.change", CHANGE_FAILED, async () => {
             // The call to the desktop's shell can fail as well as its request.

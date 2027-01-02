@@ -51,11 +51,20 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 // contract needs the page mounted, not connected, and resolving a real scope
 // would need a whole host runtime for content this test never asserts. Mocked
 // at the same boundary the panel's own suite uses.
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
-  useOptionalHostClient: () => null,
-}));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostClient: () => null,
+    useOptionalHostClient: () => null,
+    // Profile, the one with a person, mounts no host runtime and asks the auth
+    // service only whether this shell can change an email.
+    useAuthService: () =>
+      authUserState.current === null
+        ? actual.useAuthService()
+        : { canUpdateUserEmail: () => true },
+  };
+});
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),

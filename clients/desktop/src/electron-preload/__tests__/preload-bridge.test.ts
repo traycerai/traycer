@@ -191,7 +191,10 @@ interface PreloadBridge {
     useStepUpCredential: boolean,
   ): Promise<unknown>;
   revokeAllSessions(bearerToken: string): Promise<unknown>;
-  requestStepUpChallenge(bearerToken: string): Promise<unknown>;
+  requestStepUpChallenge(
+    bearerToken: string,
+    purpose: { readonly kind: "email-change"; readonly email: string },
+  ): Promise<unknown>;
   verifyStepUpChallenge(bearerToken: string, code: string): Promise<unknown>;
   claimWhatsNew(bearerToken: string, release: "2.0"): Promise<unknown>;
   onAuthCallback(handler: () => void): {
@@ -684,7 +687,10 @@ describe("preload new-capability wiring", () => {
       true,
     );
     await bridge.revokeAllSessions("jwt");
-    await bridge.requestStepUpChallenge("jwt");
+    await bridge.requestStepUpChallenge("jwt", {
+      kind: "email-change",
+      email: "ada@example.com",
+    });
     await bridge.verifyStepUpChallenge("jwt", "123456");
     await bridge.claimWhatsNew("jwt", "2.0");
 
@@ -711,6 +717,7 @@ describe("preload new-capability wiring", () => {
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.requestStepUpChallenge,
       "jwt",
+      { kind: "email-change", email: "ada@example.com" },
     );
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.verifyStepUpChallenge,

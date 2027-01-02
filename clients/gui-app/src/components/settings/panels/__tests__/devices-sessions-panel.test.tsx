@@ -726,6 +726,66 @@ describe("<DevicesSessionsPanel />", () => {
     expect(openExternalLink).not.toHaveBeenCalled();
   });
 
+  it.each(["Sign out", "Sign out everywhere"])(
+    "starts the confirm of %s for signing sessions out",
+    async (control) => {
+      dialogState.useRealDialog = true;
+      requestStepUpChallenge.mockResolvedValue({
+        kind: "ok",
+        response: { ok: true, expires_in: 600 },
+      });
+      render(<DevicesSessionsPanel />);
+
+      fireEvent.click(screen.getByRole("button", { name: control }));
+      await screen.findByText("Check your email for the verification code.");
+
+      expect(requestStepUpChallenge).toHaveBeenCalledExactlyOnceWith({
+        kind: "session-sign-out",
+      });
+    },
+  );
+
+  it("asks for no second confirm to sign out another session", async () => {
+    revokeMutateAsync.mockImplementation((input) =>
+      input.useStepUpCredential
+        ? Promise.resolve({
+            familyId: input.familyId,
+            revoked: true,
+            stoppedSandbox: false,
+          })
+        : Promise.reject(new StepUpRequiredError()),
+    );
+    sessionsState.sessions = [
+      makeSession({ familyId: "family-first" }),
+      makeSession({ familyId: "family-second" }),
+    ];
+    render(<DevicesSessionsPanel />);
+    const [first, second] = screen.getAllByRole("button", {
+      name: "Sign out",
+    });
+
+    fireEvent.click(first);
+    await waitForPrompt();
+    act(() => {
+      dialogState.onVerified?.({ expiresAtMs: Date.now() + 10_000 });
+    });
+    await waitFor(() => expect(second.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(second);
+    await waitFor(() => expect(second.hasAttribute("disabled")).toBe(false));
+
+    expect(dialogState.request).toBeNull();
+    expect(
+      revokeMutateAsync.mock.calls.map(([input]) => [
+        input.familyId,
+        input.useStepUpCredential,
+      ]),
+    ).toEqual([
+      ["family-first", false],
+      ["family-first", true],
+      ["family-second", true],
+    ]);
+  });
+
   it.each([
     {
       dialog: "the code dialog",

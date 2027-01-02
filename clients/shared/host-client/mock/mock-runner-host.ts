@@ -169,7 +169,6 @@ import {
   revokeAllSessionsViaHttp,
   claimWhatsNewViaHttp,
   revokeUserSessionViaHttp,
-  toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
   type ListUserSessionsFetchResult,
   type MintHostCredentialFetchResult,
@@ -180,6 +179,7 @@ import {
   type RevokeUserSessionFetchResult,
   type StepUpChallengeFetchResult,
 } from "../../auth/devices-sessions-fetcher";
+import { StepUpHolder, type StepUpPurpose } from "../../auth/step-up-holder";
 import {
   updateUserEmailViaHttp,
   type UpdateUserEmailFetchResult,
@@ -269,12 +269,6 @@ export interface MockRunnerHostOptions {
 }
 
 const MOCK_TOKEN_STORE_KEY = "traycer.token";
-const STEP_UP_EXPIRY_SKEW_MS = 5_000;
-
-interface RetainedStepUpCredential {
-  readonly accessToken: string;
-  readonly expiresAtMs: number;
-}
 
 /** Ordered flag-list equality, for the mock's family-default canonicalisation. */
 function sameFlags(a: readonly string[], b: readonly string[]): boolean {
@@ -382,7 +376,9 @@ export class MockRunnerHost implements IRunnerHost {
   });
   readonly selectionIdentity = new InMemoryAuthorityIdentitySource(null);
   readonly selectionAuthority: SelectionAuthorityClient;
-  private retainedStepUpCredential: RetainedStepUpCredential | null = null;
+  private readonly stepUp = new StepUpHolder(
+    () => this.storedSignIn()?.user.id ?? null,
+  );
 
   /**
    * `null`: this shell owns no registry cadence, so a consumer keeps its own
@@ -581,7 +577,7 @@ export class MockRunnerHost implements IRunnerHost {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult> {
     const stepUpToken = useStepUpCredential
-      ? this.activeRetainedStepUpToken()
+      ? this.stepUp.give({ kind: "session-sign-out" })
       : null;
     const result = await revokeUserSessionViaHttp(
       this.authnBaseUrl,
@@ -593,7 +589,7 @@ export class MockRunnerHost implements IRunnerHost {
     // rejected it, so holding it would make the next revoke re-send a
     // credential known to be dead and re-prompt in a loop.
     if (result.kind === "step-up-required" && useStepUpCredential) {
-      this.retainedStepUpCredential = null;
+      this.stepUp.end({ kind: "session-sign-out" });
     }
     return result;
   }
@@ -603,16 +599,22 @@ export class MockRunnerHost implements IRunnerHost {
     change: UserEmailChange,
     useStepUpCredential: boolean,
   ): Promise<UpdateUserEmailFetchResult> {
-    const stepUpToken = useStepUpCredential
-      ? this.activeRetainedStepUpToken()
-      : null;
+    const purpose: StepUpPurpose = {
+      kind: "email-change",
+      email: change.email,
+    };
+    const stepUpToken = useStepUpCredential ? this.stepUp.give(purpose) : null;
     const result = await updateUserEmailViaHttp(
       this.authnBaseUrl,
       stepUpToken ?? bearerToken,
       change,
     );
-    if (result.kind === "step-up-required" && useStepUpCredential) {
-      this.retainedStepUpCredential = null;
+    // Used up by the change. A wrong code or a lost answer keeps it for the retry.
+    if (
+      result.kind === "ok" ||
+      (result.kind === "step-up-required" && useStepUpCredential)
+    ) {
+      this.stepUp.end(purpose);
     }
     return result;
   }
@@ -622,9 +624,9 @@ export class MockRunnerHost implements IRunnerHost {
   ): Promise<RevokeAllSessionsFetchResult> {
     const result = await revokeAllSessionsViaHttp(
       this.authnBaseUrl,
-      this.activeRetainedStepUpToken() ?? bearerToken,
+      this.stepUp.give({ kind: "session-sign-out" }) ?? bearerToken,
     );
-    this.retainedStepUpCredential = null;
+    this.stepUp.clear();
     return result;
   }
 
@@ -651,8 +653,11 @@ export class MockRunnerHost implements IRunnerHost {
 
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult> {
-    return requestStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken);
+    return this.stepUp.start(purpose, null, () =>
+      requestStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken),
+    );
   }
 
   mintLinkLoginCode(
@@ -687,38 +692,13 @@ export class MockRunnerHost implements IRunnerHost {
   readonly linkLoginDeepLinks = null;
   readonly webhookLinks = null;
 
-  async verifyStepUpChallenge(
+  verifyStepUpChallenge(
     bearerToken: string,
     code: string,
   ): Promise<RetainedStepUpVerifyFetchResult> {
-    const result = await verifyStepUpChallengeViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      code,
+    return this.stepUp.verify(null, () =>
+      verifyStepUpChallengeViaHttp(this.authnBaseUrl, bearerToken, code),
     );
-    if (result.kind === "ok") {
-      this.retainedStepUpCredential = {
-        accessToken: result.response.access_token,
-        expiresAtMs:
-          Date.now() +
-          Math.max(
-            0,
-            result.response.expires_in * 1_000 - STEP_UP_EXPIRY_SKEW_MS,
-          ),
-      };
-    }
-    return toRetainedStepUpVerifyResult(result);
-  }
-
-  private activeRetainedStepUpToken(): string | null {
-    if (this.retainedStepUpCredential === null) {
-      return null;
-    }
-    if (this.retainedStepUpCredential.expiresAtMs <= Date.now()) {
-      this.retainedStepUpCredential = null;
-      return null;
-    }
-    return this.retainedStepUpCredential.accessToken;
   }
 
   updateHostVersionPolicy(
@@ -1298,16 +1278,22 @@ export class MockRunnerHost implements IRunnerHost {
     now: Date.now,
   });
 
+  /**
+   * Quarantine suppression, exactly as the real store authority: a pair whose
+   * conditional delete is pending is served to NO reader.
+   */
+  private storedSignIn(): StoredCredentials | null {
+    const value = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY);
+    return value === undefined ||
+      this.tokenStoreQuarantinedTokens.has(value.token)
+      ? null
+      : value;
+  }
+
   readonly tokenStore: ITokenStore = {
     getSignInStorageLow: async () => false,
     subscribeSignInStorageLow: () => ({ dispose: () => undefined }),
-    get: async (): Promise<StoredCredentials | null> => {
-      const value = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY);
-      if (value === undefined) return null;
-      // Quarantine suppression, exactly as the real store authority: a pair
-      // whose conditional delete is pending is served to NO reader.
-      return this.tokenStoreQuarantinedTokens.has(value.token) ? null : value;
-    },
+    get: async (): Promise<StoredCredentials | null> => this.storedSignIn(),
     signIn: async (
       tokens: StoredAuthTokens,
       identity: StoredCredentialsIdentity,

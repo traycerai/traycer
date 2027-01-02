@@ -187,6 +187,7 @@ import {
   sendEmailCodeViaHttp,
   type SendEmailCodeFetchResult,
 } from "@traycer-clients/shared/auth/send-email-code";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import type {
   UpdateUserEmailFetchResult,
   UserEmailChange,
@@ -5063,6 +5064,11 @@ export class AuthService
     return sendEmailCodeViaHttp(this.runnerHost.authnBaseUrl, bearer, email);
   }
 
+  /** Whether this shell can change the account's email: an older one can't. */
+  canUpdateUserEmail(): boolean {
+    return this.runnerHost.updateUserEmail !== undefined;
+  }
+
   /** Changes the account's email. `useStepUpCredential` as for a session. */
   async updateUserEmail(
     change: UserEmailChange,
@@ -5072,15 +5078,26 @@ export class AuthService
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
-    return this.runnerHost.updateUserEmail(bearer, change, useStepUpCredential);
+    return (
+      this.runnerHost.updateUserEmail?.(
+        bearer,
+        change,
+        useStepUpCredential,
+      ) ?? {
+        kind: "network-error",
+      }
+    );
   }
 
-  async requestStepUpChallenge(): Promise<StepUpChallengeFetchResult> {
+  /** Emails a code to confirm who this is, for `purpose` alone. */
+  async requestStepUpChallenge(
+    purpose: StepUpPurpose,
+  ): Promise<StepUpChallengeFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
-    return this.runnerHost.requestStepUpChallenge(bearer);
+    return this.runnerHost.requestStepUpChallenge(bearer, purpose);
   }
 
   /**

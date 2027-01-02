@@ -5,6 +5,7 @@ import {
   nodeDesktopStateFs,
   systemDesktopStateClock,
 } from "../../desktop-state/desktop-state-service";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import type { AccountCredentialDeletion } from "@traycer-clients/shared/platform/runner-host";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { restoreRunnerHostErrors } from "../../../renderer-shell/restore-runner-host-errors";
@@ -80,6 +81,11 @@ import type {
   PerWindowStateUpdateAcknowledgement,
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
+import { PURPOSES } from "@traycer-clients/shared/test-fixtures/held-step-up-contract";
+import {
+  describeStepUpSpendContract,
+  type StepUpShell,
+} from "@traycer-clients/shared/test-fixtures/step-up-spend-contract";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   ENVIRONMENT_PROVIDERS_RESULT,
@@ -6160,154 +6166,17 @@ exit 1
     );
   });
 
-  it("retains step-up credentials in main and returns only expiry metadata to the renderer", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init) => {
-      const url = input.toString();
-      if (url.endsWith("/api/v3/user/step-up/verify")) {
-        return jsonResponse(200, {
-          access_token: "step-up-secret",
-          token_type: "Bearer",
-          expires_in: 900,
-        });
-      }
-      if (url.endsWith("/api/v3/user/sessions/family-1")) {
-        expect((init?.headers as Record<string, string>).Authorization).toBe(
-          "Bearer step-up-secret",
-        );
-        return jsonResponse(200, {
-          familyId: "family-1",
-          revoked: true,
-        });
-      }
-      throw new Error(`unexpected authn URL ${url}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-
-    const verifyHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.verifyStepUpChallenge,
-    );
-    const revokeHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.revokeUserSession,
-    );
-    if (verifyHandler === undefined || revokeHandler === undefined) {
-      throw new Error("step-up handlers missing");
-    }
-
-    await expect(
-      verifyHandler(bareEvent(), "user-jwt", "123456"),
-    ).resolves.toEqual({
-      kind: "ok",
-      response: { expires_in: 900 },
-    });
-    await expect(
-      revokeHandler(bareEvent(), "user-jwt", "family-1", true),
-    ).resolves.toEqual({
-      kind: "ok",
-      response: { familyId: "family-1", revoked: true },
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    bridge.dispose();
-  });
-
-  it("mints a host credential with the caller's own bearer, never the retained step-up credential", async () => {
-    // Provisioning is not step-up gated: a retained step-up credential must
-    // never be substituted for the mint's Authorization header, even when one
-    // is sitting in main from a prior verify. This closes an exposure where
-    // an IPC caller could spend a step-up bearer for a mint no dialog ever
-    // authorized.
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init) => {
-      const url = input.toString();
-      if (url.endsWith("/api/v3/user/step-up/verify")) {
-        return jsonResponse(200, {
-          access_token: "step-up-secret",
-          token_type: "Bearer",
-          expires_in: 900,
-        });
-      }
-      if (url.endsWith("/api/v3/hosts/token")) {
-        expect((init?.headers as Record<string, string>).Authorization).toBe(
-          "Bearer user-jwt",
-        );
-        return jsonResponse(200, {
-          token: "host-access-jws",
-          refreshToken: "host-refresh-jwe",
-          familyId: "family-host-1",
-          hostId: "host-abc",
-          expiresIn: 900,
-          provisionedAt: "2026-07-08T12:00:00.000Z",
-        });
-      }
-      throw new Error(`unexpected authn URL ${url}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-
-    const verifyHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.verifyStepUpChallenge,
-    );
-    const mintHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.mintHostCredential,
-    );
-    if (verifyHandler === undefined || mintHandler === undefined) {
-      throw new Error("mintHostCredential handlers missing");
-    }
-
-    // Establish a retained step-up credential in main first.
-    await verifyHandler(bareEvent(), "user-jwt", "123456");
-
-    const mintResult = await mintHandler(bareEvent(), "user-jwt", {
-      hostId: "host-abc",
-      hostLabel: "Mac",
-      platform: null,
-    });
-    expect(mintResult).toEqual({
-      kind: "ok",
-      response: {
-        token: "host-access-jws",
-        refreshToken: "host-refresh-jwe",
-        familyId: "family-host-1",
-        hostId: "host-abc",
-        expiresIn: 900,
-        provisionedAt: "2026-07-08T12:00:00.000Z",
-      },
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    bridge.dispose();
-  });
-
   describe("a retained step-up credential and the other handlers", () => {
     const CHANGE = { email: "ada@example.com", code: "123456" };
 
     /**
      * A bridge with a verified session for `user-jwt` that holds a step-up
-     * credential. `bearers` lists the bearers sent since, by `fetch` or to a
-     * mocked control-plane call, and `answer` is what the next fetches get.
+     * credential confirmed for `purpose`. A second confirm is left open, so
+     * that a code has somewhere to go. `bearers` lists the bearers sent since,
+     * by `fetch` or to a mocked control-plane call, and `answer` is what the
+     * next fetches get.
      */
-    async function installHoldingStepUp() {
+    async function installHoldingStepUp(purpose: StepUpPurpose) {
       const network = { answer: (): Response => jsonResponse(200, {}) };
       const fetchMock = vi.fn<typeof fetch>((input) =>
         Promise.resolve(
@@ -6338,7 +6207,8 @@ exit 1
           status: "signed-in",
           token: "user-jwt",
           profile: {
-            userId: "account-step-up",
+            // A failed cost read is remembered per account, across tests.
+            userId: `account-${purpose.kind}`,
             userName: "Ada",
             email: "ada@example.com",
           },
@@ -6355,9 +6225,14 @@ exit 1
           throw new Error(`${channel} handler missing`);
         return handler(bareEvent(), ...args);
       };
+      const startConfirm = () =>
+        invoke(RunnerHostInvoke.requestStepUpChallenge, "user-jwt", purpose);
+      await startConfirm();
+      // The page learns how long the confirm lasts, never the credential.
       await expect(
         invoke(RunnerHostInvoke.verifyStepUpChallenge, "user-jwt", "123456"),
-      ).resolves.toMatchObject({ kind: "ok" });
+      ).resolves.toEqual({ kind: "ok", response: { expires_in: 900 } });
+      await startConfirm();
       fetchMock.mockClear();
       const bearers = (): Array<string | null> => [
         ...fetchMock.mock.calls.map(
@@ -6392,21 +6267,25 @@ exit 1
     // after the bearer that ask for it and, where one can, that do not.
     const held: ReadonlyArray<{
       readonly channel: string;
+      readonly purpose: StepUpPurpose;
       readonly asked: readonly unknown[];
       readonly unasked: readonly unknown[] | null;
     }> = [
       {
         channel: RunnerHostInvoke.revokeUserSession,
+        purpose: PURPOSES["session-sign-out"],
         asked: ["family-1", true],
         unasked: ["family-1", false],
       },
       {
         channel: RunnerHostInvoke.updateUserEmail,
+        purpose: PURPOSES["email-change"],
         asked: [CHANGE, true],
         unasked: [CHANGE, false],
       },
       {
         channel: RunnerHostInvoke.revokeAllSessions,
+        purpose: PURPOSES["session-sign-out"],
         asked: [],
         unasked: null,
       },
@@ -6414,8 +6293,8 @@ exit 1
 
     it.each(held)(
       "sends the held credential on $channel when asked",
-      async ({ channel, asked }) => {
-        const { bridge, invoke, bearers } = await installHoldingStepUp();
+      async ({ channel, purpose, asked }) => {
+        const { bridge, invoke, bearers } = await installHoldingStepUp(purpose);
 
         await invoke(channel, "user-jwt", ...asked);
 
@@ -6425,13 +6304,13 @@ exit 1
     );
 
     it.each(
-      held.flatMap(({ channel, unasked }) =>
-        unasked === null ? [] : [{ channel, unasked }],
+      held.flatMap(({ channel, purpose, unasked }) =>
+        unasked === null ? [] : [{ channel, purpose, unasked }],
       ),
     )(
       "sends the caller's bearer on $channel when not asked",
-      async ({ channel, unasked }) => {
-        const { bridge, invoke, bearers } = await installHoldingStepUp();
+      async ({ channel, purpose, unasked }) => {
+        const { bridge, invoke, bearers } = await installHoldingStepUp(purpose);
 
         await invoke(channel, "user-jwt", ...unasked);
 
@@ -6441,7 +6320,9 @@ exit 1
     );
 
     it("drops a credential the server answers step_up_required to", async () => {
-      const { bridge, invoke, network, bearers } = await installHoldingStepUp();
+      const { bridge, invoke, network, bearers } = await installHoldingStepUp(
+        PURPOSES["email-change"],
+      );
       network.answer = () => jsonResponse(401, { reason: "step_up_required" });
 
       await invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", CHANGE, true);
@@ -6457,7 +6338,9 @@ exit 1
     ])(
       "refuses an email change $label before any request",
       async ({ change }) => {
-        const { bridge, invoke, fetchMock } = await installHoldingStepUp();
+        const { bridge, invoke, fetchMock } = await installHoldingStepUp(
+          PURPOSES["email-change"],
+        );
 
         await expect(
           invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", change, true),
@@ -6487,7 +6370,7 @@ exit 1
         RunnerHostInvoke.mintHostCredential,
         [{ hostId: "host-1", hostLabel: "Mac", platform: null }],
       ],
-      [RunnerHostInvoke.requestStepUpChallenge, []],
+      [RunnerHostInvoke.requestStepUpChallenge, [PURPOSES["session-sign-out"]]],
       [RunnerHostInvoke.verifyStepUpChallenge, ["123456"]],
       [RunnerHostInvoke.listSandboxSetupBuilds, ["env-1"]],
       [RunnerHostInvoke.readSandboxSetupBuildLog, ["env-1", "build-1", null]],
@@ -6602,10 +6485,14 @@ exit 1
       [RunnerHostInvoke.getEnvironmentProviders, ["env-1"]],
     ];
 
-    it.each(calls)(
-      "sends %s with the caller's bearer",
-      async (channel, args) => {
-        const { bridge, invoke, bearers } = await installHoldingStepUp();
+    it.each(
+      calls.flatMap(([channel, args]) =>
+        Object.values(PURPOSES).map((purpose) => ({ channel, args, purpose })),
+      ),
+    )(
+      "sends $channel with the caller's bearer, holding a $purpose.kind credential",
+      async ({ channel, args, purpose }) => {
+        const { bridge, invoke, bearers } = await installHoldingStepUp(purpose);
 
         await invoke(channel, "user-jwt", ...args);
 
@@ -6614,30 +6501,35 @@ exit 1
       },
     );
 
-    it("sends the sandbox list with the bearer in its request", async () => {
-      const { bridge, bearers } = await installHoldingStepUp();
-      const prepare = ipcMainState.handlers.get(
-        RunnerHostInvoke.prepareSandboxList,
-      );
-      const send = ipcMainState.handlers.get(RunnerHostInvoke.sendSandboxList);
-      if (prepare === undefined || send === undefined) {
-        throw new Error("sandbox list handlers missing");
-      }
-      // Both must come from one window: the prepared read is kept per sender.
-      const event = sender(0);
-      const prepared = (await prepare(event)) as { readonly id: number };
+    it.each(Object.values(PURPOSES))(
+      "sends the sandbox list with the bearer in its request, holding a $kind credential",
+      async (purpose) => {
+        const { bridge, bearers } = await installHoldingStepUp(purpose);
+        const prepare = ipcMainState.handlers.get(
+          RunnerHostInvoke.prepareSandboxList,
+        );
+        const send = ipcMainState.handlers.get(
+          RunnerHostInvoke.sendSandboxList,
+        );
+        if (prepare === undefined || send === undefined) {
+          throw new Error("sandbox list handlers missing");
+        }
+        // Both must come from one window: the prepared read is kept per sender.
+        const event = sender(0);
+        const prepared = (await prepare(event)) as { readonly id: number };
 
-      await send(event, prepared.id, {
-        bearer: "user-jwt",
-        read: "sandbox-page:user-action",
-        fallback: false,
-        timeoutMs: 5_000,
-        body: null,
-      });
+        await send(event, prepared.id, {
+          bearer: "user-jwt",
+          read: "sandbox-page:user-action",
+          fallback: false,
+          timeoutMs: 5_000,
+          body: null,
+        });
 
-      expect(bearers()).toEqual(["user-jwt"]);
-      bridge.dispose();
-    });
+        expect(bearers()).toEqual(["user-jwt"]);
+        bridge.dispose();
+      },
+    );
 
     // Channels that send no request with a bearer the page hands over. The
     // token store and the host tokens send their own, and cannot read the held
@@ -11515,4 +11407,245 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
       );
     });
   });
+});
+
+/** An installed bridge with nobody signed in, for the confirm credential. */
+async function installStepUpBridge() {
+  const mod = await import("../register-runner-ipc");
+  const bridge = new mod.RunnerIpcBridge({
+    host: new FakeHost(),
+    hostController: new FakeHostController(),
+    authnBaseUrl: "http://localhost:5005",
+    authRedirectUri: null,
+    tray: null,
+    zoomController: undefined,
+    authTokenStore: undefined,
+    window: buildWindow(),
+  });
+  bridge.install();
+  onTestFinished(() => bridge.dispose());
+  return {
+    signIn: async (userId: string, bearer: string): Promise<void> => {
+      bridge.authSession.setVerified(
+        {
+          status: "signed-in",
+          token: bearer,
+          profile: {
+            userId,
+            userName: userId,
+            email: `${userId}@example.com`,
+          },
+          credentialVersion: 0,
+        },
+        bridge.authSession.beginSet(),
+      );
+    },
+    invokeFrom: async (
+      windowId: number,
+      channel: string,
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      const handler = ipcMainState.handlers.get(channel);
+      if (handler === undefined) throw new Error(`${channel} handler missing`);
+      return handler(sender(windowId), ...args);
+    },
+  };
+}
+
+describeStepUpSpendContract({
+  name: "desktop main process",
+  createShell: async (): Promise<StepUpShell> => {
+    const { signIn } = await installStepUpBridge();
+    return { ...buildAuthBridge(), signIn };
+  },
+  logged: () => recordedMainLoggerCalls.entries,
+});
+
+describe("desktop step-up credential between windows and against a page", () => {
+  const ADDRESS = "private-address@example.com";
+  const EMAIL: StepUpPurpose = {
+    kind: "email-change",
+    email: "a@example.com",
+  };
+  const SESSIONS = PURPOSES["session-sign-out"];
+  const CHANGE = { email: "a@example.com", code: "654321" };
+
+  /** Signed in, with authn accepting everything; `sent` is what reached it. */
+  async function signedIn() {
+    const sent: Array<{
+      readonly path: string;
+      readonly authorization: string | null;
+    }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input, init) => {
+        const url = input instanceof Request ? input.url : input.toString();
+        const path = new URL(url).pathname;
+        sent.push({
+          path,
+          authorization: new Headers(init?.headers).get("Authorization"),
+        });
+        return Promise.resolve(
+          path.endsWith("/step-up/verify")
+            ? jsonResponse(200, {
+                access_token: "step-up-secret",
+                token_type: "Bearer",
+                expires_in: 900,
+              })
+            : jsonResponse(200, {}),
+        );
+      }),
+    );
+    const bridge = await installStepUpBridge();
+    await bridge.signIn("ada", "ada-bearer");
+    const confirmFrom = (windowId: number, purpose: StepUpPurpose) =>
+      bridge.invokeFrom(
+        windowId,
+        RunnerHostInvoke.requestStepUpChallenge,
+        "ada-bearer",
+        purpose,
+      );
+    const codeFrom = (windowId: number) =>
+      bridge.invokeFrom(
+        windowId,
+        RunnerHostInvoke.verifyStepUpChallenge,
+        "ada-bearer",
+        "123456",
+      );
+    const signOutFrom = (windowId: number) =>
+      bridge.invokeFrom(
+        windowId,
+        RunnerHostInvoke.revokeUserSession,
+        "ada-bearer",
+        "family-1",
+        true,
+      );
+    const changeFrom = (windowId: number, email: string) =>
+      bridge.invokeFrom(
+        windowId,
+        RunnerHostInvoke.updateUserEmail,
+        "ada-bearer",
+        { ...CHANGE, email },
+        true,
+      );
+    return {
+      ...bridge,
+      sent,
+      confirmFrom,
+      codeFrom,
+      signOutFrom,
+      changeFrom,
+    };
+  }
+
+  it("takes a code only from the window whose confirm is the newest", async () => {
+    const page = await signedIn();
+    await page.confirmFrom(1, SESSIONS);
+    await page.confirmFrom(2, EMAIL);
+    page.sent.length = 0;
+
+    await expect(page.codeFrom(1)).resolves.toEqual({ kind: "invalid" });
+    expect(page.sent).toEqual([]);
+
+    await expect(page.codeFrom(2)).resolves.toMatchObject({ kind: "ok" });
+    page.sent.length = 0;
+    await page.signOutFrom(2);
+    await page.changeFrom(2, "b@example.com");
+    await page.changeFrom(2, "a@example.com");
+
+    expect(page.sent.map((request) => request.authorization)).toEqual([
+      "Bearer ada-bearer",
+      "Bearer ada-bearer",
+      "Bearer step-up-secret",
+    ]);
+  });
+
+  it("lets no window spend another's email confirm on anything else", async () => {
+    const page = await signedIn();
+    await page.confirmFrom(1, EMAIL);
+    await page.codeFrom(1);
+    page.sent.length = 0;
+
+    await page.signOutFrom(2);
+    await page.changeFrom(2, "b@example.com");
+
+    expect(page.sent.map((request) => request.authorization)).toEqual([
+      "Bearer ada-bearer",
+      "Bearer ada-bearer",
+    ]);
+  });
+
+  it("lets no window spend another's session confirm on an email change", async () => {
+    const page = await signedIn();
+    await page.confirmFrom(2, SESSIONS);
+    await page.codeFrom(2);
+    page.sent.length = 0;
+
+    await page.changeFrom(1, "a@example.com");
+
+    expect(page.sent.map((request) => request.authorization)).toEqual([
+      "Bearer ada-bearer",
+    ]);
+  });
+
+  it.each([
+    { label: "no purpose", purpose: [] },
+    { label: "an unknown kind", purpose: [{ kind: "delete-account" }] },
+    {
+      label: "an email change with no address",
+      purpose: [{ kind: "email-change" }],
+    },
+    { label: "a null purpose", purpose: [null] },
+  ])(
+    "refuses a confirm with $label before any request",
+    async ({ purpose }) => {
+      const page = await signedIn();
+
+      await expect(
+        page.invokeFrom(
+          1,
+          RunnerHostInvoke.requestStepUpChallenge,
+          "ada-bearer",
+          ...purpose,
+        ),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+
+      expect(page.sent).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      label: "an email change whose code is not text",
+      channel: RunnerHostInvoke.updateUserEmail,
+      args: [{ email: ADDRESS, code: ["918273"] }, true],
+    },
+    {
+      label: "a purpose of an unknown kind that holds an address",
+      channel: RunnerHostInvoke.requestStepUpChallenge,
+      args: [{ kind: "email", email: ADDRESS }],
+    },
+    {
+      label: "a purpose whose address is not text",
+      channel: RunnerHostInvoke.requestStepUpChallenge,
+      args: [{ kind: "email-change", email: [ADDRESS] }],
+    },
+  ])(
+    "refuses $label without repeating it to the page or the log",
+    async ({ channel, args }) => {
+      const page = await signedIn();
+
+      const answer = await page.invokeFrom(1, channel, "ada-bearer", ...args);
+
+      expect(answer).toMatchObject(INVOKE_FAILURE);
+      expect(recordedMainLoggerCalls.entries.length).toBeGreaterThan(0);
+      for (const secret of [ADDRESS, "918273"]) {
+        expect(valueContainsText(answer, secret)).toBe(false);
+        expect(valueContainsText(recordedMainLoggerCalls.entries, secret)).toBe(
+          false,
+        );
+      }
+      expect(page.sent).toEqual([]);
+    },
+  );
 });

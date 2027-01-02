@@ -7811,7 +7811,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
 
   **Change** opens the form in the Email row (`panels/profile-email.tsx`): a
   code to the new address first, then `StepUpChallengeDialog`'s code to the
-  saved one, when the server asks who it is (`useAuthUpdateUserEmail`). The
+  saved one, when the server asks who it is (`useAuthUpdateUserEmail`). That
+  confirm counts for this address alone, and the shell holds it to that
+  (`clients/shared/auth/step-up-holder.ts`): another address asks again. The
   address and its code stay in the form through that dialog, also when it is
   closed. A change whose answer was lost, or whose code is refused as spent,
   counts as made only when the account read again has the new address. No other
@@ -7819,8 +7821,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   person returns to its window and when the form opens (`useAuthRereadUser`).
   The dialog links to the website for a person who can't open the saved
   inbox. Without a saved email no such code can be sent, so the row offers
-  **Add on website** and no form. The form is keyed by person, so the next one
-  on this window finds nothing typed.
+  **Add on website** and no form. In a shell too old to change an email it
+  offers **Change on website**. The form is keyed by person, so the next one on
+  this window finds nothing typed.
 
   **Delete account** is the end of this page, in every build
   (`panels/profile-delete-account.tsx`). The `delete-account` id is retired into

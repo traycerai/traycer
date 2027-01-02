@@ -23,6 +23,7 @@ import {
   type StepUpCredential,
 } from "@/lib/auth/step-up-flow";
 import {
+  confirmedPurpose,
   messageFromError,
   normalizeStepUpCodeInput,
   STEP_UP_CODE_LENGTH,
@@ -30,7 +31,7 @@ import {
 } from "@/lib/auth/step-up-prompt";
 
 function dialogTitle(request: StepUpPromptRequest): string {
-  switch (request.purpose) {
+  switch (request.purpose.kind) {
     case "global-revoke":
       return "Verify sign out everywhere";
     case "session-revoke":
@@ -44,7 +45,7 @@ function stopsSandboxesLine(
   request: StepUpPromptRequest,
   mayStopSandboxes: boolean,
 ): string | null {
-  return request.purpose === "global-revoke" && mayStopSandboxes
+  return request.purpose.kind === "global-revoke" && mayStopSandboxes
     ? "This also stops your sandboxes and ends the work running on them."
     : null;
 }
@@ -53,7 +54,7 @@ function sentCodeDescription(
   request: StepUpPromptRequest,
   savedEmail: string,
 ): string {
-  switch (request.purpose) {
+  switch (request.purpose.kind) {
     case "global-revoke":
       return "Enter the code sent to your email before signing out every session.";
     case "session-revoke":
@@ -179,6 +180,7 @@ function StepUpChallengeDialogActive(props: {
   readonly onCancel: () => void;
   readonly onSignInAgain: () => void;
 }) {
+  const { purpose } = props.request;
   const requestChallenge = useAuthRequestStepUpChallenge();
   const [code, setCode] = useState("");
   const submittedCode = useSubmittedSecretInput<string>(
@@ -224,7 +226,7 @@ function StepUpChallengeDialogActive(props: {
     const attempt = sendAttemptRef.current;
     const current = (): boolean =>
       attempt === sendAttemptRef.current && mountedRef.current;
-    void requestChallengeMutateAsync().then(
+    void requestChallengeMutateAsync(confirmedPurpose(purpose)).then(
       () => {
         if (current()) setChallenge("sent");
       },
@@ -235,7 +237,7 @@ function StepUpChallengeDialogActive(props: {
         if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       },
     );
-  }, [requestChallengeMutateAsync]);
+  }, [purpose, requestChallengeMutateAsync]);
 
   useEffect(() => {
     // Guard the REQUEST: StrictMode runs this effect setup -> cleanup ->
@@ -352,7 +354,7 @@ function StepUpChallengeDialogActive(props: {
             )}
             {/* People change their email mostly because they lost the old one,
                 and that is where this code goes. */}
-            {props.request.purpose === "email-change" ? (
+            {props.request.purpose.kind === "email-change" ? (
               <p className="text-ui-xs text-muted-foreground">
                 Can&apos;t open that inbox?{" "}
                 <Button

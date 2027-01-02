@@ -11,6 +11,7 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import { useHostBinding } from "@/lib/host";
 import { authMutationKeys } from "@/lib/query-keys";
 
@@ -53,13 +54,13 @@ function unwrapStepUpVerifyResult(
 export function useAuthRequestStepUpChallenge(): UseMutationResult<
   StepUpChallengeResponse,
   Error,
-  void
+  StepUpPurpose
 > {
   const binding = useHostBinding();
   const press = useWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.requestStepUpChallenge(),
-    mutationFn: (_variables: void, write: WritePress) =>
+    mutationFn: (purpose: StepUpPurpose, write: WritePress) =>
       onWritePress(
         write,
         "stepUp.request",
@@ -69,7 +70,7 @@ export function useAuthRequestStepUpChallenge(): UseMutationResult<
             throw new Error("Sign in again to verify this action.");
           }
           return unwrapStepUpChallengeResult(
-            await binding.auth.requestStepUpChallenge(),
+            await binding.auth.requestStepUpChallenge(purpose),
           );
         },
       ),

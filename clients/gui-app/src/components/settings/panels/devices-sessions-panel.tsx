@@ -284,7 +284,7 @@ function SessionsPanel() {
           setCredential: (credential) => {
             stepUpCredentialRef.current = credential;
           },
-          requestCredential: () => askStepUp("session-revoke"),
+          requestCredential: () => askStepUp({ kind: "session-revoke" }),
           action: (useStepUpCredential) =>
             mutation.mutateAsync({
               familyId: session.familyId,
@@ -327,7 +327,7 @@ function SessionsPanel() {
     setActionError(null);
     const revocation = binding.auth.prepareSessionRevocation(null);
     const revokeAll = async () => {
-      await askStepUp("global-revoke");
+      await askStepUp({ kind: "global-revoke" });
       return revokeAllSessions.mutateAsync(revocation.isCurrent);
     };
     try {

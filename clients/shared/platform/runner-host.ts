@@ -57,6 +57,7 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "../auth/devices-sessions-fetcher";
+import type { StepUpPurpose } from "../auth/step-up-holder";
 import type {
   UpdateUserEmailFetchResult,
   UserEmailChange,
@@ -435,7 +436,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   /**
    * Revokes one session family. Callers pass the user's normal session bearer
    * plus whether the runner-host boundary should attach its retained step-up
-   * credential. Renderer callers never pass the raw step-up bearer.
+   * credential. It does only for the person and the purpose that the confirm
+   * was started for; anything else goes out on the caller's bearer. Renderer
+   * callers never pass the raw step-up bearer.
    */
   revokeUserSession(
     bearerToken: string,
@@ -445,9 +448,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Changes the account's email. Takes the normal session bearer and attaches
-   * the retained step-up credential on request, as `revokeUserSession` does.
+   * the retained step-up credential on request, as `revokeUserSession` does,
+   * when it was confirmed for this address. Absent on an older shell.
    */
-  updateUserEmail(
+  updateUserEmail?(
     bearerToken: string,
     change: UserEmailChange,
     useStepUpCredential: boolean,
@@ -483,8 +487,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     request: MintHostCredentialRequest,
   ): Promise<MintHostCredentialFetchResult>;
 
+  /**
+   * Starts a confirm: emails its code, and fixes what the credential it gives
+   * can be spent on. A later start takes its place.
+   */
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult>;
 
   /**
@@ -557,8 +566,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Verifies a step-up OTP and retains the short-TTL bearer credential inside
-   * the runner-host boundary. Returns only expiry metadata for renderer batch
-   * window logic.
+   * the runner-host boundary, for the confirm this page started last. Returns
+   * only expiry metadata for renderer batch window logic, or `invalid` when
+   * another confirm or another person has come in between.
    */
   verifyStepUpChallenge(
     bearerToken: string,

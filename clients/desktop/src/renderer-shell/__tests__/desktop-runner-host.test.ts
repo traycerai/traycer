@@ -1950,7 +1950,11 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     await expect(host.revokeAllSessions("jwt")).resolves.toEqual({
       kind: "network-error",
     });
-    await expect(host.requestStepUpChallenge("jwt")).resolves.toEqual({
+    const purpose = {
+      kind: "email-change" as const,
+      email: "ada@example.com",
+    };
+    await expect(host.requestStepUpChallenge("jwt", purpose)).resolves.toEqual({
       kind: "network-error",
     });
     await expect(host.verifyStepUpChallenge("jwt", "123456")).resolves.toEqual({
@@ -1964,7 +1968,7 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     expect(revokeUserSession).toHaveBeenCalledWith("jwt", "family-1", true);
     expect(updateUserEmail).toHaveBeenCalledWith("jwt", change, true);
     expect(revokeAllSessions).toHaveBeenCalledWith("jwt");
-    expect(requestStepUpChallenge).toHaveBeenCalledWith("jwt");
+    expect(requestStepUpChallenge).toHaveBeenCalledWith("jwt", purpose);
     expect(verifyStepUpChallenge).toHaveBeenCalledWith("jwt", "123456");
     await expect(host.claimWhatsNew("jwt", "2.0")).resolves.toEqual({
       kind: "network-error",

@@ -4,6 +4,10 @@ import {
   describeHeldStepUpContract,
   type SentRequest,
 } from "@traycer-clients/shared/test-fixtures/held-step-up-contract";
+import {
+  describeStepUpSpendContract,
+  tokenStoreStepUpShell,
+} from "@traycer-clients/shared/test-fixtures/step-up-spend-contract";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
 import { MOBILE_RUNNER_HOST_OPTIONS } from "./mobile-runner-host-options";
 
@@ -93,4 +97,11 @@ describeHeldStepUpContract<MobileRunnerHost>({
     setVoiceSessionLive: { sends: "no-bearer" },
     reportVisibleScreen: { sends: "no-bearer" },
   },
+});
+
+describeStepUpSpendContract({
+  name: "MobileRunnerHost",
+  createShell: async () =>
+    tokenStoreStepUpShell(new MobileRunnerHost(MOBILE_RUNNER_HOST_OPTIONS)),
+  logged: () => [],
 });
