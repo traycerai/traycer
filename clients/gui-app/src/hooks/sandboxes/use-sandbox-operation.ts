@@ -205,6 +205,10 @@ function failureStanding(
   return pressedFrom === null || pressedFrom === state ? "shown" : "left";
 }
 
+function isMacStart(summary: SandboxSummary, verb: unknown): boolean {
+  return summary.os === "macos" && verb === "start";
+}
+
 /**
  * Whether the row is done with a refused action for good. A failure goes once
  * the sandbox rests in another state than it was pressed from, or a later
@@ -219,9 +223,14 @@ function leftBehind(
   const later = records.filter(({ order }) => order > record.order);
   if (record.error instanceof SandboxDestroySkippedError)
     return later.length > 0;
+  // A Mac Start can only be pressed from stopped, even if the list cache
+  // no longer held the row when the mutation captured its context.
+  const origin = isMacStart(summary, record.verb)
+    ? "stopped"
+    : record.pressedFrom;
   return (
     later.some(({ status }) => status === "success") ||
-    failureStanding(summary, record.pressedFrom) === "left"
+    failureStanding(summary, origin) === "left"
   );
 }
 
@@ -231,15 +240,21 @@ function leftBehind(
  * waits, back at rest there it shows, and once it is left behind this surface
  * drops it, so it cannot return with a later state. Each is judged on its own,
  * so an older one that still holds shows once a newer one is dropped. The
- * records stay, since the surfaces of `useSandboxOperation` still show them.
+ * card shares this history only for Mac Starts. For every other action it
+ * still shows the newest mutation, even if Settings dropped it.
  */
 export function useSandboxRowOperation(
   summary: SandboxSummary,
+  surface: "settings" | "card",
 ): SandboxRowOperation | null {
   const cache = useQueryClient().getMutationCache();
   const records = useSandboxOperationRecords(summary.id);
-  const dropped = useDroppedSandboxActions(records.map(({ order }) => order));
-  const left = records.filter(
+  const tracked =
+    surface === "settings"
+      ? records
+      : records.filter((record) => isMacStart(summary, record.verb));
+  const dropped = useDroppedSandboxActions(tracked.map(({ order }) => order));
+  const left = tracked.filter(
     (record) =>
       !dropped.includes(record.order) && leftBehind(record, records, summary),
   );
@@ -250,11 +265,15 @@ export function useSandboxRowOperation(
       new Set(cache.getAll().map(({ mutationId }) => mutationId)),
     );
   }, [cache, left]);
+  const current = (record: SandboxOperationRecord): boolean =>
+    !dropped.includes(record.order) && !left.includes(record);
   const latest = latestOf(
-    records.filter(
-      (record) => !dropped.includes(record.order) && !left.includes(record),
-    ),
+    surface === "card" ? records : records.filter(current),
   );
+  if (surface === "card") {
+    if (latest === null || !current(latest)) return null;
+    if (!tracked.includes(latest)) return operationOf(latest);
+  }
   const operation = operationOf(latest);
   return operation?.kind === "failed" &&
     failureStanding(summary, latest?.pressedFrom ?? null) === "waiting"
@@ -311,11 +330,7 @@ export function sandboxLifecycleOperationShown(
   operation: SandboxRowOperation | null,
   offers: (verb: SandboxRowVerb) => boolean,
 ): SandboxRowOperation | null {
-  if (
-    summary.os === "macos" &&
-    operation?.kind === "failed" &&
-    operation.verb === "start"
-  )
+  if (operation?.kind === "failed" && isMacStart(summary, operation.verb))
     return summary.state === "stopped" ? operation : null;
   return sandboxOperationShown(summary.kind, operation, offers);
 }

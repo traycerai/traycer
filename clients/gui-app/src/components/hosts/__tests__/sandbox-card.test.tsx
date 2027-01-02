@@ -1,4 +1,5 @@
 import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
   afterEach,
@@ -279,7 +280,8 @@ function expectGithubLines(lines: readonly string[]): void {
 }
 
 function renderCard(sandbox: HostScopeSandbox): () => void {
-  return renderCardOnHost(sandbox, null, "online");
+  const refresh = renderCardOnHost(sandbox, null, "online");
+  return () => refresh(sandbox);
 }
 
 function renderCardDestroyed(
@@ -290,14 +292,14 @@ function renderCardDestroyed(
 }
 
 function renderCardOnHost(
-  sandbox: HostScopeSandbox,
+  initial: HostScopeSandbox,
   onDestroyed: (() => void) | null,
   hostState: HostHealthState,
-): () => void {
+): (next: HostScopeSandbox) => void {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const tree = () => (
+  const tree = (sandbox: HostScopeSandbox) => (
     <QueryClientProvider client={queryClient}>
       <SandboxHeaderActions
         sandbox={sandbox}
@@ -328,8 +330,8 @@ function renderCardOnHost(
       <SandboxDiagnosticsFacts sandbox={sandbox} />
     </QueryClientProvider>
   );
-  const view = render(tree());
-  return () => view.rerender(tree());
+  const view = render(tree(initial));
+  return (next) => view.rerender(tree(next));
 }
 
 function sandboxOf(
@@ -411,6 +413,7 @@ function costToday(millicredits: number): SandboxCost {
 }
 
 beforeEach(() => {
+  resetSandboxesPage();
   useSetupAfter.setState(new Map(), true);
   mocks.binding = createFakeSandboxBinding();
   mocks.catalogue = null;
@@ -1695,23 +1698,31 @@ describe("verbs", () => {
   const paidUntilMs = workCutoffAtMs + 300_000;
   const covered = { state: "covered", workCutoffAtMs, paidUntilMs } as const;
 
+  function bookedMacAt(
+    state: "stopped" | "awake",
+    generation: number,
+  ): HostScopeSandbox {
+    return sandboxOf(state, false, {
+      ...BOOKED_MAC_ROW,
+      state,
+      lastTransitionAt: BOOKED_MAC_ROW.lastTransitionAt + generation * 1000,
+      booking: {
+        ...BOOKED_MAC_ROW.booking,
+        generation,
+        workCutoffAt: workCutoffAtMs,
+        paidUntil: paidUntilMs,
+      },
+      macCost: covered,
+    });
+  }
+
   function mountBookedMac(): () => void {
-    return renderCard(
-      sandboxOf("stopped", false, {
-        ...BOOKED_MAC_ROW,
-        state: "stopped",
-        booking: {
-          ...BOOKED_MAC_ROW.booking,
-          workCutoffAt: workCutoffAtMs,
-          paidUntil: paidUntilMs,
-        },
-        macCost: covered,
-      }),
-    );
+    return renderCard(bookedMacAt("stopped", 2));
   }
 
   function setMacCost(
     macCost: NonNullable<SandboxCost["macCost"]> | null,
+    state: "stopped" | "awake",
   ): void {
     mocks.costs = {
       sandboxes:
@@ -1721,7 +1732,7 @@ describe("verbs", () => {
               {
                 ...COST,
                 sandboxId: BOOKED_MAC_ROW.id,
-                state: "stopped",
+                state,
                 currentRateMillicreditsPerHour: 0,
                 macCost,
               },
@@ -1748,7 +1759,7 @@ describe("verbs", () => {
     async ({ macCost, allowed }) => {
       const refresh = mountBookedMac();
       expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
-      setMacCost(macCost);
+      setMacCost(macCost, "stopped");
       refresh();
       expect(screen.getByTestId("sandbox-header-cost").textContent).toMatch(
         allowed ? /^Booked until / : /^Not known yet$/,
@@ -1809,7 +1820,7 @@ describe("verbs", () => {
       });
       const request = mocks.binding?.auth.runSandboxVerb;
       request?.mockResolvedValue(failure);
-      setMacCost(covered);
+      setMacCost(covered, "stopped");
       const refresh = mountBookedMac();
       fireEvent.click(screen.getByTestId("sandbox-card-start"));
       const retry = () => screen.queryByRole("button", { name: "Try again" });
@@ -1818,7 +1829,7 @@ describe("verbs", () => {
       if (read === "cutoff") {
         clock.mockReturnValue(workCutoffAtMs);
       } else {
-        setMacCost(macCost);
+        setMacCost(macCost, "stopped");
         refresh();
       }
       const button = retry();
@@ -1833,6 +1844,57 @@ describe("verbs", () => {
         expect(retry()).toBeNull();
         expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
       }
+    },
+  );
+
+  it.each([
+    refusal(409, "sandbox_transition_conflict"),
+    refusal(502, "provider_failed"),
+  ])(
+    "keeps a failed Mac Start ($status) dismissed through a second stop",
+    async (failure) => {
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(failure);
+      setMacCost(covered, "stopped");
+      const refresh = renderCardOnHost(
+        bookedMacAt("stopped", 2),
+        null,
+        "online",
+      );
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      await screen.findByRole("button", { name: "Try again" });
+      expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+      for (const [state, generation] of [
+        ["awake", 3],
+        ["stopped", 4],
+      ] as const) {
+        setMacCost(covered, state);
+        refresh(bookedMacAt(state, generation));
+        expect(screen.queryByTestId("sandbox-card-operation")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      }
+      expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["linux", "windows"] as const)(
+    "keeps the %s card's provider failure across a later stop",
+    async (os) => {
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(refusal(502, "provider_failed"));
+      const refresh = renderCardOnHost(
+        sandboxOf("stopped", false, { os }),
+        null,
+        "online",
+      );
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      await screen.findByRole("button", { name: "Try again" });
+      for (const state of ["awake", "stopped"] as const) {
+        refresh(sandboxOf(state, false, { os }));
+        expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+      }
+      expect(request).toHaveBeenCalledTimes(1);
     },
   );
 

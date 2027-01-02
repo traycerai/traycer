@@ -3323,7 +3323,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
     const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
     const paidUntilMs = workCutoffAtMs + 300_000;
-    const booked: SandboxSummary = {
+    const booked = {
       ...BOOKED_MAC_ROW,
       environmentId: PERSONAL_ENV,
       state: "stopped",
@@ -3333,7 +3333,7 @@ describe("<SandboxesSettingsPanel />", () => {
         paidUntil: paidUntilMs,
       },
       macCost: { state: "covered", workCutoffAtMs, paidUntilMs },
-    };
+    } satisfies SandboxSummary;
 
     function showMac(summary: SandboxSummary) {
       mocks.realActions = true;
@@ -3513,7 +3513,7 @@ describe("<SandboxesSettingsPanel />", () => {
       refusal(409, "sandbox_transition_conflict"),
       refusal(502, "provider_failed"),
     ])(
-      "clears a failed Mac Start ($status) when the row moves to awake",
+      "keeps a failed Mac Start ($status) dismissed through a second stop",
       async (failure) => {
         mocks.fallbackBinding?.auth.runSandboxVerb.mockResolvedValue(failure);
         const panel = showMac(booked);
@@ -3523,11 +3523,31 @@ describe("<SandboxesSettingsPanel />", () => {
           }),
         );
         await within(rowOf(booked.id)).findByText("Couldn't start");
-        mocks.sandboxes = [{ ...booked, state: "awake" }];
-        panel.rerender(<SandboxesSettingsPanel />);
+        for (const [state, generation] of [
+          ["awake", 3],
+          ["stopped", 4],
+        ] as const) {
+          mocks.sandboxes = [
+            {
+              ...booked,
+              state,
+              lastTransitionAt: booked.lastTransitionAt + generation * 1000,
+              booking: { ...booked.booking, generation },
+            },
+          ];
+          panel.rerender(<SandboxesSettingsPanel />);
+          expect(
+            within(rowOf(booked.id)).queryByText("Couldn't start"),
+          ).toBeNull();
+        }
+        const items = within(await openRowMenu(booked.displayName));
         expect(
-          within(rowOf(booked.id)).queryByText("Couldn't start"),
+          items.queryByRole("menuitem", { name: "Retry start" }),
         ).toBeNull();
+        expect(items.getByRole("menuitem", { name: "Start" })).toBeTruthy();
+        expect(
+          mocks.fallbackBinding?.auth.runSandboxVerb,
+        ).toHaveBeenCalledTimes(1);
       },
     );
 

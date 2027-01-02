@@ -98,7 +98,7 @@ import {
   suspendTarget,
   type SandboxRowOperation,
   type SandboxRowVerb,
-  useSandboxOperation,
+  useSandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { displayTitle } from "@/lib/display-title";
@@ -1897,7 +1897,7 @@ function useSandboxHeaderVerbs(
   );
   const operation = sandboxLifecycleOperationShown(
     summary,
-    useSandboxOperation(summary.id),
+    useSandboxRowOperation(summary, "card"),
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;

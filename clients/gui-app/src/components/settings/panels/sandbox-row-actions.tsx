@@ -282,7 +282,7 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
 function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
   const { summary, configuration, credits, facts, children } = props;
   const menu = useSandboxRowMenu();
-  const rowOperation = useSandboxRowOperation(summary);
+  const rowOperation = useSandboxRowOperation(summary, "settings");
   return (
     <SandboxFailedRow
       summary={summary}
@@ -694,7 +694,7 @@ function SandboxLifecycleRowActions(
   const name = sandboxRowName(summary, props.pod);
   const chooseAnother = useChooseAnotherHost(summary.hostId);
   const press = useSandboxLifecyclePress(summary, name, props.now, props);
-  const operation = useSandboxRowOperation(summary);
+  const operation = useSandboxRowOperation(summary, "settings");
   const operationInFlight = useSandboxOperationInFlight(summary.id);
   const pendingVerb = pendingVerbOf(operation);
   const wait = useRowCapacityWait(summary);
