@@ -7,6 +7,7 @@ import {
   canonicalWord,
   countSpokenWords,
   createTextReading,
+  spokenWords,
   type TextReading,
 } from "./text-reading";
 
@@ -35,16 +36,17 @@ import {
  *
  * The voice is done with a text once it has read it through
  * ({@link TextReading}), or has fallen quiet for longer than a reading pauses
- * after speaking for it. Such a text is never handed over again: what the
- * person has heard is not said twice, however little of it can be matched
- * ("1,000" read as "one thousand"). A text goes again, up to
+ * after saying enough of it. Such a text is never handed over again: what the
+ * person has heard is not said twice, though some of it is transcribed another
+ * way ("1,000" read as "one thousand"). A text goes again, up to
  * {@link MAX_DELIVERY_ATTEMPTS}, only when the vendor refused it, when the
- * connection was lost during it, or when none of it sounded: nothing came of
- * it, or nothing but the voice's own lines (probe: "Okay." or "Mm-hmm" was the
- * whole output of an append that was never read). Filler opts out of retries:
- * its budget is one append. The person speaking over a text once any of it has
- * sounded ends it, and with it the rest of its item, for good, unless the voice
- * read it to its last word all the same: then it did not take them as cutting in.
+ * connection was lost during it, or when it was not read: nothing came of it,
+ * or the voice's own lines, or something else, or its first words alone (probe:
+ * "Okay.", "Hi." and "The invoice" were the whole output of appends). Filler
+ * opts out of retries: its budget is one append. The person speaking over a
+ * text once any of it was said ends it, and with it the rest of its item, for
+ * good, unless the voice read it to its last word all the same: then it did not
+ * take them as cutting in.
  *
  * The transcript runs ahead of the sound. A text that was left to go on is
  * judged by its transcript; of one that was cut off, by the person or with the
@@ -302,6 +304,17 @@ const TRANSCRIPT_LEAD_MS = 1_500;
 /** The longest one of the voice's own lines sounded in the probe's 402. */
 const OWN_LINE_SOUND_MS = 700;
 /**
+ * The fewest {@link tellingWords} that tell whether a text was read. Of fewer,
+ * one transcribed another way is too large a part.
+ */
+const FEWEST_TELLING_WORDS = 4;
+/**
+ * The least share of them in the transcript of a text that was read. In the
+ * probe 829 texts that were read held 0.59 or more, and 57 that were not 0.12
+ * or less.
+ */
+const READ_SHARE = 1 / 2;
+/**
  * How long the voice may pause inside a reading, silent and with nothing new in
  * its transcript. The probe's longest such pause was 2.0 s.
  */
@@ -413,7 +426,7 @@ interface InFlight {
   unwatched: boolean;
   /** A sound that has ended was the text's: a later line of the voice's own takes nothing back. */
   sounded: boolean;
-  /** The person spoke once the voice was heard. */
+  /** The person spoke once the voice was heard, and before it had stopped. */
   interrupted: boolean;
   /**
    * Taken back after its append: it confirms nothing and is not retried,
@@ -662,13 +675,16 @@ export function createSpeechScheduler(
   };
 
   /**
-   * Whether the voice has said what the item needs of the text: something of it,
-   * or all of it where the item only counts whole.
+   * Whether the voice has said what the item needs of the text: enough to have
+   * read it, something of it where the person cut it short, or all of it where
+   * the item only counts whole.
    */
-  const isSaidEnough = (current: InFlight): boolean =>
-    current.queued.item.closing === null
-      ? hasSounded(current, soundInDoubt(current))
-      : isHeardWhole(current);
+  const isSaidEnough = (current: InFlight): boolean => {
+    if (current.queued.item.closing !== null) return isHeardWhole(current);
+    return current.interrupted
+      ? hasSounded(current, soundOf(current))
+      : isRead(current);
+  };
 
   /** Whether the text was said to its last word, and not only transcribed to it. */
   const isSaidThrough = (current: InFlight): boolean => {
@@ -726,19 +742,17 @@ export function createSpeechScheduler(
       return soundsForMs <= 0;
     }
     const spokeAt = lastHeardAt(current);
-    const sounded = current.withdrawn
-      ? spokeAt !== null
-      : hasSounded(current, null);
+    const spoken = current.withdrawn ? spokeAt !== null : isSpokenFor(current);
     const pausedUntil = spokeAt === null ? 0 : spokeAt + READING_PAUSE_MS;
     const waitMs =
-      Math.max(pausedUntil, sounded ? 0 : current.awaitedUntil) - deps.now();
+      Math.max(pausedUntil, spoken ? 0 : current.awaitedUntil) - deps.now();
     if (waitMs > 0) {
       armInFlight(waitMs);
       return false;
     }
-    // One that never sounded is kept until something can be handed over again:
-    // words that come late still count for it.
-    return sounded || nobodySpeaks();
+    // One that was not is kept until something can be handed over again: words
+    // that come late still count for it.
+    return spoken || nobodySpeaks();
   };
 
   /**
@@ -752,8 +766,8 @@ export function createSpeechScheduler(
     textBefore = current.text.text;
     if (current.withdrawn) return;
     // An interruption ends the text in flight once any of that text has sounded.
-    // Where only the voice's own line was heard, the person spoke over that: the
-    // text was never read, and goes again.
+    // Where only something else was heard, the person spoke over that: the text
+    // was never read, and goes again.
     if (isSaidEnough(current)) finishText(current);
     else goAgainOrGiveUp(current);
   };
@@ -904,13 +918,12 @@ export function createSpeechScheduler(
     },
     noteInputTranscript() {
       heardAt = deps.now();
+      const spokeAt = inFlight === null ? null : lastHeardAt(inFlight);
       // Over a reading, once the voice was heard since it was handed over.
-      if (
-        inFlight !== null &&
-        !inFlight.acknowledges &&
-        lastHeardAt(inFlight) !== null
-      ) {
-        inFlight.interrupted = true;
+      if (inFlight !== null && !inFlight.acknowledges && spokeAt !== null) {
+        // A voice quiet for longer than a reading pauses had stopped by itself.
+        inFlight.interrupted ||=
+          outputPlaying() || deps.now() - spokeAt < READING_PAUSE_MS;
         lineOwed = true;
       }
       inputActiveUntil = deps.now() + INPUT_ACTIVE_WINDOW_MS;
@@ -919,6 +932,8 @@ export function createSpeechScheduler(
         inputTimer = null;
         onFactsChanged();
       }, INPUT_ACTIVE_WINDOW_MS);
+      // A text cut short is waited on for less than one that was not.
+      settleInFlight();
       notify();
     },
     noteOutputTranscript(text) {
@@ -1217,16 +1232,51 @@ function lastHeardAt({ wordsAt, soundAt }: InFlight): number | null {
 }
 
 /**
+ * Whether the voice has spoken for the text, so that it is done with it once it
+ * falls quiet: read it, or said any of it where that is enough to go on from.
+ */
+function isSpokenFor(current: InFlight): boolean {
+  return current.interrupted || current.queued.item.closing !== null
+    ? hasSounded(current, null)
+    : isRead(current);
+}
+
+/**
+ * Whether a text nobody spoke over was read: enough of its words were
+ * transcribed, or the voice sounded for as long as the text takes on top of
+ * what else was transcribed, as words can come late or never. Where its words
+ * do not tell, it counts once it sounded.
+ */
+function isRead(current: InFlight): boolean {
+  const { transcript, text, soundMs } = current;
+  if (!isToldByWords(current)) return hasSounded(current, null);
+  if (isReadThrough(current)) return true;
+  const words = tellingWords(text.text);
+  const others = tellingWords(transcript);
+  const said = words.filter((word) => {
+    const at = others.indexOf(word);
+    if (at !== -1) others.splice(at, 1);
+    return at !== -1;
+  });
+  if (said.length >= words.length * READ_SHARE) return true;
+  const otherLetters = lettersOf(transcript) - lettersOf(said.join(" "));
+  return (
+    soundMs - otherLetters * OTHER_SOUND_MS_PER_LETTER >=
+    leastSoundMs(text.text)
+  );
+}
+
+/**
  * Whether the voice spoke for the text at all. Its sound is the evidence: only
- * what is known to be the voice's own lines and nothing else is not the text,
- * so words that never came, or stopped while the sound went on, prove nothing.
- * Words of the text prove it alone, unless its sound is given: then it must
- * have lasted for more than the lines of the voice's own that came first.
+ * what is known to be something else is not the text, so words that never came,
+ * or stopped while the sound went on, prove nothing. Words of the text prove it
+ * alone, unless its sound is given: then it must have lasted for more than the
+ * lines of the voice's own that came first.
  */
 function hasSounded(current: InFlight, sound: Sound | null): boolean {
   const { transcript, text, wordsAt, soundBeganAt, soundAt, sounded } = current;
   if (sounded) return true;
-  if (isMoreThanItsOwn(transcript) || isReadThrough(current)) {
+  if (isBegun(current) || isReadThrough(current)) {
     const ownLines = ownLinesFirst(transcript) - ownLinesFirst(text.text);
     if (sound === null || sound.ms > Math.max(0, ownLines) * OWN_LINE_SOUND_MS)
       return true;
@@ -1237,6 +1287,29 @@ function hasSounded(current: InFlight, sound: Sound | null): boolean {
     soundAt - wordsAt > OWN_LINE_ENDS_WITHIN_MS ||
     (soundBeganAt !== null &&
       soundBeganAt - wordsAt > OWN_LINE_BEGINS_WITHIN_MS)
+  );
+}
+
+/**
+ * Whether the transcript holds something of the text: its first word, or one of
+ * the words that prove it. Where its words do not tell, anything counts that is
+ * more than the voice's own lines.
+ */
+function isBegun(current: InFlight): boolean {
+  const { transcript, text, reading } = current;
+  if (!isMoreThanItsOwn(transcript)) return false;
+  return (
+    !isToldByWords(current) ||
+    reading.wordsRead() > 0 ||
+    confirmedByContent(transcript, text)
+  );
+}
+
+/** Whether the words transcribed can tell if the text was read; one that only counts whole is held to more. */
+function isToldByWords({ queued, text }: InFlight): boolean {
+  return (
+    queued.item.closing === null &&
+    tellingWords(text.text).length >= FEWEST_TELLING_WORDS
   );
 }
 
@@ -1388,6 +1461,24 @@ function withoutHums(text: string): string {
 /** Whether `text` holds anything but what the voice says of its own. */
 function isMoreThanItsOwn(text: string): boolean {
   return withoutHums(text).replace(OWN_LINES_RE, "").trim().length > 0;
+}
+
+/**
+ * The words that tell a text from anything else the voice says: none of its own
+ * lines, and no numbers, which are transcribed in words or in digits.
+ */
+function tellingWords(text: string): string[] {
+  return spokenWords(text)
+    .join(" ")
+    .replace(OWN_LINES_RE, " ")
+    .split(/\s+/u)
+    .filter(
+      (word) =>
+        /^[\p{L}\p{M}]+$/u.test(word) &&
+        !HUMS.has(word) &&
+        !NUMBER_WORDS.has(word) &&
+        !NUMBER_CONTEXT_WORDS.has(word),
+    );
 }
 
 /** How many of the voice's own lines `text` begins with. */
