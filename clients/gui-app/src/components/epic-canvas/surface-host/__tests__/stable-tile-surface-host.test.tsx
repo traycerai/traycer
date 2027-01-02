@@ -1455,6 +1455,17 @@ function fakeDomRect(rect: {
   };
 }
 
+// The real host mounts with no published chat here. The lifecycle cases
+// supply their own bodies, so none should load or render the chat editor.
+vi.mock(
+  "@/components/epic-canvas/surface-host/hosted-chat-surface-body",
+  () => ({
+    renderHostedChatSurfaceBody: () => {
+      throw new Error("unexpected hosted chat body");
+    },
+  }),
+);
+
 // The app's idle warm-up has loaded the chat layer.
 beforeAll(async () => {
   await hostedChatSurfaces.preload();
