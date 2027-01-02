@@ -615,6 +615,58 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     await waitFor(() => expect(dialog.result.current).toEqual([mine, shared]));
   });
 
+  it.each([
+    { withdrawal: "a removal", delta: remove("shared", "someone-else") },
+    {
+      withdrawal: "an upsert to private",
+      delta: upsert("shared", "someone-else", "private"),
+    },
+  ])(
+    "rechecks Move after $withdrawal overtakes the shared answer",
+    async ({ delta }) => {
+      const mine = row("mine", true, LOCAL_HOST);
+      const shared = row("shared", false, LOCAL_HOST);
+      const initial =
+        Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+      const sharedAnswer =
+        Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+      let read = 0;
+      const harness = createHarness(() => {
+        switch (++read) {
+          case 1:
+            return initial.promise;
+          case 2:
+            return sharedAnswer.promise;
+          default:
+            return [mine];
+        }
+      });
+      const dialog = mountReview(harness);
+      await waitFor(() => expect(harness.listReads()).toBe(1));
+
+      apply(harness, upsert("shared", "someone-else", "task"));
+      await act(async () => {
+        initial.resolve([mine]);
+        await initial.promise;
+      });
+      await waitFor(() => {
+        expect(dialog.result.current).toEqual([mine]);
+        expect(harness.listReads()).toBe(2);
+      });
+
+      apply(harness, delta);
+      expect(harness.listReads()).toBe(2);
+      await act(async () => {
+        sharedAnswer.resolve([mine, shared]);
+        await sharedAnswer.promise;
+      });
+      await waitFor(() => {
+        expect(harness.listReads()).toBe(3);
+        expect(dialog.result.current).toEqual([mine]);
+      });
+    },
+  );
+
   it("settles the Move inventory through repeated matching updates during a two-second read", async () => {
     const theirs = row("theirs", false, LOCAL_HOST);
     const initial = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
