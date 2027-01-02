@@ -295,6 +295,9 @@ const CHANGE: NextBill = {
   interval: "year",
 };
 
+const PERCENT_OFF = { kind: "percent", percentOff: 20 } as const;
+const AMOUNT_OFF = { kind: "amount", amountOff: usd(500) } as const;
+
 /** No plan of a team pays for its seats. */
 const NO_PLAN = {
   plan: { kind: "none" },
@@ -326,8 +329,9 @@ const CARDS: readonly CardCase[] = [
     "empty seats and a percent discount",
     {
       ...ADMIN,
-      plan: { ...SYNC, discount: { kind: "percent", percentOff: 20 } },
+      plan: { ...SYNC, discount: PERCENT_OFF },
       seats: { members: 1, empty: 2, billed: 3 },
+      next: { ...BILL, discount: PERCENT_OFF },
     },
     "3 seats, 2 empty · 20% off",
   ),
@@ -335,7 +339,8 @@ const CARDS: readonly CardCase[] = [
     "an amount discount",
     {
       ...ADMIN,
-      plan: { ...SYNC, discount: { kind: "amount", amountOff: usd(500) } },
+      plan: { ...SYNC, discount: AMOUNT_OFF },
+      next: { ...BILL, discount: AMOUNT_OFF },
     },
     "1 seat · $5.00 off",
   ),
@@ -404,6 +409,38 @@ const CARDS: readonly CardCase[] = [
       accountCredit: usd(500),
     },
     [`Next bill ${NEXT_DAY}, $19.00 after $5.00 account credit`],
+  ),
+  ownerCard(
+    "a discount that starts with the next bill",
+    {
+      ...OWNER,
+      next: { ...BILL, amountDue: usd(1920), discount: PERCENT_OFF },
+    },
+    [`Next bill ${NEXT_DAY}, $19.20 with 20% off`],
+  ),
+  ownerCard(
+    "a discount that ends with the next bill",
+    { ...OWNER, plan: { ...SYNC, discount: PERCENT_OFF } },
+    ["20% off", `Next bill ${NEXT_DAY}, $24.00 without the 20% discount`],
+  ),
+  ownerCard(
+    "another discount and account credit on a planned change",
+    {
+      ...OWNER,
+      plan: { ...SYNC, discount: AMOUNT_OFF },
+      next: {
+        ...CHANGE,
+        amountDue: usd(1420),
+        discount: PERCENT_OFF,
+        accountCredit: usd(500),
+      },
+      accountCredit: usd(500),
+    },
+    [
+      "$5.00 off",
+      `Next bill ${NEXT_DAY}, $14.20 with 20% off, after $5.00 account credit`,
+      "Changes that day to Pro, 2 seats, yearly billing",
+    ],
   ),
   ownerCard(
     "a next bill of zero",
@@ -529,7 +566,7 @@ describe("the Plan card's words", () => {
       name: "a failed payment, for the owner",
       answer: {
         ...OWNER,
-        plan: { ...FAILED_PLAN, discount: { kind: "percent", percentOff: 20 } },
+        plan: { ...FAILED_PLAN, discount: PERCENT_OFF },
         accountCredit: usd(500),
         card: { onFile: false },
       } satisfies BillingPlanResponse,
@@ -721,6 +758,44 @@ describe("the plan and the credits", () => {
   });
 });
 
+describe("the plan read when the person comes back", () => {
+  it("starts afresh, past a read that began before", async () => {
+    await showCard(OWNER);
+    await settled();
+    const before = Promise.withResolvers<ReadBillingPlanFetchResult>();
+    creditsAuth.readBillingPlan.mockReturnValueOnce(before.promise);
+    fireEvent.click(button("Refresh"));
+    await waitFor(() =>
+      expect(creditsAuth.readBillingPlan).toHaveBeenCalledTimes(2),
+    );
+    answerPlan({ ...OWNER, plan: { ...SYNC, name: "Pro" } });
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      before.resolve({ kind: "ok", plan: OWNER });
+      await before.promise;
+    });
+
+    expect(await screen.findByText("Pro")).toBeTruthy();
+    expect(creditsAuth.readBillingPlan).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads once where one return shows as a visible page and a focus", async () => {
+    await showCard(OWNER);
+    await settled();
+
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await settled();
+
+    expect(creditsAuth.readBillingPlan).toHaveBeenCalledTimes(2);
+  });
+});
+
 it("shows no plan of the picked team on a page opened for a team the list lacks", async () => {
   await showCard(ADMIN);
   await settled();
@@ -862,11 +937,59 @@ describe("an answer that arrives after the person left", () => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   }
 
-  it.each(LEAVING)("opens nothing once $how", async ({ leave }) => {
+  it.each([
+    ...LEAVING,
+    {
+      how: "the sign-in ends, before the card is gone",
+      leave: () => {
+        creditsAuth.signIn = {};
+      },
+    },
+  ])("opens nothing once $how", async ({ leave }) => {
     await pressInvoicesThen(leave, { kind: "ok", url: PORTAL_URL });
 
     expect(openLink).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      name: "a member",
+      answer: { kind: "ok", plan: MEMBER },
+      card: "plan-card",
+    },
+    { name: "nobody", answer: { kind: "no-access" }, card: "plan-error" },
+  ] satisfies readonly {
+    readonly name: string;
+    readonly answer: ReadBillingPlanFetchResult;
+    readonly card: string;
+  }[])(
+    "opens nothing once the plan's answer says the admin is $name in the team",
+    async ({ answer, card }) => {
+      const asked = Promise.withResolvers<OpenBillingPortalFetchResult>();
+      creditsAuth.openBillingPortal.mockReturnValue(asked.promise);
+      await showCard(ADMIN);
+      fireEvent.click(button("Invoices"));
+      await waitFor(() =>
+        expect(creditsAuth.openBillingPortal).toHaveBeenCalledTimes(1),
+      );
+      creditsAuth.readBillingPlan.mockResolvedValue(answer);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId(card)).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
+      });
+
+      await act(async () => {
+        asked.resolve({ kind: "ok", url: PORTAL_URL });
+        await asked.promise;
+      });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(openLink).not.toHaveBeenCalled();
+    },
+  );
 
   it("says nothing of the other account's press on the picked one", async () => {
     await pressInvoicesThen(PICKS_ANOTHER.leave, { kind: "nothing-yet" });

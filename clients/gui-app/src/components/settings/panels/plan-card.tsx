@@ -47,7 +47,15 @@ export function PlanCard(props: {
 }): ReactNode {
   const { view, account, onReread } = props;
   const rereadList = useRereadEnvironmentList();
-  const { open, portal } = useAuthOpenBillingPortal(account.id, onReread);
+  const { open, portal } = useAuthOpenBillingPortal({
+    account: account.id,
+    // The answer can be newer than the role the environment list has.
+    allowed:
+      view.kind === "ready"
+        ? view.answer.role !== "member"
+        : view.kind !== "no-access",
+    onNoAccess: onReread,
+  });
   if (view.kind === "loading") {
     return (
       <BillingCardLoading testId="plan-loading">

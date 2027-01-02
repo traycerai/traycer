@@ -37,11 +37,21 @@ export class CreditsAuthFixture {
         signal: AbortSignal,
       ) => Promise<OpenBillingPortalFetchResult>
     >();
+  /** The sign-in a press is made on; another one ends it. */
+  signIn: object = {};
   readonly teamTransport = vi.fn<EnvironmentCloud["transport"]>();
   /** The environment list's two reads, apart from the team credit reads. */
   readonly listEnvironments =
     vi.fn<() => Promise<EnvironmentDirectoryResult>>();
   readonly summaryTransport = vi.fn<EnvironmentCloud["transport"]>();
+
+  chosenSignIn(): object {
+    return this.signIn;
+  }
+
+  signInCurrent(chosen: object): boolean {
+    return chosen === this.signIn;
+  }
 
   async revalidateCurrentContextAfterInvalidation(): Promise<{
     readonly kind: "valid";

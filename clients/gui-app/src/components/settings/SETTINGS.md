@@ -1154,8 +1154,9 @@ Account; the rest is the app itself.
   final amounts, dates and the reader's role; the card works out none of them.
   Its query key holds the person, account and role, and its answer leaves the
   cache with any of them. **Invoices** and **Payment details** ask for a Stripe
-  address per press: same tab on the website, the browser on desktop. An answer
-  that comes after the account changed opens nothing. A server without the read
+  address per press: same tab on the website, the browser on desktop. A press
+  ends with the account, the role and the sign-in it was made on: a later answer
+  opens nothing. A server without the read
   gives no card. The installed mobile app shows the plan's name, its dates and a
   failed payment: no amount and no link.
 - **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
