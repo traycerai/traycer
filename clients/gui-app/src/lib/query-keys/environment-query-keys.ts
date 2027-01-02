@@ -1,6 +1,11 @@
 import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
 
 export const environmentQueryKeys = {
+  connectorInventory: (
+    root: readonly unknown[],
+    visit: string,
+    enabled: boolean,
+  ) => [...root, "connectors", visit, enabled] as const,
   gitlabProjectChoices: (environmentId: string, viewerId: string) =>
     ["environment", "gitlab-project-choices", environmentId, viewerId] as const,
   gitlabProjectsLeft: (

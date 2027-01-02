@@ -107,7 +107,7 @@ export function connectorChange(
   if (!row || !destination?.capabilities.includes("disconnectHere"))
     throw new Error(SETTINGS_REFUSED_MESSAGE);
   const base = connectorAddress(operation, inventory, row);
-  return row.scope === "includingFuture"
-    ? { ...base, kind: "exclude", target }
-    : { ...base, kind: "fixed", add: [], remove: [target.environmentId] };
+  // Removing here only requires local disconnect rights. A fixed scope edit
+  // would also require access to the installation's origin.
+  return { ...base, kind: "exclude", target };
 }
