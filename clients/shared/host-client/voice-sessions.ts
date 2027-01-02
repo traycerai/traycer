@@ -52,6 +52,8 @@ export type VoiceSelectionPolicy = "fallback" | "exact";
 
 /** What the app sends to open a session. */
 export interface VoiceSessionMintRequest {
+  /** The originating task. The server resolves its home for the spending limit. */
+  readonly taskId?: string;
   /** The WebRTC offer the app's peer produced. */
   readonly offerSdp: string;
   /**
@@ -490,10 +492,9 @@ export async function voiceSessionsMintViaHttp(
 ): Promise<VoiceSessionMintFetchResult> {
   const raw = await call(
     voiceSessionsUrl(serverBaseUrl, ""),
-    // Each field named, so nothing else the caller's object carries is sent;
-    // the voice fields only when set, so a request naming no voice is the
-    // body every server version reads.
+    // Name each field so nothing else the caller's object carries is sent.
     JSON.stringify({
+      taskId: request.taskId,
       offerSdp: request.offerSdp,
       input: request.input,
       ...(request.voice === null ? {} : { voice: request.voice }),

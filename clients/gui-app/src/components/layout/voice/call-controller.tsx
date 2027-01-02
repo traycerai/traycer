@@ -1014,9 +1014,15 @@ export function CallController(): ReactNode {
           "PEER_FAILED",
           "The voice session was ended before it started.",
         );
+      const taskId = useVoiceSessionStore.getState().placedFrom?.epicId;
       const mint = async (offerSdp: string, plan: CallVoicePlan) => {
         const result = await mintAsync({
-          request: { offerSdp, input: "", ...callVoiceRequest(plan) },
+          request: {
+            offerSdp,
+            input: "",
+            ...(taskId === undefined ? {} : { taskId }),
+            ...callVoiceRequest(plan),
+          },
           authority,
         });
         // What refused a dial that is over says nothing about the call now.

@@ -121,6 +121,15 @@ afterEach(() => {
 });
 
 describe("the mintVoiceSession handler", () => {
+  it("sends only the originating task for server-side home lookup", async () => {
+    const fetchMock = stubFetch();
+    await mint({ ...OFFER, taskId: "task", environmentId: "untrusted" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      ...OFFER,
+      taskId: "task",
+    });
+  });
+
   it("forwards voice and voicePolicy to the mint request body", async () => {
     const fetchMock = stubFetch();
 
