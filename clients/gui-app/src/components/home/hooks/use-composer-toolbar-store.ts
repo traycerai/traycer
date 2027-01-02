@@ -751,7 +751,6 @@ function confirmed(
     providers.isError ||
     harnessesQuery.isError ||
     !harness?.available ||
-    harness.availabilityPending ||
     harness.error !== null ||
     modelsQuery.isError ||
     !modelsLoaded ||
