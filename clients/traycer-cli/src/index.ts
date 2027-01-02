@@ -1107,6 +1107,51 @@ function registerAuthCommands(program: Command): void {
   );
 }
 
+function registerMove(parent: Command): void {
+  const move = parent
+    .command("move")
+    .argument("[id]")
+    .option("--from <environment>")
+    .option("--to <environment>")
+    .option("--confirm <operation-id>");
+
+  withRunner(move, (opts, [id]) => {
+    if (
+      typeof opts.confirm === "string" &&
+      opts.confirm.length > 0 &&
+      id === undefined &&
+      opts.from === undefined &&
+      opts.to === undefined &&
+      opts.host === undefined
+    )
+      return buildEnvironmentCommand({
+        kind: "confirmMove",
+        resource: "host",
+        operationId: opts.confirm,
+      });
+
+    if (
+      !id ||
+      typeof opts.from !== "string" ||
+      typeof opts.to !== "string" ||
+      opts.confirm !== undefined
+    )
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "Check the source and destination.",
+        details: { kind: "invalidArgument" },
+        exitCode: 1,
+      });
+    return buildEnvironmentCommand({
+      kind: "move",
+      resource: "host",
+      id,
+      from: opts.from,
+      to: opts.to,
+    });
+  });
+}
+
 function registerHostCommands(program: Command): void {
   // Mention both diagnostics and disruptive operations in the summary.
   const host = program
@@ -1115,6 +1160,7 @@ function registerHostCommands(program: Command): void {
       "Install, run, update, and troubleshoot the Traycer host on this machine",
     );
 
+  registerMove(host);
   withRunner(
     host.command("list").requiredOption("--environment <environment>"),
     (opts) =>
@@ -1359,6 +1405,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("install")
+      .option("--environment <environment>")
       .option(
         "--team <slug>",
         "Add this computer to the team identified by its slug after installing.",
@@ -1461,6 +1508,9 @@ function registerHostCommands(program: Command): void {
           });
         }
         return buildHostInstallCommand({
+          ...(typeof opts.environment === "string"
+            ? { environmentSelector: opts.environment }
+            : {}),
           team: typeof opts.team === "string" ? opts.team : null,
           attemptAdoption: attemptAdoptionNonce(opts),
           lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),

@@ -297,13 +297,19 @@ export type SettingCommitRequest = SettingPreviewRequest & {
         signInAuthorization: SignInAuthorization;
         value?: never;
       } & ({ action: "onlyHere" } | { action: "replace"; inverseOf?: never }))
-    | ({ signInAuthorization?: never } & (
-        | { action: "onlyHere"; value?: string }
-        | { action: "create"; value: string }
-        | { action: "replace"; value: string; inverseOf?: never }
-        | { action: "replace"; inverseOf: string; value?: never }
-        | { action: "share" | "remove" | "follow" | "retire"; value?: never }
-      ))
+    | ({ signInAuthorization?: never } &
+        // Null masks an ordinary variable. Omitting value on onlyHere preserves it.
+        (
+          | ({ kind: "variable"; value: null } & (
+              | { action: "create" | "onlyHere" }
+              | { action: "replace"; inverseOf?: never }
+            ))
+          | { action: "onlyHere"; value?: string }
+          | { action: "create"; value: string }
+          | { action: "replace"; value: string; inverseOf?: never }
+          | { action: "replace"; inverseOf: string; value?: never }
+          | { action: "share" | "remove" | "follow" | "retire"; value?: never }
+        ))
   );
 export type SettingStatusRequest = Pick<TargetedOperation, "operationId">;
 export type ConnectorRetire = OwnerAction & InstallationVersion;

@@ -120,6 +120,10 @@ export function unsupported(method: string): CliError {
 
 type DirectoryMethod =
   | "scoped.host.directory"
+  | "scoped.host.install"
+  | "scoped.host.plan"
+  | "scoped.host.accept"
+  | "scoped.host.settle"
   | "scoped.directory.discovery"
   | "scoped.environment.previewCreate"
   | "scoped.environment.create"
