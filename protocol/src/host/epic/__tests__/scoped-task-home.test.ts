@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
 import {
   sendPreviewRequestSchema,
@@ -19,7 +21,7 @@ const home = {
 };
 
 describe("scoped task home contracts", () => {
-  it("preserves the create target on a new reader and strips it on an old reader", () => {
+  it("refuses a targeted create before projecting it to an owner-only request", () => {
     const request = {
       epic: {
         id: taskCreate.taskId,
@@ -38,15 +40,36 @@ describe("scoped task home contracts", () => {
       repoIdentifiers: [],
       workspaces: [],
       chat: null,
-      target: taskCreate,
+      owner: taskCreate.operation.target.owner,
     };
 
-    expect(epicCreateV18.requestSchema.parse(request).target).toEqual(
-      taskCreate,
+    const targeted = epicCreateV18.requestSchema.parse({
+      ...request,
+      target: taskCreate,
+    });
+    const prepare = (minor: number, params: typeof targeted) =>
+      prepareRequestPayload(
+        hostRpcRegistry["epic.create"],
+        epicCreateV18.schemaVersion,
+        { major: 1, minor },
+        params,
+        "request",
+        "epic.create",
+      );
+    expect(prepare(8, targeted).onWirePayload.target).toEqual(taskCreate);
+    expect(() => prepare(7, targeted)).toThrow(
+      expect.objectContaining({
+        code: "DOWNGRADE_UNSUPPORTED",
+        kind: "upgradeRequired",
+        capability: "epic.create",
+        minimumVersion: "1.8",
+        operationId: taskCreate.operation.operationId,
+      }),
     );
-    expect(epicCreateV17.requestSchema.parse(request)).not.toHaveProperty(
-      "target",
-    );
+    expect(prepare(7, epicCreateV18.requestSchema.parse(request))).toEqual({
+      onWireVersion: epicCreateV17.schemaVersion,
+      onWirePayload: epicCreateV17.requestSchema.parse(request),
+    });
   });
 
   it("round-trips TaskHome on create and task-context responses", () => {
