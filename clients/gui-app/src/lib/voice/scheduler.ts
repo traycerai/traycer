@@ -108,10 +108,11 @@ export interface SpeechItem {
    */
   readonly onDelivered: ((soundEndedAt: number | null) => void) | null;
   /**
-   * Runs once if the item is over without a confirmed delivery: the voice spoke
-   * for its last text in words that did not prove it (`heard`), or never did in
-   * all its attempts. Text with nothing to say is given up at once with
-   * `heard` false. Never after `onDelivered`, and not when the session ends.
+   * Runs once if the item is over without a confirmed delivery. It was `heard`
+   * where the voice spoke for its last text in words that did not prove it, or
+   * sounded for as long as that takes, or the person spoke over it twice. Text
+   * with nothing to say is given up at once with `heard` false. Never after
+   * `onDelivered`, and not when the session ends.
    */
   readonly onGivenUp: ((heard: boolean) => void) | null;
 }
@@ -370,10 +371,12 @@ interface SpokenText {
   readonly confirmWords: ReadonlyArray<string>;
   /** Its appends so far, each spent whatever became of it. */
   attempts: number;
-  /** Some of it sounded before a lost connection cut it off. */
+  /** Some of it sounded before a lost connection cut it off, or a reply for as long as it takes. */
   heard: boolean;
   /** The voice sounded for as long as it takes, and the transcript did not show that it was read. */
   soundedUnread: boolean;
+  /** The person spoke over an attempt at it that had not begun to say it. */
+  spokenOver: boolean;
   /** A lost connection gave it an attempt back, as it does once. */
   refunded: boolean;
 }
@@ -727,13 +730,17 @@ export function createSpeechScheduler(
 
   /**
    * A text not enough of which was said, or one a lost connection cut off. All
-   * before it goes again with it where the item only counts whole.
+   * before it goes again with it where the item only counts whole. Any other
+   * ends where the person speaks over it a second time: they do not want it.
    */
   const goAgainOrGiveUp = (current: InFlight): void => {
-    const { queued, text } = current;
-    if (queued.item.closing !== null) startOver(queued);
-    if (canGoAgain(current)) queue.unshift(queued);
-    else queued.item.onGivenUp?.(text.heard);
+    const { queued, text, interrupted } = current;
+    const countsWhole = queued.item.closing !== null;
+    if (countsWhole) startOver(queued);
+    const isUnwanted = !countsWhole && interrupted && text.spokenOver;
+    text.spokenOver ||= interrupted;
+    if (!isUnwanted && canGoAgain(current)) queue.unshift(queued);
+    else queued.item.onGivenUp?.(isUnwanted || text.heard);
   };
 
   /**
@@ -787,7 +794,11 @@ export function createSpeechScheduler(
       finishText(current);
       return;
     }
-    current.text.soundedUnread ||= soundsInFull(current, 0);
+    const { queued, text } = current;
+    if (queued.item.closing === null && soundsInFull(current, 0)) {
+      text.soundedUnread = true;
+      text.heard = true;
+    }
     goAgainOrGiveUp(current);
   };
 
@@ -804,9 +815,10 @@ export function createSpeechScheduler(
       finishText(current);
       return;
     }
+    const soundMs = sound === null ? 0 : sound.ms;
     const left = {
       ...fromSentenceReached(text, read),
-      heard: text.heard || sounded,
+      heard: text.heard || sounded || soundsInFull({ ...current, soundMs }, 0),
       refunded: true,
       attempts: text.refunded ? text.attempts : text.attempts - 1,
     };
@@ -1165,6 +1177,7 @@ function spokenText(
     attempts: 0,
     heard: false,
     soundedUnread: false,
+    spokenOver: false,
     refunded: false,
   };
 }
@@ -1365,16 +1378,20 @@ function hasSounded(current: InFlight, sound: Sound | null): boolean {
 
 /**
  * Whether the transcript holds something of the text: its first word, or one of
- * the words that prove it. Where its words do not tell, anything counts that is
- * more than the voice's own lines.
+ * the words that prove it, in whatever way it is written ({@link findWords}).
+ * Where its words do not tell, anything counts that is more than the voice's
+ * own lines.
  */
 function isBegun(current: InFlight): boolean {
   const { transcript, text, reading } = current;
   if (!isMoreThanItsOwn(transcript)) return false;
+  if (!isToldByWords(current) || reading.wordsRead() > 0) return true;
+  if (confirmedByContent(transcript, text)) return true;
+  const said = tellingWords(transcript);
+  const first = tellingWords(text.text).slice(0, 1);
   return (
-    !isToldByWords(current) ||
-    reading.wordsRead() > 0 ||
-    confirmedByContent(transcript, text)
+    findWords(text.confirmWords.filter(isContentWord), said).found > 0 ||
+    findWords(first, said.slice(0, 1)).found > 0
   );
 }
 

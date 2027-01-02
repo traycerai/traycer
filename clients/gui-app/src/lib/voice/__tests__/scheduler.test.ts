@@ -2232,6 +2232,82 @@ describe("a reply the voice did not read", () => {
     expect(appendedTexts()).toEqual([RUSSIAN, RUSSIAN, RUSSIAN]);
   });
 
+  it.each([
+    { way: "a day in full", heardAs: "Monday, 9 a.m." },
+    { way: "a word in two", heardAs: "So, 9 a.m., stand-up." },
+  ])(
+    "is over once the person speaks over it, its words transcribed another way: $way",
+    ({ heardAs }) => {
+      const text = "Mon 9am: standup. Tue 2pm: review.";
+      const onGivenUp = vi.fn();
+      replyThenAnother(text, null, onGivenUp);
+
+      play({ ...onlySaid(text, heardAs), personSpeaks: true });
+      clock.advance(READING_PAUSE_MS);
+
+      expectOnlyTheReplyAfter(text);
+      expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+    },
+  );
+
+  it("is given up as heard when the person speaks over it twice before it began", () => {
+    const onGivenUp = vi.fn();
+    replyThenAnother(RUSSIAN, null, onGivenUp);
+    const cutShort = {
+      ...onlySaid(RUSSIAN, "Schet oplatili"),
+      personSpeaks: true,
+    };
+
+    clock.advance(CONFIRM_WINDOW_MS - play(cutShort));
+    expect(appendedTexts()).toEqual([RUSSIAN, RUSSIAN]);
+    clock.advance(CONFIRM_WINDOW_MS - play(cutShort));
+
+    expectOnlyTheReplyAfter(RUSSIAN, RUSSIAN);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("is given up as heard when it sounded whole once and later attempts drew nothing", () => {
+    const onGivenUp = vi.fn();
+    replyThenAnother(RUSSIAN, null, onGivenUp);
+    play(soundedWhole(RUSSIAN, RUSSIAN_IN_LATIN));
+    clock.advance(READING_PAUSE_MS);
+
+    for (let i = 1; i < MAX_DELIVERY_ATTEMPTS; i++) {
+      clock.advance(CONFIRM_WINDOW_MS);
+    }
+
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+    expectOnlyTheReplyAfter(
+      ...Array.from({ length: MAX_DELIVERY_ATTEMPTS }, () => RUSSIAN),
+    );
+  });
+
+  it("is given up as heard when a lost connection ends the attempt that sounded whole", () => {
+    const onGivenUp = vi.fn();
+    replyThenAnother(RUSSIAN, null, onGivenUp);
+    // The words keep pace with the sound, so that its end alone proves nothing.
+    play({
+      ...soundedWhole(RUSSIAN, RUSSIAN_IN_LATIN),
+      pieces: [
+        [600, "Schet oplatili vchera, a sleduyushchiy"],
+        [4_000, " platezh budet tolko v marte."],
+      ],
+    });
+
+    scheduler.handoff();
+    scheduler.setLevelDetection(true);
+    scheduler.setReady(true);
+    for (let i = 0; i < MAX_DELIVERY_ATTEMPTS; i++) {
+      clock.advance(CONFIRM_WINDOW_MS);
+    }
+
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+    // The attempt the connection took is given back.
+    expectOnlyTheReplyAfter(
+      ...Array.from({ length: 1 + MAX_DELIVERY_ATTEMPTS }, () => RUSSIAN),
+    );
+  });
+
   it("holds a card back no longer than the confirm window after a long reply drew only a hi", () => {
     const card = "Should I merge it?";
     replyThenAnother(LONG_REPLY, null, () => {});
