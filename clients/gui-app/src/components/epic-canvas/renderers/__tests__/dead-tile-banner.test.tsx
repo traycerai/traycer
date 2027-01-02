@@ -254,7 +254,7 @@ describe("<ChatDeadTileBanner />", () => {
     // The other machine's name distinguishes this from the same-host case.
     const text = screen.getByTestId("chat-dead-absent").textContent;
     expect(text).toContain(
-      `This worker's history isn't available on "mac-mini". Continuing here creates a new bot on the connected computer. This one stays on "mac-mini".`,
+      `This worker's history isn't available on "mac-mini". Move this worker to another computer.`,
     );
     expect(text).not.toContain("is offline");
   });
@@ -282,12 +282,9 @@ describe("<ChatDeadTileBanner />", () => {
     expect(text).toContain("no longer on this host");
     expect(text).not.toContain("mac-mini");
     expect(text).not.toContain("is offline");
-    expect(text).not.toContain("This one stays on");
     // The published copy is named, so the reader knows what they are reading.
     expect(text).toContain("last published copy");
-    // The Clone offer survives the reword - a copy with no way forward is
-    // what this banner exists to avoid.
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
   });
 
   // The banner appears (and swaps between reasons) mid-session with no focus
@@ -322,7 +319,6 @@ describe("<ChatDeadTileBanner />", () => {
     expect(text).toContain("no longer shared with you");
     expect(text).not.toContain("mac-mini");
     expect(text).not.toContain("is offline");
-    expect(text).not.toContain("This one stays on");
     // Every OTHER reason ends in "clone it and carry on". This one cannot: the
     // clone would have to read a transcript the server just stopped serving
     // this viewer, so the button would be an invitation to a failure.
@@ -912,6 +908,7 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
         showsPublishedCopy={false}
         actionPending={false}
         onAction={() => undefined}
+        onClone={() => undefined}
         testId="chat-dead-kind"
         className={undefined}
       />,
@@ -936,7 +933,7 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
   it("says a thread's clone creates a new bot, while the sentence about the chat names the thread", () => {
     const text = bannerText("chat-not-visible", "thread");
     expect(text).toContain(
-      `This thread's history isn't available on "mac-mini". Continuing here creates a new bot on the connected computer. This one stays on "mac-mini".`,
+      `This thread's history isn't available on "mac-mini". Move this thread to another computer, or clone it to start a new bot.`,
     );
   });
 
@@ -974,7 +971,7 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
 
   it("says a thread's cloning of a missing-history chat creates a new bot from the copy", () => {
     expect(bannerText("chat-not-on-this-host", "thread")).toContain(
-      "This thread's history is no longer on this host. Showing the last published copy; cloning creates a new bot from it.",
+      "This thread's history is no longer on this host. Showing the last published copy. Move this thread to another computer, or clone it to start a new bot.",
     );
   });
 });

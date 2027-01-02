@@ -918,11 +918,7 @@ describe("the composer of an evicted chat the pool serves", () => {
 
     it("offers Change host beside Clone and opens its dialog for this chat", () => {
       moveHarness.mayMove = true;
-      render(
-        <ChatLowerInteractionSurfaces
-          {...props({ ...copyAccess, noticeOffersMove: true })}
-        />,
-      );
+      render(<ChatLowerInteractionSurfaces {...props(copyAccess)} />);
       expect(screen.getByText(OFFLINE_COPY)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
 
@@ -943,25 +939,19 @@ describe("the composer of an evicted chat the pool serves", () => {
     });
 
     it.each([
-      ["someone who may not move the chat", false, true, OFFLINE_COPY],
-      ["a copy whose banner offers the move", true, false, OFFLINE_COPY],
-      ["a viewer told nothing about the computer", true, true, null],
-    ])(
-      "offers only Clone for %s",
-      (_, mayMove, noticeOffersMove, readOnlyNotice) => {
-        moveHarness.mayMove = mayMove;
-        render(
-          <ChatLowerInteractionSurfaces
-            {...props({ ...copyAccess, noticeOffersMove, readOnlyNotice })}
-          />,
-        );
+      ["someone who may not move the chat", false, OFFLINE_COPY],
+      ["a viewer told nothing about the computer", true, null],
+    ])("offers only Clone for %s", (_, mayMove, readOnlyNotice) => {
+      moveHarness.mayMove = mayMove;
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ ...copyAccess, readOnlyNotice })}
+        />,
+      );
 
-        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
-        expect(
-          screen.queryByRole("button", { name: "Change host" }),
-        ).toBeNull();
-      },
-    );
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+    });
   });
 
   it("leaves Change host to the state line above the pool's actions", () => {

@@ -828,6 +828,20 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
     );
   });
 
+  it("offers only Clone for a collaborator's chat its computer does not have", async () => {
+    renderContainer({
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+    });
+    await settleEpicSession();
+    expect(
+      await screen.findAllByRole("button", { name: "Clone" }),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+  });
+
   it("offers Clone in an ordinary task and not in the assistant task", async () => {
     renderContainer({
       ownerUserId: VIEWER_USER_ID,
@@ -850,6 +864,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
     await settleEpicSession();
     expect(await screen.findByText(/history isn.t available on/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
   });
 });
 
@@ -1595,7 +1610,7 @@ describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
     ["chat-not-visible", 'history isn\'t available on "owner-host-1"'],
     ["chat-not-on-this-host", "history is no longer on this host"],
   ] as const)(
-    "keeps the %s explanation and Clone offer when its awake sandbox answered",
+    "keeps the %s explanation and offers Change host and Clone when its awake sandbox answered",
     async (reason, explanation) => {
       sandboxHookSources.sandboxes = [
         sandboxSummaryFixture({
@@ -1617,6 +1632,13 @@ describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
       expect(banner.textContent).toContain(explanation);
       expect(banner.textContent).not.toContain("offline");
       expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      openChatTab();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Change host" }),
+      );
+      expect(
+        await screen.findByRole("dialog", { name: /^Move / }),
+      ).toBeTruthy();
     },
   );
 });
