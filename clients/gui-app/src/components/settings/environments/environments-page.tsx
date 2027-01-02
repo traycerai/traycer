@@ -2,6 +2,7 @@ import { EnvironmentListRow } from "./environment-list-row";
 import { environmentLabel } from "@/components/environments/environment-view";
 import { configurationForHome } from "./configuration-for-home";
 import { SettingsPickerContext } from "./settings-picker-context";
+import { CreatedEnvironmentRefresh } from "./created-environment-refresh";
 import { LiveEnvironmentDirectory } from "./live-environment-directory";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
@@ -1008,6 +1009,7 @@ function EnvironmentsListPane(props: {
       </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 pt-1.5 pb-3">
+        <CreatedEnvironmentRefresh />
         {props.named ? (
           <LiveEnvironmentDirectory
             computer={

@@ -1,5 +1,6 @@
 import {
   environmentCreateDraftSchema,
+  statusRequestSchema,
   environmentCreateSchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -23,6 +24,13 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { toast } from "sonner";
+import {
+  CLOUD_UNAVAILABLE_MESSAGE,
+  SECRETS_NO_ANSWER_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
+import { CreatedEnvironmentRefresh } from "../created-environment-refresh";
 import { LiveEnvironmentDirectory } from "../live-environment-directory";
 import { use } from "react";
 import { SettingsPickerContext } from "../settings-picker-context";
@@ -82,6 +90,8 @@ const initialAuth = useAuthStore.getState();
 const initialPick = useSettingsEnvironmentPickStore.getState();
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  useEnvironmentsPageStore.getState().reset();
   useAuthStore.setState(initialAuth, true);
   useSettingsEnvironmentPickStore.setState(initialPick, true);
   auth.environmentCloud.mockReset();
@@ -249,7 +259,7 @@ it("keeps the local Shell source when the checked Personal placement is pressed"
   expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
 });
 
-it("requires a fresh preview on edit and refreshes Personal after one confirmed create", async () => {
+function mountedCreate() {
   const id = "env_00000000000000000000000003";
   const owner = {
     ...page.owners[0],
@@ -273,6 +283,7 @@ it("requires a fresh preview on edit and refreshes Personal after one confirmed 
   };
   useAuthStore.setState({ status: "signed-in", contextMetadata: metadata });
   useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+  const lost = { create: false, status: false };
   const service = fakeEnvironmentCloud(({ url, body }) => {
     if (url.endsWith("/preview")) {
       const draft = environmentCreateDraftSchema.parse(body);
@@ -292,7 +303,11 @@ it("requires a fresh preview on edit and refreshes Personal after one confirmed 
         },
       };
     }
-    const input = environmentCreateSchema.parse(body);
+    const lookup = url.endsWith("/status");
+    if (lookup ? lost.status : lost.create) return { status: 503, body: null };
+    const input = lookup
+      ? statusRequestSchema.parse(body)
+      : environmentCreateSchema.parse(body);
     return {
       status: 200,
       body: {
@@ -329,12 +344,13 @@ it("requires a fresh preview on edit and refreshes Personal after one confirmed 
     return Promise.resolve({ kind: "valid" });
   });
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    defaultOptions: { queries: { retry: false, gcTime: 0, retryDelay: 40 } },
   });
   render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <NamedSettingsProvider>
+          <CreatedEnvironmentRefresh />
           <LiveEnvironmentDirectory
             computer={null}
             controls={{
@@ -348,6 +364,9 @@ it("requires a fresh preview on edit and refreshes Personal after one confirmed 
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return { metadata, service, lost };
+}
+async function openForm() {
   fireEvent.click(screen.getByRole("button", { name: "New environment" }));
   const name = await screen.findByRole("textbox", { name: "Name" });
   const submit = screen.getByRole("button", { name: "Create environment" });
@@ -364,6 +383,11 @@ it("requires a fresh preview on edit and refreshes Personal after one confirmed 
     }
     await screen.findByText("Shared " + value);
   }
+  return { submit, changeName };
+}
+it("requires a fresh preview on edit and refreshes Personal after one confirmed create", async () => {
+  const { service } = mountedCreate();
+  const { submit, changeName } = await openForm();
   await changeName("Draft");
   expect(screen.queryByText("Work sign-in")).toBeNull();
   fireEvent.click(
@@ -402,3 +426,95 @@ it("requires a fresh preview on edit and refreshes Personal after one confirmed 
     initialLimit: null,
   });
 });
+
+it("recovers the original receipt after both replies are lost and the form is reopened at a new revision", async () => {
+  const { service, lost, metadata } = mountedCreate();
+  useEnvironmentsPageStore.getState().setSearchQuery("Default");
+  const error = vi.spyOn(toast, "error");
+  const first = await openForm();
+  await first.changeName("Projects");
+  lost.create = true;
+  lost.status = true;
+  const failed = new Promise<void>((resolve) =>
+    error.mockImplementationOnce(() => {
+      resolve();
+      return "lost";
+    }),
+  );
+  await act(async () => {
+    first.submit.click();
+    await failed;
+  });
+  expect(error).toHaveBeenCalledWith(SECRETS_NO_ANSWER_MESSAGE.change);
+  const input = environmentCreateSchema.parse(service.requests[1].body);
+  act(() =>
+    useAuthStore.setState({
+      contextMetadata: {
+        ...metadata,
+        directory: {
+          ...metadata.directory,
+          owners: metadata.directory.owners.map((owner) => ({
+            ...owner,
+            directoryRevision: "5",
+          })),
+          authorized: metadata.directory.authorized.map((home) => ({
+            ...home,
+            directoryRevision: "5",
+          })),
+        },
+      },
+    }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  lost.status = false;
+  const retry = await openForm();
+  await retry.changeName("Projects");
+  retry.submit.click();
+  await screen.findByRole("group", { name: "Projects" });
+  expect(useEnvironmentsPageStore.getState().searchQuery).toBe("");
+  expect(
+    service.requests.filter((req) => req.url.endsWith("/environments")),
+  ).toHaveLength(1);
+  expect(
+    service.requests
+      .slice(2)
+      .map((req) => statusRequestSchema.strip().parse(req.body)),
+  ).toEqual(
+    Array(3).fill({
+      actor: input.actor,
+      operationId: input.operationId,
+      fingerprint: input.fingerprint,
+    }),
+  );
+});
+
+it.each([false, true])(
+  "retries a valid sign-in lacking the created id without writing again (partial page %s)",
+  async (partial) => {
+    const { service, metadata } = mountedCreate();
+    auth.revalidateCurrentContextAfterInvalidation.mockImplementationOnce(
+      () => {
+        useAuthStore.setState({
+          contextMetadata: {
+            ...metadata,
+            directory: undefined,
+            directoryIncomplete: partial ? true : undefined,
+          },
+        });
+        return Promise.resolve({ kind: "valid" });
+      },
+    );
+    const form = await openForm();
+    await form.changeName("Projects");
+    form.submit.click();
+    await screen.findByText(CLOUD_UNAVAILABLE_MESSAGE);
+    await screen.findByRole("group", { name: "Projects" });
+    expect(screen.queryByText(CLOUD_UNAVAILABLE_MESSAGE)).toBeNull();
+    expect(
+      auth.revalidateCurrentContextAfterInvalidation,
+    ).toHaveBeenCalledTimes(2);
+    expect(
+      service.requests.filter((req) => req.url.endsWith("/environments")),
+    ).toHaveLength(1);
+  },
+);

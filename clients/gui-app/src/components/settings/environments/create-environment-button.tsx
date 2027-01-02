@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
+  SECRETS_NO_ANSWER_MESSAGE,
   SETTINGS_REFUSED_MESSAGE,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import { useAuthService } from "@/lib/host";
+import { followCreatedEnvironment } from "@/stores/settings/created-environments";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { type DirectoryIdentity } from "@/hooks/environment/scoped-authn";
 import {
@@ -80,7 +81,6 @@ function CreateSession({
   onClose: () => void;
 }) {
   const source = useEnvironmentCloud();
-  const auth = useAuthService();
   const [sessionId] = useState(() => crypto.randomUUID());
   const current = useLiveFlag(mayCreate(identity, owner));
   const slot = useWriteSlot<"create">();
@@ -101,15 +101,17 @@ function CreateSession({
       if (!current()) throw new Error(SETTINGS_REFUSED_MESSAGE);
       return createEnvironment(openCloud(source), identity, input);
     },
-    onSuccess: async () => {
+    onSuccess: (id) => {
       if (current()) onClose();
-      const result = await auth
-        .revalidateCurrentContextAfterInvalidation()
-        .catch(() => null);
-      if (result?.kind !== "valid") toast.error(CLOUD_UNAVAILABLE_MESSAGE);
+      followCreatedEnvironment(identity.userId, id);
     },
-    onError: () => {
-      if (current()) toast.error(SETTINGS_REFUSED_MESSAGE);
+    onError: (error) => {
+      if (current())
+        toast.error(
+          error.message === SETTINGS_REFUSED_MESSAGE
+            ? SETTINGS_REFUSED_MESSAGE
+            : SECRETS_NO_ANSWER_MESSAGE.change,
+        );
     },
   });
   function submit(prepared: PreparedEnvironment) {

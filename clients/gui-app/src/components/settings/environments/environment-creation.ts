@@ -1,8 +1,8 @@
+import { creationIdentity, submitCreation } from "./creation-receipt";
 import { version } from "@/hooks/environment/environment-version";
 import { teamCandidates } from "../members/team-candidates";
 import {
   environmentPath,
-  EnvironmentCloudError,
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
@@ -19,12 +19,10 @@ import type {
 } from "@traycer/protocol/environment/environment-operations";
 import {
   environmentCreatePreviewSchema,
-  environmentStatusSchema,
   rosterListSchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import {
   negotiated,
-  operationIdentity,
   scopedAuthn,
   type DirectoryIdentity,
 } from "@/hooks/environment/scoped-authn";
@@ -120,7 +118,7 @@ function draftFor(
     if (owner.kind === "team")
       audience = form.audience === "everyone" ? "everyone" : "chosen";
     const draft: EnvironmentCreateDraft = {
-      ...operationIdentity(identity, row),
+      ...creationIdentity(cloud, identity, row, form.name),
       owner,
       name: form.name,
       expectedDirectoryRevision: directoryRevision,
@@ -244,44 +242,6 @@ export async function createEnvironment(
   identity: DirectoryIdentity,
   input: EnvironmentCreate,
 ) {
-  const { actor, operationId, fingerprint } = input;
   requireCreationRights(identity, input);
-  const payload = { actor, operationId, fingerprint };
-  const status = () =>
-    scopedAuthn(cloud, identity, {
-      method: "scoped.operation.status",
-      path: "api/v3/environments/operations/status",
-      payload,
-      schema: environmentStatusSchema,
-    });
-  let answer = await scopedAuthn(cloud, identity, {
-    method: "scoped.environment.create",
-    path: "api/v3/environments",
-    payload: input,
-    schema: environmentStatusSchema,
-  }).catch((error: unknown) => {
-    if (
-      error instanceof EnvironmentCloudError &&
-      (error.kind === "unavailable" || error.kind === "no_response")
-    )
-      return null;
-    throw error;
-  });
-  if (answer && answer.operationId !== operationId)
-    throw new Error(SETTINGS_REFUSED_MESSAGE);
-  if (
-    !answer ||
-    answer.kind === "pending" ||
-    answer.kind === "pendingRecovery" ||
-    answer.kind === "unknown"
-  )
-    answer = await status();
-  if (
-    answer.operationId !== operationId ||
-    answer.kind !== "applied" ||
-    !("environmentId" in answer) ||
-    !answer.effectIds.includes(answer.environmentId)
-  )
-    throw new Error(SETTINGS_REFUSED_MESSAGE);
-  return answer.environmentId;
+  return submitCreation(cloud, identity, input);
 }

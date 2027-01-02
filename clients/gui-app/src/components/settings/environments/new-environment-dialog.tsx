@@ -44,16 +44,16 @@ function ChooseMembers(props: {
   const count = props.peopleCount ?? selected.size + 1;
   const shown = expanded ? people : people.slice(0, 4);
   return (
-    <div className="grid gap-2 rounded-lg border border-border/60 p-3">
-      <div className="grid gap-2 sm:grid-cols-2">
+    <div className="grid min-w-0 gap-2 rounded-lg border border-border/60 p-3">
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2">
         {shown.map((person) => {
           const role = selected.get(person.id);
           return (
             <div
-              className="flex items-center justify-between gap-1 pr-2"
+              className="flex min-w-0 items-center justify-between gap-1 [&>button]:w-auto [&>button]:shrink-0"
               key={person.id}
             >
-              <Label>
+              <Label className="min-w-0">
                 <Checkbox
                   checked={role !== undefined}
                   onCheckedChange={(v) => {
@@ -63,7 +63,7 @@ function ChooseMembers(props: {
                     update(next);
                   }}
                 />
-                {person.name}
+                <span className="truncate">{person.name}</span>
               </Label>
               {role ? (
                 <RoleSelect
@@ -191,7 +191,9 @@ function Audience({
           update={setPicked}
         />
       )}
-      <p className="font-medium">{creator.name} (you) · Editor and creator</p>
+      <p className="font-medium wrap-anywhere">
+        {creator.name} (you) · Editor and creator
+      </p>
       <p className="text-ui-xs text-muted-foreground">
         Editors can add and remove people and answer join requests.
       </p>
