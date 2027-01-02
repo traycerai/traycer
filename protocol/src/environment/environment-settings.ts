@@ -274,12 +274,30 @@ export type SettingPreviewResult = {
   preview: ScopePreview;
   previewRef: string;
 };
+export type ScopedReplacement = {
+  request: SettingPreviewRequest & {
+    kind: "managed_profile";
+    action: "onlyHere" | "replace";
+  };
+  previewRef: string;
+};
+/** Redeem once for the verified attempt and its original scoped preview. */
+export type SignInAuthorization = {
+  attemptId: string;
+  authorizationId: string;
+};
 export type SettingCommitRequest = SettingPreviewRequest & {
   previewRef: string;
 } & (
-    | { action: "onlyHere"; value?: string }
-    | { action: "create" | "replace"; value: string }
-    | { action: "share" | "remove" | "follow" | "retire"; value?: never }
+    | (ScopedReplacement["request"] & {
+        signInAuthorization: SignInAuthorization;
+        value?: never;
+      })
+    | ({ signInAuthorization?: never } & (
+        | { action: "onlyHere"; value?: string }
+        | { action: "create" | "replace"; value: string }
+        | { action: "share" | "remove" | "follow" | "retire"; value?: never }
+      ))
   );
 export type SettingStatusRequest = Pick<TargetedOperation, "operationId">;
 export type ConnectorRetire = OwnerAction & InstallationVersion;

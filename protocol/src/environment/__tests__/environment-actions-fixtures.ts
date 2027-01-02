@@ -42,6 +42,18 @@ const provider = "chat";
 const other = "env_00000000000000000000000002";
 
 export const actionBytes = {
+  replacement: JSON.stringify({
+    request: {
+      operation: { ...identity, target },
+      scope: { kind: "here", environmentId },
+      key: "plan",
+      kind: "managed_profile",
+      os: "",
+      itemRevision: "3",
+      action: "onlyHere",
+    },
+    previewRef,
+  }),
   create: JSON.stringify({
     ...ownerAction,
     name: "Analytics",

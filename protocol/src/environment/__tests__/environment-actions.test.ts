@@ -10,10 +10,57 @@ import {
   connectorInventorySchema,
   connectorScopeChangeSchema,
   connectorSetupSchema,
+  scopedReplacementSchema,
+  settingCommitRequestSchema,
+  monthlyTotalsSchema,
 } from "../settings-codecs";
+import { scopedBytes } from "./environment-operations-fixtures";
 import { actionBytes } from "./environment-actions-fixtures";
 
 describe("environment action contracts", () => {
+  it.each(["onlyHere", "replace"])(
+    "requires a verified sign-in reference for a profile %s",
+    (action) => {
+      const replacement = JSON.parse(actionBytes.replacement);
+      const request = { ...replacement.request, action };
+      const start = { ...replacement, request };
+      expect(scopedReplacementSchema.parse(start)).toEqual(start);
+      const commit = { ...request, previewRef: start.previewRef };
+      const signInAuthorization = {
+        attemptId: "00000000-0000-4000-8000-000000000001",
+        authorizationId: "00000000-0000-4000-8000-000000000002",
+      };
+      const verified = { ...commit, signInAuthorization };
+      expect(settingCommitRequestSchema.parse(verified)).toEqual(verified);
+      expect(settingCommitRequestSchema.safeParse(commit).success).toBe(false);
+      expect(
+        settingCommitRequestSchema.safeParse({ ...commit, value: "raw" })
+          .success,
+      ).toBe(false);
+      expect(
+        settingCommitRequestSchema.safeParse({ ...verified, value: "raw" })
+          .success,
+      ).toBe(false);
+      expect(
+        settingCommitRequestSchema.safeParse({ ...verified, kind: "variable" })
+          .success,
+      ).toBe(false);
+      const variable = { ...commit, kind: "variable", value: "text" };
+      expect(settingCommitRequestSchema.parse(variable)).toEqual(variable);
+    },
+  );
+
+  it("carries a calendar date only when counting began partway through the month", () => {
+    const { spend } = JSON.parse(scopedBytes.billing);
+    expect(monthlyTotalsSchema.parse(spend)).toEqual(spend);
+    const upgrade = { ...spend, countedFromUtc: "2027-01-02" };
+    expect(monthlyTotalsSchema.parse(upgrade)).toEqual(upgrade);
+    for (const countedFromUtc of [null, "2027-01-02T00:00:00Z", "2027-01-32"]) {
+      expect(
+        monthlyTotalsSchema.safeParse({ ...spend, countedFromUtc }).success,
+      ).toBe(false);
+    }
+  });
   it("accepts zero and null creation limits and requires a preview reference", () => {
     const create = JSON.parse(actionBytes.create);
     expect(environmentCreateSchema.parse(create)).toEqual(create);

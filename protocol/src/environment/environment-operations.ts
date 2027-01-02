@@ -98,6 +98,8 @@ export type DiscoveryAction = OperationIdentity &
   );
 // Integer thousandths of a millicredit. All three categories use the same scale.
 export type MonthlyTotals = {
+  /** First counted UTC date for an existing Default during its upgrade month. */
+  countedFromUtc?: string;
   monthUtc: string;
   resetAtMs: number;
   total: string;
