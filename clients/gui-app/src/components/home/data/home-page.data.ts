@@ -20,6 +20,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
 import {
+  listedOwnerId,
   resolveCloudEnvironmentPlacement,
   taskBadgeColor,
   type TaskListBadgeColor,
@@ -293,14 +294,6 @@ export function formatUpdatedLabel(updatedAtMs: number): string {
   return UNDER_A_MINUTE_LABELS.has(label) ? "just now" : label;
 }
 
-function readOwnerEnvironmentId(task: HistoryListedTask): string | null {
-  if (!("ownerEnvironmentId" in task)) return null;
-  return typeof task.ownerEnvironmentId === "string" &&
-    task.ownerEnvironmentId.length > 0
-    ? task.ownerEnvironmentId
-    : null;
-}
-
 function readHistoryOrganization(task: HistoryListedTask) {
   return "organization" in task
     ? taskOrganizationSchema.safeParse(task.organization).data
@@ -327,7 +320,7 @@ function readHistoryPlacementMetadata(
   return {
     teamId:
       taskType === "epic" ? taskOwningTeamId(task.epic?.permission) : null,
-    ownerEnvironmentId: readOwnerEnvironmentId(task),
+    ownerEnvironmentId: listedOwnerId(task),
     permissionAccessType: wirePermission?.accessType ?? null,
     rawPermissionRole: wirePermission?.role ?? null,
     permissionUserId: wirePermission?.userId ?? null,

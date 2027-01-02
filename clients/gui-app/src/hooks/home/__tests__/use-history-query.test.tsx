@@ -617,6 +617,49 @@ describe("useHistoryQuery", () => {
     },
   );
 
+  it.each(["editor", "owner"] as const)(
+    "lists a direct %s grant outside joined homes without restoring a lost team task",
+    (role) => {
+      const unavailableTaskIds = new Set(["epic-alpha", "epic-beta"]);
+      testState.tasks = testState.tasks.map((row) => {
+        const epic = row.epic;
+        if (!epic?.light) throw new Error("Expected an epic");
+        const permission =
+          epic.light.id === "epic-alpha"
+            ? { accessType: "direct" as const, role, userId: "user-1" }
+            : {
+                accessType: "organization" as const,
+                role,
+                organizationId: "team",
+              };
+        return {
+          ...row,
+          epic: {
+            ...epic,
+            light: { ...epic.light, createdBy: "maya" },
+            permission: { ...permission, grantedBy: "maya", grantedAt: 1 },
+          },
+          taskHome: {
+            taskId: epic.light.id,
+            homeEnvironmentId: "foreign",
+            homeRevision: "1",
+          },
+        };
+      });
+      testState.response = { tasks: testState.tasks, hasMore: false };
+      render(
+        <TaskEnvironmentContext
+          value={{ joined: [], byTask: new Map(), unavailableTaskIds }}
+        >
+          <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />
+        </TaskEnvironmentContext>,
+      );
+      expect(
+        screen.getByRole("status", { name: "History titles" }).textContent,
+      ).toBe("Alpha workbench");
+    },
+  );
+
   it("drops a revoked task during debounce and while waiting for the replacement page", () => {
     function view(query: string, unavailableTaskIds: Set<string>) {
       return (

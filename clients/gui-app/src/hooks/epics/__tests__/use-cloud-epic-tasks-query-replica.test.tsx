@@ -311,8 +311,27 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
       },
       shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
     });
-    const { result, draws } = await renderWarmCached(stampedRows(), true);
-    await waitFor(() => expect(idsOf(result.current)).toEqual([CACHED_IDS[0]]));
+    const rows = stampedRows();
+    const shared = taskLight("shared", null);
+    if (!shared.epic) throw new Error("Expected an epic");
+    const granted: ListTasksResponse["tasks"][number] = {
+      ...shared,
+      epic: {
+        ...shared.epic,
+        permission: {
+          accessType: "direct",
+          role: "editor",
+          userId: USER_ID,
+          grantedBy: "maya",
+          grantedAt: 1,
+        },
+      },
+      taskHome: { ...rows[1].taskHome, taskId: "shared" },
+    };
+    const { result, draws } = await renderWarmCached([...rows, granted], true);
+    await waitFor(() =>
+      expect(idsOf(result.current)).toEqual([CACHED_IDS[0], "shared"]),
+    );
     expect(draws.flatMap(idsOf)).not.toContain(CACHED_IDS[1]);
     expect(result.current.query.status).toBe("pending");
   });

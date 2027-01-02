@@ -1,3 +1,4 @@
+import { directlyGrantedTask } from "@/lib/history-composition/history-row-peer";
 import { useMemo } from "react";
 import { authorizedHomes } from "@/components/environments/authorized-homes";
 import {
@@ -137,6 +138,7 @@ function visibleReplica(
     (row) =>
       !row.taskHome ||
       row.home === "local" ||
+      directlyGrantedTask(row, accountId) ||
       joined.has(row.taskHome.homeEnvironmentId),
   );
   if (tasks.length === page.tasks.length) return page;
