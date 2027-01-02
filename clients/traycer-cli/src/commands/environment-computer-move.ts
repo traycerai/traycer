@@ -238,10 +238,11 @@ export async function computerMove(
     if (!confirm) {
       const identity = identify(session, to.owner, saved);
       await saveOperation(session, to.owner, identity, saved);
+      const sourceName = binding.mode === "local" ? "Local" : source.name;
       const human = [
         (host.displayName ?? hostId) +
           " · " +
-          source.name +
+          sourceName +
           " → " +
           destination.name +
           ". Files stay on this computer.",
@@ -252,7 +253,7 @@ export async function computerMove(
           (stoppedChatCount === 1 ? " chat stops. " : " chats stop. ") +
           destination.name +
           "’s settings replace " +
-          source.name +
+          sourceName +
           "’s.",
         "Confirm with traycer host move --confirm " + identity.operationId,
       ].join("\n");

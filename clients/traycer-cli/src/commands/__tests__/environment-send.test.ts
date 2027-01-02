@@ -1,3 +1,7 @@
+import * as ownership from "@traycer-clients/shared/host-client/host-ownership";
+import * as signIn from "../../internal/sign-in-environments";
+import * as hostRpc from "../../internal/host-rpc";
+import { buildHostUseCommand } from "../host-use";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
@@ -539,6 +543,160 @@ it("stops before a quote when the host registry and placement name different own
   expect(mocks.placement).not.toHaveBeenCalled();
 });
 
+function computerPlan(input: {
+  direction: "team_to_team" | "local_to_team";
+  targetEnvironmentId: string;
+  targetTeamId: string;
+  sharingGeneration: number;
+  sourceSnapshotHash: string;
+}) {
+  return {
+    planId: "11111111-1111-4111-8111-111111111111",
+    planHash: "b".repeat(64),
+    direction: input.direction,
+    targetEnvironmentId: input.targetEnvironmentId,
+    targetTeamId: input.targetTeamId,
+    firstMoveToPersonal: false,
+    rows: [],
+    summary: {
+      replacedCount: 0,
+      gainCount: 0,
+      stayCount: 0,
+      moveCount: 0,
+      keepCount: 0,
+      departCount: 0,
+      sameCount: 0,
+      hasRemoteAccessChange: false,
+      offlineWipePending: false,
+      requiresExecutableWrite: true,
+      footerNote: "Files stay on this computer.",
+    },
+    destRevision: "5",
+    overrideRevision: "3",
+    sharingGeneration: input.sharingGeneration,
+    sourceSnapshotHash: input.sourceSnapshotHash,
+  };
+}
+
+it("host use by Production ID previews this Local computer without accepting the move", async () => {
+  const session = await directory.openDirectory();
+  const { hostId, sharingGeneration } = execution;
+  const teamId = "44444444-4444-4444-8444-444444444444";
+  const owner = { kind: "team" as const, teamId };
+  const original = directoryEntrySchema.parse({
+    ...entry,
+    ...taskMoveSchema.parse(JSON.parse(scopedBytes.move)).source,
+    owner: { kind: "personal", userId: session.personId },
+    audience: "personal",
+    name: "Default",
+    isDefault: true,
+    capabilities: ["read", "useComputer", "moveComputerOut"],
+  });
+  const destination = directoryEntrySchema.parse({
+    ...entry,
+    owner,
+    capabilities: ["read", "moveComputerIn"],
+  });
+  session.rows = [original, destination].map((row) => ({
+    ...row,
+    label: (row.isDefault ? "Personal" : "Acme") + " / " + row.name,
+    entry: row,
+    discovery: null,
+  }));
+  session.owners = session.owners.map((record) => ({ ...record, owner }));
+  const methods = new Map(session.methods);
+  for (const method of ["plan", "accept", "settle"])
+    methods.set("scoped.host." + method, { major: 1, minor: 0 });
+  session.methods = methods;
+  vi.spyOn(signIn, "readSignInEnvironments").mockResolvedValue({
+    userId: session.personId,
+    environments: [
+      {
+        ownerId: teamId,
+        ownerKind: "organization",
+        label: "Acme / Production",
+        named: true,
+        environmentId: destination.environmentId,
+      },
+    ],
+  });
+  vi.spyOn(hostRpc, "resolveEndpoint").mockResolvedValue({
+    hostId,
+    websocketUrl: null,
+  });
+  vi.spyOn(ownership, "readHostOwnershipViaHttp").mockResolvedValue({
+    kind: "ok",
+    host: {
+      hostId,
+      sharingGeneration,
+      kind: "personal",
+      owner: { kind: "user", id: session.personId },
+      environmentId: null,
+    },
+  });
+  mocks.transport.mockReset();
+  respond({
+    bindings: [
+      {
+        ...execution,
+        owner: original.owner,
+        mode: "local",
+        boundEnvironmentId: null,
+        environmentId: original.environmentId,
+        generation: original.generation,
+      },
+    ],
+  });
+  const sourceSnapshotHash = "a".repeat(64);
+  mocks.inventory.mockResolvedValue([
+    {
+      hostId,
+      displayName: "Acme Linux",
+      kind: "personal",
+      status: { appVersion: "1.0.0" },
+    },
+  ]);
+  mocks.placement.mockResolvedValue({
+    hostId,
+    sentFromHostId: hostId,
+    request: mocks.rpc,
+    close: vi.fn(),
+  });
+  mocks.rpc
+    .mockResolvedValueOnce({
+      hostId,
+      bindingKind: "local",
+      environmentId: null,
+      sharingGeneration,
+      snapshotHash: sourceSnapshotHash,
+    })
+    .mockResolvedValueOnce({ activeTurns: 0, terminals: 0 });
+  const target = {
+    direction: "local_to_team" as const,
+    targetEnvironmentId: destination.environmentId,
+    targetTeamId: teamId,
+  };
+  respond({
+    ...computerPlan({ ...target, sharingGeneration, sourceSnapshotHash }),
+    disclosure: { additionalReaderCount: 0, stoppedChatCount: 0 },
+  });
+  const result = await buildHostUseCommand(destination.environmentId)(
+    makeCtx(),
+  );
+  expect(mocks.transport.mock.calls[1][0]).toMatchObject({
+    method: "POST",
+    url: "https://authn.example.test/api/v3/hosts/" + hostId + "/move-plan",
+    body: { ...target, activeTurns: 0, isThisHost: true },
+  });
+  expect(result.human).toContain("Acme Linux · Local → Production.");
+  expect(result.human).toContain("Confirm with traycer host move --confirm ");
+  expect(mocks.transport).toHaveBeenCalledTimes(2);
+  expect(mocks.rpc.mock.calls.map(([method]) => method)).toEqual([
+    "host.effectiveSettings.read",
+    "environment.previewLocalFacts",
+  ]);
+});
+
 it("rechecks the computer Move disclosure before recording acceptance", async () => {
   const session = await directory.openDirectory();
   const fixture = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
@@ -602,32 +760,13 @@ it("rechecks the computer Move disclosure before recording acceptance", async ()
       snapshotHash: sourceSnapshotHash,
     });
   });
-  const plan = {
-    planId: "11111111-1111-4111-8111-111111111111",
-    planHash: "b".repeat(64),
+  const plan = computerPlan({
     direction: "team_to_team",
     targetEnvironmentId: destination.environmentId,
     targetTeamId: owner.teamId,
-    firstMoveToPersonal: false,
-    rows: [],
-    summary: {
-      replacedCount: 0,
-      gainCount: 0,
-      stayCount: 0,
-      moveCount: 0,
-      keepCount: 0,
-      departCount: 0,
-      sameCount: 0,
-      hasRemoteAccessChange: false,
-      offlineWipePending: false,
-      requiresExecutableWrite: true,
-      footerNote: "Files stay on this computer.",
-    },
-    destRevision: "5",
-    overrideRevision: "3",
     sharingGeneration,
     sourceSnapshotHash,
-  };
+  });
   const prepare = buildEnvironmentCommand({
     kind: "move",
     resource: "host",

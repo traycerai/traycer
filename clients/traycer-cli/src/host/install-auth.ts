@@ -87,7 +87,7 @@ import { readStopIntent } from "./stop-intent";
 import {
   adviceForRefusedSend,
   askWithStoredSignIn,
-  readSignInEnvironments,
+  readSignInDefaults,
   sendAs,
   type SignInEnvironment,
 } from "../internal/sign-in-environments";
@@ -938,7 +938,7 @@ export async function resolveSignInTeam(
   readonly team: SignInEnvironment;
 }> {
   const selector = teamSlugFromSelector(team);
-  const signedIn = await readSignInEnvironments(notConfirmed);
+  const signedIn = await readSignInDefaults(notConfirmed);
   const teams = signedIn.environments.filter(
     (environment) => environment.ownerKind === "organization",
   );
