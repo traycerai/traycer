@@ -1,3 +1,4 @@
+import { NamedSettingsProvider } from "./environments/named-settings-provider";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -167,7 +168,11 @@ export function SettingsModalContent(
       </div>
     </SettingsDensityContext.Provider>
   );
-  return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
+  return (
+    <SettingsDefaultHost value={held}>
+      <NamedSettingsProvider>{content}</NamedSettingsProvider>
+    </SettingsDefaultHost>
+  );
 }
 
 /** Keep the section map exhaustive with `satisfies`. */

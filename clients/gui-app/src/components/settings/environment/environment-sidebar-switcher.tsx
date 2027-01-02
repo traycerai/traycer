@@ -1,5 +1,8 @@
+import { environmentLabel } from "@/components/environments/environment-view";
+import { SettingsPickerContext } from "../environments/settings-picker-context";
+import { SettingsEnvironmentPicker } from "../environments/environment-picker";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import { useId, useState, type ReactNode } from "react";
+import { useContext, useId, useState, type ReactNode } from "react";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { Link } from "@tanstack/react-router";
 import {
@@ -91,6 +94,7 @@ interface SidebarGroupProps {
 export function EnvironmentSidebarGroupTop(
   props: SidebarGroupProps,
 ): ReactNode {
+  const named = useContext(SettingsPickerContext);
   const section = props.mode.activeSection;
   const envList = useEnvironmentListQuery(true);
   const environments = environmentReadData(envList)?.environments ?? [];
@@ -115,18 +119,26 @@ export function EnvironmentSidebarGroupTop(
     environments,
   });
   const returnTarget =
+    !named &&
     thisMac !== null &&
     pick.kind !== "unresolved" &&
     environmentPickValue(pick) !== environmentPickValue(thisMac.pick)
       ? thisMac
       : null;
 
-  const display = useSwitcherDisplay({
+  const legacyDisplay = useSwitcherDisplay({
     pick,
     environments,
     localRows: status.picker.localRows,
   });
 
+  const display: SwitcherDisplay = named
+    ? {
+        titleNode: environmentLabel(named.selected),
+        subtitle: named.selected.role,
+        tileKind: named.selected.personal ? "personal" : "team",
+      }
+    : legacyDisplay;
   const openSectionAfterSwitch = (target: ResolvedEnvironmentPick): void => {
     const next = resolveTargetSectionForEnvironmentSwitch(target, section);
     if (next === section) return;
@@ -135,7 +147,96 @@ export function EnvironmentSidebarGroupTop(
   };
 
   const mobile = props.variant === "mobile-list";
-  const card = (
+  const card = <SwitcherCard display={display} mobile={mobile} />;
+  const switcher = named ? (
+    <SettingsEnvironmentPicker
+      {...named}
+      onSelect={(id) => {
+        const target = named.onSelect(id);
+        if (target) openSectionAfterSwitch(target);
+        return target;
+      }}
+    />
+  ) : null;
+  const directory = (
+    <EnvironmentDirectoryAction
+      mode={props.mode}
+      section={section}
+      mobile={mobile}
+      unresolved={pick.kind === "unresolved"}
+      onPrepareOpen={openFromSidebar}
+    >
+      {mobile ? card : "Manage"}
+    </EnvironmentDirectoryAction>
+  );
+  return (
+    <>
+      <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
+        <h2 className="font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase">
+          {props.label}
+        </h2>
+        {mobile ? null : directory}
+      </div>
+      {mobile
+        ? directory
+        : (switcher ?? (
+            <SwitchMenu
+              pick={pick}
+              environments={environments}
+              localRows={status.picker.localRows}
+              onPick={(target) => {
+                setPick(target);
+                clearAfterSwitch();
+                openSectionAfterSwitch(target);
+              }}
+            >
+              {card}
+            </SwitchMenu>
+          ))}
+      {returnTarget === null ? null : (
+        <button
+          type="button"
+          data-testid="environment-return-this-mac"
+          onClick={() => {
+            setPick(returnTarget.pick);
+            clearAfterSwitch();
+            if (
+              section !== null &&
+              !environmentSectionShown(returnTarget.pick, section)
+            )
+              openSectionAfterSwitch(returnTarget.pick);
+          }}
+          className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <ArrowLeft className="size-3 shrink-0" aria-hidden />
+          <TruncatedTextWithTooltip
+            text={returnTarget.envLabel}
+            className="min-w-0 truncate"
+          />
+          <span className="shrink-0">{` · ${returnTarget.localLabel}`}</span>
+        </button>
+      )}
+      {status.moved === null ? null : (
+        <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
+      )}
+    </>
+  );
+}
+
+interface SwitcherDisplay {
+  readonly tileKind: SwitcherTileKind;
+  readonly titleNode: ReactNode;
+  readonly subtitle: string | null;
+}
+
+function SwitcherCard({
+  display,
+  mobile,
+}: {
+  display: SwitcherDisplay;
+  mobile: boolean;
+}) {
+  return (
     <>
       <span
         className={cn(
@@ -169,69 +270,6 @@ export function EnvironmentSidebarGroupTop(
       )}
     </>
   );
-  const directory = (
-    <EnvironmentDirectoryAction
-      mode={props.mode}
-      section={section}
-      mobile={mobile}
-      unresolved={pick.kind === "unresolved"}
-      onPrepareOpen={openFromSidebar}
-    >
-      {mobile ? card : "Manage"}
-    </EnvironmentDirectoryAction>
-  );
-  return (
-    <>
-      <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
-        <h2 className="font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase">
-          {props.label}
-        </h2>
-        {mobile ? null : directory}
-      </div>
-      {mobile ? (
-        directory
-      ) : (
-        <SwitchMenu
-          pick={pick}
-          environments={environments}
-          localRows={status.picker.localRows}
-          onPick={(target) => {
-            setPick(target);
-            clearAfterSwitch();
-            openSectionAfterSwitch(target);
-          }}
-        >
-          {card}
-        </SwitchMenu>
-      )}
-      {returnTarget === null ? null : (
-        <button
-          type="button"
-          data-testid="environment-return-this-mac"
-          onClick={() => {
-            setPick(returnTarget.pick);
-            clearAfterSwitch();
-            if (
-              section !== null &&
-              !environmentSectionShown(returnTarget.pick, section)
-            )
-              openSectionAfterSwitch(returnTarget.pick);
-          }}
-          className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          <ArrowLeft className="size-3 shrink-0" aria-hidden />
-          <TruncatedTextWithTooltip
-            text={returnTarget.envLabel}
-            className="min-w-0 truncate"
-          />
-          <span className="shrink-0">{` · ${returnTarget.localLabel}`}</span>
-        </button>
-      )}
-      {status.moved === null ? null : (
-        <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
-      )}
-    </>
-  );
 }
 
 function useSwitcherDisplay(input: {
@@ -242,11 +280,7 @@ function useSwitcherDisplay(input: {
     readonly kind: "local" | "setup";
     readonly subtitle: string;
   }>;
-}): {
-  readonly tileKind: SwitcherTileKind;
-  readonly titleNode: ReactNode;
-  readonly subtitle: string | null;
-} {
+}): SwitcherDisplay {
   const { pick } = input;
   const teamLabel = usePickedTeamLabel(
     pick.kind === "team" ? pick.environmentId : "",
