@@ -10,7 +10,11 @@ import {
   installTabSyncCoordinator,
   __resetTabSyncCoordinatorForTesting,
 } from "@/lib/tab-sync/tab-sync-coordinator";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  activateTabIntent,
+  existingEpicTabIntent,
+  __resetTabNavigationControllerForTesting,
+} from "@/lib/tab-navigation";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -60,7 +64,19 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { taskLight } from "@/lib/view-replica/__tests__/replica-fixtures";
-import { useScopedTaskLoss } from "@/stores/epics/scoped-task-loss";
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import { observeTaskLoss } from "../scoped-task-recovery";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  beginTaskCheck,
+  confirmTaskLoss,
+  taskTurnBlocked,
+  useScopedTaskLoss,
+} from "@/stores/epics/scoped-task-loss";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -151,6 +167,7 @@ function signIn(userId: string): void {
 function installCloud(
   answer: () => Promise<TaskContextResult>,
   refuseFirstList: boolean,
+  homeEnvironmentId: string | null,
 ) {
   const asked = vi.fn();
   let refuseList = refuseFirstList;
@@ -185,7 +202,18 @@ function installCloud(
         },
         "epic.getTaskContexts": async ({ taskIds }) => {
           asked(taskIds);
-          return { tasks: { [EPIC_ID]: await answer() } };
+          return {
+            tasks: { [EPIC_ID]: await answer() },
+            ...(homeEnvironmentId && {
+              homeByTaskId: {
+                [EPIC_ID]: {
+                  taskId: EPIC_ID,
+                  homeRevision: "2",
+                  homeEnvironmentId,
+                },
+              },
+            }),
+          };
         },
       },
     }),
@@ -209,8 +237,7 @@ function installCloud(
   return asked;
 }
 
-function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
-  mocks.computer.current = { ...localEntry, hostId: COMPUTER_ID, owner };
+function attachTaskSession(): OpenEpicStoreHandle {
   const handle = openStoreForTestAtHost(
     {
       epicId: EPIC_ID,
@@ -221,8 +248,14 @@ function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
     COMPUTER_ID,
   );
   handleHostIds.set(handle, COMPUTER_ID);
+  __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
+  return handle;
+}
+
+function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
+  mocks.computer.current = { ...localEntry, hostId: COMPUTER_ID, owner };
+  const handle = attachTaskSession();
   act(() => {
-    __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
     useEpicCanvasStore.setState({
       tabsById: {
         [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Synthetic task" },
@@ -366,7 +399,7 @@ describe("the notice when a computer closes a task", () => {
           : [COMPUTER_ID, PERSONAL],
       pool: "ready",
     });
-    const asked = installCloud(answer, state === "forbidden");
+    const asked = installCloud(answer, state === "forbidden", null);
     installTabSyncCoordinator({ readyPromise: Promise.resolve() });
     onTestFinished(() => {
       __resetTabSyncCoordinatorForTesting();
@@ -466,6 +499,143 @@ describe("the notice when a computer closes a task", () => {
       },
     });
   }
+
+  it.each([
+    ["direct grant", "History"],
+    ["membership", "History"],
+    ["direct grant", "tab"],
+  ])(
+    "reopens the denied task after restoring %s via %s",
+    async (grant, source) => {
+      enableScopedTaskLookup();
+      const member = grant === "membership";
+      const home = directory.authorized[0];
+      const epic = taskLight(EPIC_ID, "team").epic;
+      if (!epic?.light) throw new Error("Expected a task fixture");
+      const answer = Promise.withResolvers<TaskContextResult>();
+      const requested = Promise.withResolvers<void>();
+      installCloud(
+        () => {
+          requested.resolve();
+          return answer.promise;
+        },
+        false,
+        home.environmentId,
+      );
+      const user = createAuthenticatedUserFixture(undefined);
+      mocks.binding.current = {
+        ...mocks.binding.current,
+        auth: {
+          revalidateEnvironmentDirectory: () => {
+            if (member)
+              useAuthStore.setState({
+                contextMetadata: {
+                  userId: VIEWER.id,
+                  username: "viewer",
+                  directory: directoryPageSchema.parse({
+                    ...directory,
+                    authorized: [
+                      {
+                        ...home,
+                        name: "Production",
+                        isDefault: false,
+                        role: "editor",
+                        capabilities: ["read", "createWork"],
+                      },
+                    ],
+                  }),
+                },
+                shareableTeams: [
+                  { teamId: "team", slug: "Acme", avatarUrl: null },
+                ],
+              });
+            return Promise.resolve({
+              kind: "valid",
+              user: { ...user, user: { ...user.user, id: VIEWER.id } },
+            });
+          },
+        },
+      };
+      __resetTabNavigationControllerForTesting();
+      installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+      const queryClient = new QueryClient();
+      const admitted = Promise.withResolvers<string>();
+      const observer = observeTaskLoss({
+        queryClient,
+        moving: () => false,
+        checking: vi.fn(),
+        deleted: vi.fn(),
+        denied: vi.fn(),
+        admitted: admitted.resolve,
+      });
+      onTestFinished(() => {
+        observer.dispose();
+        queryClient.clear();
+        __resetTabSyncCoordinatorForTesting();
+        __resetTabNavigationControllerForTesting();
+      });
+      const title = "You don’t have access to this task.";
+      if (!member) {
+        openTask(VIEWER);
+        useEpicCanvasStore.getState().renameTab(TAB_ID, title);
+      }
+      const address = { epicId: EPIC_ID, chatId: "draft-chat" };
+      const content = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "keep this draft" }],
+          },
+        ],
+      };
+      useComposerDraftStore.getState().replaceDraft(address, content, null);
+      confirmTaskLoss(beginTaskCheck(VIEWER.id, EPIC_ID), ["keep this draft"]);
+      if (source === "History") {
+        openEpicFromList(mocks.navigate, EPIC_ID, "/epics", {
+          title,
+          source: "direct_ui",
+        });
+      } else {
+        activateTabIntent(
+          mocks.navigate,
+          existingEpicTabIntent({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            focus: undefined,
+          }),
+          undefined,
+        );
+      }
+      await requested.promise;
+      if (member) attachTaskSession();
+      expect(taskTurnBlocked(EPIC_ID)).toBe(true);
+      answer.resolve({
+        status: "found",
+        task: {
+          epic: {
+            ...epic,
+            permission: member
+              ? epic.permission
+              : {
+                  accessType: "direct",
+                  role: "editor",
+                  userId: VIEWER.id,
+                  grantedBy: "maya",
+                  grantedAt: 0,
+                },
+          },
+        },
+      });
+      expect(await admitted.promise).toBe(EPIC_ID);
+      expect(taskTurnBlocked(EPIC_ID)).toBe(false);
+      const canvas = useEpicCanvasStore.getState();
+      expect(canvas.tabsById[canvas.openTabOrder[0]]?.name).toBe(
+        epic.light.title,
+      );
+      expect(readComposerDraftSnapshot(address).content).toEqual(content);
+    },
+  );
 
   it("restores an unstamped Personal task on its own computer after a team computer refuses it", async () => {
     enableScopedTaskLookup();
@@ -1009,7 +1179,7 @@ describe("the notice when a computer closes a task", () => {
     );
   });
   it("says access was lost, without asking, when no team owns the computer", async () => {
-    const asked = installCloud(() => Promise.resolve(FOUND), false);
+    const asked = installCloud(() => Promise.resolve(FOUND), false, null);
     await computerRefuses(VIEWER);
     expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
       LOST,

@@ -7,6 +7,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  listenForTaskRetry,
   beginTaskCheck,
   confirmTaskLoss,
   useScopedTaskLoss,
@@ -89,7 +90,14 @@ afterEach(() => {
 });
 
 describe("phone notification activation", () => {
-  it.each(["allowed", "denied", "reinstated", "still denied", "newer denial"])(
+  it.each([
+    "allowed",
+    "denied",
+    "reinstated",
+    "reinstated while open",
+    "still denied",
+    "newer denial",
+  ])(
     "checks the current grant before routing a notification (%s)",
     async (access) => {
       signIn = await createRealSignInBinding();
@@ -108,8 +116,12 @@ describe("phone notification activation", () => {
         const canvas = useEpicCanvasStore.getState();
         const tabId = canvas.openEpicTab(TASK_ID, "Task");
         expect(deny()).toBe(true);
-        canvas.closeTab(tabId);
-        expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
+        if (access !== "reinstated while open") {
+          canvas.closeTab(tabId);
+          expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
+            tabId,
+          );
+        }
       }
       const refused = access === "denied" || access === "still denied";
       let requestId = 0;
@@ -175,6 +187,8 @@ describe("phone notification activation", () => {
         { wrapper: wrapper() },
       );
 
+      const retry = vi.fn();
+      const stop = listenForTaskRetry(retry);
       const completion = new Promise<string>((resolve) => {
         hook.result.current.activate({
           payload: { kind: "epic", epicId: TASK_ID },
@@ -189,6 +203,7 @@ describe("phone notification activation", () => {
       await act(async () => {
         outcome = await completion;
       });
+      stop();
       if (refused || access === "newer denial") {
         expect(steps).toEqual(["auth", "task-access"]);
         if (previouslyDenied)
@@ -205,7 +220,12 @@ describe("phone notification activation", () => {
         return;
       }
       expect(outcome).toBe("success");
-      expect(useScopedTaskLoss.getState().entries.has(TASK_ID)).toBe(false);
+      if (access === "reinstated while open") {
+        expect(retry).toHaveBeenCalledWith(
+          expect.objectContaining({ taskId: TASK_ID, confirmed: true }),
+        );
+      } else
+        expect(useScopedTaskLoss.getState().entries.has(TASK_ID)).toBe(false);
 
       expect(steps).toEqual(["auth", "task-access", "navigate"]);
       expect(messenger.calls.map((call) => call.method)).toEqual([
