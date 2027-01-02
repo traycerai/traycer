@@ -1379,6 +1379,7 @@ import {
 import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import { epicChatChoicesV10 } from "@traycer/protocol/host/epic/chat-choices";
 import { epicListArchivedChatRecordsV10 } from "@traycer/protocol/host/epic/archived-chat-pages";
+import { epicPreviewChatDeleteV10 } from "@traycer/protocol/host/epic/chat-delete-preview";
 import { epicSearchChatTitlesV10 } from "@traycer/protocol/host/epic/chat-title-search";
 import {
   workspaceBrowseFoldersV10,
@@ -12418,6 +12419,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListArchivedChatRecordsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.previewChatDelete": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewChatDeleteV10,
           upgradeFromPreviousVersion: null,
         },
       },

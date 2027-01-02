@@ -758,6 +758,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.listHtmlArtifactVersions",
       "epic.listTaskHosts",
       "epic.prepareArtifactImage",
+      "epic.previewChatDelete",
       "epic.readArtifactObject",
       "epic.recordViewed",
       "epic.renameArtifact",
