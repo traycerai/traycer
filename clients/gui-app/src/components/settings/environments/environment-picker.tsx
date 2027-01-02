@@ -1,3 +1,4 @@
+import { SettingsDirectoryRefresh } from "./settings-directory-refresh";
 import { useState } from "react";
 import { ChevronDown, ChevronsUpDown, Cloud, Users } from "lucide-react";
 import {
@@ -82,6 +83,7 @@ export function PhoneEnvironmentPicker(props: SettingsPickerProps) {
         </Button>
       </SheetTrigger>
       <SheetContent side="bottom">
+        <SettingsDirectoryRefresh />
         <div className="flex max-h-[85dvh] flex-col gap-2 overflow-auto px-3 pb-6">
           <SheetHeader>
             <SheetTitle>Environments</SheetTitle>
@@ -143,6 +145,7 @@ export function SettingsEnvironmentPicker(props: SettingsPickerProps) {
         className="w-[min(92vw,20rem)]"
         aria-label="Switch environment"
       >
+        <SettingsDirectoryRefresh />
         <Command variant="embedded" selection="flat" label="Switch environment">
           <CommandInput placeholder="Find an environment" />
           <CommandList className="max-h-[60vh]">
