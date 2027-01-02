@@ -4282,12 +4282,13 @@ async function pollHostUnderClaim(
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
     // the pid outcome as a fixed string.
+    const diagnosis = verifyDiagnosisToken(observation, target);
     args.logger.debug("Host update verify leg observed an unhealthy host", {
       environment: args.environment,
       targetVersion: target,
       installedKind: installed.kind,
       runningKind: running.kind,
-      diagnosis: verifyDiagnosisToken(observation, target),
+      diagnosis,
     });
     const remaining = budget.remainingMs();
     // A publication between reads or an inconclusive process check can
@@ -4305,6 +4306,16 @@ async function pollHostUnderClaim(
       finalCheck = true;
       continue;
     }
+    const verification = {
+      ...startEvidence?.tags,
+      diagnosis,
+      rpcStep: observation.rpcStep ?? "none",
+      longestGapMs,
+      observations,
+      identityStage: observation.identityStage ?? "none",
+      pauseCount: budget.pauses + (startEvidence?.waitPauses?.count ?? 0),
+      pausedMs: budget.pausedMs + (startEvidence?.waitPauses?.ms ?? 0),
+    };
     if (seenHealthy) {
       // A changed install is another actor's work, so only the running half is
       // worth another reading. Refusals do not end this wait early: the host
@@ -4318,7 +4329,8 @@ async function pollHostUnderClaim(
           args.environment,
           target,
           "host-not-verified",
-          verifyDiagnosisToken(observation, target),
+          diagnosis,
+          verification,
         );
       }
       await delay(Math.min(pollMs, remaining));
@@ -4339,7 +4351,6 @@ async function pollHostUnderClaim(
     if (refused || remaining === 0) {
       // Use one diagnostic message for the shell and the record's existing
       // error field so the two reports stay in sync.
-      const diagnosis = verifyDiagnosisToken(observation, target);
       // A live host on another version, with nothing registered to restart
       // it. The leg still ran its whole budget, since whatever runs that host
       // may restart it, but this is no health failure: only that restart is
@@ -4366,18 +4377,8 @@ async function pollHostUnderClaim(
         message,
         phase: "verifying",
       });
-      const rpcStep = observation.rpcStep ?? "none";
       throw cliError({
-        verification: {
-          ...startEvidence?.tags,
-          diagnosis,
-          rpcStep,
-          longestGapMs,
-          observations,
-          identityStage: observation.identityStage ?? "none",
-          pauseCount: budget.pauses + (startEvidence?.waitPauses?.count ?? 0),
-          pausedMs: budget.pausedMs + (startEvidence?.waitPauses?.ms ?? 0),
-        },
+        verification,
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:
@@ -4479,6 +4480,7 @@ async function completeAfterHealthyCheck(
       target,
       "completion-error",
       err instanceof CliError ? err.code : "unexpected-error",
+      undefined,
     );
   }
   if (outcome.kind === "committed" || outcome.kind === "host-not-verified") {
@@ -4507,6 +4509,7 @@ async function completeAfterHealthyCheck(
     `host update: ${target} is installed and the host is running it. The update itself is done - only the completion write for the attempt record was refused${reason === null ? "" : ` (${reason})`}, and the next run will conclude the record.`,
     outcome.kind,
     reason,
+    undefined,
   );
 }
 
@@ -4516,6 +4519,7 @@ function noLongerConfirmed(
   target: string,
   outcome: "host-not-verified" | "completion-error",
   reason: string,
+  verification: CliError["verification"],
 ): CliError {
   const missed =
     outcome === "completion-error"
@@ -4527,6 +4531,7 @@ function noLongerConfirmed(
     `host update: ${target} was installed and the host was running it, but ${missed} (${reason}). The update is not marked as failed, and the next run will conclude the record. Run 'traycer host status' to see the host.`,
     outcome,
     reason,
+    verification,
   );
 }
 
@@ -4539,9 +4544,11 @@ function recordNotConcluded(
     | Exclude<ExecutorCompletionOutcome["kind"], "committed">
     | "completion-error",
   reason: string | null,
+  verification: CliError["verification"],
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+    ...(verification === undefined ? {} : { verification }),
     message,
     details: { environment, version: target, outcome, reason },
     exitCode: 1,
