@@ -3,79 +3,42 @@
  * navigation controller, route bridge, system modal and Settings panel: the
  * address asks Connectors for an account and a row, and both leave it.
  */
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import {
-  Outlet,
-  RouterProvider,
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  useRouterState,
-  type RouterHistory,
-} from "@tanstack/react-router";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import type { QueryClient } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DESKTOP_WIDTH,
   PHONE_WIDTH,
-  restoreWindowWidth,
   setWindowWidth,
 } from "@/__tests__/window-width";
-import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
   creditsAuth,
-  makeCreditsQueryClient,
   useCreditsAuthFixture,
 } from "@/components/settings/panels/__tests__/credits-auth-fixture";
 import {
   listCreditsEnvironments,
   pickPersonal,
   pickTeam,
-  resetEnvironmentPick,
-  type ListedTeam,
 } from "@/components/settings/panels/__tests__/credits-environment-fixture";
-import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
-import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
-import { epicPathname } from "@/lib/routes";
-import type { SettingsSectionId } from "@/lib/settings-sections";
-import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
-import {
-  __resetTabNavigationControllerForTesting,
-  __resetTabNavigationHydrationForTesting,
-} from "@/lib/tab-navigation";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import {
-  useSettingsScopeStore,
-  useSettingsVisit,
-} from "@/stores/settings/settings-scope-store";
-import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
-import { tabItemId } from "@/stores/tabs/layout";
-import { useSettingsSectionDeparture } from "@/stores/tabs/settings-open-intent-store";
-import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-import { useTabsStore } from "@/stores/tabs/store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { overlayPromotion } from "@/stores/tabs/system-overlay-registry";
 import {
-  setSystemModalsAvailable,
-  setSystemTabModalApi,
-} from "@/stores/tabs/system-tab-modal-bridge";
-import {
-  useSystemModalPromotion,
-  useSystemPageBecomesModal,
-  useSystemTabModalController,
-  type SystemTabModalApi,
-} from "@/stores/tabs/use-system-tab-modal";
+  ACME,
+  BETA,
+  BETA_PICK,
+  NO_ACCESS,
+  STRANGER,
+  addressRouter,
+  endSettingsAddress,
+  pick,
+  resetSettingsAddress,
+  seedTask,
+  shell,
+  teamsBecome,
+} from "./settings-address-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -139,236 +102,19 @@ vi.mock(
   }),
 );
 
-const ACME: ListedTeam = {
-  teamId: "abcdef11-1111-4111-8111-111111111111",
-  environmentId: "env-acme",
-  label: "acme",
-};
-const BETA: ListedTeam = {
-  teamId: "22222222-2222-4222-8222-222222222222",
-  environmentId: "env-beta",
-  label: "beta",
-};
-const STRANGER: ListedTeam = {
-  teamId: "33333333-3333-4333-8333-333333333333",
-  environmentId: "env-gamma",
-  label: "gamma",
-};
+const { openRouter, openRouterOn } = addressRouter(new Set(["mcp-servers"]));
 
-const NO_ACCESS = "You don't have access to the requested team.";
 const CONNECTORS = "/settings/mcp-servers";
 const PAGE_LINE = /^Connectors of /;
 const PERSONAL_LINE = "Connectors of personal";
 const ACME_LINE = `Connectors of team:${ACME.environmentId}`;
 const BETA_LINE = `Connectors of team:${BETA.environmentId}`;
-const BETA_PICK = { kind: "team", environmentId: BETA.environmentId } as const;
-
-const shell: {
-  modal: SystemTabModalApi | null;
-  promote: ((onRejected: () => void) => void) | null;
-} = { modal: null, promote: null };
-
-function SettingsBody(props: {
-  readonly section: SettingsSectionId;
-}): ReactNode {
-  return props.section === "mcp-servers" ? (
-    <SettingsPanelForSection section="mcp-servers" />
-  ) : (
-    <p>Another settings page</p>
-  );
-}
-
-function ModalBody(props: {
-  readonly section: SettingsSectionId | null;
-}): ReactNode {
-  useSettingsSectionDeparture(props.section);
-  return (
-    <div data-testid="settings-modal">
-      <SettingsBody section={props.section ?? "general"} />
-    </div>
-  );
-}
-
-const PHONE_SECTIONS: Readonly<Record<string, SettingsSectionId>> = {
-  [CONNECTORS]: "mcp-servers",
-  "/settings/usage": "usage",
-  "/settings/credits": "credits",
-};
-
-/** Settings as a page: the phone's, or the tab the modal was opened into. */
-function SettingsPage(props: {
-  readonly section: SettingsSectionId;
-}): ReactNode {
-  useSettingsSectionDeparture(props.section);
-  return <SettingsBody section={props.section} />;
-}
-
-function Shell(): ReactNode {
-  useSystemPageBecomesModal();
-  const modal = useSystemTabModalController();
-  const promote = useSystemModalPromotion(modal.active);
-  const heldAsTab = useTabsStore(
-    (state) => state.systemTabs.settings?.openedAsTab === true,
-  );
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  });
-  let surface: "modal" | "tab" | "route" | null = null;
-  if (modal.active?.kind === "settings") surface = "modal";
-  else if (heldAsTab && pathname.startsWith("/settings/")) surface = "tab";
-  else if (pathname.startsWith("/settings/")) surface = "route";
-  useSettingsVisit(surface);
-  useEffect(() => {
-    shell.modal = modal;
-    shell.promote = promote;
-    setSystemTabModalApi(modal);
-    return () => setSystemTabModalApi(null);
-  }, [modal, promote]);
-  const pageSection =
-    window.innerWidth === PHONE_WIDTH || heldAsTab
-      ? PHONE_SECTIONS[pathname]
-      : undefined;
-  return (
-    <>
-      <TabNavigationRouteBridge />
-      {modal.active?.kind === "settings" ? (
-        <ModalBody section={modal.active.section} />
-      ) : null}
-      {pageSection === undefined ? null : (
-        <SettingsPage section={pageSection} />
-      )}
-      <Outlet />
-    </>
-  );
-}
-
-function openRouter(entries: ReadonlyArray<string>) {
-  return openRouterOn(
-    createMemoryHistory({
-      initialEntries: [...entries],
-      initialIndex: entries.length - 1,
-    }),
-  );
-}
-
-function openRouterOn(history: RouterHistory) {
-  const rootRoute = createRootRoute({
-    validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
-    component: Shell,
-  });
-  const router = createRouter({
-    routeTree: rootRoute.addChildren(
-      ["/task/$epicId/$tabId", ...Object.keys(PHONE_SECTIONS)].map((path) =>
-        createRoute({ getParentRoute: () => rootRoute, path }),
-      ),
-    ),
-    history,
-  });
-  const queryClient: QueryClient = makeCreditsQueryClient();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return { router, queryClient };
-}
-
-function seedTask(): string {
-  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
-  const ref = { kind: "epic" as const, id: tabId };
-  useTabsStore.setState({
-    version: 2,
-    items: [{ kind: "tab", id: tabItemId(ref), ref }],
-    activeItemId: tabItemId(ref),
-    stripOrder: [ref],
-    systemTabs: { history: null, settings: null },
-  });
-  return epicPathname({ epicId: "epic-a", tabId });
-}
-
 function connectorsAddress(account: string): string {
   return `${CONNECTORS}?account=${account}`;
 }
 
-function signInWith(teams: readonly ListedTeam[]): void {
-  useAuthStore.getState().setSignedIn(
-    { userId: "u1", userName: "Ada", email: "ada@example.com" },
-    { userId: "u1", username: "ada" },
-    teams.map((team) => ({
-      teamId: team.teamId,
-      slug: team.label,
-      avatarUrl: null,
-    })),
-  );
-}
-
-function pick() {
-  return useSettingsEnvironmentPickStore.getState().pick;
-}
-
-/** The account's teams become `teams`, and the environment list says so. */
-async function teamsBecome(
-  queryClient: QueryClient,
-  teams: readonly ListedTeam[],
-): Promise<void> {
-  listCreditsEnvironments(creditsAuth, teams);
-  act(() => signInWith(teams));
-  await waitFor(() => {
-    expect(
-      queryClient.getQueryData(
-        settingsEnvironmentListKey(
-          "u1",
-          useAuthStore.getState().shareableTeams,
-        ),
-      ),
-    ).toMatchObject({
-      environments: [
-        { environmentId: "env-personal" },
-        ...teams.map((team) => ({ environmentId: team.environmentId })),
-      ],
-    });
-    expect(queryClient.isFetching()).toBe(0);
-  });
-}
-
-beforeEach(() => {
-  window.localStorage.clear();
-  setWindowWidth(DESKTOP_WIDTH);
-  setSystemModalsAvailable(true);
-  vi.spyOn(
-    DesktopTabsPersistence,
-    "consumeDesktopRestoredRoute",
-  ).mockReturnValue(null);
-  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useTabsStore.setState(useTabsStore.getInitialState(), true);
-  useSettingsSectionStore.setState({ section: null });
-  useSettingsScopeStore.getState().reset();
-  __resetTabNavigationControllerForTesting();
-  __resetTabNavigationHydrationForTesting();
-  shell.modal = null;
-  shell.promote = null;
-  creditsAuth.teamTransport.mockReset();
-  creditsAuth.listEnvironments.mockReset();
-  creditsAuth.summaryTransport.mockReset();
-  listCreditsEnvironments(creditsAuth, [ACME, BETA]);
-  resetEnvironmentPick();
-  useAuthStore.setState(useAuthStore.getInitialState(), true);
-  signInWith([ACME, BETA]);
-});
-
-afterEach(() => {
-  cleanup();
-  setSystemTabModalApi(null);
-  setSystemModalsAvailable(false);
-  restoreWindowWidth();
-  vi.restoreAllMocks();
-  useSettingsScopeStore.getState().reset();
-  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useTabsStore.setState(useTabsStore.getInitialState(), true);
-  useSettingsSectionStore.setState({ section: null });
-  useAuthStore.setState(useAuthStore.getInitialState(), true);
-  __resetTabNavigationControllerForTesting();
-});
+beforeEach(resetSettingsAddress);
+afterEach(endSettingsAddress);
 
 const WIDTHS = [
   { surface: "modal", width: DESKTOP_WIDTH },
@@ -472,7 +218,7 @@ describe("a Connectors address", () => {
     expect(await screen.findByText(BETA_LINE)).toBeTruthy();
     expect(pick()).toEqual(BETA_PICK);
     expect(router.state.location.search).not.toHaveProperty("account");
-    expect(useSettingsScopeStore.getState().connectors).toBeNull();
+    expect(useSettingsScopeStore.getState().asked).toBeNull();
   });
 
   it("lets a later pick win, and Back and Forward do not ask again", async () => {
@@ -710,9 +456,7 @@ describe("a Connectors address with a # part", () => {
       expect(await screen.findByText(ACME_LINE)).toBeTruthy();
       expect(router.state.location.search).not.toHaveProperty("account");
       expect(router.state.location.hash).toBe("");
-      expect(useSettingsScopeStore.getState().connectors?.catalogueId).toBe(
-        "github",
-      );
+      expect(useSettingsScopeStore.getState().asked?.part).toBe("github");
     },
   );
 
@@ -725,9 +469,7 @@ describe("a Connectors address with a # part", () => {
 
       expect(await screen.findByText(BETA_LINE)).toBeTruthy();
       expect(router.state.location.hash).toBe("");
-      expect(useSettingsScopeStore.getState().connectors?.catalogueId).toBe(
-        "github",
-      );
+      expect(useSettingsScopeStore.getState().asked?.part).toBe("github");
       expect(pick()).toEqual(BETA_PICK);
     },
   );
@@ -742,7 +484,7 @@ describe("a Connectors address with a # part", () => {
     expect(await screen.findByText(ACME_LINE)).toBeTruthy();
     expect(router.state.location.search).not.toHaveProperty("account");
     expect(router.state.location.hash).toBe("other");
-    expect(useSettingsScopeStore.getState().connectors?.catalogueId).toBeNull();
+    expect(useSettingsScopeStore.getState().asked?.part).toBeNull();
   });
 
   it("takes nothing from Billing's address", async () => {
@@ -751,7 +493,7 @@ describe("a Connectors address with a # part", () => {
 
     expect(await screen.findByText("Another settings page")).toBeTruthy();
     expect(router.state.location.hash).toBe("github");
-    expect(useSettingsScopeStore.getState().connectors).toBeNull();
+    expect(useSettingsScopeStore.getState().asked).toBeNull();
   });
 });
 
@@ -769,7 +511,7 @@ describe("a computer in no environment", () => {
     expect(
       await screen.findByRole("button", { name: "Move to Personal" }),
     ).toBeTruthy();
-    expect(useSettingsScopeStore.getState().connectors).toBeNull();
+    expect(useSettingsScopeStore.getState().asked).toBeNull();
 
     await act(() => router.navigate({ href: connectorsAddress("personal") }));
 

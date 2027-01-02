@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import { nearestScrollingAncestor } from "@/components/settings/use-settings-anchor-reveal";
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import {
-  takeAskedConnector,
+  takeAskedPart,
   useSettingsScopeStore,
 } from "@/stores/settings/settings-scope-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -151,11 +151,11 @@ function ConnectorAnnouncements(props: {
 function useGoToAskedConnector(settled: boolean): void {
   const waits = useSettingsScopeStore(
     (state) =>
-      state.connectors !== null && state.connectors.catalogueId !== null,
+      state.asked?.section === "mcp-servers" && state.asked.part !== null,
   );
   useEffect(() => {
     if (!settled || !waits) return;
-    const asked = takeAskedConnector();
+    const asked = takeAskedPart("mcp-servers");
     if (asked === null) return;
     useSettingsSearchStore
       .getState()

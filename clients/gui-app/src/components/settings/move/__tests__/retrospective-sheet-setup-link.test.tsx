@@ -4,6 +4,7 @@
  * route redirect runs on the way.
  */
 import { useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   Outlet,
@@ -117,9 +118,11 @@ afterEach(() => {
 
 it("opens Settings on the Setup tab of Sandboxes", async () => {
   render(
-    <TooltipProvider>
-      <RouterProvider router={buildRouter()} />
-    </TooltipProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <RouterProvider router={buildRouter()} />
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 
   fireEvent.click(await screen.findByRole("button", { name: /setup script/i }));

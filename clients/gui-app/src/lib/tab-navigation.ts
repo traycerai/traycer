@@ -103,17 +103,14 @@ import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-set
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import {
-  connectorsDestination,
-  creditsDestination,
+  askAddressedPage,
   retireAskedAccount,
-  useSettingsScopeStore,
 } from "@/stores/settings/settings-scope-store";
 import {
   ACCOUNT_PARAM,
-  BILLING_PATH,
-  CONNECTORS_PATH,
-  GITHUB_ROW_HASH,
   addressAccount,
+  addressedPage,
+  addressedPath,
 } from "@/lib/settings/account-address";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
@@ -2117,37 +2114,27 @@ export class TabNavigationController {
   }
 
   /**
-   * Takes the account out of a Billing or Connectors address, and GitHub's row
-   * out of a Connectors one, and asks the page for them, so a reload, a step
-   * back or a remembered tab does not ask again over a pick the person has made
-   * since. Returns the location without them. A value that names no account
-   * leaves the address too and asks for nothing. Any other `#` part stays.
+   * Takes the account out of an address that can name one, and the row or tab
+   * its `#` part names, and asks the page for them, so a reload, a step back or
+   * a remembered tab does not ask again over a pick the person has made since.
+   * Returns the location without them. A value that names no account leaves the
+   * address too and asks for nothing. Any other `#` part stays.
    */
   private takeAskedAccount(
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): TabNavigationLocation {
     const { pathname, state } = location;
-    if (pathname !== BILLING_PATH && pathname !== CONNECTORS_PATH)
-      return location;
+    const page = addressedPage(pathname);
+    if (page === null) return location;
     const asked = location.search ?? {};
-    const github =
-      pathname === CONNECTORS_PATH && location.hash === GITHUB_ROW_HASH;
-    if (!(ACCOUNT_PARAM in asked) && !github) return location;
+    const part = location.hash === page.part ? page.part : null;
+    if (!(ACCOUNT_PARAM in asked) && part === null) return location;
     const { [ACCOUNT_PARAM]: value, ...search } = asked;
-    const payer = addressAccount(value);
-    if (pathname === CONNECTORS_PATH) {
-      if (payer !== null || github)
-        useSettingsScopeStore.setState({
-          connectors: connectorsDestination(payer, github ? "github" : null),
-        });
-    } else if (payer !== null)
-      useSettingsScopeStore.setState({
-        credits: creditsDestination(payer, null),
-      });
-    const hash = github ? "" : (location.hash ?? "");
+    askAddressedPage(page.section, addressAccount(value), part);
+    const hash = part === null ? (location.hash ?? "") : "";
     this.rewriteEntry(navigate, {
-      to: pathname,
+      to: addressedPath(page.section),
       search,
       hash,
       state: isRecord(state) ? state : {},

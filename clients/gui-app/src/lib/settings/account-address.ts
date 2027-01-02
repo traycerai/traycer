@@ -4,17 +4,39 @@ import {
   type AccountContext,
 } from "@traycer/protocol/common/schemas";
 
-/** The pages whose address can name the account they open on. */
-export const BILLING_PATH = "/settings/credits";
-export const CONNECTORS_PATH = "/settings/mcp-servers";
+/**
+ * The pages whose address can name the account they open on, each with what
+ * the `#` part of its address can name: GitHub's row, or the Network tab.
+ */
+const ADDRESSED_PAGES = [
+  { section: "credits", part: null },
+  { section: "usage", part: null },
+  { section: "mcp-servers", part: "github" },
+  { section: "sandboxes", part: "network" },
+] as const;
+
+type AddressedPage = (typeof ADDRESSED_PAGES)[number];
+export type AddressedSection = AddressedPage["section"];
+export type AddressedPart = NonNullable<AddressedPage["part"]>;
 
 /** The search parameter that names the account: `personal`, or a team's id. */
 export const ACCOUNT_PARAM = "account";
 
-/** The `#` part of a Connectors address that names GitHub's row. */
-export const GITHUB_ROW_HASH = "github";
-
 const teamIdSchema = z.guid();
+
+export function addressedPage(pathname: string): AddressedPage | null {
+  return (
+    ADDRESSED_PAGES.find(
+      ({ section }) => addressedPath(section) === pathname,
+    ) ?? null
+  );
+}
+
+export function addressedPath(
+  section: AddressedSection,
+): `/settings/${AddressedSection}` {
+  return `/settings/${section}`;
+}
 
 /** The account an address asks its page to show, or `null` if it names none. */
 export function addressAccount(value: unknown): AccountContext | null {

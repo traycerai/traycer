@@ -18,7 +18,7 @@ import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connect
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  connectorsDestination,
+  askAddressedPage,
   useSettingsScopeStore,
 } from "@/stores/settings/settings-scope-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -29,9 +29,7 @@ function mountPage() {
 
 /** What an address naming GitHub's row asks of the page. */
 function askForGithub(): void {
-  useSettingsScopeStore.setState({
-    connectors: connectorsDestination(null, "github"),
-  });
+  askAddressedPage("mcp-servers", null, "github");
 }
 
 /** The page as that address opens it, with its services read unanswered. */
@@ -46,7 +44,7 @@ async function openAtGithubRow() {
   return { harness, read };
 }
 
-const asked = () => useSettingsScopeStore.getState().connectors?.catalogueId;
+const asked = () => useSettingsScopeStore.getState().asked?.part;
 const reveal = () => useSettingsSearchStore.getState().pendingReveal;
 
 afterEach(() => {

@@ -45,7 +45,7 @@ import { CreditsSettingsPanel } from "@/components/settings/panels/credits-setti
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
-import { AskedConnectorsAccountOr } from "@/components/settings/environment/asked-connectors-account";
+import { AskedAccountPageOr } from "@/components/settings/environment/asked-account-page";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
@@ -259,8 +259,10 @@ export function SettingsPanelForSection(props: {
         {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
         {pendingConnectorsRequest ? <ApplyConnectorsPageRequest /> : null}
         {/* Outside both: the picker may still be on another account. */}
-        {section === "mcp-servers" ? (
-          <AskedConnectorsAccountOr>{page}</AskedConnectorsAccountOr>
+        {section === "mcp-servers" ||
+        section === "usage" ||
+        section === "sandboxes" ? (
+          <AskedAccountPageOr section={section}>{page}</AskedAccountPageOr>
         ) : (
           page
         )}

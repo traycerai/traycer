@@ -4,6 +4,10 @@ import { useSettingsEnvironmentPickStore } from "./settings-environment-pick-sto
 import type { CreditsVisit } from "@/hooks/sandboxes/use-payer-credits";
 import type { AccountContext } from "@/stores/auth/account-context-store";
 import type { CreditsDestination } from "@/stores/tabs/system-overlay-types";
+import type {
+  AddressedPart,
+  AddressedSection,
+} from "@/lib/settings/account-address";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -20,8 +24,9 @@ export interface ScopedProviderLocation {
   readonly environmentTab: ProviderTabKey | null;
 }
 
-/** What an address opened Settings ▸ Connectors on. */
-export interface ConnectorsDestination {
+/** What an address opened a page of Settings on. Billing's is `credits`. */
+export interface AskedPage {
+  readonly section: Exclude<AddressedSection, "credits">;
   /** The person's act of opening it. Any later one drops what is left of it. */
   readonly act: number;
   /** The account the page picks, or `null` to stay on the one picked. */
@@ -29,14 +34,14 @@ export interface ConnectorsDestination {
     readonly payer: AccountContext;
     readonly act: number;
   } | null;
-  /** The service whose row the page goes to, until it has gone there. */
-  readonly catalogueId: string | null;
+  /** The row or tab the page goes to, until it has gone there. */
+  readonly part: AddressedPart | null;
 }
 
 /** Navigation is independent of the host selection. */
 interface SettingsScopeState {
   readonly credits: CreditsDestination | null;
-  readonly connectors: ConnectorsDestination | null;
+  readonly asked: AskedPage | null;
   readonly location: {
     readonly key: string;
     readonly provider: ScopedProviderLocation;
@@ -53,7 +58,7 @@ interface SettingsScopeState {
 
 export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   credits: null,
-  connectors: null,
+  asked: null,
   location: null,
   handoffPending: false,
   opens: { providers: 0, shell: 0 },
@@ -69,7 +74,7 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
     useSettingsHostScopeStore.getState().editEnvironment();
     set({
       credits: null,
-      connectors: null,
+      asked: null,
       location: null,
       handoffPending: false,
     });
@@ -87,13 +92,23 @@ export function creditsDestination(
   return { payer, act: startPageFollow(), visit };
 }
 
-/** Counts the person's act of opening Settings ▸ Connectors by an address. */
-export function connectorsDestination(
+/** Counts the person's act of opening `section` by an address, and asks it. */
+export function askAddressedPage(
+  section: AddressedSection,
   payer: AccountContext | null,
-  catalogueId: string | null,
-): ConnectorsDestination {
+  part: AddressedPart | null,
+): void {
+  if (section === "credits") {
+    if (payer !== null)
+      useSettingsScopeStore.setState({
+        credits: creditsDestination(payer, null),
+      });
+    return;
+  }
+  if (payer === null && part === null) return;
   const act = startPageFollow();
-  return { act, account: payer === null ? null : { payer, act }, catalogueId };
+  const account = payer === null ? null : { payer, act };
+  useSettingsScopeStore.setState({ asked: { section, act, account, part } });
 }
 
 /**
@@ -101,21 +116,20 @@ export function connectorsDestination(
  * an entry of the same page. A page on its way to the modal is not left.
  */
 export function retireAskedAccount(): void {
-  const { credits, connectors, handoffPending } =
-    useSettingsScopeStore.getState();
-  if (handoffPending || (credits === null && connectors === null)) return;
-  useSettingsScopeStore.setState({ credits: null, connectors: null });
+  const { credits, asked, handoffPending } = useSettingsScopeStore.getState();
+  if (handoffPending || (credits === null && asked === null)) return;
+  useSettingsScopeStore.setState({ credits: null, asked: null });
 }
 
-/** The service whose row the open page was asked for. Answers it once. */
-export function takeAskedConnector(): string | null {
-  const { connectors } = useSettingsScopeStore.getState();
-  if (connectors === null || connectors.catalogueId === null) return null;
-  useSettingsScopeStore.setState({
-    connectors: { ...connectors, catalogueId: null },
-  });
-  return connectors.act === useSettingsEnvironmentPickStore.getState().acts
-    ? connectors.catalogueId
+/** The row or tab of `section` its address asked for. Answers it once. */
+export function takeAskedPart(
+  section: AskedPage["section"],
+): AddressedPart | null {
+  const { asked } = useSettingsScopeStore.getState();
+  if (asked?.section !== section || asked.part === null) return null;
+  useSettingsScopeStore.setState({ asked: { ...asked, part: null } });
+  return asked.act === useSettingsEnvironmentPickStore.getState().acts
+    ? asked.part
     : null;
 }
 
@@ -126,7 +140,7 @@ function startPageFollow(): number {
 
 // Signing out removes the shell before its visit hook can observe the change.
 clearOnAccountChange(() =>
-  useSettingsScopeStore.setState({ credits: null, connectors: null }),
+  useSettingsScopeStore.setState({ credits: null, asked: null }),
 );
 
 /** Only the window knows when a visit ends. A retained pane can outlive

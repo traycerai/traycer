@@ -7,6 +7,10 @@ import {
   type SandboxesTab,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import {
+  takeAskedPart,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
+import {
   useSettingsSearchStore,
   type SettingsRevealRequest,
 } from "@/stores/settings/settings-search-store";
@@ -36,7 +40,7 @@ function tabForAnchor(anchor: string | null): SandboxesTab | null {
   );
 }
 
-/** The configuration's tab, moved by a link into the page. */
+/** The configuration's tab, moved by a link into the page or its address. */
 export function useSandboxesTab(configurationKey: string): {
   readonly tab: SandboxesTab;
   readonly selectTab: (value: string) => void;
@@ -54,6 +58,14 @@ export function useSandboxesTab(configurationKey: string): {
     const revealTab = tabForAnchor(pendingReveal.anchor);
     if (revealTab !== null) selectSandboxesTab(configurationKey, revealTab);
   }, [pendingReveal, configurationKey]);
+  const asked = useSettingsScopeStore(
+    (state) =>
+      state.asked?.section === "sandboxes" && state.asked.part !== null,
+  );
+  useLayoutEffect(() => {
+    if (asked && takeAskedPart("sandboxes") === "network")
+      selectSandboxesTab(configurationKey, "network");
+  }, [asked, configurationKey]);
   return {
     tab,
     selectTab: (value) => {

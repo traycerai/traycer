@@ -152,8 +152,8 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
  */
 function replaceAskedAccount(credits: CreditsDestination | null): void {
   const asked = useSettingsScopeStore.getState();
-  if (asked.credits !== credits || asked.connectors !== null)
-    useSettingsScopeStore.setState({ credits, connectors: null });
+  if (asked.credits !== credits || asked.asked !== null)
+    useSettingsScopeStore.setState({ credits, asked: null });
 }
 
 /**
@@ -278,8 +278,11 @@ export function useSettingsSectionDeparture(
       retireProviderDestination();
     if (previous.current === "credits" && section !== "credits")
       useSettingsScopeStore.setState({ credits: null });
-    if (previous.current === "mcp-servers" && section !== "mcp-servers")
-      useSettingsScopeStore.setState({ connectors: null });
+    if (
+      previous.current !== section &&
+      previous.current === useSettingsScopeStore.getState().asked?.section
+    )
+      useSettingsScopeStore.setState({ asked: null });
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
       if (intent !== null && (intent.review !== null || intent.page !== null))
