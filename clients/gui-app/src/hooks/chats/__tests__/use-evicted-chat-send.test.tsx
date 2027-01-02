@@ -778,6 +778,8 @@ describe("useEvictedChatSend", () => {
             restoreContent: INPUT.content,
             browserAnnotations: [ANNOTATION],
             reason: LINE,
+            // This window has no computer of its own, as on a phone.
+            sentFromHostId: null,
           },
         ]);
         expect(draftOf(CHAT.chatId)?.content).toEqual(box);
@@ -921,7 +923,7 @@ describe("useEvictedChatSend", () => {
         });
       });
 
-      it("keeps waiting, unsent, while that cannot be saved", async () => {
+      function refuseUnsentWrites() {
         const local = localStorage.setItem.bind(localStorage);
         const full = vi
           .spyOn(Storage.prototype, "setItem")
@@ -931,6 +933,53 @@ describe("useEvictedChatSend", () => {
             local(key, value);
           });
         onTestFinished(() => full.mockRestore());
+        return full;
+      }
+
+      it.each([
+        { end: "the chat closes", typed: false },
+        { end: "the chat closes", typed: true },
+        { end: "the chat can't be opened", typed: false },
+        { end: "the chat can't be opened", typed: true },
+      ])(
+        "shows here as not sent, with its own, when $end and it can't be saved (newer text: $typed)",
+        async ({ end, typed }) => {
+          const full = refuseUnsentWrites();
+          const { send } = mount({ served: true, held: true });
+          if (end === "the chat closes") await movedAfterPick(send, INPUT);
+          else {
+            installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+            park(send, INPUT);
+            await vi.waitFor(() => expect(hydrates).toHaveLength(1));
+            moves();
+          }
+          if (typed)
+            act(() =>
+              useComposerDraftStore
+                .getState()
+                .setSnapshot(epic1Chat(CHAT.chatId), TYPED_SINCE, null),
+            );
+          const box = draftOf(CHAT.chatId)?.content;
+          if (end === "the chat closes") send.unmount();
+          else act(() => answer(0, (d) => d.reject(refusal("RPC_ERROR"))));
+
+          await vi.waitFor(() =>
+            expect(notSent()).toMatchObject([
+              {
+                settings: PICKED_SETTINGS,
+                restoreContent: INPUT.content,
+                browserAnnotations: [ANNOTATION],
+                reason: LINE,
+              },
+            ]),
+          );
+          expect(draftOf(CHAT.chatId)?.content).toEqual(box);
+          full.mockRestore();
+        },
+      );
+
+      it("keeps waiting, unsent, while that cannot be saved", async () => {
+        const full = refuseUnsentWrites();
         const { send } = mount({ served: true, held: true });
         await movedAfterPick(send, INPUT);
 

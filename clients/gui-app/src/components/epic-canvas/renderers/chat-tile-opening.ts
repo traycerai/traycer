@@ -215,7 +215,12 @@ function openingMessageStarted(
 
 type OpeningFields = Pick<
   InitialChatHandoff,
-  "content" | "browserAnnotations" | "settings" | "createdAt" | "followUps"
+  | "content"
+  | "browserAnnotations"
+  | "settings"
+  | "createdAt"
+  | "followUps"
+  | "keptNotSent"
 > & {
   readonly messageId: string;
   readonly userId: string;
@@ -232,8 +237,9 @@ function openingFieldsOf(
   return {
     awaitingDispatch:
       handoff.opening === undefined
-        ? handoff.status !== "sending"
+        ? handoff.keptNotSent === true || handoff.status !== "sending"
         : handoff.opening.intent?.kind !== "delivered",
+    keptNotSent: handoff.keptNotSent,
     messageId: handoff.messageId,
     userId: handoff.userId,
     content: handoff.content,
@@ -270,38 +276,40 @@ export function useChatTileOpening(
       settled === undefined || fields.followUps === undefined
         ? (fields.followUps ?? [])
         : fields.followUps.filter((item) => !settled.has(item.clientActionId));
+    const message: OpeningUserRow = {
+      messageId: fields.messageId,
+      content: fields.content,
+      attachments: [
+        ...buildAttachmentsFromJSONContent(fields.content),
+        ...(fields.browserAnnotations ?? []),
+      ],
+      settings: fields.settings,
+      timestamp: fields.createdAt,
+      sender,
+    };
+    // After the first message, in the order they were queued.
+    const followUps = unsettled.map((item, index): OpeningUserRow => ({
+      messageId: item.messageId,
+      // The document the driver sends it as.
+      content: item.content ?? {
+        type: "doc",
+        content: plainTextParagraphs(item.text),
+      },
+      attachments:
+        item.content === undefined
+          ? []
+          : buildAttachmentsFromJSONContent(item.content),
+      settings: item.settings ?? fields.settings,
+      timestamp: fields.createdAt + index + 1,
+      sender,
+    }));
+    // One kept as "Not sent" has its own row; the next one is then the first.
+    const waiting = fields.keptNotSent ? followUps : [message, ...followUps];
+    if (waiting.length === 0) return null;
     return {
       awaitingDispatch: fields.awaitingDispatch,
       settings: fields.settings,
-      rows: {
-        message: {
-          messageId: fields.messageId,
-          content: fields.content,
-          attachments: [
-            ...buildAttachmentsFromJSONContent(fields.content),
-            ...(fields.browserAnnotations ?? []),
-          ],
-          settings: fields.settings,
-          timestamp: fields.createdAt,
-          sender,
-        },
-        // After the first message, in the order they were queued.
-        followUps: unsettled.map((item, index) => ({
-          messageId: item.messageId,
-          // The document the driver sends it as.
-          content: item.content ?? {
-            type: "doc",
-            content: plainTextParagraphs(item.text),
-          },
-          attachments:
-            item.content === undefined
-              ? []
-              : buildAttachmentsFromJSONContent(item.content),
-          settings: item.settings ?? fields.settings,
-          timestamp: fields.createdAt + index + 1,
-          sender,
-        })),
-      },
+      rows: { message: waiting[0], followUps: waiting.slice(1) },
     };
   }, [fields]);
 }

@@ -48,7 +48,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   refreshInitialHandoff,
-  isOpeningPendingConsume,
+  isOpeningSettled,
   interruptedOpening,
   trackSeedUpload,
   releaseRestoredFollowUps,
@@ -120,7 +120,10 @@ import {
 } from "@/lib/host/host-owner";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
-import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  dropUnsentMessages,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -195,18 +198,16 @@ export function useInitialChatHandoffDriver(
               ? selectUnsettledFollowUps(state, current).at(0)
               : undefined,
           interrupted: interruptedOpening(state, current) !== undefined,
-          openingSettled: isOpeningPendingConsume(state, current),
+          openingSettled: isOpeningSettled(state, current),
         };
       }),
     );
-  const keptNotSent = useUnsentMessageStore(
-    (state) =>
-      handoff?.chatId === nodeId &&
-      handoff.messageId !== null &&
-      !state.unsavedIds.has(handoff.messageId) &&
-      Object.hasOwn(state.messages, handoff.messageId) &&
-      state.messages[handoff.messageId].reason === HOST_OWNER_CHANGED_MESSAGE,
-  );
+  const notSentRow = useUnsentMessageStore((state) => {
+    const id = handoff?.chatId === nodeId ? handoff.messageId : null;
+    if (id === null || !Object.hasOwn(state.messages, id)) return null;
+    if (state.messages[id].reason !== HOST_OWNER_CHANGED_MESSAGE) return null;
+    return state.unsavedIds.has(id) ? "unsaved" : "saved";
+  });
   // A chat can confirm the folded first message before the task has a
   // snapshot. Its canvas and sidebar still need this window's opening.
   const taskReady = useMaybeEpicStore((state) => state.snapshotLoaded, true);
@@ -294,8 +295,8 @@ export function useInitialChatHandoffDriver(
     )
       return;
     // Its row can be edited away before the follow-ups have gone.
-    if (keptNotSent && !openingSettled && handoff !== null) {
-      useInitialChatHandoffStore.getState().markOpeningSettled(handoff);
+    if (notSentRow !== null && !openingSettled && handoff !== null) {
+      settleNotSentOpening(handoff, notSentRow);
       return;
     }
     const draftAddress = draftTarget.resolve();
@@ -353,7 +354,7 @@ export function useInitialChatHandoffDriver(
     handle.store,
     handoff,
     isQueueEditOpen,
-    keptNotSent,
+    notSentRow,
     lifetime,
     messages,
     nodeId,
@@ -886,24 +887,27 @@ function keepHandoffMessage(
   const { userId, hostId, chatId, epicId } = handoff;
   if (userId === null || hostId === null || chatId === null) return false;
   const { content, settings, accountContext } = message;
-  return keepHeldBackMessage({
-    messageId: message.messageId,
-    userId,
-    hostId,
-    epicId,
-    chatId,
-    content,
-    restoreContent: content,
-    browserAnnotations: message.browserAnnotations ?? [],
-    sender: { type: "user", userId },
-    settings,
-    accountContext: accountContext ?? readMessageAccount(settings, hostId),
-    sentFromHostId: readLocalHostIdSnapshot(),
-    deliveryPolicy: message.deliveryPolicy,
-    // The chat already runs in the folders it was created with.
-    worktreeIntent: null,
-    sentAt: Date.now(),
-  });
+  return keepHeldBackMessage(
+    {
+      messageId: message.messageId,
+      userId,
+      hostId,
+      epicId,
+      chatId,
+      content,
+      restoreContent: content,
+      browserAnnotations: message.browserAnnotations ?? [],
+      sender: { type: "user", userId },
+      settings,
+      accountContext: accountContext ?? readMessageAccount(settings, hostId),
+      sentFromHostId: readLocalHostIdSnapshot(),
+      deliveryPolicy: message.deliveryPolicy,
+      // The chat already runs in the folders it was created with.
+      worktreeIntent: null,
+      sentAt: Date.now(),
+    },
+    false,
+  );
 }
 
 /**
@@ -1061,7 +1065,7 @@ function maySendSeed(
   const state = useInitialChatHandoffStore.getState();
   return (
     !openingStopFor(state, row) &&
-    !isOpeningPendingConsume(state, row) &&
+    !isOpeningSettled(state, row) &&
     selectInitialChatHandoff(state, input.scope) === row
   );
 }
@@ -1185,6 +1189,20 @@ function keepOpeningNotSent(
   observeDesktopChatDraftSends({ accountId, hostId, epicId, chatId }, [
     messageId,
   ]);
+}
+
+/**
+ * An opening with a "Not sent" row is done with. A row that could not be saved
+ * gives way to the handoff, which is saved and tries again.
+ */
+function settleNotSentOpening(
+  handoff: InitialChatHandoff,
+  row: "saved" | "unsaved",
+): void {
+  const store = useInitialChatHandoffStore.getState();
+  if (row === "saved") store.markKeptNotSent(handoff);
+  else if (handoff.messageId !== null && store.markUnsent(handoff))
+    dropUnsentMessages([handoff.messageId]);
 }
 
 /** Ends an opening that was stopped for its files as a refused send ends. */

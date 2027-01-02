@@ -1,6 +1,7 @@
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
+  keepUnsentMessage,
   moveToUnsentMessages,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -33,16 +34,16 @@ export function heldBackAnswer(message: {
 /**
  * Moves a message that never left into its chat as "Not sent". `false` where
  * that could not be saved: its source is then still the only copy. Its folders
- * go with it: its chat's next message must not run in them.
+ * go with it: its chat's next message must not run in them. Of `lastCopy` the
+ * row stays in this window even if it could not be saved.
  */
 export function keepHeldBackMessage(
   message: Omit<UnsentMessage, "reason" | "unconfirmedActionId">,
+  lastCopy: boolean,
 ): boolean {
-  const kept = moveToUnsentMessages({
-    ...message,
-    reason: HOST_OWNER_CHANGED_MESSAGE,
-  });
-  if (kept) unstageFoldersOf(message);
+  const keep = lastCopy ? keepUnsentMessage : moveToUnsentMessages;
+  const kept = keep({ ...message, reason: HOST_OWNER_CHANGED_MESSAGE });
+  if (kept || lastCopy) unstageFoldersOf(message);
   return kept;
 }
 

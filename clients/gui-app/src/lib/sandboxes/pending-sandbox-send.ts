@@ -3547,23 +3547,26 @@ function keepBoundMessageInChat(
   )
     return;
   const messageId = pendingSandboxSendMessageId(send.id);
-  const kept = keepHeldBackMessage({
-    messageId,
-    userId,
-    hostId,
-    epicId: send.epicId,
-    chatId: request.chatId,
-    content: send.content,
-    restoreContent: send.restoreContent ?? send.content,
-    browserAnnotations: request.browserAnnotations ?? [],
-    sender: { type: "user", userId },
-    settings,
-    accountContext: readMessageAccount(settings, hostId),
-    sentFromHostId: readLocalHostIdSnapshot(),
-    deliveryPolicy: request.deliveryPolicy ?? "auto",
-    worktreeIntent: request.worktreeIntent ?? null,
-    sentAt: send.createdAt,
-  });
+  const kept = keepHeldBackMessage(
+    {
+      messageId,
+      userId,
+      hostId,
+      epicId: send.epicId,
+      chatId: request.chatId,
+      content: send.content,
+      restoreContent: send.restoreContent ?? send.content,
+      browserAnnotations: request.browserAnnotations ?? [],
+      sender: { type: "user", userId },
+      settings,
+      accountContext: readMessageAccount(settings, hostId),
+      sentFromHostId: readLocalHostIdSnapshot(),
+      deliveryPolicy: request.deliveryPolicy ?? "auto",
+      worktreeIntent: request.worktreeIntent ?? null,
+      sentAt: send.createdAt,
+    },
+    false,
+  );
   if (!kept) return;
   if (finishDesktopSandboxDraftReturn(send.id, userId))
     endPendingSandboxSend(send.id);

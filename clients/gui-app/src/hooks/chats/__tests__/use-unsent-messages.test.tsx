@@ -871,20 +871,23 @@ describe("Edit", () => {
 
   it("puts a message kept for a new owner in the box with its own settings and folders", async () => {
     const { snapshotHostId: _snapshot, ...chat } = IDENTITY;
-    const kept = keepHeldBackMessage({
-      ...chat,
-      messageId: "held-back",
-      content: WIRE,
-      restoreContent: TYPED,
-      browserAnnotations: [],
-      sender: { type: "user", userId: IDENTITY.userId },
-      settings: SETTINGS,
-      accountContext: { type: "PERSONAL" },
-      sentFromHostId: null,
-      deliveryPolicy: "auto",
-      worktreeIntent: INTENT,
-      sentAt: 1,
-    });
+    const kept = keepHeldBackMessage(
+      {
+        ...chat,
+        messageId: "held-back",
+        content: WIRE,
+        restoreContent: TYPED,
+        browserAnnotations: [],
+        sender: { type: "user", userId: IDENTITY.userId },
+        settings: SETTINGS,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+        deliveryPolicy: "auto",
+        worktreeIntent: INTENT,
+        sentAt: 1,
+      },
+      false,
+    );
     expect(kept).toBe(true);
     const session = harness.handle.store.getState();
     session.setCurrentComposerSettings({ ...SETTINGS, model: "picked-since" });

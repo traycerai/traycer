@@ -134,7 +134,9 @@ import {
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useUnsentMessages } from "@/hooks/chats/use-unsent-messages";
 import {
+  dropUnsentMessages,
   keepUnsentMessage,
+  type UnsentMessage,
   useUnsentMessageStore,
 } from "@/stores/chats/unsent-message-store";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
@@ -3581,30 +3583,24 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
       settings,
     });
 
-    function keepsOpeningNotSent(): void {
-      useUnsentMessageStore.setState({
-        messages: {
-          "msg-1": {
-            messageId: "msg-1",
-            userId: USER_ID,
-            hostId: HOST_ID,
-            epicId: EPIC_ID,
-            chatId: CHAT_ID,
-            content: textDoc("for my own computer"),
-            restoreContent: textDoc("for my own computer"),
-            browserAnnotations: [],
-            sender: { type: "user", userId: USER_ID },
-            settings: SETTINGS,
-            accountContext: { type: "PERSONAL" },
-            sentFromHostId: null,
-            deliveryPolicy: "auto",
-            worktreeIntent: null,
-            sentAt: 1,
-            reason: LINE,
-          },
-        },
-      });
-    }
+    const OPENING_ROW: UnsentMessage = {
+      messageId: "msg-1",
+      userId: USER_ID,
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      content: textDoc("for my own computer"),
+      restoreContent: textDoc("for my own computer"),
+      browserAnnotations: [],
+      sender: { type: "user", userId: USER_ID },
+      settings: SETTINGS,
+      accountContext: { type: "PERSONAL" },
+      sentFromHostId: null,
+      deliveryPolicy: "auto",
+      worktreeIntent: null,
+      sentAt: 1,
+      reason: LINE,
+    };
 
     it.each([
       { when: "its box is free", typed: "", restart: false, editing: false },
@@ -3675,7 +3671,7 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
         installHostDirectoryRows([TEAM]);
         // As the session leaves it once the writer dropped the message.
         handle.store.setState({ pendingActions: {}, pendingUserMessages: [] });
-        keepsOpeningNotSent();
+        keepUnsentMessage(OPENING_ROW);
       });
 
       await waitFor(() =>
@@ -3691,7 +3687,7 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
 
     it("is not sent after a restart while its row is there, whoever owns the computer now", async () => {
       takenForSend([]);
-      keepsOpeningNotSent();
+      keepUnsentMessage(OPENING_ROW);
       const handle = actable();
       mountDriver(handle, () => false);
 
@@ -3719,6 +3715,67 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
       expect(notSent()).toEqual([]);
       for (const [sent] of refused.mock.calls)
         expect(sent).toMatchObject({ messageId: "two" });
+    });
+
+    /** Only what is saved comes back, as when the app starts again. */
+    async function startsAgain(): Promise<void> {
+      cleanup();
+      const disk = Object.entries({ ...localStorage });
+      useInitialChatHandoffStore.setState(
+        useInitialChatHandoffStore.getInitialState(),
+      );
+      localStorage.clear();
+      for (const [key, value] of disk) localStorage.setItem(key, value);
+      await useInitialChatHandoffStore.persist.rehydrate();
+    }
+
+    it.each([
+      { owner: "the new one", row: TEAM },
+      { owner: "the first one", row: PERSONAL },
+    ])(
+      "stays removed after a restart while a message behind it waits, with $owner as owner",
+      async ({ row }) => {
+        takenForSend([followUp("two", TYPED_AFTER, SETTINGS)]);
+        installHostDirectoryRows([TEAM]);
+        const before = actable();
+        before.store.setState({ sendSeededUserMessage: () => null });
+        mountDriver(before, () => true);
+        await waitFor(() => expect(notSent()).toEqual([OPENING]));
+        await quiet();
+        act(() => dropUnsentMessages(["msg-1"]));
+        await startsAgain();
+        expect(handoff()?.followUps).toMatchObject([{ messageId: "two" }]);
+
+        installHostDirectoryRows([row]);
+        const handle = actable();
+        mountDriver(handle, () => false);
+        await quiet();
+        expect(sentIds(handle)).not.toContain("msg-1");
+        expect(notSent().map((message) => message.messageId)).not.toContain(
+          "msg-1",
+        );
+      },
+    );
+
+    it("waits again when the connection gave it back and the chat cannot save it", async () => {
+      takenForSend([]);
+      const handle = actable();
+      mountDriver(handle, () => false);
+      await dispatchedResendContent(handle);
+      const full = refuseUnsentWrites();
+      act(() => {
+        installHostDirectoryRows([TEAM]);
+        handle.store.setState({ pendingActions: {}, pendingUserMessages: [] });
+        keepUnsentMessage(OPENING_ROW);
+      });
+
+      await waitFor(() => expect(handoff()?.status).toBe("waitingChat"));
+      expect(notSent()).toEqual([]);
+      full.restore();
+      await startsAgain();
+      mountDriver(actable(), () => false);
+      await waitFor(() => expect(notSent()).toEqual([OPENING]));
+      expect(handoff()).toBeNull();
     });
 
     it("keeps waiting, unsent, while the chat cannot save it", async () => {

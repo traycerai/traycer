@@ -148,6 +148,8 @@ export interface InitialChatHandoff extends InitialChatHandoffScope {
   /** Who owned `hostId` at the press. Absent on older records. */
   readonly hostOwner?: HostOwnerRead | null;
   readonly followUps?: readonly TaskFollowUp[];
+  /** The opening is in the chat as "Not sent"; only its follow-ups are left. */
+  readonly keptNotSent?: true;
   readonly key: string;
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
@@ -255,8 +257,7 @@ interface InitialChatHandoffStore {
   readonly settledFollowUpIds: ReadonlyMap<string, ReadonlySet<string>>;
   /**
    * Openings whose final `consume()` already ran in this window while desktop
-   * deletion failed or conflicted, and those kept in the chat as "Not sent".
-   * Eligible only for cleanup, never re-send.
+   * deletion failed or conflicted. Eligible only for cleanup, never re-send.
    */
   readonly pendingConsumeKeys: ReadonlySet<string>;
   readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
@@ -276,8 +277,9 @@ interface InitialChatHandoffStore {
     handoff: InitialChatHandoff,
     clientActionIds: readonly string[],
   ) => void;
-  /** The opening itself is done with; only its follow-ups are left. */
-  markOpeningSettled: (handoff: InitialChatHandoff) => void;
+  markKeptNotSent: (handoff: InitialChatHandoff) => void;
+  /** An opening that was given back unsent and could not be saved waits again. */
+  markUnsent: (handoff: InitialChatHandoff) => boolean;
   markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
   markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
   markSending: (
@@ -814,16 +816,16 @@ const handoffState: StateCreator<
           return { settledFollowUpIds: next };
         });
       },
-      markOpeningSettled: (handoff) =>
-        setHandoffMemory((state) => {
-          const pendingConsumeKeys = withPendingConsumeKey(
-            state.pendingConsumeKeys,
-            handoff,
-          );
-          return pendingConsumeKeys === state.pendingConsumeKeys
-            ? state
-            : { pendingConsumeKeys };
-        }),
+      markKeptNotSent: (handoff) =>
+        void updateHandoff(set, handoff, (current) =>
+          current === handoff ? { ...current, keptNotSent: true } : null,
+        ),
+      markUnsent: (handoff) =>
+        updateHandoff(set, handoff, (current) =>
+          current === handoff && current.status === "sending"
+            ? { ...current, status: "waitingChat", updatedAt: Date.now() }
+            : null,
+        ),
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
           if (
@@ -1159,6 +1161,16 @@ export function isOpeningPendingConsume(
 ): boolean {
   const key = handoff === null ? null : settledFollowUpKey(handoff);
   return key !== null && state.pendingConsumeKeys.has(key);
+}
+
+/** Whether only the opening's follow-ups, if any, are left to settle. */
+export function isOpeningSettled(
+  state: Pick<InitialChatHandoffStore, "pendingConsumeKeys">,
+  handoff: InitialChatHandoff | null,
+): boolean {
+  return (
+    handoff?.keptNotSent === true || isOpeningPendingConsume(state, handoff)
+  );
 }
 
 /**
