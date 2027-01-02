@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { attachGrantResponseSchema } from "@traycer/protocol/host/attach-grant";
-import { hostSessionGrantResponseSchema } from "@traycer/protocol/host/session-grant";
+import {
+  ENVIRONMENT_STANDING_HEADER,
+  hostSessionGrantResponseSchema,
+} from "@traycer/protocol/host/session-grant";
 import {
   SANDBOX_REFUSAL_CODE_FROZEN,
   sandboxRefusalBodySchema,
@@ -664,6 +667,7 @@ async function postHostRoute(
           method: "POST",
           headers: {
             Authorization: `Bearer ${signInToken}`,
+            [ENVIRONMENT_STANDING_HEADER]: "1",
             "Content-Type": "application/json",
             Accept: "application/json",
           },
