@@ -4,6 +4,8 @@ import { SettingsPageLoading } from "../settings-page-loading";
 import { environmentLabel } from "@/components/environments/environment-view";
 import { useContext } from "react";
 import { SettingsPickerContext } from "../environments/settings-picker-context";
+import { useSpendScope } from "./use-spend-scope";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
@@ -818,6 +820,41 @@ function useTeamPodAccess(
   );
 }
 
+function SandboxSpendSummary({
+  configuration,
+  configurations,
+  showSummary,
+  children,
+}: Pick<SandboxListSectionProps, "configuration" | "configurations"> & {
+  showSummary: boolean;
+  children: ReactNode;
+}) {
+  const spend = useSpendScope()?.detail?.selected;
+  const spendId =
+    configuration.scope?.id ??
+    (configuration.kind === "team"
+      ? configuration.environmentId
+      : configurations.personalEnvironmentId);
+  return (
+    <>
+      {showSummary ? children : null}
+      {spend && spend.id === spendId ? (
+        <p className="text-ui-sm text-muted-foreground">
+          For all {spend.name} costs and the monthly limit,{" "}
+          <Button
+            variant="link"
+            size="inline"
+            onClick={() => navigateToSettingsSection("spend")}
+          >
+            open Spend
+          </Button>
+          .
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const queryClient = useQueryClient();
   const { configurationKey, configuration, configurations } = props;
@@ -957,7 +994,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
       className="flex flex-col gap-5"
       data-testid="sandboxes-list"
     >
-      {stripHasContent(configuration, total, todayMc) ? (
+      <SandboxSpendSummary
+        configuration={configuration}
+        configurations={configurations}
+        showSummary={stripHasContent(configuration, total, todayMc)}
+      >
         <SandboxesSummaryStrip
           awake={awake}
           total={total}
@@ -969,7 +1010,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             setFilter({ ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true })
           }
         />
-      ) : null}
+      </SandboxSpendSummary>
       <SandboxesCostDashboard state={costDashboard} />
       {total === 0 ? (
         <SandboxesEmpty configuration={configuration} />

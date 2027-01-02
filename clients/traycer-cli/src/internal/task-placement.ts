@@ -280,6 +280,9 @@ export function unreachableTaskHost() {
 type PlacementMethod =
   | "providers.list"
   | "epic.create"
+  | "host.effectiveSettings.read"
+  | "environment.previewLocalFacts"
+  | "environment.move.execute"
   | "agent.listHarnessModels";
 
 export interface TaskPlacement {

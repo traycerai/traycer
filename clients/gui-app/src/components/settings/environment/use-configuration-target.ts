@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { SettingsDirectoryContext } from "../environments/settings-picker-context";
+import { environmentLabel } from "@/components/environments/environment-view";
+import { use, useMemo } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -24,6 +26,21 @@ function personalEntry(identity: DirectoryIdentity, id: string | undefined) {
   );
 }
 
+/** Discovery can withdraw a named team selection before the next sign-in read. */
+export function useSelectedNamedTeam(environmentId: string | undefined) {
+  const selected = use(SettingsDirectoryContext)?.selected;
+  if (
+    !selected ||
+    selected.personal ||
+    selected.id !== environmentId ||
+    selected.isDefault ||
+    !selected.role ||
+    !selected.capabilities.includes("read")
+  )
+    return null;
+  return selected;
+}
+
 /** The cloud configuration that can be shown on a page or in search. */
 export function useConfigurationTarget(target: ConfigurationPick | null) {
   const list = useEnvironmentListQuery(
@@ -33,11 +50,34 @@ export function useConfigurationTarget(target: ConfigurationPick | null) {
     state.status === "signed-in" ? state.contextMetadata : null,
   );
   const rows = environmentReadData(list)?.environments;
-  const personalId = target?.environmentId;
-  const personal = useMemo(
-    () => personalConfiguration(scopedIdentity(metadata), personalId, rows),
-    [metadata, personalId, rows],
+  const selected = useSelectedNamedTeam(
+    target?.kind === "team" ? target.environmentId : undefined,
   );
+  const requestedId = target?.environmentId;
+  const personal = useMemo(
+    () => personalConfiguration(scopedIdentity(metadata), requestedId, rows),
+    [metadata, requestedId, rows],
+  );
+  // The legacy settings summary describes Defaults only.
+  const namedTeam = useMemo(() => {
+    if (!selected) return null;
+    return {
+      descriptor: {
+        environmentId: selected.id,
+        ownerKind: "organization" as const,
+        ownerId: selected.ownerId,
+        label: environmentLabel(selected),
+        roomId: null,
+        providerHandle: selected.owner,
+        effectiveRole:
+          selected.role === "Editor"
+            ? ("editor" as const)
+            : ("viewer" as const),
+      },
+      readOnly: !selected.capabilities.includes("changeSettings"),
+    };
+  }, [selected]);
+  if (namedTeam) return { list, ...namedTeam };
   if (target?.kind !== "personal") {
     const descriptor = rows?.find(
       (row) =>

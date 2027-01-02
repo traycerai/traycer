@@ -56,7 +56,7 @@ function usePlacements(userId: string | null) {
 // membership, so losing the new home cannot resurrect the old one.
 function matchHomes(joined: readonly TaskHome[], rows: readonly Placement[]) {
   const latest = new Map<string, Placement>();
-  const ambiguous = new Set<string>();
+  const unavailableTaskIds = new Set<string>();
   for (const item of rows) {
     const previous = latest.get(item.taskId);
     if (
@@ -64,21 +64,22 @@ function matchHomes(joined: readonly TaskHome[], rows: readonly Placement[]) {
       BigInt(previous.homeRevision) < BigInt(item.homeRevision)
     ) {
       latest.set(item.taskId, item);
-      ambiguous.delete(item.taskId);
+      unavailableTaskIds.delete(item.taskId);
     } else if (
       previous.homeRevision === item.homeRevision &&
       previous.homeEnvironmentId !== item.homeEnvironmentId
     ) {
-      ambiguous.add(item.taskId);
+      unavailableTaskIds.add(item.taskId);
     }
   }
   const byId = new Map(joined.map((row) => [row.id, row]));
   const byTask = new Map<string, TaskHome>();
   for (const [id, row] of latest) {
     const home = byId.get(row.homeEnvironmentId);
-    if (home && !ambiguous.has(id)) byTask.set(id, home);
+    if (!home) unavailableTaskIds.add(id);
+    else if (!unavailableTaskIds.has(id)) byTask.set(id, home);
   }
-  return byTask;
+  return { byTask, unavailableTaskIds };
 }
 
 export function LiveTaskEnvironments({ children }: { children: ReactNode }) {
@@ -91,7 +92,7 @@ export function LiveTaskEnvironments({ children }: { children: ReactNode }) {
   const directory = useMemo(() => {
     if (!identity) return null;
     const joined = authorizedHomes(identity.directory, teams, identity.userId);
-    return { joined, byTask: matchHomes(joined, placements) };
+    return { joined, ...matchHomes(joined, placements) };
   }, [identity, teams, placements]);
   return (
     <TaskEnvironmentContext value={directory}>

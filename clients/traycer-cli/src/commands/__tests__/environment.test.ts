@@ -1225,9 +1225,8 @@ describe("traycer environment requests and access", () => {
       requestId: REQUEST_STATUS.requestId,
       state: "declined",
     });
-    expect(
-      await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
-    ).toMatchObject({
+    expect(await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx())).toEqual({
+      exitCode: 0,
       data: {
         requestId: "req_15",
         environmentId: EXTRA_ID,
@@ -1242,13 +1241,15 @@ describe("traycer environment requests and access", () => {
       state: "approved",
       role: "viewer",
     });
-    expect(await buildEnvironmentCommand(second)(makeCtx())).toMatchObject({
+    expect(await buildEnvironmentCommand(second)(makeCtx())).toEqual({
+      exitCode: 0,
       data: {
         requestId: "req_17",
         environmentId: EXTRA_ID,
         status: "approved",
+        role: "viewer",
       },
-      human: "req_17   Acme / Finance    Approved",
+      human: "req_17   Acme / Finance    Approved as a Viewer",
     });
     expect(
       mocks.transport.mock.calls
@@ -1273,11 +1274,49 @@ describe("traycer environment requests and access", () => {
     ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
   });
 
+  it("reads the exact granted role when discovery reports an approval", async () => {
+    peopleIdentity();
+    respondWith([{ ...waiting, ownRequest: "approved" }]);
+    respondWith({
+      requestId: REQUEST_STATUS.requestId,
+      environmentId: EXTRA_ID,
+      seatId: "seat",
+      state: "approved",
+      role: "editor",
+    });
+    expect(await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx())).toEqual({
+      exitCode: 0,
+      human: "req_15   Acme / Finance    Approved as an Editor",
+      data: {
+        requestId: "req_15",
+        environmentId: EXTRA_ID,
+        status: "approved",
+        role: "editor",
+      },
+    });
+  });
+
+  it.each([
+    ["cancelled", "Cancelled"],
+    ["expired", "Expired"],
+  ])("omits the role for a %s request", async (state, label) => {
+    peopleIdentity();
+    respondWith([{ ...waiting, ownRequest: state }]);
+    const result = await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx());
+    expect(result.data).toEqual({
+      requestId: REQUEST_STATUS.requestId,
+      environmentId: EXTRA_ID,
+      status: state,
+    });
+    expect(result.human).toBe("req_15   Acme / Finance    " + label);
+  });
+
   it.each([
     { requestId: "another" },
     { environmentId: PRODUCTION_ID },
     { seatId: "replacement" },
-  ])("rejects mismatched requester evidence %o", async (mismatch) => {
+    { role: "unknown" },
+  ])("rejects invalid requester evidence %o", async (mismatch) => {
     peopleIdentity();
     respondWith([waiting]);
     await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx());
