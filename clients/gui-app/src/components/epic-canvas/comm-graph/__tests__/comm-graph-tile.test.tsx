@@ -210,6 +210,10 @@ import {
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { chatRecordSummaryStreamV112Schema } from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { openLoadedEpicSessionAtHost } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { TileFindAdapter } from "@/stores/tile-find";
@@ -731,6 +735,7 @@ afterEach(() => {
   __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
   harness.teardown();
+  resetNegotiatedManifests();
   queryClient.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -770,6 +775,17 @@ async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
   await waitFor(() =>
     expect(Array.from(openedByHost.keys()).sort()).toEqual([HOST_A, HOST_B]),
   );
+}
+
+function confirmLegacyChatList(): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the session did not open");
+  act(() => {
+    recordNegotiatedHostManifest(handle.hostId, {});
+    const state = handle.store.getState();
+    state.noteChatRecordListCycle(state.statusCycle);
+    state.markChatRecordListAuthoritative();
+  });
 }
 
 function caughtUp(): void {
@@ -1013,6 +1029,8 @@ describe("CommGraphTile", () => {
       registration.adapter = adapter;
     });
 
+    expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+    confirmLegacyChatList();
     await waitFor(() => {
       expect(screen.getByTestId("comm-graph-empty")).toBeDefined();
       expect(registration.adapter).not.toBeNull();
@@ -1124,6 +1142,7 @@ describe("CommGraphTile", () => {
       "stays in the graph as $change",
       async ({ first, then, isStillCut, focused }) => {
         await renderTile();
+        confirmLegacyChatList();
         await screen.findByTestId("comm-graph-empty");
         await first();
         const button = noticeButton();

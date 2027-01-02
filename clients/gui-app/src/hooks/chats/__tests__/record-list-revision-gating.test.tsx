@@ -39,6 +39,8 @@ import {
 import {
   focusManager,
   QueryClientProvider,
+  queryOptions,
+  useQuery,
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -4945,6 +4947,37 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual(STAMP);
 
     view.unmount();
+  });
+
+  it("refreshes an incomplete archive count when a task's own link recovers", async () => {
+    const records = await mountAndAnswerOnce();
+    const queryKey = [
+      ...hostQueryKeys.methodScope(HOST_ID, "epic.listArchivedChatRecords"),
+      { epicId: EPIC_ID, kind: "counts" },
+    ];
+    let countReads = 0;
+    const archiveCount = queryOptions({
+      queryKey,
+      queryFn: () => (++countReads === 1 ? "incomplete" : "zero"),
+    });
+    const counts = renderHook(() => useQuery(archiveCount), {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.queryClient.getQueryData(queryKey)).toBe("incomplete");
+    });
+    act(() =>
+      fixture.handle.store.setState({ hostTransportStatus: "reconnecting" }),
+    );
+    act(() => fixture.handle.store.setState({ hostTransportStatus: "open" }));
+
+    await untilApplied(2);
+    await waitForRecordEvent(() => {
+      expect(fixture.queryClient.getQueryData(queryKey)).toBe("zero");
+    });
+    expect(countReads).toBe(2);
+    counts.unmount();
+    records.unmount();
   });
 
   it("keeps the held stamp across a link that never dropped", async () => {

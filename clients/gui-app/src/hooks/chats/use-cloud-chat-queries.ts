@@ -140,6 +140,8 @@ export interface UseCloudChatListArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly taskId: string;
   readonly enabled: boolean;
+  /** A review dialog owns this inventory for the lifetime of its mounted view. */
+  readonly dialogId?: string;
 }
 
 /**
@@ -184,7 +186,14 @@ export function useCloudChatList(
     // `cloudChatListQueryKey` (the imperative reader's builder) appends the
     // same call to the same base, which is what keeps the two sides of that
     // seam from drifting.
-    cacheKeyIdentity: cloudChatListCacheKeyIdentity(viewerUserId),
+    cacheKeyIdentity:
+      args.dialogId === undefined
+        ? cloudChatListCacheKeyIdentity(viewerUserId)
+        : [
+            ...cloudChatListCacheKeyIdentity(viewerUserId),
+            "move-review",
+            args.dialogId,
+          ],
     client: args.client,
     method: "epic.listCloudChats",
     params,
@@ -217,6 +226,7 @@ export function useCloudChatList(
         args.taskId.length > 0 &&
         viewerUserId.length > 0,
       staleTime: 30_000,
+      ...(args.dialogId === undefined ? {} : { gcTime: 0 }),
       // Only transport failures (or fatal frames explicitly marked retryable)
       // can recover without a user decision. Authorization, compatibility and
       // semantic refusals are terminal; an older host's E_HOST_UNSUPPORTED is

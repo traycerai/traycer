@@ -1452,6 +1452,50 @@ describe("useEpicDeleteChat", () => {
     ).toEqual([true, true, false, false, false]);
   });
 
+  it("invalidates archived counts for the task after deleting a chat", async () => {
+    const { wrapper, queryClient } = makeWrapperWithClient();
+    const method = "epic.listArchivedChatRecords";
+    const key = (epicId: string) =>
+      hostQueryKeys.method<HostRpcRegistry, typeof method>(
+        "host-test",
+        method,
+        {
+          kind: "counts",
+          epicId,
+          hasDocReplica: false,
+          groups: [{ kind: "bots" }],
+        },
+      );
+    const task = key("epic-1");
+    const other = key("epic-2");
+    queryClient.setQueryData(task, 1);
+    queryClient.setQueryData(other, 1);
+
+    renderHook(() => useEpicDeleteChat(), { wrapper });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (!opts.onSuccess) throw new Error("Missing delete handler");
+    opts.onSuccess(
+      { deleted: true, publicationChatId: null, outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
+        ownerUserId: null,
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: queryClient, meta: undefined },
+    );
+
+    await waitFor(() =>
+      expect(queryClient.getQueryState(task)?.isInvalidated).toBe(true),
+    );
+    expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
+  });
+
   it("names none when the host answers that nothing was deleted", () => {
     renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.deleteChat")

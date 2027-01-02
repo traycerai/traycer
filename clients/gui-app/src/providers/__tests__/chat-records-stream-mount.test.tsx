@@ -22,7 +22,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, cleanup, render, renderHook } from "@testing-library/react";
+import {
+  act,
+  waitFor,
+  cleanup,
+  render,
+  renderHook,
+} from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -663,7 +669,7 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     return { calls, unsubscribe };
   }
 
-  it("marks only the serving peer's list position on decode loss", () => {
+  it("refreshes archive reads and marks the list position only on the serving peer after decode loss", async () => {
     render(<MountUnderQueries />);
     emitStatus("open", null);
     const stream = streamState.opened.at(-1);
@@ -671,16 +677,39 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     const position = recordListPositionGeneration("host-A", null);
     const other = recordListPositionGeneration("host-B", null);
     const coverage = recordStreamEpoch("host-A");
-    const invalidation = vi.spyOn(queryClient, "invalidateQueries");
-
-    stream.decodeLoss();
+    const params = { kind: "counts", epicId: "epic-1" };
+    const servingCount = [
+      "host",
+      "host-A",
+      "epic.listArchivedChatRecords",
+      params,
+    ];
+    const otherCount = [
+      "host",
+      "host-B",
+      "epic.listArchivedChatRecords",
+      params,
+    ];
+    const servingList = [
+      "host",
+      "host-A",
+      "epic.listChatRecords",
+      { epicId: "epic-1" },
+    ];
+    for (const key of [servingCount, otherCount, servingList])
+      queryClient.setQueryData(key, []);
+    act(() => stream.decodeLoss());
 
     expect(recordListPositionGeneration("host-A", null)).toBeGreaterThan(
       position,
     );
     expect(recordListPositionGeneration("host-B", null)).toBe(other);
     expect(recordStreamEpoch("host-A")).toBe(coverage);
-    expect(invalidation).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(servingCount)?.isInvalidated).toBe(true),
+    );
+    expect(queryClient.getQueryState(otherCount)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(servingList)?.isInvalidated).toBe(false);
   });
 
   it("announces the stamp of a delta it actually routed", () => {

@@ -467,7 +467,7 @@ function ReturnedSendReceipt(props: {
   );
   const inUnseenBox =
     receipt.returned.kind === "task" && props.tabId !== null && !props.onBox;
-  const inAddBot = useTaskHasNoChats(receipt.epicId) && inUnseenBox;
+  const inAddBot = useTaskHasNoChats(receipt.epicId, inUnseenBox);
   const placedHost = useNewConversationModalStore(
     (state) => state.draftPatchesByEpicId[receipt.epicId]?.placedHost,
   );
