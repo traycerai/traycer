@@ -1284,6 +1284,25 @@ describe("remote-partition-store", () => {
       expect(remotePartitionsOfUser("user-a")).toEqual([]);
     });
 
+    it("keeps the original deadline when coverage ends before the clear", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      await completeRead("user-a", NONE_LISTED, START);
+      let current = true;
+      setRemotePartitionRemovalHook(async () => {
+        current = false;
+      });
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + THIRTY_DAYS_MS,
+        () => current,
+      );
+      expect(electronState.storageClears).toEqual([]);
+      setRemotePartitionRemovalHook(async () => undefined);
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS + 1);
+      expect(electronState.storageClears).toEqual([partition]);
+    });
+
     it("tries a removal that failed again on the next read", async () => {
       const partition = await recordMachine("user-a", "host-1");
       await completeRead("user-a", NONE_LISTED, START);

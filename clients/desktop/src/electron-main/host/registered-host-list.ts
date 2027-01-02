@@ -278,7 +278,10 @@ export function registeredHostList(
     directory: {
       membership: view.membership,
       coverageRevision: view.coverageRevision,
-      complete: view.kind === "complete" && !!view.enumerate(),
+      // The decisions carry withheld rows separately from list coverage.
+      complete: view.coverageLost
+        ? !view.coverageLost.aborted
+        : view.kind === "complete" && !!view.enumerate(),
       decisions,
     },
   };

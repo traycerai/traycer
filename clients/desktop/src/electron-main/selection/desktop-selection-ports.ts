@@ -684,7 +684,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.localHostId,
         projectFleetRows(listing?.response.hosts ?? [], this.options.now()),
       ),
-      registryComplete: listing?.directory.complete ?? false,
+      registryComplete:
+        this.view?.kind === "complete" && !!this.view.enumerate(),
       registryHostIds: [...this.rawIds],
     };
     for (const listener of [...this.listeners]) listener(this.currentSnapshot);

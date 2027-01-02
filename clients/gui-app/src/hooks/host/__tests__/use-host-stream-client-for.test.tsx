@@ -1049,6 +1049,29 @@ describe("a live stream on a transient host client", () => {
     expect(mocks.createRemoteHostTransport).not.toHaveBeenCalled();
   });
 
+  it("releases the subscribed stream when access changes while a row is withheld", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    admission.current = admittedRegistration(numbered);
+    const surface = renderSubscriber(numbered, false);
+    const withheld: HostDirectoryEntry = {
+      hostId: numbered.hostId,
+      label: numbered.label,
+      owner: numbered.owner,
+      kind: "remote",
+      withheld: true,
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      access: 1,
+    };
+    admission.current = null;
+    surface.rerender({ target: withheld });
+    expect(ledger()).toEqual([LIVE]);
+    surface.rerender({ target: { ...withheld, access: 2 } });
+    expect(ledger()).toEqual([RELEASED]);
+    expect(surface.result.current).toBeNull();
+  });
+
   it("keeps a subscribed stream through a display-only listing", () => {
     const numbered = { ...TEAM_HOST, registrationRevision: "7" };
     admission.current = admittedRegistration(numbered);

@@ -65,6 +65,8 @@ interface Lookup {
   readonly membership: DirectoryMembership;
   /** Orders coverage across direct replies and live IPC deliveries. */
   readonly coverageRevision?: number;
+  /** A covered list can still contain rows that cannot be opened. */
+  readonly coverageLost?: AbortSignal;
   readonly ids: Iterable<string>;
   lookup(id: string): HostLookup;
 }
@@ -75,7 +77,6 @@ export type DirectoryResult =
   | (Lookup & { kind: "partial" })
   | (Lookup & {
       kind: "complete";
-      readonly coverageLost?: AbortSignal;
       enumerate(): readonly HostListItem[] | null;
     });
 
@@ -260,9 +261,14 @@ function directoryResult(
     return rows;
   };
   const result = Object.assign(view, { coverageRevision: coverage.revision });
-  if (enumerate() === null)
+  if (coverage.lost.signal.aborted || !full())
     return Object.assign(result, { kind: "partial" as const });
   coverage.ids = raw;
+  if (enumerate() === null)
+    return Object.assign(result, {
+      kind: "partial" as const,
+      coverageLost: coverage.lost.signal,
+    });
   return Object.assign(result, {
     kind: "complete" as const,
     enumerate,

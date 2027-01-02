@@ -825,8 +825,8 @@ describe("main resolves the browser.sessions host itself", () => {
         directoryWithFirstReadHeld(bothHosts());
       const first = directory.resolve("host-1");
       await vi.waitFor(() => expect(gets()).toBe(1));
+      const joined = directory.resolve("host-1");
       try {
-        expect(await directory.resolve("host-1")).toBeNull();
         expect((await directory.resolve("host-2"))?.hostId).toBe("host-2");
         expect(await directory.resolve("unknown")).toBeNull();
         expect(gets()).toBe(2);
@@ -834,6 +834,7 @@ describe("main resolves the browser.sessions host itself", () => {
         firstRead.resolve(bothHosts());
       }
       expect((await first)?.hostId).toBe("host-1");
+      expect((await joined)?.hostId).toBe("host-1");
       expect(directory.peek("host-2")?.hostId).toBe("host-2");
     });
 

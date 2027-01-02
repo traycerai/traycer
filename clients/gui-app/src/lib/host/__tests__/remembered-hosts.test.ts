@@ -19,6 +19,7 @@ import {
 } from "@/lib/persist";
 import { phoneRegistrations } from "../phone-registrations";
 import { forgetAccountPreferenceBuckets } from "@/lib/persist/preference-storage";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 
 const registry = "https://service.invalid/api/v3/hosts";
@@ -366,7 +367,7 @@ describe("remembered host rows", () => {
           registry,
           completeFirst ? [bare, keyless] : [keyless, bare],
         );
-        await vi.waitFor(() => {
+        await requireAccountStorageLock(() => {
           expect(
             JSON.parse(
               window.localStorage.getItem(

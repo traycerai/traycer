@@ -428,7 +428,7 @@ export function createRemoteHostTransport<
         // at build time.
         // The view can outlive one sign-in. A queued attachment still
         // belongs to the lease that earned its grant.
-        let grantSource = bearerSource;
+        const grantSources = new WeakMap<AttachGrant, OpenFrameBearerSource>();
         let login = bearerSource;
         const original = deriveBearerToken(login);
         let family =
@@ -602,7 +602,7 @@ export function createRemoteHostTransport<
           // the session no longer sends.
           if (latest === own && stillAsked()) created.notifyBearerRotated();
           if (!stillAsked() || !current()) return null;
-          grantSource = source;
+          grantSources.set(outcome.grant, source);
           return outcome;
         };
         // authn refused the sign-in: refresh, unless the dial sequence this
@@ -804,9 +804,12 @@ export function createRemoteHostTransport<
           hostStaticPqPublicKey,
           grantProvider,
           identityAdmitted,
-          permit: (operation) =>
-            permit(operation) &&
-            (operation.attached || canProvideBearer(grantSource)),
+          permit: (operation, grant) => {
+            if (!permit(operation, grant)) return false;
+            if (operation.attached) return true;
+            const source = grantSources.get(grant);
+            return source !== undefined && canProvideBearer(source);
+          },
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);

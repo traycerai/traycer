@@ -1049,6 +1049,9 @@ describe("RunnerIpcBridge", () => {
           fleetRevision: 1,
         });
         event.sender.emit("did-start-navigation", {}, "", false, true);
+        // The outgoing page opts back in before the new document commits.
+        await snapshot(event, "hostRecovery.v1");
+        event.sender.emit("did-navigate", {}, "app://index", 200, "OK");
         numbered.registrationRevision = "1";
         await fleet.refresh();
         expect(notices(current.sentMessages)).toHaveLength(1);

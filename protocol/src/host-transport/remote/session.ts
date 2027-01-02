@@ -227,7 +227,7 @@ import {
   type RelayLegEnd,
   type RelayResumeClaim,
   type RelaySocketHandlers,
-  type RelaySocketOptions,
+  type RelayPermission,
 } from "./relay-socket";
 import type {
   AttachGrant,
@@ -680,10 +680,7 @@ export interface RemoteSessionOptions<
    */
   readonly identityAdmitted?: () => boolean;
   /** Synchronous local permission at construction, commitment and socket write. */
-  readonly permit?: Extract<
-    RelaySocketOptions,
-    { attachBaseUrl: string }
-  >["permit"];
+  readonly permit?: (operation: RelayPermission, grant: AttachGrant) => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -3677,7 +3674,9 @@ export class RemoteSession<
         previousLeg: this.replacedLeg,
         resumeClaim: null,
         dialCurrent: attachCurrent,
-        permit: this.permit,
+        permit:
+          this.permit &&
+          ((operation) => this.permit?.(operation, grant) ?? false),
         attached: this.attached,
         webSocketFactory: this.options.webSocketFactory,
         handlers: this.socketHandlers((): RelaySocket => relaySocket),
@@ -3886,7 +3885,9 @@ export class RemoteSession<
       previousLeg: this.replacedLeg,
       resumeClaim: connection.relayClaim,
       dialCurrent: ownsSession,
-      permit: this.permit,
+      permit:
+        this.permit &&
+        ((operation) => this.permit?.(operation, grant) ?? false),
       attached: this.attached,
       webSocketFactory: this.options.webSocketFactory,
       handlers: this.socketHandlers((): RelaySocket => relaySocket),

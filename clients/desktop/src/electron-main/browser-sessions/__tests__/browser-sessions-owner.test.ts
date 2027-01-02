@@ -1447,6 +1447,40 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
   });
 
+  it.each([false, true])(
+    "retries an interrupted invalidation once after renewal (renew again=%s)",
+    async (renewAgain) => {
+      const id = "remote-host-1";
+      const list = vi.fn(async () =>
+        hostListResultForOwner(id, PERSONAL_OWNER),
+      );
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        login: verifiedDirectory("user-1", () => "test-bearer"),
+        listRegisteredHosts: list,
+        now: () => 1000000,
+      });
+      expect(await directory.resolve(id)).not.toBeNull();
+      directory.invalidate(id);
+      const interrupted = directory.resolve(id);
+      directory.reset(true);
+      await interrupted;
+      const before = list.mock.calls.length;
+      await directory.resolve("other");
+      expect(list).toHaveBeenCalledTimes(before);
+      const retry = directory.resolve(id);
+      if (renewAgain) {
+        directory.reset(true);
+        expect(await retry).toBeNull();
+        expect(await directory.resolve(id)).toBeNull();
+      } else expect(await retry).not.toBeNull();
+      await directory.resolve("other");
+      expect(list).toHaveBeenCalledTimes(before + 1);
+    },
+  );
+
   it("opens again when the cached row is withdrawn before the attach", async () => {
     const hostId = "remote-host-1";
     let owner: HostOwnerPrincipal = PERSONAL_OWNER;
@@ -1473,13 +1507,11 @@ describe("the browser.sessions jar plane lives in main", () => {
     directory.invalidate(hostId);
     await directory.resolve(hostId);
     expect(directory.peek(hostId)).not.toBeNull();
+    const previous = harness.clients.at(-1)?.sessions.at(-1);
     registry.open("window-1", { ...OPEN_REQUEST, hostId });
-    expect({
-      clients: harness.clients.length,
-      lifecycle: lifecycles(harness.emitted),
-    }).toSatisfy(
-      (info) => info.clients > 0 || info.lifecycle.includes("failed"),
-    );
+    await settle();
+    expect(harness.clients.at(-1)?.sessions.at(-1)).not.toBe(previous);
+    expect(harness.clients.at(-1)?.sessions.at(-1)?.closed).toBe(false);
   });
 
   it("retires a jar stream when a trusted refresh changes its owner", async () => {

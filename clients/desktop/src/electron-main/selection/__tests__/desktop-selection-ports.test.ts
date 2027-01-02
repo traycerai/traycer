@@ -645,7 +645,6 @@ describe("membership across desktop directory deliveries", () => {
       const old = serialize(
         await read(first === "partial" ? [x, y, y, z] : [x, z], {}),
       );
-      expect(old.directory.complete).toBe(first === "complete");
       expect(old.response.hosts.map((row) => row.hostId)).toContain(x.hostId);
       if (change === "returned") await read([z], {});
       const next = serialize(
@@ -662,6 +661,7 @@ describe("membership across desktop directory deliveries", () => {
       const fleet = deliver(next, true);
       if (fleet?.kind !== "complete") throw new Error("missing complete fleet");
       const prior = directFirst ?? deliver(old, false);
+      expect(prior?.kind).toBe(first);
       expect(prior?.lookup(z.hostId).kind).toBe("present");
       expect(prior?.lookup(x.hostId).kind).toBe(
         change === "same owner" ? "present" : "withdrawn",
@@ -684,9 +684,10 @@ describe("membership across desktop directory deliveries", () => {
       const partial = serialize(
         await read([z, buildHostListItem("added"), y, y], {}),
       );
-      expect(partial.directory.complete).toBe(false);
       if (!delayed) deliver(removed, false);
-      deliver(partial, true);
+      const view = deliver(partial, true);
+      expect(view?.kind).toBe("partial");
+      expect(view?.lookup(x.hostId).kind).toBe("absent");
       expect(saved.access()).toBe(false);
       if (delayed) deliver(removed, false);
       expect(saved.access()).toBe(false);
@@ -3790,6 +3791,7 @@ describe("a push never establishes that a host left the account", () => {
 
     // The real subscription, as selection-authority-ipc wires it.
     const streamClient = new FakeStreamClient(true);
+    let pushedRead: Promise<void> | undefined;
     const subscription = startLocalHostInventorySubscription({
       localHost: () => ({
         hostId: "local-host",
@@ -3804,7 +3806,7 @@ describe("a push never establishes that a host left the account", () => {
       onAuthChanged: () => () => undefined,
       openStreamClient: () => streamClient,
       onRows: (read) => {
-        void fleet.acceptPushedRows(read);
+        pushedRead = fleet.acceptPushedRows(read);
       },
       onLegacySnapshot: () => undefined,
       onPushActiveChanged: () => undefined,
@@ -3825,6 +3827,7 @@ describe("a push never establishes that a host left the account", () => {
       },
       /** The push the local host sends, without the moved host. */
       pushWithout: async (stale: boolean) => {
+        pushedRead = undefined;
         const before = pushed.mock.calls.length;
         session.emit(
           {
@@ -3836,10 +3839,10 @@ describe("a push never establishes that a host left the account", () => {
           },
           null,
         );
-        await vi.waitFor(() => {
-          if (stale) expect(pushed.mock.calls.length).toBe(before);
-          else expect(pushed.mock.calls.length).toBeGreaterThan(before);
-        });
+        expect(pushedRead !== undefined).toBe(!stale);
+        await pushedRead;
+        if (stale) expect(pushed.mock.calls.length).toBe(before);
+        else expect(pushed.mock.calls.length).toBeGreaterThan(before);
         setNow(3_000);
       },
       dispose: () => {

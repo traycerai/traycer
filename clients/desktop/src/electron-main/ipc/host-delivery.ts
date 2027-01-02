@@ -22,6 +22,11 @@ export function hostDocument(event: IpcMainInvokeEvent) {
   if (existing) return existing;
   const state = { recovery: false };
   documents.set(frame, state);
+  const clear = () => {
+    documents.delete(frame);
+    event.sender.removeListener("did-start-navigation", navigate);
+    event.sender.removeListener("did-navigate", clear);
+  };
   const navigate = (
     _event: Electron.Event,
     _url: string,
@@ -29,10 +34,11 @@ export function hostDocument(event: IpcMainInvokeEvent) {
     main: boolean,
   ) => {
     if (!main || inPlace) return;
-    documents.delete(frame);
-    event.sender.removeListener("did-start-navigation", navigate);
+    clear();
   };
   event.sender.on?.("did-start-navigation", navigate);
+  // The outgoing document may have called again between start and commit.
+  event.sender.on?.("did-navigate", clear);
   return state;
 }
 

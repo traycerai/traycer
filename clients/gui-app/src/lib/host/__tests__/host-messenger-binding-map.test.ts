@@ -1,3 +1,5 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 /**
@@ -239,30 +241,36 @@ function harness() {
     onRemoteAvailabilityRecovered: () => undefined,
     onRemoteSessionTerminal: () => undefined,
   });
-  const request = async (entry: HostDirectoryEntry): Promise<void> => {
-    await binding.messenger
-      .request(
-        "host.status",
-        {},
-        {
-          replayMustBeKeyed: false,
-          requiredHostMethodVersion: null,
-          idempotencyKey: null,
-          authority: {
-            endpoint: {
-              hostId: entry.hostId,
-              websocketUrl: entry.websocketUrl ?? "",
-            },
-            bearer,
-            abortSignal: new AbortController().signal,
-          },
+  const send = (entry: HostDirectoryEntry, timed: boolean) => {
+    const options = {
+      replayMustBeKeyed: false,
+      requiredHostMethodVersion: null,
+      idempotencyKey: null,
+      authority: {
+        endpoint: {
+          hostId: entry.hostId,
+          websocketUrl: entry.websocketUrl ?? "",
         },
-      )
-      .catch(() => undefined);
+        bearer,
+        abortSignal: new AbortController().signal,
+      },
+    };
+    return timed
+      ? binding.messenger.requestWithResponseTimeout(
+          "host.status",
+          {},
+          1000,
+          options,
+        )
+      : binding.messenger.request("host.status", {}, options);
+  };
+  const request = async (entry: HostDirectoryEntry): Promise<void> => {
+    await send(entry, false).catch(() => undefined);
   };
   return {
     sessions,
     request,
+    send,
     withdraw: () => {
       listed = false;
     },
@@ -427,19 +435,28 @@ describe("RuntimeHostMessenger binding map", () => {
     h.dispose();
   });
 
-  it("opens a numbered computer under its live admission, and not once that is withdrawn", async () => {
-    const h = harness();
-    await h.request(h.revise("7"));
-    expect(h.opened[0]?.registration?.admission.row).toMatchObject({
-      hostId: h.sandbox().hostId,
-      registrationRevision: "7",
-    });
-    h.withdraw();
-    await h.request(h.revise("12"));
-    expect(h.opened).toHaveLength(1);
-    expect(h.sessions.map((x) => x.closeCalls)).toEqual([1]);
-    h.dispose();
-  });
+  it.each([false, true])(
+    "reports a request after withdrawal as not sent (timed=%s)",
+    async (timed) => {
+      const h = harness();
+      await h.request(h.revise("7"));
+      expect(h.opened[0]?.registration?.admission.row).toMatchObject({
+        hostId: h.sandbox().hostId,
+        registrationRevision: "7",
+      });
+      h.withdraw();
+
+      const error = await h
+        .send(h.revise("12"), timed)
+        .catch((cause: unknown) => cause);
+      if (!(error instanceof HostRpcError))
+        throw new Error("Expected a refused request");
+      expect(wasRequestNotSent(error)).toBe(true);
+      expect(h.opened).toHaveLength(1);
+      expect(h.sessions.map((x) => x.closeCalls)).toEqual([1]);
+      h.dispose();
+    },
+  );
 
   it("evicts a live binding once when the same keys acquire a new registration", async () => {
     const h = harness();

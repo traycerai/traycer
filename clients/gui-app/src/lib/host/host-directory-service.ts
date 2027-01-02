@@ -88,6 +88,7 @@ interface ListingObservation {
 
 interface DiscoverySnapshot {
   readonly listedIds: ReadonlySet<string>;
+  readonly covered: boolean;
   readonly observed: boolean;
   readonly concluded: boolean;
   readonly identity: string | null;
@@ -674,7 +675,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     return (
       identity !== null &&
       this.lastCommitIdentity === identity &&
-      !this.listedIds.has(hostId)
+      this.view.lookup(hostId).kind === "absent"
     );
   }
 
@@ -1658,7 +1659,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   ): Promise<readonly HostDirectoryEntry[]> {
     const { view, published } = outcome;
     if (published || this.isPublishedNativeRead(era, issued))
-      return this.directEntries(view);
+      return this.directEntries(view, era, observation);
     if (issued !== undefined) this.publishedNative = { era, read: issued };
     return this.commitListing(
       era,
@@ -1679,8 +1680,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   private replaceView(view: DirectoryView | null): void {
-    if (this.view?.kind === "complete")
-      this.view.coverageLost?.removeEventListener("abort", this.queueViewCheck);
+    this.view?.coverageLost?.removeEventListener("abort", this.queueViewCheck);
     if (this.viewNotice !== undefined) {
       window.clearTimeout(this.viewNotice);
       this.viewNotice = undefined;
@@ -1698,10 +1698,9 @@ export class HostDirectoryService implements IHostDirectoryService {
       Array.from(ids).every((id) => previous.has(id))
         ? previous
         : ids;
-    if (view?.kind === "complete")
-      view.coverageLost?.addEventListener("abort", this.queueViewCheck, {
-        once: true,
-      });
+    view?.coverageLost?.addEventListener("abort", this.queueViewCheck, {
+      once: true,
+    });
   }
 
   // Lookup fences a lost admission immediately. Give the same read a chance
@@ -1740,6 +1739,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       listed ? [...outcome.entries] : [],
       era.identity,
       observation.startedAt,
+      true,
     );
     outcome.onCommit?.();
     this.listedDialable = observation.timing.finish(
@@ -1823,12 +1823,22 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (!view) return this.snapshot();
     // A push or withdrawal can arrive during fleet work or local seeding.
     return this.started && this.isCurrentEra(era)
-      ? this.directEntries(view)
+      ? this.directEntries(view, era, observation)
       : [];
   }
 
-  private directEntries(view: DirectoryView): readonly HostDirectoryEntry[] {
-    return this.projectSnapshot(this.project(view)).entries;
+  private directEntries(
+    view: DirectoryView,
+    era: AuthEra,
+    observation: ListingObservation,
+  ): readonly HostDirectoryEntry[] {
+    const entries = this.keepAnsweredSandboxNotes(
+      this.project(view),
+      era.identity,
+      observation.startedAt,
+      false,
+    );
+    return this.projectSnapshot(entries).entries;
   }
 
   private project(view: DirectoryView): HostDirectoryEntry[] {
@@ -2240,11 +2250,12 @@ export class HostDirectoryService implements IHostDirectoryService {
     entries: readonly HostDirectoryEntry[],
     identity: string | null,
     startedAt: number,
+    prune: boolean,
   ): readonly HostDirectoryEntry[] {
     let next = entries;
     for (const [hostId, note] of this.answeredSandboxNotes) {
       if (note.order < startedAt || note.identity !== identity) {
-        this.answeredSandboxNotes.delete(hostId);
+        if (prune) this.answeredSandboxNotes.delete(hostId);
         continue;
       }
       next = rewriteAnsweredSandboxEntries(next, hostId, note.state);
@@ -2352,6 +2363,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.lastEmittedSnapshot = snapshot;
     this.lastEmittedDiscovery = {
       listedIds: this.listedIds,
+      covered: this.view?.coverageLost?.aborted === false,
       observed: this.hasObservedRemoteListing,
       concluded: this.hasConcludedDiscovery(),
       identity: this.concludedUnderIdentity,
@@ -2377,6 +2389,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (
       this.lastEmittedSnapshot !== null &&
       this.lastEmittedDiscovery?.listedIds === this.listedIds &&
+      this.lastEmittedDiscovery.covered ===
+        (this.view?.coverageLost?.aborted === false) &&
       hostDirectorySnapshotsEqual(this.lastEmittedSnapshot, this.snapshot())
     ) {
       return;

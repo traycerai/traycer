@@ -1448,7 +1448,11 @@ describe("HostStreamProvider", () => {
   });
 
   it("keeps its client through a rename and a withheld row, and takes a new one for another owner or access", () => {
-    installRemoteTransport({ "pubkey-a": fakeRemoteSession() });
+    installRemoteTransportSequence([
+      closingRemoteSession(),
+      closingRemoteSession(),
+      closingRemoteSession(),
+    ]);
     const personal: RemoteHostDirectoryEntry = {
       ...remoteTarget("pubkey-a"),
       owner: { kind: "team", id: "team-a", name: "Alpha" },
@@ -1485,17 +1489,20 @@ describe("HostStreamProvider", () => {
       transportDialability: "not-dialable",
     });
     expect(result.current).toBe(first);
+    expect(first?.isClosed()).toBe(false);
     list(personal);
     expect(result.current).toBe(first);
 
     list({ ...personal, access: 2 });
     const second = result.current;
+    expect(second?.isClosed()).toBe(false);
     expect(second).not.toBe(first);
     list({
       ...personal,
       access: 2,
       owner: { kind: "team", id: "team-b", name: "Beta" },
     });
+    expect(result.current?.isClosed()).toBe(false);
     expect(result.current).not.toBe(second);
   });
 

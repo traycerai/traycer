@@ -9,6 +9,10 @@ export async function assertTeamCustodyFloor(
   target: { readonly executablePath: string } | "installed" | null,
 ): Promise<void> {
   if (await meetsTeamCustodyFloor(hostHome, target)) return;
+  refuseTeamCustodyFloor();
+}
+
+export function refuseTeamCustodyFloor(): never {
   throw cliError({
     code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
     message: HOST_STORE_FORMAT_REFUSAL_MESSAGE,

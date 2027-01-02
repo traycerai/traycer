@@ -1117,13 +1117,13 @@ export function retireRemotePartitionRemoval(
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
-  return runSerialized(() =>
-    removeNow(
+  return runSerialized(async () => {
+    await removeNow(
       select,
       () => false,
       () => true,
-    ),
-  );
+    );
+  });
 }
 
 /**
@@ -1163,13 +1163,13 @@ export function followListedMachines(
     }
     await save(waiting);
     if (gone.size === 0 || !complete()) return;
-    await removeNow(
+    const removed = await removeNow(
       (entry) => gone.has(entry.partition),
       owesHomeRemoval,
       complete,
     );
     await save(
-      new Map([...waiting].filter(([partition]) => !gone.has(partition))),
+      new Map([...waiting].filter(([partition]) => !removed.has(partition))),
     );
   });
 }
@@ -1188,7 +1188,7 @@ async function removeNow(
   select: (entry: RemotePartitionEntry) => boolean,
   keepsRow: (entry: RemotePartitionEntry) => boolean,
   current: () => boolean,
-): Promise<void> {
+): Promise<ReadonlySet<string>> {
   const sweep = owedSweep;
   const untracked = sweep === null ? [] : await untrackedPersistedPartitions();
   const chosen = [
@@ -1262,6 +1262,7 @@ async function removeNow(
     });
   }
   if (failure !== null) throw failure.error;
+  return removed;
 }
 
 /** `null` when the directories cannot be listed, so no sweep is settled blind. */

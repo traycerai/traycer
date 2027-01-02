@@ -230,7 +230,8 @@ export class DesktopListings implements NativeHostListings {
     const ids = [...decisions.keys()];
     this.views.set(
       response,
-      directory.complete
+      directory.complete &&
+        ids.every((id) => decisions.get(id)?.kind === "present")
         ? {
             kind: "complete",
             membership: directory.membership,
@@ -244,7 +245,13 @@ export class DesktopListings implements NativeHostListings {
                 ? response.hosts
                 : null,
           }
-        : { kind: "partial", membership: directory.membership, lookup, ids },
+        : {
+            kind: "partial",
+            membership: directory.membership,
+            lookup,
+            ids,
+            ...(directory.complete && { coverageLost }),
+          },
     );
   }
 }

@@ -3449,6 +3449,32 @@ describe("scoped directory", () => {
     expect(swept).toEqual([first.hostId]);
   });
 
+  it("settles an omission only while the listing covers it, even beside a blocked row", async () => {
+    const { directory, list, registry, coherent } = await open(null);
+    const rows = [{ ...first, publicKey: "invalid" }];
+    await list(rows, false);
+    expect(directory.hasSettledOmission("other")).toBe(false);
+    const changed = vi.fn();
+    const subscription = directory.onChange(changed);
+    await list(rows, true);
+    expect(directory.hasSettledFleet()).toBe(false);
+    expect(directory.hasSettledOmission(first.hostId)).toBe(false);
+    expect(directory.hasSettledOmission("other")).toBe(true);
+    expect(changed).toHaveBeenCalled();
+    const peer = new DirectoryIssue(
+      registry,
+      { authority: coherent, caller: {}, current: () => true, info: () => {} },
+      false,
+    );
+    try {
+      await peer.accept([{ ...first, hostId: "other", publicKey: "invalid" }]);
+      expect(directory.hasSettledOmission("other")).toBe(false);
+    } finally {
+      peer.finish();
+      subscription.dispose();
+    }
+  });
+
   it("keeps only authorized display across renewal and local restarts", async () => {
     const { directory, era, list, runnerHost } = await open(localSnapshot);
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -3487,7 +3513,7 @@ describe("scoped directory", () => {
         poolRestartExpected: false,
         listingUnsettled: !directory.hasSettledOmission(hostId),
       }).status;
-    expect(verdict("other")).toBe("host-starting");
+    expect(verdict("other")).toBe("checking");
     expect(verdict(twin.hostId)).toBe("checking");
     runnerHost.setLocalHost(localSnapshot);
     expect(directory.getLocalEntry()?.owner).toEqual(owner);
