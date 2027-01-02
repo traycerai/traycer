@@ -12,7 +12,10 @@ import type {
   SettingList,
   ShareScope,
 } from "@traycer/protocol/environment/environment-settings";
-import { SETTINGS_REFUSED_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  EnvironmentCloudError,
+  SETTINGS_REFUSED_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
 
 export type Item = SettingList["items"][number];
 export type Installation = ConnectorInventory["installations"][number];
@@ -49,6 +52,33 @@ function sameVersion(a: EnvironmentVersion, b: EnvironmentVersion) {
   );
 }
 
+function validateSecretRetirement(
+  request: SettingPreviewRequest,
+  preview: SettingPreviewResult["preview"],
+) {
+  if (request.kind !== "secret" || request.action !== "retire") return;
+  const { source, previousScope, before, after, conflicts } = preview;
+  const { target } = request.operation;
+  const local = [request.scope, source.scope, previousScope].every(
+    (scope) =>
+      scope === null ||
+      (scope.kind === "here" && scope.environmentId === target.environmentId),
+  );
+  if (
+    !local ||
+    source.kind !== "secret" ||
+    conflicts.length ||
+    before.length !== 1 ||
+    after.length !== 1 ||
+    before[0].state !== "following" ||
+    after[0].state !== "absent" ||
+    [before[0], after[0]].some(
+      (row) => row.key !== request.key || !sameVersion(row.target, target),
+    )
+  )
+    throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+}
+
 export function validateItemPreview(
   request: SettingPreviewRequest,
   result: SettingPreviewResult,
@@ -58,6 +88,7 @@ export function validateItemPreview(
     previewRef,
     preview: { operation, conflicts },
   } = result;
+  validateSecretRetirement(request, result.preview);
   if (request.action === "replace" && request.scope.kind === "here") {
     const { source, after } = result.preview;
     const id = expected.target.environmentId;
