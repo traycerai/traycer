@@ -5,6 +5,7 @@ import {
   type MoveInputs,
   type MoveChoices,
   type MoveFacts,
+  type MoveChat,
 } from "../task-move-facts";
 import { taskMoveReason } from "../task-move-reason";
 import {
@@ -286,9 +287,10 @@ describe("move chat limit", () => {
           chat.chatId === id ? { ...chat, isPrivate } : chat,
         ),
       };
+      const root = { ...INPUTS.chats[2], isPrivate };
       const facts = buildMoveOverview(inputs, {
-        ...INITIAL_MOVE_CHOICES,
-        answers: { [id]: "excluded" },
+        ...selectBot(root, false)(INITIAL_MOVE_CHOICES),
+        editingSize: false,
       });
       expect(moveSteps(facts).kind).toBe("review");
       expect(facts.ready.plan).toMatchObject({
@@ -415,6 +417,7 @@ describe("move chat limit", () => {
 // The oracle remembers actions independently of which roots a refresh returns.
 function checkSelection(
   facts: MoveFacts,
+  server: readonly MoveChat[],
   kept: Set<string>,
   shared: Set<string>,
 ) {
@@ -438,13 +441,28 @@ function checkSelection(
   }
   const plan = facts.ready.plan;
   if (!plan) return;
-  for (const id of plan.privateChatIds) expect(shared.has(id)).toBe(true);
-  for (const { root } of facts.trees) {
-    if (!kept.has(root.chatId)) continue;
-    expect(plan.cloudCopyChatIds).not.toContain(root.chatId);
-    if (root.isPrivate) expect(plan.privateChatIds).not.toContain(root.chatId);
-    else expect(plan.leaveChatIds).toContain(root.chatId);
+  for (const root of server) {
+    if (root.parentChatId !== null) continue;
+    const id = root.chatId;
+    const moving =
+      !plan.leaveChatIds.includes(id) &&
+      (!root.isPrivate ||
+        (root.ownerUserId === INPUTS.viewerUserId &&
+          plan.privateChatIds.includes(id)));
+    if (kept.has(id)) {
+      expect(moving).toBe(false);
+      expect(plan.cloudCopyChatIds).not.toContain(id);
+    }
+    if (root.isPrivate && moving) expect(shared.has(id)).toBe(true);
   }
+  expect(plan.leaveChatIds).not.toContain(INPUTS.chats[3].chatId);
+}
+
+function otherChoices(choices: MoveChoices, pressed: string) {
+  return {
+    answers: Object.entries(choices.answers).filter(([id]) => id !== pressed),
+    ticks: [...choices.privateTicked].filter((id) => id !== pressed),
+  };
 }
 
 it.each([107, 293, 571, 919])(
@@ -458,7 +476,7 @@ it.each([107, 293, 571, 919])(
     const kept = new Set<string>();
     const shared = new Set<string>();
     const roots = [
-      INPUTS.chats[0],
+      { ...INPUTS.chats[0], ownerUserId: "user-second" },
       INPUTS.chats[2],
       { ...INPUTS.chats[3], hostId: INPUTS.chats[2].hostId },
     ];
@@ -477,10 +495,25 @@ it.each([107, 293, 571, 919])(
         shared.delete(id);
       }
     }
+    function press(
+      id: string,
+      apply: (current: MoveChoices) => MoveChoices,
+      include: boolean,
+    ) {
+      const before = otherChoices(choices, id);
+      choices = apply(choices);
+      expect(otherChoices(choices, id)).toEqual(before);
+      decide(id, include);
+    }
+    // An unrelated private tick must survive even the very first size edit.
+    press(roots[2].chatId, selectBot(roots[2], true), true);
+    press(roots[0].chatId, selectBot(roots[0], false), false);
+    let twin: MoveChat | null = null;
+    const server = () => (twin ? [...roots, twin] : roots);
     const inventory = (): MoveInputs => {
       const preview = INPUTS.preview;
       if (!preview) throw new Error("Missing preview");
-      const chats = roots
+      const chats = server()
         .filter((root) => !hidden.has(root.chatId))
         .map((root) => ({ ...root, publishedAt: revision }));
       return {
@@ -506,7 +539,7 @@ it.each([107, 293, 571, 919])(
       const inputs = inventory();
       const facts = buildMoveOverview(inputs, choices);
       choices = reconcileCopies(choices, facts.trees);
-      checkSelection(facts, kept, shared);
+      checkSelection(facts, server(), kept, shared);
       const step = moveSteps(facts);
       const toggleVisibility = () => {
         const { chatId } = roots[draw(roots.length)];
@@ -515,6 +548,21 @@ it.each([107, 293, 571, 919])(
       };
       const events: Array<() => void> = [
         toggleVisibility,
+        () => {
+          twin = twin
+            ? null
+            : { ...roots[1], chatId: roots[0].chatId, isPrivate: true };
+        },
+        () => {
+          twin = twin
+            ? null
+            : {
+                ...roots[1],
+                chatId: roots[0].chatId,
+                parentChatId: roots[1].chatId,
+                chatKind: "agent",
+              };
+        },
         () => {
           off = !off;
         },
@@ -539,19 +587,18 @@ it.each([107, 293, 571, 919])(
         });
       }
       if (step.kind === "size")
-        for (const { root } of step.selection.bots)
-          events.push(() => {
-            const include = step.selection.left.has(root.chatId);
-            choices = selectBot(root, include)(choices);
-            decide(root.chatId, include);
-          });
+        for (const { root, canExclude } of step.selection.bots)
+          if (canExclude)
+            events.push(() => {
+              const include = step.selection.left.has(root.chatId);
+              press(root.chatId, selectBot(root, include), include);
+            });
       if (step.kind === "offline")
         for (const bot of step.computers.flatMap((group) => group.bots)) {
           if (bot.offline.disabledBy) continue;
           for (const pick of ["leave", "sync"] as const)
             events.push(() => {
-              choices = pickCopies([bot], pick)(choices);
-              decide(bot.root.chatId, pick === "sync");
+              press(bot.root.chatId, pickCopies([bot], pick), pick === "sync");
             });
         }
       if (step.kind === "review") {
@@ -562,12 +609,20 @@ it.each([107, 293, 571, 919])(
         if (!hidden.has(id))
           events.push(() => {
             const tick = !choices.privateTicked.has(id);
-            choices = changeBotChoice(choices, id, "toggle");
-            decide(id, tick);
+            press(
+              id,
+              (current) => changeBotChoice(current, id, "toggle"),
+              tick,
+            );
           });
       }
       events[draw(events.length)]();
     }
-    checkSelection(buildMoveOverview(inventory(), choices), kept, shared);
+    checkSelection(
+      buildMoveOverview(inventory(), choices),
+      server(),
+      kept,
+      shared,
+    );
   },
 );

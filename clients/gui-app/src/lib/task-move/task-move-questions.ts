@@ -31,7 +31,9 @@ export function pickCopies(
         if (pick === "sync") privateTicked.add(id);
         else privateTicked.delete(id);
       }
-      answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : pick;
+      if (pick === "leave" && bot.root.isPrivate)
+        answers[id] = { private: "leave" };
+      else answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : pick;
     }
     return { ...choices, privateTicked, answers, editingCopies: true };
   };
@@ -64,7 +66,7 @@ export function reconcileCopies(
   for (const tree of trees) {
     const id = tree.root.chatId;
     const answer = answers[id];
-    if (answer === "leave" || answer === "excluded" || answer === undefined)
+    if (answer !== null && (typeof answer !== "object" || "private" in answer))
       continue;
     if (
       answer === null
@@ -91,7 +93,9 @@ export function selectBot(
       delete answers[root.chatId];
       if (root.isPrivate) privateTicked.add(root.chatId);
     } else {
-      answers[root.chatId] = "excluded";
+      answers[root.chatId] = root.isPrivate
+        ? { private: "excluded" }
+        : "excluded";
       privateTicked.delete(root.chatId);
     }
     return { ...choices, answers, privateTicked, editingSize: true };
@@ -194,18 +198,12 @@ export function moveSteps(facts: MoveFacts) {
       ...current,
       editingSize: false,
     });
-    const leaveCount = facts.trees.filter(
-      (tree) =>
-        !tree.root.isPrivate &&
-        tree.fate.kind === "stays" &&
-        tree.fate.reason === "choice",
-    ).length;
     return {
       kind: "size",
       label: back ? "Step 2" : "Step 1",
       selection,
       next:
-        Math.max(selection.count, leaveCount) <= TASK_MOVE_MAX_ITEMS
+        Math.max(selection.count, selection.leaveCount) <= TASK_MOVE_MAX_ITEMS
           ? submit
           : null,
       back,

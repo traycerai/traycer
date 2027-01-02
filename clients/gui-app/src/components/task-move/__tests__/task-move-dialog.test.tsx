@@ -287,15 +287,15 @@ function clashPreview(
   const ticked = new Set(plan.privateChatIds.map(key));
   const left = new Set(plan.leaveChatIds.map(key));
   const moving = new Set<string>();
+  const byId = new Map(
+    rows.map((row) => [row.ownerUserId + "\n" + key(row.chatId), row]),
+  );
   const blockingChats = [];
   for (const chat of rows) {
     const root =
-      rows.find(
-        (row) =>
-          row.ownerUserId === chat.ownerUserId &&
-          chat.parentChatId !== null &&
-          key(row.chatId) === key(chat.parentChatId),
-      ) ?? chat;
+      chat.parentChatId === null
+        ? chat
+        : (byId.get(chat.ownerUserId + "\n" + key(chat.parentChatId)) ?? chat);
     const tickable = root.isPrivate && root.ownerUserId === INPUTS.viewerUserId;
     const moves =
       !left.has(key(root.chatId)) &&
@@ -1177,6 +1177,72 @@ describe("task move review", () => {
       screen.getByRole("radio", { name: /Keep Find the p99.*private to you/ }),
     ).toBeTruthy();
   });
+
+  it.each(["missing", "worker", "private twin"])(
+    "protects both shared unticks when a refresh brings a %s row",
+    async (change) => {
+      const user = userEvent.setup();
+      const a = INPUTS.chats[1];
+      const b = { ...INPUTS.chats[2], ownerUserId: "user-second" };
+      const server = [...LARGE_MOVE.chats.slice(0, 999), a, b];
+      const inputs = {
+        ...INPUTS,
+        chats: server,
+        sources: INPUTS.sources.slice(0, 1),
+      };
+      harness.inputs = inputs;
+      const respond = harness.taskMove.getMockImplementation();
+      if (!respond) throw new Error("missing move handler");
+      harness.taskMove.mockImplementation((call) =>
+        call.op === "preview"
+          ? Promise.resolve({
+              kind: "preview",
+              preview: clashPreview(server, call.body.plan, new Set()),
+            })
+          : respond(call),
+      );
+      const view = mount();
+      for (const bot of [a, b]) {
+        await user.click(
+          await screen.findByRole("checkbox", { name: new RegExp(bot.title) }),
+        );
+      }
+      await continueMove(user);
+      await screen.findByTestId("task-move-start");
+      if (change === "missing") {
+        harness.inputs = {
+          ...inputs,
+          chats: server.filter((row) => row !== b),
+        };
+      } else {
+        server.push(
+          change === "worker"
+            ? {
+                ...b,
+                chatId: a.chatId,
+                parentChatId: b.chatId,
+                chatKind: "agent",
+              }
+            : { ...a, chatId: b.chatId, isPrivate: true },
+        );
+        harness.inputs = { ...inputs, chats: [...server] };
+      }
+      view.rerender(reviewDialog());
+      if (change !== "missing") {
+        await screen.findByRole("button", { name: "Take it back" });
+        expect(screen.queryByTestId("task-move-start")).toBeNull();
+        server.pop();
+        harness.inputs = { ...inputs, chats: [...server] };
+        const check = screen.getByRole("button", { name: "Check again" });
+        await user.click(check);
+        view.rerender(reviewDialog());
+      }
+      expect(await startMove(user)).toMatchObject({
+        leaveChatIds: [a.chatId, b.chatId],
+        privateChatIds: [],
+      });
+    },
+  );
 
   it("remembers the private untick while the bot is absent from another size edit", async () => {
     const user = userEvent.setup();
