@@ -377,14 +377,32 @@ export const settingPreviewRequestSchema = lazySchema(() =>
 export const settingPreviewResultSchema = lazySchema(() =>
   z.strictObject({ preview: scopePreviewSchema, previewRef: id }),
 ) satisfies z.ZodType<Wire.SettingPreviewResult>;
+const profileReplacement = lazySchema(() =>
+  settingPreviewRequestSchema.extend({
+    kind: z.literal("managed_profile"),
+    action: z.enum(["onlyHere", "replace"]),
+  }),
+);
+export const scopedReplacementSchema = lazySchema(() =>
+  z.strictObject({ request: profileReplacement, previewRef: id }),
+) satisfies z.ZodType<Wire.ScopedReplacement>;
+export const signInAuthorizationSchema = lazySchema(() =>
+  z.strictObject({ attemptId: z.uuid(), authorizationId: z.uuid() }),
+) satisfies z.ZodType<Wire.SignInAuthorization>;
 export const settingCommitRequestSchema = lazySchema(() =>
-  z.discriminatedUnion("action", [
+  z.union([
+    profileReplacement.extend({
+      previewRef: id,
+      signInAuthorization: signInAuthorizationSchema,
+    }),
     settingPreviewRequestSchema.extend({
+      kind: id.refine((kind) => kind !== "managed_profile"),
       action: z.literal("onlyHere"),
       previewRef: id,
       value: z.string().optional(),
     }),
     settingPreviewRequestSchema.extend({
+      kind: id.refine((kind) => kind !== "managed_profile"),
       action: z.enum(["create", "replace"]),
       previewRef: id,
       value: z.string(),

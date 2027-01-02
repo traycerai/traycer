@@ -130,6 +130,7 @@ export const discoveryActionSchema = lazySchema(() =>
 
 export const monthlyTotalsSchema = lazySchema(() =>
   z.strictObject({
+    countedFromUtc: z.iso.date().optional(),
     monthUtc: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/u),
     resetAtMs: count,
     total: revision,
