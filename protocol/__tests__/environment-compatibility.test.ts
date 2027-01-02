@@ -26,6 +26,8 @@ import {
   settingCommitRequestSchema,
   settingPreviewRequestSchema,
   workStatusSchema,
+  workContextRequestSchema,
+  workContextSchema,
   workStartSchema,
   workFinishSchema,
 } from "../src/environment/settings-codecs";
@@ -257,6 +259,22 @@ describe("environment compatibility", () => {
     }
   });
 
+  it("takes only turn references from the host and keeps authority in the answer", () => {
+    const {
+      home,
+      chatId,
+      binding,
+      operation: { actor, target },
+    } = workStartSchema.parse(JSON.parse(scopedBytes.start));
+    const request = { taskId: home.taskId, chatId, hostId: binding.hostId };
+    const context = { home, actor, target, binding };
+    expect(workContextRequestSchema.parse(request)).toEqual(request);
+    expect(
+      workContextRequestSchema.safeParse({ ...request, actor }).success,
+    ).toBe(false);
+    expect(workContextSchema.parse(context)).toEqual(context);
+  });
+
   it("rejects a finish without the worker incarnation or a valid stop episode", () => {
     const finish = workFinishSchema.parse(JSON.parse(scopedBytes.finish));
     expect(
@@ -353,6 +371,24 @@ describe("environment compatibility", () => {
     expect(
       settingCommitRequestSchema.parse({ ...commit, value: "dark" }),
     ).toHaveProperty("value", "dark");
+    const create = {
+      ...preview,
+      action: "create",
+      itemRevision: "0",
+      kind: "secret",
+    };
+    expect(settingPreviewRequestSchema.parse(create)).toEqual(create);
+    expect(
+      settingPreviewRequestSchema.safeParse({ ...create, value: "example" })
+        .success,
+    ).toBe(false);
+    const firstWrite = { ...create, previewRef: "preview" };
+    expect(settingCommitRequestSchema.safeParse(firstWrite).success).toBe(
+      false,
+    );
+    expect(
+      settingCommitRequestSchema.parse({ ...firstWrite, value: "example" }),
+    ).toEqual({ ...firstWrite, value: "example" });
     const retire = { ...commit, kind: "profile", action: "retire" };
     expect(settingCommitRequestSchema.parse(retire)).toEqual(retire);
     expect(
