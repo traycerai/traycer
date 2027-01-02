@@ -296,4 +296,5 @@ it("opens a secret for a Viewer without replacement controls", async () => {
   );
   await screen.findByTestId("environment-secret-details");
   expect(screen.queryByRole("button", { name: "Replace value" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
 });

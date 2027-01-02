@@ -51,6 +51,8 @@ export function ItemSharing(props: {
   onOpen?: () => void;
 }) {
   const { ctx, item, review } = props;
+  if (ctx.home.personal && ctx.home.isDefault && ctx.owner.total === 1)
+    return null;
   const initial = itemScope(item, ctx.home.id);
   if (item.state !== "following" || !canShare(ctx, initial)) return null;
   const submit = (scope: ShareScope) => {

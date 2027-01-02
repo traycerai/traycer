@@ -5,6 +5,7 @@ import { environmentLabel } from "@/components/environments/environment-view";
 import { Button } from "@/components/ui/button";
 import { SettingsPanelShell } from "../settings-panel-shell";
 import {
+  ReachPreview,
   ItemRead,
   ItemFailure,
   ItemSharing,
@@ -65,6 +66,38 @@ function SecretDetails({ ctx, item }: Props) {
   const homes = secretHomes(ctx, item, info);
   const sharedVersion = shared?.version ?? item.itemRevision;
   const locked = write.locked;
+  const editingLocked = locked || Boolean(write.review);
+  if (write.review?.action === "remove") {
+    return (
+      <section className="grid gap-3 text-ui-sm">
+        <strong>Review</strong>
+        <ReachPreview ctx={ctx} review={write.review} />
+        {homes.slice(1).map(({ home, localVersion }) => (
+          <p key={home.id} className="text-ui-xs">
+            {home.name} ·{" "}
+            {localVersion === null ? "Shared value" : "Uses a different value"}
+          </p>
+        ))}
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={write.busy}
+            onClick={write.cancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            disabled={locked}
+            onClick={() => void write.save(write.review, undefined)}
+          >
+            Apply
+          </Button>
+        </div>
+      </section>
+    );
+  }
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere">
       {write.error ? <ItemFailure retry={write.retry} /> : null}
@@ -77,7 +110,21 @@ function SecretDetails({ ctx, item }: Props) {
         currentId={current.id}
         homes={homes}
         sharedVersion={sharedVersion}
-        pending={locked}
+        pending={editingLocked}
+        removeAction={
+          write.enabled && current.capabilities.includes("disconnectHere") ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={editingLocked}
+              onClick={() =>
+                write.reviewChange({ action: "remove", scope: here })
+              }
+            >
+              Remove
+            </Button>
+          ) : null
+        }
         localOnly={scope.kind === "here"}
         allowShared={info?.action === "replace"}
         onUseShared={(id, version) => {
@@ -124,6 +171,7 @@ function SecretRow({
       <SecretsListRow tinted={false} attributes={{}}>
         <div className="col-span-full flex flex-wrap items-center justify-between gap-2 py-2 text-ui-sm">
           {item.key}
+          <span className="text-muted-foreground">Unset</span>
           {write.error ? <ItemFailure retry={write.retry} /> : null}
           {item.source && ctx.home.capabilities.includes("changeSettings") ? (
             <Button

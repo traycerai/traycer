@@ -7,6 +7,7 @@ import {
 } from "@/components/settings/personal/personal-page-context";
 import { PersonalPageNotices } from "@/components/settings/personal/personal-page-notices";
 import { SecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line";
 import {
@@ -120,7 +121,7 @@ function teamNameOf(state: PersonalHostState): string | null {
  * a team reads the cloud; a Local row reads that computer's own pages;
  * Personal reads the cloud unless the window's host runs Personal
  * (`hostRunsPersonal`, the dropdown's own rule), when that host's pages stay;
- * Providers, Model routing and MCP servers read the cloud on Personal always.
+ * Cloud-only pages and Secrets with a Personal sibling always read the cloud.
  *
  * Mounted once per page by `SettingsPanelForSection`, which both settings
  * surfaces render through, so neither can show a Personal page without it.
@@ -211,10 +212,22 @@ function PersonalSourceFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const runs = useWindowHostRunsPersonal();
-  if (runs === null) {
+  // A window host can list a shared secret but cannot manage its source.
+  const sharedSecrets = useAuthStore(
+    ({ status, contextMetadata }) =>
+      props.section === "secrets" &&
+      status === "signed-in" &&
+      contextMetadata?.directory?.owners.some(
+        ({ owner, total }) =>
+          owner.kind === "personal" &&
+          owner.userId === contextMetadata.userId &&
+          total > 1,
+      ),
+  );
+  if (!sharedSecrets && runs === null) {
     return <SettingsPageLoading testId="personal-source-loading" />;
   }
-  if (runs) {
+  if (!sharedSecrets && runs) {
     return (
       <HostPageFrame section={props.section}>{props.children}</HostPageFrame>
     );
