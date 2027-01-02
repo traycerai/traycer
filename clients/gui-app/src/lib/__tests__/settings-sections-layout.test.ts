@@ -125,6 +125,7 @@ describe("Appearance placement and digit reassignment", () => {
       "Variables & shells",
       "Secrets",
       "Sandboxes",
+      "Spend",
       "Storage",
       "Members",
     ]);
