@@ -47,7 +47,7 @@ import {
 function scrubClientPaths(value: string): string {
   return redactHomeDirectoryNames(
     value.replace(
-      /(resume with --cursor |(?:^|[\\/])worktrees[\\/]).+/gimu,
+      /(resume with --cursor |(?:^|[\\/]|%2f|%5c)worktrees(?:[\\/]|%2f|%5c)).+/gimu,
       "$1<redacted>",
     ),
   );
@@ -136,9 +136,8 @@ export function scrubSentryEventInPlace(event: ClientSentryEvent): void {
       exception.value = scrubClientText(exception.value);
     }
   }
-  // Keep frames and images in the same form for matching. Install paths
-  // outside worktrees retain their module names without a length cap.
-  scrubStackPathsInPlace(event, scrubClientPaths);
+  // Preserve distinct bundle paths so each frame matches its debug image.
+  scrubStackPathsInPlace(event, redactHomeDirectoryNames);
   // Tags are indexed and searchable in the Sentry UI, which is exactly why a
   // caller reaches for one - and `setTag("url", …)` / a tag built from an
   // error string carries the same credentials `extra` does. The desktop's
@@ -171,7 +170,7 @@ function scrubRequestInPlace(request: ClientSentryRequest): void {
   if (request.query_string !== undefined) {
     request.query_string =
       typeof request.query_string === "string"
-        ? redactQueryString(request.query_string)
+        ? scrubClientPaths(redactQueryString(request.query_string))
         : deepScrubSentryValue(request.query_string, scrubClientText);
   }
   if (request.data !== undefined) {
