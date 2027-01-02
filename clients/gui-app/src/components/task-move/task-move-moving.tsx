@@ -1179,7 +1179,10 @@ function TaskMoveRequestBar(props: {
   const { send, cancelRequest } = useCancelMoveRequest(
     epicId,
     current.refetch,
-    () => useTaskMoveDialogStore.getState().requests.get(epicId) === request,
+    () => {
+      const latest = useTaskMoveDialogStore.getState().requests.get(epicId);
+      return latest?.moveId === request.moveId && latest.action === "cancel";
+    },
     (answer) => {
       if (answer.kind !== "refused") return;
       toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));

@@ -115,13 +115,19 @@ type MovePoll =
   | "while-moving"
   | "each-minute"
   | "review"
-  | { readonly invitations: string };
+  | { readonly invitations: string; readonly review?: true };
 
 // The task controller and its visible surface share one read of each notice.
 const invitationReads = new WeakMap<
   Query<TaskMoveRead>,
-  { ids: string; errors: number }
+  { ids: string; errors: number; updates: number }
 >();
+// An earlier empty result or a different request says nothing about a new
+// invitation. A successful read advances this count even for equal data.
+function awaitingInvitation(query: Query<TaskMoveRead>) {
+  return invitationReads.get(query)?.updates === query.state.dataUpdateCount;
+}
+
 function invitationInterval(query: Query<TaskMoveRead>) {
   const start = invitationReads.get(query)?.errors ?? 0;
   return (
@@ -172,10 +178,14 @@ async function readTaskMove(
   // An unrecognized refusal cannot settle an invitation. Treat it like
   // an unavailable read so the last request stays visible and retries.
   if (result.kind === "refused" && result.code === "UNKNOWN") {
-    const held = client.getQueryData<TaskMoveRead>(
-      taskMoveQueryKeys.move(session.viewerId, taskId),
-    );
-    if (held?.kind === "move" && held.move?.state === "requested")
+    const query = client.getQueryCache().find<TaskMoveRead>({
+      queryKey: taskMoveQueryKeys.move(session.viewerId, taskId),
+    });
+    const held = query?.state.data;
+    if (
+      (query && awaitingInvitation(query)) ||
+      (held?.kind === "move" && held.move?.state === "requested")
+    )
       throw new Error(UNAVAILABLE);
   }
   if (result.kind === "move" || result.kind === "refused") return result;
@@ -332,6 +342,14 @@ export function useTaskMoveQuery(
   const session = useTaskMoveSession();
   const client = useQueryClient();
   const invitations = typeof poll === "object" ? poll.invitations : "";
+  const reviewing =
+    poll === "review" || (typeof poll === "object" && poll.review);
+  // A native notification can open the dialog before the task sees the
+  // invitation. Check before subscribing, since the dialog also reads on mount.
+  const joiningRead =
+    reviewing &&
+    client.getQueryState(taskMoveQueryKeys.move(session.viewerId, taskId ?? ""))
+      ?.fetchStatus === "fetching";
   const result = useQuery(
     // `auth` is the session of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -340,7 +358,7 @@ export function useTaskMoveQuery(
       meta: signInReadMeta(session.viewerId, null),
       enabled: session.ready && taskId !== null && taskId.length > 0,
       retry: false,
-      staleTime: moveStaleTime(poll),
+      staleTime: moveStaleTime(reviewing ? "review" : poll),
       refetchInterval: (query) => {
         const { data } = query.state;
         const answered = data?.kind === "move";
@@ -350,7 +368,7 @@ export function useTaskMoveQuery(
         if (invitations && query.state.status === "error")
           return invitationInterval(query);
         if (data?.kind === "refused" && data.code !== "UNKNOWN") return false;
-        if (poll === "review") return reviewInterval(data);
+        if (reviewing) return reviewInterval(data);
         if (
           poll === true ||
           (poll !== false && answered && taskMoveFreezes(data.move))
@@ -370,16 +388,37 @@ export function useTaskMoveQuery(
     const query = client
       .getQueryCache()
       .find<TaskMoveRead>({ queryKey, exact: true });
-    if (!query || invitationReads.get(query)?.ids === invitations) return;
+    if (!query) return;
+    const previous = invitationReads.get(query)?.ids;
+    if (
+      previous === invitations ||
+      (reviewing && previous?.split(",").includes(invitations))
+    )
+      return;
     invitationReads.set(query, {
       ids: invitations,
       errors: query.state.errorUpdateCount,
+      updates: query.state.dataUpdateCount,
     });
+    if (reviewing && !joiningRead) return;
     // Refetch alone can join a get that began before this invitation.
     void client.cancelQueries({ queryKey, exact: true });
     void client.invalidateQueries({ queryKey, exact: true });
-  }, [client, viewerId, ready, taskId, invitations]);
+  }, [client, viewerId, ready, taskId, invitations, reviewing, joiningRead]);
   return result;
+}
+
+export function useInvitationRead(taskId: string, moveId: string) {
+  const read = useTaskMoveQuery(taskId, { invitations: moveId, review: true });
+  const matching =
+    read.data?.kind === "move" && read.data.move?.moveId === moveId;
+  // A known request stays usable during a failed refresh. All other cached
+  // answers must be verified after opening this invitation.
+  const fresh = read.isFetchedAfterMount && read.isSuccess;
+  return {
+    data: matching || fresh ? read.data : undefined,
+    isError: read.isError,
+  };
 }
 
 export function ownReview(move: TaskMove | null, viewerId: string): boolean {

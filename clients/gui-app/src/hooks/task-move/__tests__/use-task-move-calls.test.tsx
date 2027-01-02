@@ -186,34 +186,43 @@ describe("useTaskMoveQuery polling", () => {
     ).toEqual(requested);
   });
 
-  it("recovers an unavailable invitation with short gaps then a minute and stops on closure", async () => {
-    harness.taskMove
-      .mockResolvedValueOnce(answered(moveIn("cancelled"), true))
-      .mockResolvedValue({ kind: "unavailable" });
-    const view = renderHook(
-      (ids: string) =>
-        useTaskMoveQuery("task-1", ids ? { invitations: ids } : "while-moving"),
-      { wrapper, initialProps: "" },
-    );
-    await waitForMoveQuery("success", true);
-    view.rerender("new");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(getCalls()).toHaveLength(2);
-    for (const gap of [500, 1000, 2000, 60000]) {
-      const before = getCalls().length;
-      await vi.advanceTimersByTimeAsync(gap - 1);
-      expect(getCalls()).toHaveLength(before);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(getCalls()).toHaveLength(before + 1);
-    }
-    harness.taskMove.mockResolvedValue(answered(moveIn("cancelled"), true));
-    await vi.advanceTimersByTimeAsync(60000);
-    expect(getCalls()).toHaveLength(7);
-    await vi.advanceTimersByTimeAsync(60000);
-    expect(getCalls()).toHaveLength(7);
-  });
+  it.each([
+    { kind: "unavailable" },
+    { kind: "refused", code: "UNKNOWN" },
+  ] as const)(
+    "recovers an invitation after %j with short gaps then a minute and stops on closure",
+    async (failure) => {
+      harness.taskMove
+        .mockResolvedValueOnce(answered(moveIn("cancelled"), true))
+        .mockResolvedValue(failure);
+      const view = renderHook(
+        (ids: string) =>
+          useTaskMoveQuery(
+            "task-1",
+            ids ? { invitations: ids } : "while-moving",
+          ),
+        { wrapper, initialProps: "" },
+      );
+      await waitForMoveQuery("success", true);
+      view.rerender("new");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getCalls()).toHaveLength(2);
+      for (const gap of [500, 1000, 2000, 60000]) {
+        const before = getCalls().length;
+        await vi.advanceTimersByTimeAsync(gap - 1);
+        expect(getCalls()).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(getCalls()).toHaveLength(before + 1);
+      }
+      harness.taskMove.mockResolvedValue(answered(moveIn("cancelled"), true));
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(getCalls()).toHaveLength(7);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(getCalls()).toHaveLength(7);
+    },
+  );
 
   it.each([
     { kind: "refused", code: "NOT_OWNER" } as const,

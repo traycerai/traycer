@@ -665,17 +665,111 @@ describe("task move request acceptance", () => {
     await waitFor(() => expect(calls("decline")).toHaveLength(1));
   }
 
-  function receiveNotification() {
-    renderHook(() => useTaskMoveQuery("task-1", { invitations: "older" }), {
-      wrapper: ({ children }) => (
-        <QueryClientProvider client={queryClient}>
-          {children}
-        </QueryClientProvider>
-      ),
-    });
+  function observeTask(invitations: string) {
+    return renderHook(
+      (ids: string) =>
+        useTaskMoveQuery("task-1", ids ? { invitations: ids } : "while-moving"),
+      {
+        initialProps: invitations,
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
   }
 
+  it("retries a notification without a cached answer or an open task", async () => {
+    harness.taskMove.mockResolvedValueOnce({ kind: "unavailable" });
+    mountAccept();
+    await screen.findByText(
+      "This request couldn't be read. Try again in a moment.",
+    );
+    await enabled("Accept and move");
+    await enabled("Decline");
+  });
+
+  it("checks a native invitation before it arrives in the task list", async () => {
+    const first = Promise.withResolvers<unknown>();
+    const fresh = Promise.withResolvers<unknown>();
+    harness.taskMove
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(fresh.promise);
+    const task = observeTask("");
+    expect(calls("get")).toHaveLength(1);
+    mountAccept();
+    await screen.findByRole("dialog");
+    task.rerender(MOVE_ID);
+    await act(async () => {
+      first.resolve({ kind: "move", move: null, startsAllowed: true });
+      await first.promise;
+    });
+    expect(calls("get")).toHaveLength(2);
+    expect(
+      screen.getByTestId("task-move-request-closed").textContent,
+    ).toContain("Checking the request");
+    fresh.resolve({ kind: "move", move: request(), startsAllowed: true });
+    await enabled("Accept and move");
+    await enabled("Decline");
+  });
+
+  it.each(
+    ["empty", "declined"].flatMap(
+      (previous) =>
+        [
+          [previous, "ok"],
+          [previous, "unavailable"],
+          [previous, "unknown"],
+        ] as const,
+    ),
+  )("new invitation over %s / %s", async (previous, reply) => {
+    queryClient.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
+      kind: "move",
+      startsAllowed: true,
+      move:
+        previous === "empty"
+          ? null
+          : {
+              ...request(),
+              moveId: "earlier",
+              state: "cancelled",
+              endReason: "declined",
+            },
+    });
+    const server = harness.taskMove.getMockImplementation();
+    if (!server) throw new Error("Missing task move transport");
+    const gate = Promise.withResolvers<unknown>();
+    harness.taskMove.mockImplementation((call) =>
+      call.op === "get" ? gate.promise : server(call),
+    );
+    observeTask(MOVE_ID);
+    await waitFor(() => expect(calls("get").length).toBeGreaterThan(0));
+    mountAccept();
+    expect(
+      (await screen.findByTestId("task-move-request-closed")).textContent,
+    ).toContain("Checking the request");
+    harness.taskMove.mockImplementation(server);
+    if (reply === "ok")
+      gate.resolve({ kind: "move", move: request(), startsAllowed: true });
+    else {
+      gate.resolve(
+        reply === "unknown"
+          ? { kind: "refused", code: "UNKNOWN" }
+          : { kind: "unavailable" },
+      );
+      await screen.findByText(
+        "This request couldn't be read. Try again in a moment.",
+      );
+    }
+    await enabled("Accept and move");
+    await enabled("Decline");
+    expect(calls("start")).toHaveLength(0);
+    expect(calls("decline")).toHaveLength(0);
+  });
+
   const actions = {
+    "Move to Personal": "start",
     "Send request": "request",
     "Cancel request": "cancel",
     "Accept and move": "start",
@@ -729,6 +823,7 @@ describe("task move request acceptance", () => {
       const lost = {
         "Cancel request": "Couldn't cancel. Try again.",
         "Send request": "Couldn't send the request. Try again.",
+        "Move to Personal": "Couldn't start the move. Try again.",
         "Accept and move": "Couldn't start the move. Try again.",
         Decline: "Couldn't decline. Try again.",
         Cancel: "Couldn't cancel the move",
@@ -738,6 +833,29 @@ describe("task move request acceptance", () => {
       );
     }
     await enabled(press);
+  }
+
+  async function interruptPress(
+    outcome: Reply | "sign-in during check",
+    preflight: boolean,
+  ) {
+    if (outcome === "notification") {
+      observeTask("older");
+      await waitFor(() =>
+        expect(calls("get").length).toBeGreaterThanOrEqual(preflight ? 2 : 1),
+      );
+      if (preflight)
+        harness.current = {
+          ...outgoing(),
+          state: "preparing",
+          targetHostId: "host-second",
+        };
+    }
+    if (outcome === "new sign-in" || outcome === "sign-in during check")
+      act(() => {
+        harness.generation++;
+        signInSource.move("change");
+      });
   }
 
   // Exercise only actions that are available in the given state. The next
@@ -762,6 +880,9 @@ describe("task move request acceptance", () => {
   it.each([
     ...cases,
     ["direct", "Cancel request", "notification"],
+    ["direct", "Cancel request", "ok"],
+    ["personal", "Move to Personal", "ok"],
+    ["waiting", "Cancel request", "sign-in during check"],
     ["personal", "close and reopen", "ok"],
     ["unknown", "close and reopen", "ok"],
   ] as const)("%s / %s / %s", async (state, press, outcome) => {
@@ -776,7 +897,9 @@ describe("task move request acceptance", () => {
     const server = harness.taskMove.getMockImplementation();
     if (!server) throw new Error("Missing task move transport");
     const gate = Promise.withResolvers<void>();
-    const preflight = outcome === "notification" && press === "Cancel request";
+    const preflight =
+      outcome === "sign-in during check" ||
+      (outcome === "notification" && press === "Cancel request");
     const intercepted = preflight ? "get" : actions[press];
     harness.taskMove.mockClear().mockImplementation(async (call) => {
       if (call.op !== intercepted) return server(call);
@@ -792,7 +915,16 @@ describe("task move request acceptance", () => {
       if (outcome === "lost" || outcome === "new sign-in")
         throw new Error("Lost reply");
       if (call.op === "request") {
-        harness.current = outgoing();
+        harness.current = { ...outgoing(), moveId: call.body.moveId };
+        return { kind: "move", move: harness.current, startsAllowed: true };
+      }
+      if (call.op === "decline" || call.op === "cancel") {
+        harness.current = {
+          ...(harness.current ?? request()),
+          moveId: call.body.moveId,
+          state: "cancelled",
+          endReason: call.op === "decline" ? "declined" : "cancelled",
+        };
         return { kind: "move", move: harness.current, startsAllowed: true };
       }
       return server(call);
@@ -802,29 +934,24 @@ describe("task move request acceptance", () => {
     if (press === "Cancel request")
       expect(harness.taskMove.mock.calls[0][0].op).toBe("get");
     await waitFor(() => expect(calls(intercepted)).toHaveLength(1));
-    if (outcome === "notification") {
-      receiveNotification();
-      await waitFor(() =>
-        expect(calls("get").length).toBeGreaterThanOrEqual(preflight ? 2 : 1),
-      );
-      if (preflight)
-        harness.current = {
-          ...outgoing(),
-          state: "preparing",
-          targetHostId: "host-second",
-        };
-    }
-    if (outcome === "new sign-in")
-      act(() => {
-        harness.generation++;
-        signInSource.move("change");
-      });
+    await interruptPress(outcome, preflight);
     gate.resolve();
     await waitFor(() =>
       expect(queryClient.isMutating() + queryClient.isFetching()).toBe(0),
     );
     harness.taskMove.mockImplementation(server);
     expect(calls(actions[press])).toHaveLength(preflight ? 0 : 1);
+    if (outcome === "sign-in during check") {
+      await userEvent.click(await enabled(press));
+      await waitFor(() => expect(calls("cancel")).toHaveLength(1));
+      await screen.findByRole("radio", { name: /Dana Reed/ });
+      return;
+    }
+    if (state === "direct" && outcome === "ok") {
+      await screen.findByTestId("task-move-start");
+      expect(screen.queryByRole("button", { name: press })).toBeNull();
+      return;
+    }
     if (preflight) {
       await screen.findByText("It’s already moving");
       expect(screen.queryByRole("button", { name: press })).toBeNull();

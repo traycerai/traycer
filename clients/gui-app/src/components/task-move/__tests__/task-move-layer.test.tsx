@@ -347,7 +347,13 @@ describe("task move progress layer", () => {
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
-  it.each(["preparing", "requested", "unavailable", "interrupted"] as const)(
+  it.each([
+    "preparing",
+    "requested",
+    "unavailable",
+    "interrupted",
+    "renamed",
+  ] as const)(
     "only cancels the same unanswered request after reading %s",
     async (state) => {
       useTaskMoveDialogStore.getState().reset();
@@ -366,7 +372,7 @@ describe("task move progress layer", () => {
       if (state === "unavailable")
         harness.taskMove.mockResolvedValue({ kind: "unavailable" });
       const read = Promise.withResolvers<unknown>();
-      if (state === "interrupted")
+      if (state === "interrupted" || state === "renamed")
         harness.taskMove.mockReturnValueOnce(read.promise);
       const client = new QueryClient();
       client.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
@@ -381,6 +387,18 @@ describe("task move progress layer", () => {
         button.click();
         if (state === "requested") button.click();
       });
+      if (state === "renamed") {
+        const store = useTaskMoveDialogStore.getState();
+        const waiting = store.requests.get("task-1");
+        if (!waiting) throw new Error("Missing request");
+        act(() =>
+          store.setTaskRequest("task-1", {
+            ...waiting,
+            teamName: "Updated team",
+          }),
+        );
+        read.resolve({ kind: "move", move: harness.move, startsAllowed: true });
+      }
       if (state === "interrupted") {
         await act(() =>
           client.cancelQueries({
@@ -403,7 +421,7 @@ describe("task move progress layer", () => {
         );
       expect(
         harness.taskMove.mock.calls.filter(([call]) => call.op === "cancel"),
-      ).toHaveLength(state === "requested" ? 1 : 0);
+      ).toHaveLength(state === "requested" || state === "renamed" ? 1 : 0);
     },
   );
 

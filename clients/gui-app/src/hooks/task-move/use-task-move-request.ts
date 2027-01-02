@@ -8,7 +8,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import {
-  useTaskMoveQuery,
+  useInvitationRead,
   useMoveWriter,
   isOpenMoveRequest,
   useTaskMoveSendMutation,
@@ -99,7 +99,7 @@ export function useAcceptedRequest(
   readonly expiresAt: number | null;
 } {
   const viewerId = useCloudChatViewerId();
-  const read = useTaskMoveQuery(target.taskId, "review");
+  const read = useInvitationRead(target.taskId, target.moveId);
   const move = requestMoveOf(read.data, target.moveId);
   const fromId = move?.from.kind === "team" ? move.from.environmentId : null;
   const destination = useHandoffEnvironments(fromId);
