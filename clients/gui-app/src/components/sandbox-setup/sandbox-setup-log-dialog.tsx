@@ -27,11 +27,20 @@ interface LogPageParam {
 
 const lastPage: LogPageParam = { index: 0, before: null };
 
-export function SandboxSetupLogDialog(props: {
-  readonly environmentId: string;
-  readonly buildId: string;
-  readonly onClose: () => void;
-}) {
+type LogSource =
+  | { readonly buildId: string }
+  | {
+      readonly attemptId: string;
+      readonly read: (
+        before: string | null,
+      ) => Promise<{ text: string; before: string | null }>;
+    };
+export function SandboxSetupLogDialog(
+  props: LogSource & {
+    readonly environmentId: string;
+    readonly onClose: () => void;
+  },
+) {
   const { auth, userId } = useSandboxSetupIdentity();
   return (
     <Dialog
@@ -49,24 +58,31 @@ export function SandboxSetupLogDialog(props: {
           auth={auth}
           userId={userId}
           environmentId={props.environmentId}
-          buildId={props.buildId}
+          source={props}
         />
       </DialogContent>
     </Dialog>
   );
 }
 
+function logIdentity(source: LogSource) {
+  return "buildId" in source
+    ? ["sandbox-setup-build-log", source.buildId]
+    : ["mac-setup-log", source.attemptId];
+}
+
 function SandboxSetupLog({
   auth,
   userId,
   environmentId,
-  buildId,
+  source,
 }: {
   readonly auth: AuthService | null;
   readonly userId: string | null;
   readonly environmentId: string;
-  readonly buildId: string;
+  readonly source: LogSource;
 }) {
+  const [kind, id] = logIdentity(source);
   // Each dialog owns its cursor chain independently of Settings refreshes.
   const traversal = useId();
   const queryClient = useQueryClient();
@@ -74,10 +90,12 @@ function SandboxSetupLog({
   const [cursors] = useState(() => new Map<number, string>());
 
   async function readPage({ index, before }: LogPageParam) {
+    if ("read" in source)
+      return { ...(await source.read(before)), detail: null, index };
     if (auth === null) throw new Error("Could not load setup.");
     const result = await auth.readSandboxSetupBuildLog(
       environmentId,
-      buildId,
+      source.buildId,
       before,
     );
     if (result.kind !== "ok") throw new Error("Could not load setup.");
@@ -85,14 +103,7 @@ function SandboxSetupLog({
   }
 
   const options = infiniteQueryOptions({
-    queryKey: [
-      "sandbox-setup-build-log",
-      userId,
-      environmentId,
-      auth,
-      buildId,
-      traversal,
-    ],
+    queryKey: [kind, userId, environmentId, auth, id, traversal],
     meta: signInReadMeta(userId, null),
     initialPageParam: lastPage,
     queryFn: async ({ pageParam, signal }) => {

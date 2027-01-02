@@ -16,6 +16,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { useMacRowSetup } from "./mac-setup-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -69,6 +70,7 @@ export function SandboxRowMenu(props: {
   readonly triggerRef: Ref<HTMLButtonElement>;
 }): ReactNode {
   const { busy, groups, open, onOpenChange, triggerRef } = props;
+  const setup = useMacRowSetup();
   const closes = open && (busy || groups.length === 0);
   // For good, so it does not open by itself once there is something to offer.
   useLayoutEffect(() => {
@@ -105,6 +107,12 @@ export function SandboxRowMenu(props: {
           <DropdownMenuLabel className="wrap-anywhere">
             {props.name}
           </DropdownMenuLabel>
+        ) : null}
+        {setup?.detail ? (
+          <dl className="grid max-w-[36ch] grid-cols-[auto_minmax(0,1fr)] gap-2 px-1.5 py-1 text-ui-xs">
+            <dt className="text-muted-foreground">Setup</dt>
+            <dd className="whitespace-normal wrap-anywhere">{setup.detail}</dd>
+          </dl>
         ) : null}
         {groups.map((group, index) => (
           <Fragment key={group[0].item}>

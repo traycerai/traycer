@@ -277,6 +277,7 @@ function descriptor(
 }
 
 interface WorldState {
+  setupAttempts?: import("@traycer/protocol/host/environment-schemas").SetupAttempt[];
   rows: SandboxSummary[];
   /** What a host's `host.status` answers; a promise holds the answer. */
   hostStatus: (hostId: string) => unknown;
@@ -400,6 +401,10 @@ export function longListWorld(count: number, pods: number): World {
         descriptor(TEAM_ENV, "organization", "team-1", "admin"),
       ],
     }),
+    "environment.setup.attempts": () => ({
+      attempts: state.setupAttempts ?? [],
+    }),
+    "environment.setup.log": () => ({ text: "only this run", before: null }),
     "environment.configuration.items": () => ({ items: [] }),
   });
   const directory = teamHostBoundary.directory;

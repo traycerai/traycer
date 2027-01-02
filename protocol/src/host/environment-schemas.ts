@@ -766,6 +766,43 @@ export const setupAttemptSchema = lazySchema(() =>
 );
 export type SetupAttempt = z.infer<typeof setupAttemptSchema>;
 
+/** Only the host serving this failed Mac attempt can read its private log. */
+export const SETUP_LOG_PAGE_BYTES = 256 * 1024;
+const setupLogCursor = lazySchema(() =>
+  z
+    .string()
+    .regex(/^[1-9][0-9]{0,7}$/u)
+    .nullable(),
+);
+export const environmentSetupLogRequestSchema = lazySchema(() =>
+  z.strictObject({
+    environmentId: z.string().min(1),
+    attemptId: z.uuid(),
+    before: setupLogCursor,
+  }),
+);
+export type EnvironmentSetupLogRequest = z.infer<
+  typeof environmentSetupLogRequestSchema
+>;
+export const environmentSetupLogResponseSchema = lazySchema(() =>
+  z.union([
+    z.strictObject({
+      text: z
+        .string()
+        .max(SETUP_LOG_PAGE_BYTES)
+        .refine(
+          (text) =>
+            new TextEncoder().encode(text).length <= SETUP_LOG_PAGE_BYTES,
+        ),
+      before: setupLogCursor,
+    }),
+    z.strictObject({ unavailable: z.literal(true) }),
+  ]),
+);
+export type EnvironmentSetupLogResponse = z.infer<
+  typeof environmentSetupLogResponseSchema
+>;
+
 export const environmentSetupAttemptsRequestSchema = emptyRequestSchema;
 export type EnvironmentSetupAttemptsRequest = z.infer<
   typeof environmentSetupAttemptsRequestSchema
