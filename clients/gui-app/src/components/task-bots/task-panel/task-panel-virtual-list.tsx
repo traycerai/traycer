@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
 import {
-  ArchivePageRead,
+  ArchivePageInterest,
   ArchiveLoadingRow,
   SidebarArchiveRows,
   type SidebarArchivePlan,
@@ -1239,9 +1239,9 @@ function VirtualPanelItem(props: {
       }}
     >
       <OverlayAnchorHoldContext.Provider value={hold}>
-        {row.archivePage ? <ArchivePageRead {...row.archivePage} /> : null}
+        {row.archivePage ? <ArchivePageInterest {...row.archivePage} /> : null}
         {row.content ??
-          (row.archivePage ? (
+          (row.archivePage && row.estimate > 0 ? (
             <ArchiveLoadingRow plan={row.archivePage.plan} />
           ) : null)}
       </OverlayAnchorHoldContext.Provider>

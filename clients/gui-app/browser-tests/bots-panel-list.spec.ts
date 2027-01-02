@@ -21,6 +21,8 @@ declare global {
       readonly archive: (view: "unarchived" | "all" | "archived") => void;
       readonly releaseArchiveCounts: () => void;
       readonly rename: (chatId: string, title: string) => void;
+      readonly setArchived: (chatId: string, archived: boolean) => void;
+      readonly archivePageSize: (offset: number) => number | null;
       readonly failed: (chatIds: ReadonlyArray<string>) => void;
       readonly reveal: (chatId: string) => void;
       readonly openedChatIds: () => ReadonlyArray<string>;
@@ -278,6 +280,62 @@ test("scrolls a long archive through its last slot in a tall panel", async ({
   ).toBeInViewport();
 });
 
+test("scrolls a long archive through growth and an empty tail with its heading away", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?archiveWindows=1&archiveThreadTail=72");
+  await setArchive(page, "all");
+  const disclosure = page.getByRole("button", { name: "72 archived threads" });
+  await expect(disclosure).toBeVisible();
+  await disclosure.click();
+  await expect(
+    page.getByRole("button", { name: "Release check 072", exact: true }),
+  ).toBeVisible();
+  await page.getByTestId("bots-panel-main").click();
+
+  const scroller = scrollerOf(page);
+  const bottom = () =>
+    scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+  await bottom();
+  const last = page.getByRole("button", {
+    name: "Release check 001",
+    exact: true,
+  });
+  await expect(last).toBeInViewport();
+  await expect(disclosure).toHaveCount(0);
+
+  await page.evaluate(() =>
+    window.__botsPanelProbe?.setArchived("archive-review-thread-72", true),
+  );
+  await expect
+    .poll(async () => {
+      await bottom();
+      return page.evaluate(() => window.__botsPanelProbe?.archivePageSize(72));
+    })
+    .toBe(1);
+  await expect(last).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: "73 archived threads" }),
+  ).toHaveCount(0);
+
+  await page.evaluate(() =>
+    window.__botsPanelProbe?.setArchived("archive-review-thread-72", false),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__botsPanelProbe?.archivePageSize(72)),
+    )
+    .toBe(0);
+  await expect(
+    page.getByTestId("task-panel-archive-window-loading"),
+  ).toHaveCount(0);
+  await page.evaluate(() => window.__botsPanelProbe?.releaseArchiveCounts());
+  await expect(last).toBeInViewport();
+});
+
 test("archive windows in overscan do not move the visible live rows when refreshed", async ({
   page,
 }) => {
@@ -334,6 +392,10 @@ test("archive windows in the sidebar preserve raw offsets past retained bots", a
       element.scrollTop = element.scrollHeight;
     });
   await moveToEnd();
+  const retained = page.locator(
+    '[data-testid="task-panel-archived-bot-row"][data-chat-id="archive-review-bot-71"]',
+  );
+  await expect(retained.getByText("1 thread", { exact: true })).toHaveCount(1);
   await page.getByRole("button", { name: "Archived 9", exact: true }).click();
   await moveToEnd();
   await expect(

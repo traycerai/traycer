@@ -77,6 +77,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   applyChatMigrationChange,
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -115,6 +116,8 @@ interface BotsPanelProbe {
   readonly archive: (view: "unarchived" | "all" | "archived") => void;
   readonly releaseArchiveCounts: () => void;
   readonly rename: (chatId: string, title: string) => void;
+  readonly setArchived: (chatId: string, archived: boolean) => void;
+  readonly archivePageSize: (offset: number) => number | null;
   readonly failed: (chatIds: ReadonlyArray<string>) => void;
   /** The task's "Reveal in Sidebar" for a chat. */
   readonly reveal: (chatId: string) => void;
@@ -158,9 +161,11 @@ const archiveNesting = new URLSearchParams(window.location.search).has(
 const keepArchiveBots = new URLSearchParams(window.location.search).has(
   "keepArchiveBots",
 );
-const archiveThreadTail = new URLSearchParams(window.location.search).has(
+const archiveThreadTail = new URLSearchParams(window.location.search).get(
   "archiveThreadTail",
 );
+const archivePageSizes = new Map<number, number>();
+let delayedArchiveCounts: PromiseWithResolvers<void> | null = null;
 const heldArchiveCounts =
   new URLSearchParams(window.location.search).get("holdArchiveCounts") === "1"
     ? Promise.withResolvers<void>()
@@ -193,11 +198,13 @@ recordNegotiatedHostManifest(HOST_ID, {
 
 function archiveRows(group: ArchivedChatGroup): ArchivedChatPageRow[] {
   const kind = { bots: "bot", threads: "thread", workers: "worker" } as const;
-  return CHATS.flatMap((row): ArchivedChatPageRow[] => {
+  const known = SESSION.store.getState().chats.byId;
+  return CHATS.flatMap((original): ArchivedChatPageRow[] => {
+    const row = chatRow(known, original.id) ?? original;
     const archivedAt =
       row.archivedAt ??
       (group.kind === "workers"
-        ? CHATS.find((parent) => parent.id === group.parent.chatId)?.archivedAt
+        ? chatRow(known, group.parent.chatId)?.archivedAt
         : null);
     if (archivedAt === null || archivedAt === undefined) return [];
     if (group.kind === "bots" && row.chatKind !== "bot") return [];
@@ -233,6 +240,7 @@ const ARCHIVE_HANDLERS: MockHandlerMap<HostRpcRegistry> = archiveReview
         await new Promise<void>((resolve) => window.setTimeout(resolve, 480));
         if (request.kind === "counts") {
           await heldArchiveCounts?.promise;
+          await delayedArchiveCounts?.promise;
           return {
             kind: "counts",
             counts: request.groups.map((group) => ({
@@ -245,10 +253,12 @@ const ARCHIVE_HANDLERS: MockHandlerMap<HostRpcRegistry> = archiveReview
         const rows = archiveRows(request.group);
         const offset =
           request.position.kind === "offset" ? request.position.offset : 0;
+        const page = rows.slice(offset, offset + request.limit);
+        archivePageSizes.set(offset, page.length);
         return {
           kind: "window",
           group: request.group,
-          rows: rows.slice(offset, offset + request.limit),
+          rows: page,
           next: offset + request.limit < rows.length ? "next" : null,
         };
       },
@@ -764,7 +774,7 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
         ...(archiveFixture
           ? [
               ...Array.from(
-                { length: archiveThreadTail ? 73 : 320 },
+                { length: archiveThreadTail === null ? 320 : 73 },
                 (_, index) =>
                   chat({
                     id: `archive-review-thread-${index}`,
@@ -772,7 +782,7 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                     kind: "thread",
                     parentId: "wp-release-bot",
                     age: 20_000 + index,
-                    archived: true,
+                    archived: archiveThreadTail !== "72" || index !== 72,
                   }),
               ),
               chat({
@@ -805,6 +815,18 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                             age: index + 100,
                           }),
                         )
+                      : []),
+                    ...(keepArchiveBots
+                      ? [
+                          chat({
+                            id: "archive-kept-thread",
+                            title: "An earlier retained bot thread",
+                            kind: "thread",
+                            parentId: "archive-review-bot-71",
+                            age: 100,
+                            archived: true,
+                          }),
+                        ]
                       : []),
                     ...Array.from({ length: 120 }, (_, index) =>
                       chat({
@@ -1145,7 +1167,36 @@ export function Column(): ReactNode {
           .getState()
           .setChatArchiveVisibility(EPIC_ID, ARCHIVE_VIEWS[view]);
       },
-      releaseArchiveCounts: () => heldArchiveCounts?.resolve(),
+      releaseArchiveCounts: () => {
+        heldArchiveCounts?.resolve();
+        delayedArchiveCounts?.resolve();
+        delayedArchiveCounts = null;
+      },
+      setArchived: (chatId, archived) => {
+        const { chats } = SESSION.store.getState();
+        const chat = chatRow(chats.byId, chatId);
+        if (chat === null) return;
+        if (!archived) delayedArchiveCounts = Promise.withResolvers<void>();
+        SESSION.store.setState({
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [chatId]: { ...chat, archivedAt: archived ? NOW : null },
+            },
+          },
+        });
+        void queryClient.refetchQueries({
+          type: "active",
+          predicate: ({ queryKey }) =>
+            hostQueryKeys.matchesTaskMethodOnAnyHost(
+              queryKey,
+              "epic.listArchivedChatRecords",
+              EPIC_ID,
+            ),
+        });
+      },
+      archivePageSize: (offset) => archivePageSizes.get(offset) ?? null,
       rename: (chatId, title) => {
         const { chats } = SESSION.store.getState();
         const chat = chatRow(chats.byId, chatId);

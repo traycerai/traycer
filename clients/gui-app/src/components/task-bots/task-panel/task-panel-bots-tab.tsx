@@ -1794,6 +1794,11 @@ function appendOutline(block: OutlineBlock) {
         epicId={epicId}
         sessionHostId={sessionHostId}
         bot={{ chat: bot, threads: archivedThreads }}
+        threadCount={
+          block.pagedArchive ? (
+            <SidebarArchiveThreadTotal chat={bot} />
+          ) : undefined
+        }
         fold={fold}
       />
     ),

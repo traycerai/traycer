@@ -9,6 +9,7 @@ import {
 import {
   ARCHIVED_CHAT_MAX_GROUPS,
   archivedChatGroupKey,
+  archivedChatIdentityKey,
   archivedChatPagesMatchRequest,
   type ArchivedChatGroup,
   type ArchivedChatPageRow,
@@ -40,6 +41,7 @@ const METHOD = "epic.listArchivedChatRecords";
 const PAGE_ROWS = 24;
 const NO_CHILDREN: readonly SidebarArchivePlan[] = [];
 const READ_FAILED = "failed";
+const NO_PAGES: ReadonlyMap<number, number> = new Map();
 
 export interface SidebarArchivePlan {
   readonly group: ArchivedChatGroup;
@@ -65,7 +67,8 @@ interface ArchiveState {
   >;
   readonly counts: Counts;
   readonly pages: ReadonlyMap<string, ReadonlyMap<number, Page>>;
-  readonly open: ReadonlySet<string>;
+  readonly open: ReadonlyMap<string, ArchivedChatGroup>;
+  readonly pagesInView: ReadonlyMap<string, ReadonlyMap<number, number>>;
 }
 
 function createArchiveStore() {
@@ -73,7 +76,8 @@ function createArchiveStore() {
     requested: new Map(),
     counts: new Map(),
     pages: new Map(),
-    open: new Set(),
+    open: new Map(),
+    pagesInView: new Map(),
   }));
 }
 
@@ -115,6 +119,7 @@ function ArchiveSourceState(props: {
   const { epicId, identity } = props;
   const [store] = useState(createArchiveStore);
   const requested = useStore(store, (state) => state.requested);
+  const open = useStore(store, (state) => state.open);
   const queryClient = useQueryClient();
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -131,7 +136,9 @@ function ArchiveSourceState(props: {
     return () => window.clearInterval(timer);
   }, [identity, queryClient]);
   const batches = useMemo(() => {
-    const groups = [...requested.values()].map((entry) => entry.group);
+    const groups = [...requested]
+      .filter(([key]) => !open.has(key))
+      .map(([, entry]) => entry.group);
     const batches: ArchivedChatGroup[][] = [];
     for (
       let index = 0;
@@ -140,7 +147,7 @@ function ArchiveSourceState(props: {
     )
       batches.push(groups.slice(index, index + ARCHIVED_CHAT_MAX_GROUPS));
     return batches;
-  }, [requested]);
+  }, [open, requested]);
   const scope = useMemo(() => ({ epicId, store }), [epicId, store]);
   return (
     <SidebarArchiveActive value>
@@ -150,6 +157,14 @@ function ArchiveSourceState(props: {
             key={JSON.stringify(groups.map(archivedChatGroupKey))}
             epicId={epicId}
             groups={groups}
+            store={store}
+          />
+        ))}
+        {[...open].map(([key, group]) => (
+          <OpenArchiveGroup
+            key={key}
+            epicId={epicId}
+            group={group}
             store={store}
           />
         ))}
@@ -171,15 +186,27 @@ function useArchiveQuery(request: ArchivedChatPagesRequest) {
     method: METHOD,
     params: request,
     cacheKeyIdentity: [scope],
-    options: { staleTime: 5_000, gcTime: 5_000, retry: false },
+    options: {
+      staleTime: 5_000,
+      gcTime: 5_000,
+      retry: false,
+      refetchOnMount: request.kind === "window" ? "always" : true,
+    },
   });
 }
 
-function ArchiveCountRead(props: {
+interface ArchiveCountReadProps {
   readonly epicId: string;
   readonly groups: ArchivedChatGroup[];
   readonly store: StoreApi<ArchiveState>;
-}) {
+}
+
+function ArchiveCountRead(props: ArchiveCountReadProps) {
+  useArchiveCountRead(props);
+  return null;
+}
+
+function useArchiveCountRead(props: ArchiveCountReadProps) {
   const { epicId, groups, store } = props;
   const request: ArchivedChatPagesRequest = {
     kind: "counts",
@@ -202,7 +229,7 @@ function ArchiveCountRead(props: {
       let changed = false;
       for (const [index, group] of groups.entries()) {
         const key = archivedChatGroupKey(group);
-        if (!state.requested.has(key)) continue;
+        if (!state.requested.has(key) && !state.open.has(key)) continue;
         const previous = counts.get(key);
         const result = answer?.[index];
         const next =
@@ -217,7 +244,32 @@ function ArchiveCountRead(props: {
       return changed ? { counts } : state;
     });
   }, [answer, data, groups, query.isError, store]);
-  return null;
+  return query.refetch;
+}
+
+function OpenArchiveGroup(props: {
+  readonly epicId: string;
+  readonly group: ArchivedChatGroup;
+  readonly store: StoreApi<ArchiveState>;
+}) {
+  const { epicId, group, store } = props;
+  const key = archivedChatGroupKey(group);
+  const groups = useMemo(() => [group], [group]);
+  const refetchCount = useArchiveCountRead({ epicId, groups, store });
+  const pages = useStore(
+    store,
+    (state) => state.pagesInView.get(key) ?? NO_PAGES,
+  );
+  return [...pages.keys()].map((offset) => (
+    <ArchivePageReader
+      key={offset}
+      epicId={epicId}
+      group={group}
+      offset={offset}
+      store={store}
+      refetchCount={refetchCount}
+    />
+  ));
 }
 
 /** The sidebar keeps its measured rows. Archive positions occupy slots in that same list. */
@@ -287,7 +339,8 @@ function ArchiveRowsWithScope(props: {
           key: `archive-error:${groupKey}`,
           nodeId: null,
           estimate: 36,
-          content: <ArchivePageRead plan={plan} offset={failed[0]} showError />,
+          archivePage: { plan, offset: failed[0] },
+          content: <ArchivePageFailure epicId={scope.epicId} />,
         });
         return;
       }
@@ -311,7 +364,7 @@ function ArchiveRowsWithScope(props: {
       else result.push(row);
     }
     return result;
-  }, [coarse, counts, knownChats, open, pages, rows]);
+  }, [coarse, counts, knownChats, open, pages, rows, scope.epicId]);
   return props.children(flattened);
 }
 
@@ -338,22 +391,47 @@ function appendSlots(input: {
     append,
   } = input;
   const estimate = plan.group.kind === "bots" ? 48 : chatEstimate;
-  for (let index = 0; index < total; index += 1) {
-    const offset = Math.floor(index / PAGE_ROWS) * PAGE_ROWS;
+  for (let offset = 0; offset < total; offset += PAGE_ROWS) {
     const page = held?.get(offset);
-    const row = page === READ_FAILED ? undefined : page?.[index - offset];
-    if (row && !shouldDrawSlot(plan, row, seen, knownChats)) continue;
-    result.push({
-      key: `archive-slot:${groupKey}:${index}`,
-      nodeId: null,
-      ...(row ? { chatId: row.chatId } : {}),
-      estimate,
-      archivePage: { plan, offset },
-      content: row ? <HeldArchiveRow row={row} plan={plan} /> : null,
-    });
-    if (!row) continue;
-    seen.add(row.chatId);
-    for (const child of plan.childGroups?.(row) ?? NO_CHILDREN) append(child);
+    const limit = Math.min(total - offset, PAGE_ROWS);
+    const archivePage = { plan, offset };
+    if (page === undefined) {
+      for (let index = 0; index < limit; index += 1)
+        result.push({
+          key: `archive-slot:${groupKey}:${offset + index}`,
+          nodeId: null,
+          estimate,
+          archivePage,
+          content: null,
+        });
+      continue;
+    }
+    if (page === READ_FAILED) continue;
+    const first = result.length;
+    for (const row of page.slice(0, limit)) {
+      if (!shouldDrawSlot(plan, row, seen, knownChats)) continue;
+      result.push({
+        key: `archive-chat:${archivedChatIdentityKey(row)}`,
+        nodeId: null,
+        chatId: row.chatId,
+        estimate,
+        archivePage,
+        content: <HeldArchiveRow row={row} plan={plan} />,
+      });
+      seen.add(row.chatId);
+      for (const child of plan.childGroups?.(row) ?? NO_CHILDREN) append(child);
+    }
+    if (first === result.length) {
+      // Rows already drawn elsewhere take no space. The raw page still
+      // belongs to the open group and can change on its next read.
+      result.push({
+        key: `archive-page:${groupKey}:${offset}`,
+        nodeId: null,
+        estimate: 0,
+        archivePage,
+        content: null,
+      });
+    }
   }
 }
 
@@ -428,7 +506,7 @@ function ArchiveDisclosure(props: {
           });
           return;
         }
-        toggleGroup(scope.store, key);
+        toggleGroup(scope.store, group);
       }}
     >
       <ChevronRight
@@ -444,11 +522,20 @@ function ArchiveDisclosure(props: {
   );
 }
 
-function toggleGroup(store: StoreApi<ArchiveState>, key: string): void {
+function toggleGroup(
+  store: StoreApi<ArchiveState>,
+  group: ArchivedChatGroup,
+): void {
+  const key = archivedChatGroupKey(group);
   store.setState((state) => {
-    const open = new Set(state.open);
-    if (!open.delete(key)) open.add(key);
-    return { open };
+    const open = new Map(state.open);
+    if (!open.delete(key)) {
+      open.set(key, group);
+      return { open };
+    }
+    const pages = new Map(state.pages);
+    pages.delete(key);
+    return { open, pages };
   });
 }
 
@@ -459,21 +546,25 @@ export function SidebarArchiveWorkerFold(props: {
   const scope = use(ArchiveScope);
   const { id, userId, hostId } = props.parent;
   if (scope === null || !userId || !hostId) return null;
-  const key = archivedChatGroupKey({
-    kind: "workers",
-    parent: { chatId: id, ownerUserId: userId, originHostId: hostId },
-  });
   return (
-    <ArchiveWorkerFold groupKey={key} store={scope.store} title={props.title} />
+    <ArchiveWorkerFold
+      group={{
+        kind: "workers",
+        parent: { chatId: id, ownerUserId: userId, originHostId: hostId },
+      }}
+      store={scope.store}
+      title={props.title}
+    />
   );
 }
 
 function ArchiveWorkerFold(props: {
-  readonly groupKey: string;
+  readonly group: ArchivedChatGroup;
   readonly store: StoreApi<ArchiveState>;
   readonly title: string;
 }): ReactNode {
-  const { groupKey, store, title } = props;
+  const { group, store, title } = props;
+  const groupKey = archivedChatGroupKey(group);
   const count = useStore(store, (state) => state.counts.get(groupKey)?.total);
   const open = useStore(store, (state) => state.open.has(groupKey));
   if (!count) return null;
@@ -481,7 +572,7 @@ function ArchiveWorkerFold(props: {
     <WorkerFoldButton
       title={title}
       open={open}
-      toggle={() => toggleGroup(store, groupKey)}
+      toggle={() => toggleGroup(store, group)}
     />
   );
 }
@@ -524,31 +615,53 @@ function ArchiveThreadTotal(props: {
   );
 }
 
-export function ArchivePageRead(props: {
+export function ArchivePageInterest(props: {
   readonly plan: SidebarArchivePlan;
   readonly offset: number;
-  readonly showError?: boolean;
-}) {
+}): null {
   const scope = use(ArchiveScope);
-  if (scope === null) return null;
-  return (
-    <ArchivePageReader {...props} epicId={scope.epicId} store={scope.store} />
-  );
+  const key = archivedChatGroupKey(props.plan.group);
+  const { offset } = props;
+  useEffect(() => {
+    if (scope === null) return;
+    const { store } = scope;
+    changePageInterest(store, key, offset, 1);
+    return () => changePageInterest(store, key, offset, -1);
+  }, [key, offset, scope]);
+  return null;
+}
+
+function changePageInterest(
+  store: StoreApi<ArchiveState>,
+  key: string,
+  offset: number,
+  delta: number,
+) {
+  store.setState((state) => {
+    const pagesInView = new Map(state.pagesInView);
+    const offsets = new Map(pagesInView.get(key));
+    const count = (offsets.get(offset) ?? 0) + delta;
+    if (count > 0) offsets.set(offset, count);
+    else offsets.delete(offset);
+    if (offsets.size) pagesInView.set(key, offsets);
+    else pagesInView.delete(key);
+    return { pagesInView };
+  });
 }
 
 function ArchivePageReader(props: {
-  readonly plan: SidebarArchivePlan;
+  readonly group: ArchivedChatGroup;
   readonly offset: number;
-  readonly showError?: boolean;
   readonly epicId: string;
   readonly store: StoreApi<ArchiveState>;
+  readonly refetchCount: () => Promise<unknown>;
 }) {
-  const { epicId, offset, store, plan } = props;
+  const { epicId, offset, store, group, refetchCount } = props;
   const request: ArchivedChatPagesRequest = {
     epicId,
     kind: "window",
     hasDocReplica: false,
-    group: plan.group,
+    group,
     position: { kind: "offset", offset },
     limit: PAGE_ROWS,
   };
@@ -560,10 +673,11 @@ function ArchivePageReader(props: {
     archivedChatPagesMatchRequest(request, data)
       ? data.rows
       : READ_FAILED;
-  const key = archivedChatGroupKey(plan.group);
+  const key = archivedChatGroupKey(group);
   useEffect(() => {
     if (data === undefined && !query.isError) return;
     store.setState((state) => {
+      if (!state.open.has(key)) return state;
       const sameGroup = state.pages.get(key);
       if (
         sameGroup &&
@@ -574,15 +688,38 @@ function ArchivePageReader(props: {
       groups.set(key, new Map(sameGroup).set(offset, page));
       return { pages: groups };
     });
-  }, [data, key, offset, page, query.isError, store]);
-  if (!props.showError) return null;
+    if (data?.kind !== "window" || page === READ_FAILED) return;
+    const total = store.getState().counts.get(key)?.total;
+    if (total === null || total === undefined) return;
+    const end = offset + page.length;
+    const mismatch =
+      data.next !== null
+        ? end >= total
+        : end !== total && (page.length > 0 || offset < total);
+    if (mismatch) void refetchCount();
+  }, [data, key, offset, page, query.isError, refetchCount, store]);
+  return null;
+}
+
+function ArchivePageFailure({ epicId }: { readonly epicId: string }) {
+  const queryClient = useQueryClient();
   return (
     <div className="flex items-center gap-2 px-2">
       <PanelListFailure list="bots" />
       <button
         className="text-ui-xs underline"
         type="button"
-        onClick={() => void query.refetch()}
+        onClick={() =>
+          void queryClient.refetchQueries({
+            type: "active",
+            predicate: ({ queryKey }) =>
+              hostQueryKeys.matchesTaskMethodOnAnyHost(
+                queryKey,
+                METHOD,
+                epicId,
+              ),
+          })
+        }
       >
         Try again
       </button>
