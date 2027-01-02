@@ -261,6 +261,7 @@ export type SettingList = {
 };
 export type SettingPreviewRequest = SettingKey & {
   operation: TargetedOperation;
+  inverseOf?: string;
   scope: ShareScope;
   action:
     | "share"

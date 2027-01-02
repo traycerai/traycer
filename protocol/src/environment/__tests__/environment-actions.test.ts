@@ -12,6 +12,7 @@ import {
   connectorSetupSchema,
   scopedReplacementSchema,
   settingCommitRequestSchema,
+  settingPreviewRequestSchema,
   monthlyTotalsSchema,
   workContextSchema,
   workStartSchema,
@@ -21,6 +22,29 @@ import { scopedBytes } from "./environment-operations-fixtures";
 import { actionBytes } from "./environment-actions-fixtures";
 
 describe("environment action contracts", () => {
+  it("keeps the operation being undone through settings preview and commit", () => {
+    const { request, previewRef } = scopedReplacementSchema.parse(
+      JSON.parse(actionBytes.replacement),
+    );
+    const preview = {
+      ...request,
+      action: "share",
+      inverseOf: "prior-operation",
+    };
+    const parsed = settingPreviewRequestSchema.parse(preview);
+    expect(parsed).toEqual(preview);
+    const commit = { ...parsed, previewRef };
+    expect(settingCommitRequestSchema.parse(commit)).toEqual(commit);
+    expect(
+      settingPreviewRequestSchema.safeParse({ ...preview, inverseOf: "" })
+        .success,
+    ).toBe(false);
+    expect(
+      settingCommitRequestSchema.safeParse({ ...commit, inverseOf: "" })
+        .success,
+    ).toBe(false);
+  });
+
   it("binds a task-owned turn to its home and host without granting other operations", () => {
     const start = workStartSchema.parse(JSON.parse(scopedBytes.start));
     const {

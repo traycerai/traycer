@@ -405,6 +405,7 @@ export const settingListSchema = lazySchema(() =>
 export const settingPreviewRequestSchema = lazySchema(() =>
   settingKey.extend({
     operation,
+    inverseOf: id.optional(),
     scope: shareScopeSchema,
     action: z.enum([
       "share",
