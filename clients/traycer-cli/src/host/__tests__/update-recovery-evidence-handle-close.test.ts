@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  utimesSync,
+  writeSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -162,6 +171,40 @@ describe("placedFileFingerprint - the opened descriptor is closed on every path"
       expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects an in-place rewrite of a chunk already read during the read", async () => {
+    const installDir = paths.hostInstallDir("production");
+    mkdirSync(installDir, { recursive: true });
+    const executablePath = join(installDir, "traycer-host");
+    const bytes = Buffer.alloc(1024 * 1024, 42);
+    writeFileSync(executablePath, bytes);
+    // Ensure a distinct modification time even on a coarse filesystem.
+    utimesSync(executablePath, 1, 1);
+    await writeHostInstallRecord("production", {
+      ...installRecord("1.2.3", executablePath),
+      executableSha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    let changed = false;
+    closeTracking.onHandleOpened = (handle) => {
+      const read = handle.read.bind(handle);
+      vi.spyOn(handle, "read").mockImplementationOnce(async (...args) => {
+        const first = await read(...args);
+        const writer = openSync(executablePath, "r+");
+        try {
+          changed = writeSync(writer, Buffer.from([0]), 0, 1, 0) === 1;
+        } finally {
+          closeSync(writer);
+        }
+        return first;
+      });
+    };
+    const evidence = await readAttemptRecoveryEvidence(
+      "production",
+      paths.hostHomeDir("production"),
+    );
+    expect(changed).toBe(true);
+    expect(evidence.installed).toEqual({ kind: "unreadable" });
+  });
+
   it("closes the handle exactly once when the stat identity changes between the two reads", async () => {
     const installDir = paths.hostInstallDir("production");
     mkdirSync(installDir, { recursive: true });
@@ -180,8 +223,8 @@ describe("placedFileFingerprint - the opened descriptor is closed on every path"
       const realStat = handle.stat.bind(handle);
       vi.spyOn(handle, "stat").mockImplementation(async () => {
         statCallCount += 1;
-        const stats = await realStat();
-        return statCallCount === 1 ? stats : { ...stats, ino: stats.ino + 1 };
+        const stats = await realStat({ bigint: true });
+        return statCallCount === 1 ? stats : { ...stats, ino: stats.ino + 1n };
       });
     };
 
