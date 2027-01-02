@@ -1,4 +1,8 @@
-import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
+import { GroupNewTaskButton } from "@/components/task-bots/group-new-task-button";
+import {
+  TaskEnvironmentContext,
+  type TaskHome,
+} from "@/components/environments/task-environment-context";
 import {
   Fragment,
   useContext,
@@ -112,6 +116,7 @@ import {
   TASK_LIST_SECTION_ROWS_CLASS,
 } from "./side-strip-tokens";
 import {
+  TASK_LIST_PERSONAL_ID,
   groupInputFromTask,
   groupTaskList,
   mergeVisibleSectionOrder,
@@ -159,6 +164,7 @@ interface PinnedTaskInfo {
 
 /** What a row of the list reads besides its own tab. */
 interface RowContext {
+  readonly groupHomes: ReadonlyMap<string, TaskHome>;
   readonly controller: TabStripController;
   readonly handlers: SideStripHandlers;
   readonly groupBy: TaskListGroupBy;
@@ -258,6 +264,17 @@ export function TaskList(props: {
   const pinnedData = pinnedQuery.data;
   const pinnedKnown = pinnedData !== undefined;
   const directory = useContext(TaskEnvironmentContext);
+  const groupHomes = useMemo(() => {
+    const homes = new Map<string, TaskHome>();
+    if (groupBy === "environment" && directory) {
+      for (const home of directory.joined) {
+        const key =
+          home.personal && home.isDefault ? TASK_LIST_PERSONAL_ID : home.id;
+        homes.set(key, home);
+      }
+    }
+    return homes;
+  }, [directory, groupBy]);
   const placedRows = useMemo(() => {
     const placed = withCloudPinPlacement(rows, pinnedData);
     if (!directory) return placed;
@@ -501,6 +518,7 @@ export function TaskList(props: {
     0,
   );
   const context: RowContext = {
+    groupHomes,
     controller,
     handlers,
     groupBy,
@@ -1827,6 +1845,7 @@ function TaskListSectionHeader(props: {
   const canMoveUp = canReorder && sectionIndex > 0;
   const canMoveDown =
     canReorder && sectionIndex < context.headedSectionKeys.length - 1;
+  const home = context.groupHomes.get(section.key);
   const dragProps = context.sectionDrag.headerPointerProps(section.key);
 
   const toggleFold = (): void => {
@@ -1852,6 +1871,7 @@ function TaskListSectionHeader(props: {
             dragProps={dragProps}
             onToggleFold={toggleFold}
           />
+          {home ? <GroupNewTaskButton home={home} onNavigate={null} /> : null}
           {marked ? (
             <span className="flex shrink-0 items-center">
               <TaskListFoldMark needsYou={needsYou} working={working} />

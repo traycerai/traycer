@@ -1,3 +1,7 @@
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
+import * as draftTarget from "@/components/environments/use-live-draft-target";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { groupTaskFixture } from "./group-task-fixture";
 import { StrictMode, type ReactNode } from "react";
 import {
   act,
@@ -202,6 +206,74 @@ describe("the Tabs line", () => {
     const header = screen.getByTestId("task-list-header");
     expect(within(header).getByText("Tabs")).toBeTruthy();
     expect(screen.getByTestId("task-list-count").textContent).toBe("2");
+  });
+
+  it("starts from a folded empty group instead of the focused task and rechecks its rights", async () => {
+    const { page, teams, joined } = groupTaskFixture();
+    const [home, production] = joined;
+    const auth = useAuthStore.getState();
+    const metadata = { userId: "user-1", username: "Ada", directory: page };
+    const suggest = vi.spyOn(draftTarget, "suggestDraftHome");
+    try {
+      useAuthStore.setState({
+        contextMetadata: metadata,
+        shareableTeams: teams,
+      });
+      world.environments = joined.map((row) => ({
+        id: row.id,
+        directoryId: row.id,
+        ownerId: row.ownerId,
+        bucket: "team",
+        homeKind: row.isDefault ? "default" : "named",
+        hostId: null,
+        label: row.name,
+      }));
+      openTabs([epicTab("a")], [mine("a")], "a");
+      useSideTabStripStore.setState({ groupBy: "environment" });
+      render(
+        <TaskEnvironmentContext
+          value={{ joined, byTask: new Map([["a", home]]) }}
+        >
+          <Mount />
+        </TaskEnvironmentContext>,
+      );
+      fireEvent.click(await screen.findByTestId("task-list-new-task"));
+      const first = useLandingDraftStore.getState().activeDraftId;
+      expect(suggest).toHaveBeenCalledWith(first, home);
+
+      const section = () =>
+        within(screen.getByTestId("task-list-section-header-" + production.id));
+      const fold = section().getByRole("button", { name: /Production/ });
+      fireEvent.click(fold);
+      const add = section().getByRole("button", { name: "New task" });
+      fireEvent.click(add);
+      const second = useLandingDraftStore.getState().activeDraftId;
+      expect(second).not.toBe(first);
+      expect(suggest).toHaveBeenLastCalledWith(second, production);
+      expect(
+        section()
+          .getByRole("button", { name: /Production/ })
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
+      expect(
+        useLandingDraftStore.getState().drafts.map((row) => row.id),
+      ).toEqual([first, second]);
+
+      act(() =>
+        useAuthStore.setState({
+          contextMetadata: {
+            ...metadata,
+            directory: { ...page, authorized: [page.authorized[0]] },
+          },
+        }),
+      );
+      fireEvent.click(add);
+      expect(suggest).toHaveBeenCalledTimes(2);
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
+    } finally {
+      suggest.mockRestore();
+      act(() => useAuthStore.setState(auth));
+    }
   });
 
   it("starts a new task from its plus", async () => {
