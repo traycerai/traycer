@@ -2,6 +2,7 @@ import type { Pluggable, PluggableList } from "unified";
 import { rehypeBracketedHostLinks } from "./rehype-bracketed-host-links";
 import { rehypeCustomMermaid } from "./rehype-custom-mermaid";
 import { rehypeCustomWireframe } from "./rehype-custom-wireframe";
+import { rehypeRootFileLinks } from "./rehype-root-file-links";
 import { rehypeTraycerAgentReferences } from "./rehype-traycer-agent-references";
 import {
   rehypeStreamingTailTraycerArtifactReferences,
@@ -19,6 +20,7 @@ import { rehypeTraycerTicket } from "./rehype-traycer-ticket";
 // full-document repair path, and TextSegment peels next-steps before render.
 const PRODUCT_REHYPE_PLUGINS: PluggableList = [
   rehypeBracketedHostLinks,
+  rehypeRootFileLinks,
   rehypeCustomMermaid,
   rehypeCustomWireframe,
   rehypeTraycerChat,
