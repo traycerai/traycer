@@ -105,6 +105,7 @@ import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import {
   connectorsDestination,
   creditsDestination,
+  retireAskedAccount,
   useSettingsScopeStore,
 } from "@/stores/settings/settings-scope-store";
 import {
@@ -2080,6 +2081,7 @@ export class TabNavigationController {
     historyStep: boolean,
     navigate: NavigateFn,
   ): void {
+    if (historyStep) retireAskedAccount();
     const location = this.takeAskedAccount(arrival, navigate);
     if (location.pathname === "/draft/new") {
       this.resolveDraftEntry(location, navigate);

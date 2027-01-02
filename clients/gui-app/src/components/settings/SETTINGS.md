@@ -1149,8 +1149,9 @@ Account; the rest is the app itself.
   opens it for a named account; `/settings/credits?account=personal` or
   `?account=<team id>` does so from outside. The address is taken once
   (`takeAskedAccount`) and loses the parameter; any later pick wins, and leaving
-  the page drops what is left of the ask. Connectors takes the same parameter
-  through the same code (`useAskedAccount`).
+  the page drops what is left of the ask. So does a step through the history,
+  also to another entry of the same page (`retireAskedAccount`). Connectors takes
+  the same parameter through the same code (`useAskedAccount`).
   A team's amount and link show only while the environment list holds the team
   and the picker is on it (`useListedTeam`, which the picker reads too). Until
   then the page waits, or says what is wrong with the team it was asked for. A

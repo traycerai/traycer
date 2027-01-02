@@ -12,6 +12,7 @@ import {
   createRoute,
   createRouter,
   useRouterState,
+  type RouterHistory,
 } from "@tanstack/react-router";
 import {
   act,
@@ -44,6 +45,7 @@ import {
 } from "@/components/settings/panels/__tests__/credits-environment-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { epicPathname } from "@/lib/routes";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
@@ -63,11 +65,13 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionDeparture } from "@/stores/tabs/settings-open-intent-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { overlayPromotion } from "@/stores/tabs/system-overlay-registry";
 import {
   setSystemModalsAvailable,
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import {
+  useSystemModalPromotion,
   useSystemPageBecomesModal,
   useSystemTabModalController,
   type SystemTabModalApi,
@@ -159,7 +163,10 @@ const ACME_LINE = `Connectors of team:${ACME.environmentId}`;
 const BETA_LINE = `Connectors of team:${BETA.environmentId}`;
 const BETA_PICK = { kind: "team", environmentId: BETA.environmentId } as const;
 
-const shell: { modal: SystemTabModalApi | null } = { modal: null };
+const shell: {
+  modal: SystemTabModalApi | null;
+  promote: ((onRejected: () => void) => void) | null;
+} = { modal: null, promote: null };
 
 function SettingsBody(props: {
   readonly section: SettingsSectionId;
@@ -188,8 +195,8 @@ const PHONE_SECTIONS: Readonly<Record<string, SettingsSectionId>> = {
   "/settings/credits": "credits",
 };
 
-/** The phone's Settings page, mounted only while a Settings route is shown. */
-function PhoneSettings(props: {
+/** Settings as a page: the phone's, or the tab the modal was opened into. */
+function SettingsPage(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
   useSettingsSectionDeparture(props.section);
@@ -199,28 +206,36 @@ function PhoneSettings(props: {
 function Shell(): ReactNode {
   useSystemPageBecomesModal();
   const modal = useSystemTabModalController();
+  const promote = useSystemModalPromotion(modal.active);
+  const heldAsTab = useTabsStore(
+    (state) => state.systemTabs.settings?.openedAsTab === true,
+  );
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  let surface: "modal" | "route" | null = null;
+  let surface: "modal" | "tab" | "route" | null = null;
   if (modal.active?.kind === "settings") surface = "modal";
+  else if (heldAsTab && pathname.startsWith("/settings/")) surface = "tab";
   else if (pathname.startsWith("/settings/")) surface = "route";
   useSettingsVisit(surface);
   useEffect(() => {
     shell.modal = modal;
+    shell.promote = promote;
     setSystemTabModalApi(modal);
     return () => setSystemTabModalApi(null);
-  }, [modal]);
-  const phoneSection =
-    window.innerWidth === PHONE_WIDTH ? PHONE_SECTIONS[pathname] : undefined;
+  }, [modal, promote]);
+  const pageSection =
+    window.innerWidth === PHONE_WIDTH || heldAsTab
+      ? PHONE_SECTIONS[pathname]
+      : undefined;
   return (
     <>
       <TabNavigationRouteBridge />
       {modal.active?.kind === "settings" ? (
         <ModalBody section={modal.active.section} />
       ) : null}
-      {phoneSection === undefined ? null : (
-        <PhoneSettings section={phoneSection} />
+      {pageSection === undefined ? null : (
+        <SettingsPage section={pageSection} />
       )}
       <Outlet />
     </>
@@ -228,6 +243,15 @@ function Shell(): ReactNode {
 }
 
 function openRouter(entries: ReadonlyArray<string>) {
+  return openRouterOn(
+    createMemoryHistory({
+      initialEntries: [...entries],
+      initialIndex: entries.length - 1,
+    }),
+  );
+}
+
+function openRouterOn(history: RouterHistory) {
   const rootRoute = createRootRoute({
     validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
     component: Shell,
@@ -238,10 +262,7 @@ function openRouter(entries: ReadonlyArray<string>) {
         createRoute({ getParentRoute: () => rootRoute, path }),
       ),
     ),
-    history: createMemoryHistory({
-      initialEntries: [...entries],
-      initialIndex: entries.length - 1,
-    }),
+    history,
   });
   const queryClient: QueryClient = makeCreditsQueryClient();
   render(
@@ -325,6 +346,7 @@ beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   __resetTabNavigationHydrationForTesting();
   shell.modal = null;
+  shell.promote = null;
   creditsAuth.teamTransport.mockReset();
   creditsAuth.listEnvironments.mockReset();
   creditsAuth.summaryTransport.mockReset();
@@ -548,6 +570,132 @@ describe.each(WIDTHS)(
     });
   },
 );
+
+describe("a step back from a refused Connectors address on a phone", () => {
+  beforeEach(() => {
+    setWindowWidth(PHONE_WIDTH);
+    pickTeam(BETA);
+  });
+
+  /** Connectors opened plainly, then asked for a team the person is not in. */
+  async function refusedOverConnectors() {
+    const opened = openRouter([seedTask(), CONNECTORS]);
+    expect(await screen.findByText(BETA_LINE)).toBeTruthy();
+    await act(() =>
+      opened.router.navigate({
+        href: connectorsAddress(STRANGER.teamId),
+      }),
+    );
+    // The address is rewritten without the account, and the ask is still made.
+    expect(await screen.findByText(NO_ACCESS)).toBeTruthy();
+    expect(opened.router.state.location.search).not.toHaveProperty("account");
+    return opened;
+  }
+
+  it("goes back to the saved pick's connectors and drops the ask", async () => {
+    const { router, queryClient } = await refusedOverConnectors();
+
+    act(() => router.history.back());
+
+    expect(await screen.findByText(BETA_LINE)).toBeTruthy();
+    expect(screen.queryByText(NO_ACCESS)).toBeNull();
+    // The team turns up in the list: nothing may move the picker to it.
+    await teamsBecome(queryClient, [ACME, BETA, STRANGER]);
+    expect(screen.getByText(BETA_LINE)).toBeTruthy();
+    expect(pick()).toEqual(BETA_PICK);
+  });
+
+  it("does not bring the refusal back on Forward and Back again", async () => {
+    const { router } = await refusedOverConnectors();
+
+    act(() => router.history.back());
+    expect(await screen.findByText(BETA_LINE)).toBeTruthy();
+    act(() => router.history.forward());
+    await waitFor(() =>
+      expect(router.history.location.state.__TSR_index).toBe(2),
+    );
+
+    expect(await screen.findByText(BETA_LINE)).toBeTruthy();
+    expect(screen.queryByText(NO_ACCESS)).toBeNull();
+    act(() => router.history.back());
+    expect(await screen.findByText(BETA_LINE)).toBeTruthy();
+    expect(screen.queryByText(NO_ACCESS)).toBeNull();
+  });
+});
+
+describe("a Connectors address still waiting for the environment list", () => {
+  /** Holds the list until the returned release. */
+  function holdEnvironmentList(): () => void {
+    const held = Promise.withResolvers<void>();
+    const listed = creditsAuth.listEnvironments.getMockImplementation();
+    if (listed === undefined) throw new Error("No environment list is set.");
+    creditsAuth.listEnvironments.mockImplementation(async () => {
+      await held.promise;
+      return listed();
+    });
+    return () => held.resolve();
+  }
+
+  /** The app's own history, which the step back behind a page is read from. */
+  async function openWaiting() {
+    const release = holdEnvironmentList();
+    const history = createPersistentMemoryHistory(null, null);
+    history.push(seedTask());
+    history.push(connectorsAddress(ACME.teamId));
+    const { router } = openRouterOn(history);
+    await waitFor(() =>
+      expect(router.state.location.search).not.toHaveProperty("account"),
+    );
+    await waitFor(() =>
+      expect(creditsAuth.listEnvironments).toHaveBeenCalled(),
+    );
+    expect(screen.queryByText(PAGE_LINE)).toBeNull();
+    return { router, release };
+  }
+
+  async function expectAcme(release: () => void): Promise<void> {
+    release();
+
+    expect(await screen.findByText(ACME_LINE)).toBeTruthy();
+    expect(pick()).toEqual({
+      kind: "team",
+      environmentId: ACME.environmentId,
+    });
+  }
+
+  it("keeps the ask when the modal is opened as a tab", async () => {
+    const { router, release } = await openWaiting();
+    await waitFor(() => expect(shell.modal?.active?.kind).toBe("settings"));
+
+    act(() => {
+      const active = shell.modal?.active ?? null;
+      if (active === null || shell.promote === null)
+        throw new Error("No modal to open as a tab.");
+      overlayPromotion(active)?.prepare();
+      shell.promote(() => undefined);
+    });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(CONNECTORS),
+    );
+    expect(screen.queryByTestId("settings-modal")).toBeNull();
+
+    await expectAcme(release);
+  });
+
+  it("keeps the ask when a phone's page becomes the modal", async () => {
+    setWindowWidth(PHONE_WIDTH);
+    const { router, release } = await openWaiting();
+
+    act(() => {
+      setWindowWidth(DESKTOP_WIDTH);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(await screen.findByTestId("settings-modal")).toBeTruthy();
+    expect(router.state.location.pathname).not.toBe(CONNECTORS);
+
+    await expectAcme(release);
+  });
+});
 
 describe("a Connectors address with a # part", () => {
   it.each(WIDTHS)(

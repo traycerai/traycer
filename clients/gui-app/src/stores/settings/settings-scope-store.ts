@@ -96,6 +96,17 @@ export function connectorsDestination(
   return { act, account: payer === null ? null : { payer, act }, catalogueId };
 }
 
+/**
+ * A step through the history leaves the page an account was asked for, also for
+ * an entry of the same page. A page on its way to the modal is not left.
+ */
+export function retireAskedAccount(): void {
+  const { credits, connectors, handoffPending } =
+    useSettingsScopeStore.getState();
+  if (handoffPending || (credits === null && connectors === null)) return;
+  useSettingsScopeStore.setState({ credits: null, connectors: null });
+}
+
 /** The service whose row the open page was asked for. Answers it once. */
 export function takeAskedConnector(): string | null {
   const { connectors } = useSettingsScopeStore.getState();
