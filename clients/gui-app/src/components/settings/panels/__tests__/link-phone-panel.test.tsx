@@ -5,7 +5,7 @@
  * the confirmation card), a rejection resumes rotation with a fresh code,
  * and the one-time nature of a code is stated in copy.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -76,6 +76,7 @@ import {
   claimedStatus,
   claimedStatusWithCode,
   queryResultWithCode,
+  renderWithQueryClient,
   statusResult,
 } from "./link-phone-panel-test-support";
 import { LinkPhonePanel } from "../link-phone-panel";
@@ -99,7 +100,7 @@ afterEach(() => {
 describe("LinkPhonePanel", () => {
   it("counts down to the next mint from the shown code's expiry and ticks locally", () => {
     mocks.useAuthLinkLoginCode.mockReturnValue(queryResultWithCode(Date.now()));
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     // TTL 60s, rotation lead 10s -> the next code lands 50s after mint.
     expect(screen.getByTestId("link-phone-countdown").textContent).toBe(
       "New code in 50s",
@@ -121,7 +122,7 @@ describe("LinkPhonePanel", () => {
 
   it("watches only the displayed code; its claim swaps the QR for the confirmation and approves", () => {
     mocks.useAuthLinkLoginCode.mockReturnValue(queryResultWithCode(Date.now()));
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     // The watch is on exactly the displayed code.
     const watched = mocks.useAuthLinkLoginStatus.mock.calls
       .map((call: unknown[]) => call[0])
@@ -166,7 +167,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-reject").click();
     });
@@ -185,7 +186,7 @@ describe("LinkPhonePanel", () => {
       ...queryResultWithCode(Date.now()),
       data: { code: "AAAAA-AAAAA", expires_in: 60, expires_at: 1 },
     });
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     mocks.useAuthLinkLoginCode.mockReturnValue({
       ...queryResultWithCode(Date.now()),
       data: { code: "BBBBB-BBBBB", expires_in: 60, expires_at: 2 },
@@ -204,7 +205,7 @@ describe("LinkPhonePanel", () => {
   it("another surface's supersession renders as a state, never an unprompted mint", () => {
     const codeQuery = queryResultWithCode(Date.now());
     mocks.useAuthLinkLoginCode.mockReturnValue(codeQuery);
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     // The server reports the displayed code gone — another surface minted
     // over it. Rendered as the superseded state, never an automatic re-mint
     // (that would supersede the other surface right back, ping-ponging
@@ -236,7 +237,7 @@ describe("LinkPhonePanel", () => {
   it("an EXTERNAL rejection reads as rejected, with the same explicit restart", () => {
     const codeQuery = queryResultWithCode(Date.now());
     mocks.useAuthLinkLoginCode.mockReturnValue(codeQuery);
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     mocks.useAuthLinkLoginStatus.mockReturnValue(
       statusResult({ status: "denied", claimant: null }),
     );
@@ -260,7 +261,7 @@ describe("LinkPhonePanel", () => {
       isError: true,
       error: new LinkLoginMintError("claim-pending"),
     });
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.queryByTestId("link-phone-awaiting-elsewhere")).toBeNull();
     expect(screen.getByTestId("link-phone-instructions")).toBeTruthy();
   });
@@ -275,7 +276,7 @@ describe("LinkPhonePanel", () => {
       error: new LinkLoginMintError("claim-pending"),
     });
     mocks.useAuthLinkLoginStatus.mockReturnValue(statusResult("gone"));
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByTestId("link-phone-awaiting-elsewhere")).toBeTruthy();
     expect(screen.queryByTestId("link-phone-superseded")).toBeNull();
     expect(screen.queryByTestId("link-phone-countdown")).toBeNull();
@@ -292,7 +293,7 @@ describe("LinkPhonePanel", () => {
       variables: { code: "ABCDE-FGHJK", approve: false },
       mutate: vi.fn(),
     });
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     // The REJECT round-trip is in flight: its button spins, Approve does
     // not — it only disables.
     expect(screen.getByTestId("link-phone-reject-spinner")).toBeTruthy();
@@ -318,7 +319,7 @@ describe("LinkPhonePanel", () => {
         },
       }),
     );
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const line = screen.getByTestId("link-phone-claimant").textContent;
     expect(line).toBe("192.168.29.246 · just now");
   });
@@ -328,7 +329,7 @@ describe("LinkPhonePanel", () => {
     mocks.useAuthLinkLoginStatus.mockReturnValue(
       statusResult(claimedStatus(Date.now(), "TraycerMobile/1.0 (iPhone)")),
     );
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByTestId("link-phone-confirm")).toBeTruthy();
     // The status poll is FROZEN (the mock never changes): the local claim
     // deadline alone must retire the card once the window + grace elapse —
@@ -365,7 +366,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-approve").click();
     });
@@ -395,7 +396,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-approve").click();
     });
@@ -426,7 +427,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-approve").click();
     });
@@ -457,7 +458,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-approve").click();
     });
@@ -491,7 +492,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-approve").click();
     });
@@ -553,7 +554,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-reject").click();
     });
@@ -583,7 +584,7 @@ describe("LinkPhonePanel", () => {
       ),
     };
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     act(() => {
       screen.getByTestId("link-phone-approve").click();
     });
@@ -630,7 +631,7 @@ describe("LinkPhonePanel", () => {
     mocks.useAuthLinkLoginStatus.mockReturnValue(
       statusResult(claimedStatus(Date.now(), "iPhone 16 Pro")),
     );
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByTestId("link-phone-confirm").textContent).toContain(
       "Approve sign-in from iPhone 16 Pro?",
     );
@@ -646,7 +647,7 @@ describe("LinkPhonePanel", () => {
     );
     const respond = respondIdle();
     mocks.useRespondLinkLoginMutation.mockReturnValue(respond);
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const card = screen.getByTestId("link-phone-confirm");
     expect(screen.getByTestId("link-phone-match-code").textContent).toBe("47");
     expect(card.textContent).toContain("Does your phone show 47?");
@@ -676,7 +677,7 @@ describe("LinkPhonePanel", () => {
     mocks.useAuthLinkLoginStatus.mockReturnValue(
       statusResult(claimedStatusWithCode(Date.now(), "iPhone 16 Pro", null)),
     );
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const warning = screen.getByTestId("link-phone-no-match-code");
     expect(warning.textContent).toContain(
       "This phone did not show a sign-in code.",
@@ -716,7 +717,7 @@ describe("LinkPhonePanel", () => {
     mocks.useAuthLinkLoginStatus.mockReturnValue(
       statusResult(claimedStatusWithCode(Date.now(), "iPhone 16 Pro", "47")),
     );
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByTestId("link-phone-match-code").textContent).toBe("47");
 
     mocks.useAuthLinkLoginStatus.mockReturnValue(
@@ -762,7 +763,7 @@ describe("LinkPhonePanel", () => {
         claimant: { ...status.claimant, claimExpiresAt: Date.now() + 119_000 },
       }),
     );
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     const countdown = () =>
       screen.getByTestId("link-phone-claim-countdown").textContent;
     expect(countdown()).toBe("Expires in 1:59");
@@ -805,7 +806,7 @@ describe("LinkPhonePanel", () => {
     mocks.useAuthLinkLoginStatus.mockReturnValue(
       statusResult(claimedStatus(Date.now(), "iPhone 16 Pro")),
     );
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.queryByTestId("link-phone-match-code")).toBeNull();
     expect(screen.getByTestId("link-phone-confirm").textContent).not.toContain(
       "Does your phone show",
@@ -814,7 +815,7 @@ describe("LinkPhonePanel", () => {
 
   it("shows the typeable code for the manual-entry path", () => {
     mocks.useAuthLinkLoginCode.mockReturnValue(queryResultWithCode(Date.now()));
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByText("ABCDE-FGHJK")).toBeTruthy();
   });
 });

@@ -9,6 +9,7 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { HostRuntimeContext } from "@/lib/host/runtime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   claimedStatusWithCode,
@@ -19,7 +20,6 @@ import {
 const mocks = vi.hoisted(() => ({
   useAuthLinkLoginCode: vi.fn(),
   useAuthLinkLoginStatus: vi.fn(),
-  binding: null as RealSignInBinding["binding"] | null,
 }));
 
 vi.mock("@/hooks/auth/use-link-login-code-query", () => ({
@@ -33,19 +33,6 @@ vi.mock("@/hooks/auth/use-link-login-status-query", () => ({
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://platform.test/sign-in" }),
 }));
-vi.mock("@/lib/host/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useHostBinding: () => mocks.binding,
-}));
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => mocks.binding,
-  useAuthService: () => {
-    if (mocks.binding === null) throw new Error("no binding");
-    return mocks.binding.auth;
-  },
-}));
-
 import { LinkPhonePanel } from "../link-phone-panel";
 
 let signIn: RealSignInBinding | null = null;
@@ -61,7 +48,9 @@ async function pressApproveHeld(): Promise<void> {
   const client = queryClient;
   render(
     <QueryClientProvider client={client}>
-      <LinkPhonePanel />
+      <HostRuntimeContext.Provider value={realSignIn().binding}>
+        <LinkPhonePanel />
+      </HostRuntimeContext.Provider>
     </QueryClientProvider>,
   );
   onlineManager.setOnline(false);
@@ -82,7 +71,6 @@ async function release(): Promise<void> {
 
 beforeEach(async () => {
   signIn = await createRealSignInBinding();
-  mocks.binding = signIn.binding;
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -97,7 +85,6 @@ afterEach(() => {
   onlineManager.setOnline(true);
   signIn?.dispose();
   signIn = null;
-  mocks.binding = null;
   queryClient?.clear();
   queryClient = null;
   useAuthStore.getState().setSignedOut();

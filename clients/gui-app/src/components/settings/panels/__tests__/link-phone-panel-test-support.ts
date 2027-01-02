@@ -1,4 +1,16 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, type RenderResult } from "@testing-library/react";
+import { createElement, type ReactElement, type ReactNode } from "react";
 import { vi } from "vitest";
+
+/** The app always gives the panel a query client; so does every render here. */
+export function renderWithQueryClient(ui: ReactElement): RenderResult {
+  const client = new QueryClient();
+  return render(ui, {
+    wrapper: (props: { readonly children: ReactNode }) =>
+      createElement(QueryClientProvider, { client, children: props.children }),
+  });
+}
 
 export function queryResultWithCode(nowMs: number) {
   return {

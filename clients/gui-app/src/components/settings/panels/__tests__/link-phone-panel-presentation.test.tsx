@@ -6,7 +6,7 @@
  * behaviour is covered by link-phone-panel.test.tsx, and duplicating it would
  * only pin the same logic twice.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LinkLoginMintError } from "@/lib/auth/link-login-mint-error";
@@ -78,6 +78,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://platform.test/sign-in" }),
 }));
 
+import { renderWithQueryClient } from "./link-phone-panel-test-support";
 import { LinkPhonePanel } from "../link-phone-panel";
 
 const REMINT_SECONDS = 50;
@@ -124,7 +125,7 @@ afterEach(() => {
 describe("LinkPhonePanel presentation", () => {
   it("counts the text line down to the next code and holds at zero", () => {
     mocks.useLinkLoginWatch.mockReturnValue(showing(Date.now(), "ABCDE-FGHJK"));
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const secondsLeft = () =>
       screen.getByTestId("link-phone-countdown").textContent;
 
@@ -150,7 +151,7 @@ describe("LinkPhonePanel presentation", () => {
 
   it("frames the tile with a static band that does not track the countdown", () => {
     mocks.useLinkLoginWatch.mockReturnValue(showing(Date.now(), "ABCDE-FGHJK"));
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const frame = () => screen.getByTestId("link-phone-tile-frame");
     const before = frame().outerHTML;
 
@@ -168,7 +169,7 @@ describe("LinkPhonePanel presentation", () => {
 
   it("mounts a fresh tile when the code rotates", () => {
     mocks.useLinkLoginWatch.mockReturnValue(showing(Date.now(), "AAAAA-AAAAA"));
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     const first = screen.getByTestId("link-phone-qr-surface");
     expect(first.className).toContain("fade-in-0");
 
@@ -180,7 +181,7 @@ describe("LinkPhonePanel presentation", () => {
 
   it("keeps the panel's shape while a code is being regenerated", () => {
     mocks.useLinkLoginWatch.mockReturnValue(showing(Date.now(), "ABCDE-FGHJK"));
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     const rows = () =>
       screen.getByTestId("link-phone-instructions").parentElement?.children
         .length;
@@ -221,7 +222,7 @@ describe("LinkPhonePanel presentation", () => {
 
   it("shows the code with its scan instructions", () => {
     mocks.useLinkLoginWatch.mockReturnValue(showing(Date.now(), "ABCDE-FGHJK"));
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByTestId("link-phone-qr")).toBeTruthy();
     expect(screen.getByTestId("link-phone-instructions").textContent).toBe(
       "In the mobile app, tap Scan QR code, or enter this code:",
@@ -241,7 +242,7 @@ describe("LinkPhonePanel presentation", () => {
       deadKind: null,
       code: codeQuery({ data: null, isError: false, error: null }),
     });
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const confirm = screen.getByTestId("link-phone-confirm");
     expect(confirm.textContent).toContain("Approve sign-in from an iPhone?");
     expect(screen.getByTestId("link-phone-claimant").textContent).toBe(
@@ -274,7 +275,7 @@ describe("LinkPhonePanel presentation", () => {
       variables: { code: "ABCDE-FGHJK", approve: false },
       mutate: vi.fn(),
     });
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     expect(screen.getByTestId("link-phone-reject-spinner")).toBeTruthy();
     expect(screen.queryByTestId("link-phone-approve-spinner")).toBeNull();
     expect(
@@ -301,7 +302,7 @@ describe("LinkPhonePanel presentation", () => {
       deadKind: "superseded",
       code: codeQuery({ data: null, isError: false, error: null }),
     });
-    const view = render(<LinkPhonePanel />);
+    const view = renderWithQueryClient(<LinkPhonePanel />);
     const superseded = screen.getByTestId("link-phone-superseded");
     expect(superseded.textContent).toContain("This code is no longer active.");
     expect(superseded.textContent).toContain(
@@ -335,7 +336,7 @@ describe("LinkPhonePanel presentation", () => {
         error: new LinkLoginMintError("claim-pending"),
       }),
     });
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     const awaiting = screen.getByTestId("link-phone-awaiting-elsewhere");
     expect(awaiting.textContent).toContain(
       "A phone is waiting for your approval on another device or browser.",
@@ -371,7 +372,7 @@ describe("LinkPhonePanel presentation", () => {
       deadKind: null,
       code: codeQuery({ data: null, isError: false, error: null }),
     });
-    render(<LinkPhonePanel />);
+    renderWithQueryClient(<LinkPhonePanel />);
     // Metadata the server never observed is left out rather than confessed —
     // "just now" is the one part always true, and it anchors the line alone.
     expect(screen.getByTestId("link-phone-claimant").textContent).toBe(

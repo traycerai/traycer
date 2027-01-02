@@ -1078,7 +1078,8 @@ Account; the rest is the app itself.
   Diagnostics.
 - **Account** - Profile and sign-in, Sessions, Link mobile app and Invite a
   friend. Read through the window's own host, never
-  through the picker. The list is headed **Signed-in sessions**. A row's
+  through the picker. Link mobile app has **Get the app** under the code, with a
+  row for each phone's store. Sessions' list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
   badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
   **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
