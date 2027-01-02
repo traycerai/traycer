@@ -1,3 +1,4 @@
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { VirtuosoHandle } from "react-virtuoso";
@@ -243,6 +244,8 @@ export function ModalFixture() {
   );
 }
 
+// This standalone fixture uses the browser's 16px root without ThemeProvider.
+useSettingsStore.getState().setUiFontSize(16);
 const root = document.getElementById("root");
 if (root === null) throw new Error("Missing fixture root");
 createRoot(root).render(<ModalFixture />);

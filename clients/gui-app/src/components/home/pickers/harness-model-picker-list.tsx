@@ -1,3 +1,4 @@
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   Virtuoso,
   type FlatIndexLocationWithAlign,
@@ -85,6 +86,7 @@ export function HarnessModelPickerList(
     onRetryModels,
   } = props;
 
+  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const stateRow = ModelRowsState({
     catalogLoading,
     catalogError,
@@ -118,17 +120,19 @@ export function HarnessModelPickerList(
     );
   }
 
-  // A late size report can leave the initial scroll at its estimate. Let
-  // Virtuoso measure a plain row. In grouped lists a single row can't predict
-  // where the 26 px headings add to the 36 px model rows.
-  const heightEstimates = rows.some((row) => row.providerGroupId !== null)
-    ? rows.map((row, index) => {
-        const previous = index > 0 ? rows.at(index - 1) : null;
-        return providerGroupHeader(row, previous ?? null) === null
-          ? 36
-          : 36 + 26;
-      })
-    : undefined;
+  // Late size reports can leave the initial scroll at its estimate.
+  // A model takes 2.25rem (leading-5, py-1.5 and the outer py-0.5).
+  // Headings add 0.75rem of padding and an overline or a taller Hidden badge.
+  const heightEstimates = rows.map((row, index) => {
+    const previous = index > 0 ? rows.at(index - 1) : null;
+    if (providerGroupHeader(row, previous ?? null) === null) {
+      return 2.25 * uiFontSize;
+    }
+    const hidden =
+      row.providerGroupId !== null &&
+      hiddenModelProviders.has(row.providerGroupId);
+    return (2.25 + (hidden ? 1.75 : 1.625)) * uiFontSize;
+  });
 
   return (
     <Virtuoso<undefined>
