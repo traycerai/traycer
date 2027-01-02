@@ -92,11 +92,14 @@ import {
   registeredHostList,
   releasedList,
 } from "../host/registered-host-list";
+import { verifyDesktopHostKey } from "../host/host-key-pins";
 import {
   fetchRegisteredHostsUnpinned,
   hostRegistryUrl,
   type BlockedHost,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   CLIENT_CAPABILITY_HOST_RECOVERY,
   registrationRevisionSchema,
@@ -1472,6 +1475,67 @@ export function registerAuthIpc(
 
   registerAuthTokenStoreIpc(bridge);
 
+  bridge.handleInvoke(
+    RunnerHostInvoke.verifyHostKey,
+    async (event, hostId: unknown, code: unknown) => {
+      assertString(hostId, "verifyHostKey.hostId");
+      assertString(code, "verifyHostKey.code");
+      const session = bridge.authSession.get();
+      const { token, profile } = session;
+      if (!session.verified || token === null || profile === null) return false;
+      const frame = hostDocument(event);
+      const login = directoryLogin(bridge.authSession);
+      if (!login || !frame) return false;
+      const current = () =>
+        bridge.authSession.get() === session &&
+        hostDocument(event) === frame &&
+        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
+          null;
+      if (!current()) return false;
+      return verifyDesktopHostKey({
+        hostId,
+        code,
+        isCurrent: current,
+        readHost: async () => {
+          // A number first seen during confirmation must enter the same
+          // ordered history as a background refresh, even if review stops.
+          const blocked: BlockedHost[] = [];
+          let rows: readonly HostListItem[] = [];
+          const result = await readDesktopDirectory({
+            service: bridge.options.authnBaseUrl,
+            login,
+            caller: frame,
+            current,
+            read: "desktop-verify:user-action",
+            blocked,
+            rawIds: new Set(),
+            changed: null,
+            check: undefined,
+            transport: async (...args) => {
+              const answer = await fetchRegisteredHostsUnpinned(...args);
+              if (answer.kind === "ok") rows = answer.response.hosts;
+              return answer;
+            },
+          });
+          if (
+            !current() ||
+            (result.kind !== "complete" && result.kind !== "partial")
+          )
+            return null;
+          const decision = result.lookup(hostId);
+          if (
+            decision.kind !== "withheld" ||
+            decision.reason !== "conflict" ||
+            !blocked.some((row) => row.hostId === hostId && row.canVerify)
+          )
+            return null;
+          const matches = rows.filter((row) => row.hostId === hostId);
+          return matches.length === 1 ? (matches[0] ?? null) : null;
+        },
+      });
+    },
+  );
+
   let windowChecks = new WeakMap<object, ListCheckReader>();
   const activity = new ListReadActivity((counts) =>
     log.info("[list reads]", counts),
@@ -1574,6 +1638,12 @@ export function registerAuthIpc(
         return { kind: "network-error" };
       }
       const listing = registeredHostList(result, blocked);
+      for (const row of listing.response.blockedHosts ?? []) {
+        if (row.canVerify)
+          bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, {
+            hostId: row.hostId,
+          });
+      }
       return capability === CLIENT_CAPABILITY_HOST_RECOVERY
         ? { kind: "ok", ...listing }
         : { kind: "ok", response: releasedList(listing.response) };

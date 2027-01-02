@@ -1,4 +1,5 @@
-import { app } from "electron";
+import { app, dialog } from "electron";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { isDeepStrictEqual } from "node:util";
 import { registrationRevisionSchema } from "@traycer/protocol/framework/host-registration";
 import {
@@ -18,6 +19,8 @@ import { createJsonFileStore } from "../app/json-file-store";
 import {
   installHostKeyPinStore,
   canonicalHostStaticKey,
+  heldHostPqKey,
+  hostVerificationCode,
   sameHostStaticKey,
   type HostKeyPinMismatchError,
   type HostKeyPinStore,
@@ -240,6 +243,21 @@ function live({ offer, entry }: Reservation) {
   return offer.current() && matches(entry, offer.value);
 }
 
+type Review = {
+  readonly hostId: string;
+  readonly code: string;
+  readonly isCurrent: () => boolean;
+  readonly readHost: () => Promise<HostListItem | null>;
+};
+
+let review: ((request: Review) => Promise<boolean>) | null = null;
+
+export async function verifyDesktopHostKey(request: Review): Promise<boolean> {
+  if (review === null || !/^[A-F0-9]{8}(-[A-F0-9]{8}){7}$/.test(request.code))
+    return false;
+  return review(request);
+}
+
 export function installDesktopHostKeyPins(): void {
   const filePath = join(app.getPath("userData"), STORE_FILE_NAME);
   const file = createJsonFileStore(filePath, FALLBACK, payloadSchema.parse);
@@ -249,10 +267,14 @@ export function installDesktopHostKeyPins(): void {
   let coldFallback = false;
   let pins: Promise<Payload> | null = null;
   const pendingStaticPins = new Map<string, Promise<string>>();
+  // A failed strict save may have renamed an approved replacement. Only that
+  // exact pair can complete without another confirmation, after directory sync.
+  const pendingReplacements = new Map<string, string>();
   const interruptedPins = new Map<
     string,
     { publicKey: string; pq: z.infer<typeof pqPinSchema> | undefined }
   >();
+  let supersededReview = false;
   let savingLegacy: string | null = null;
   let writes: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
@@ -283,7 +305,7 @@ export function installDesktopHostKeyPins(): void {
     return pins;
   };
 
-  // The same queue also serializes first contact. Reserve
+  // The same queue also serializes first contact and manual review. Reserve
   // by value before joining it: a second equal answer owns its own access.
   const registrations = new Map<string, Map<string, Entry>>();
   const registered = (id: string, disk: Payload) =>
@@ -454,6 +476,14 @@ export function installDesktopHostKeyPins(): void {
     return entry?.conflict ? null : entry?.history;
   }
 
+  function needsRecovery({ hostId, value }: RegistrationOffer) {
+    return (
+      interruptedPins.has(hostId) ||
+      (value.registrationRevision !== undefined &&
+        pendingReplacements.has(hostId))
+    );
+  }
+
   const ordered: RegistrationStore = {
     get(registry, hostId) {
       const state = visible(registry, hostId);
@@ -482,8 +512,19 @@ export function installDesktopHostKeyPins(): void {
       // A legacy write has no numbered reservation. Compare its installed
       // pair first, without holding up other computers in this response.
       const mustWait = (offer: RegistrationOffer) =>
-        offer.hostId === savingLegacy || interruptedPins.has(offer.hostId);
+        offer.hostId === savingLegacy || needsRecovery(offer);
       const waiting = offers.filter(mustWait);
+      // An ordered offer waits behind the legacy rename. Cancel an
+      // approval that has not yet reached its final rename check.
+      if (
+        waiting.some(
+          (offer) =>
+            offer.hostId === savingLegacy &&
+            offer.value.registrationRevision !== undefined &&
+            offer.current(),
+        )
+      )
+        supersededReview = true;
       if (waiting.length) {
         const done = writes;
         const rest = offers.filter((offer) => !mustWait(offer));
@@ -568,10 +609,35 @@ export function installDesktopHostKeyPins(): void {
     },
   };
 
+  function savedCode(disk: Payload, id: string) {
+    const key = disk.pins[id];
+    const pq = disk.pqPins?.[id];
+    return key && disk.pqPins && (!pq || pq.publicKey === key)
+      ? hostVerificationCode(id, key, pq?.pqPublicKey ?? null)
+      : null;
+  }
+
   function publishPin(disk: Payload, id: string) {
     cached.pins[id] = disk.pins[id];
     if (cached.pqPins && disk.pqPins?.[id]) cached.pqPins[id] = disk.pqPins[id];
     else if (cached.pqPins) delete cached.pqPins[id];
+    // Reload an approved legacy pin on the next read so windows see it too.
+    if (pendingReplacements.has(id)) registrations.delete(id);
+  }
+
+  // A rename can precede a failed directory sync. Only the approved pair
+  // or the unchanged incumbent can settle that receipt.
+  function recoverApproval(disk: Payload, id: string) {
+    const saved = savedCode(disk, id);
+    if (!saved || hasHistory(disk, id)) return false;
+    if (saved !== pendingReplacements.get(id)) {
+      if (saved !== savedCode(cached, id)) return false;
+      pendingReplacements.delete(id);
+      return null;
+    }
+    if (cached.pins[id] !== disk.pins[id]) publishPin(disk, id);
+    pendingReplacements.delete(id);
+    return saved;
   }
 
   // Only accept the exact pair this store renamed, after compare has
@@ -594,26 +660,42 @@ export function installDesktopHostKeyPins(): void {
     waiting: RegistrationOffer[],
     receipts: Map<string, Settlement>,
   ) {
-    if (!waiting.some(({ hostId }) => interruptedPins.has(hostId))) return;
+    if (!waiting.some(needsRecovery)) return;
     await serialize(async () => {
       const disk = await compare().catch(() => null);
       for (const offer of waiting) {
-        if (!interruptedPins.has(offer.hostId)) continue;
+        if (!needsRecovery(offer)) continue;
         const { hostId } = offer;
         if (!offer.current()) receipts.set(hostId, { kind: "retired" });
-        else if (!disk || !recoverPin(disk, hostId))
+        else if (
+          !disk ||
+          !recoverPin(disk, hostId) ||
+          (pendingReplacements.has(hostId) &&
+            recoverApproval(disk, hostId) === false)
+        )
           receipts.set(hostId, { kind: "unavailable" });
       }
     });
   }
 
-  async function saveLegacy(disk: Payload, hostId: string) {
+  async function saveLegacy(
+    disk: Payload,
+    hostId: string,
+    current: (() => boolean) | null,
+  ) {
     savingLegacy = hostId;
+    supersededReview = false;
     try {
-      await file.saveStrict(disk);
+      if (current) {
+        if (
+          !(await file.saveChecked(disk, () => !supersededReview && current()))
+        )
+          return false;
+      } else await file.saveStrict(disk);
       publishPin(disk, hostId);
+      return true;
     } catch (error) {
-      if (file.hasPendingSync())
+      if (file.hasPendingSync() && !pendingReplacements.has(hostId))
         interruptedPins.set(hostId, {
           publicKey: disk.pins[hostId],
           pq: disk.pqPins?.[hostId],
@@ -625,7 +707,10 @@ export function installDesktopHostKeyPins(): void {
   }
 
   async function savePin(disk: Payload, hostId: string) {
-    await saveLegacy(disk, hostId);
+    await saveLegacy(disk, hostId, null);
+    for (const [id, code] of pendingReplacements)
+      if (cached.pins[id] !== disk.pins[id] && savedCode(disk, id) === code)
+        publishPin(disk, id);
     log.info("[host-key-pin] pinned a host key on first sight", { hostId });
   }
 
@@ -749,6 +834,94 @@ export function installDesktopHostKeyPins(): void {
     describeLocation() {
       return filePath;
     },
+  };
+
+  // The renderer cannot select a key to install. Require independent comparison
+  // in a native prompt, then re-check both the directory and the incumbent.
+  review = async ({ hostId, code, isCurrent, readHost }) => {
+    const current = await loaded();
+    const incumbent = current.pins[hostId];
+    // Manual review ends at the first numbered reservation.
+    const entries = () => Array.from(registrations.get(hostId)?.values() ?? []);
+    const legacyOnly = () =>
+      !hasHistory(current, hostId) &&
+      !entries().some(
+        ({ history }) =>
+          history?.pending ||
+          history?.accepted.registrationRevision !== undefined,
+      );
+    if (!legacyOnly() || typeof incumbent !== "string" || !isCurrent())
+      return false;
+    const canConfirm = (disk: Payload) =>
+      isCurrent() &&
+      legacyOnly() &&
+      !hasHistory(disk, hostId) &&
+      current.pins[hostId] === incumbent;
+    const matchingHost = async (): Promise<HostListItem | null> => {
+      const host = await readHost();
+      if (
+        !isCurrent() ||
+        host === null ||
+        host.registrationRevision !== undefined ||
+        host.hostId !== hostId ||
+        hostVerificationCode(
+          hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ) !== code
+      )
+        return null;
+      return host;
+    };
+    const offered = await matchingHost();
+    if (offered === null) return false;
+    if (pendingReplacements.has(hostId)) {
+      const recovered = await serialize(async () => {
+        await file.syncPendingStrict();
+        const disk = await file.loadStrict();
+        if (!canConfirm(disk)) return false;
+        const saved = recoverApproval(disk, hostId);
+        return saved === null ? null : saved === code;
+      });
+      if (recovered !== null) return recovered;
+    }
+    if (sameHostStaticKey(hostId, incumbent, offered.publicKey)) return false;
+    const answer = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Cancel", "Trust verified key"],
+      defaultId: 0,
+      cancelId: 0,
+      message: "Trust this computer’s new key?",
+      detail: `Compare this code with the one shown by traycer host status on the other computer. Only continue if every group matches and you expected the key to change.\n\n${code}`,
+    });
+    if (answer.response !== 1 || !isCurrent()) return false;
+    const host = await matchingHost();
+    if (host === null) return false;
+    return serialize(async () => {
+      const disk = await file.loadStrict();
+      const oldPq = disk.pqPins?.[hostId];
+      if (
+        !canConfirm(disk) ||
+        interruptedPins.has(hostId) ||
+        (host.pqPublicKey == null &&
+          (oldPq !== undefined ||
+            heldHostPqKey(hostId, incumbent) !== null ||
+            entries().some((entry) => entry.requiresPq))) ||
+        disk.pqPins === null ||
+        disk.pins[hostId] !== incumbent ||
+        (oldPq !== undefined &&
+          !sameHostStaticKey(hostId, oldPq.publicKey, incumbent))
+      )
+        return false;
+      const publicKey = canonicalHostStaticKey(host.publicKey);
+      disk.pins[hostId] = publicKey;
+      if (host.pqPublicKey != null)
+        disk.pqPins[hostId] = { publicKey, pqPublicKey: host.pqPublicKey };
+      pendingReplacements.set(hostId, code);
+      const saved = await saveLegacy(disk, hostId, () => canConfirm(disk));
+      pendingReplacements.delete(hostId);
+      return saved && isCurrent();
+    });
   };
 
   installHostKeyPinStore({

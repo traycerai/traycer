@@ -15,7 +15,10 @@ import {
   listAnswerDigest,
 } from "@traycer/protocol/common/list-check";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  hostVerificationCode,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { log } from "../../app/logger";
 import {
   pqKeyWire,
@@ -53,10 +56,12 @@ type InvokeHandler = (
 
 const electronState = vi.hoisted(() => ({
   userDataPath: "",
+  confirm: vi.fn(async () => ({ response: 1 })),
   handlers: new Map<string, InvokeHandler>(),
 }));
 
 vi.mock("electron", () => ({
+  dialog: { showMessageBox: electronState.confirm },
   app: {
     getVersion: (): string => "1.0.0",
     getPath: (): string => electronState.userDataPath,
@@ -127,6 +132,7 @@ const PINNED: HostListItem = {
 };
 
 beforeEach(() => {
+  electronState.confirm.mockClear();
   electronState.userDataPath = mkdtempSync(join(tmpdir(), "desktop-list-"));
   installDesktopHostKeyPins();
 });
@@ -768,4 +774,106 @@ it("gives each arriving window its own answer", async () => {
   held.resolve(Response.json({ hosts: [PINNED] }));
   expect(await first).not.toHaveProperty("joined");
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+describe("reviewing a changed computer key", () => {
+  const old = {
+    ...PINNED,
+    kind: "machine" as const,
+    pqPublicKey: pqKeyWire("first"),
+  };
+  const next = {
+    ...old,
+    publicKey: staticKeyHex("second"),
+    pqPublicKey: pqKeyWire("second"),
+  };
+  async function read(row: HostListItem) {
+    const list = electronState.handlers.get(
+      RunnerHostInvoke.listRegisteredHosts,
+    );
+    if (!list) throw Error("missing list");
+    vi.stubGlobal("fetch", async () => Response.json({ hosts: [row] }));
+    return list(RENDERER, "token-1", "registry-query:timer", "hostRecovery.v1");
+  }
+  function review() {
+    const verify = electronState.handlers.get(RunnerHostInvoke.verifyHostKey);
+    if (!verify) throw Error("missing review");
+    return verify(
+      RENDERER,
+      next.hostId,
+      hostVerificationCode(next.hostId, next.publicKey, next.pqPublicKey),
+    );
+  }
+  beforeEach(async () => {
+    const { bridge } = verifiedBridge();
+    allowWindows(bridge);
+    expect(await read(old)).toMatchObject({ response: { hosts: [old] } });
+  });
+  it("admits the verified replacement on the next connection", async () => {
+    expect(await read(next)).toMatchObject({
+      response: { hosts: [], blockedHosts: [{ canVerify: true }] },
+    });
+    expect(await review()).toBe(true);
+    expect(electronState.confirm).toHaveBeenCalledOnce();
+    expect(await read(next)).toMatchObject({ response: { hosts: [next] } });
+  });
+  it("leaves an equal numbered change blocked and a higher one to the directory", async () => {
+    await read({ ...old, registrationRevision: "0" });
+    expect(await read({ ...next, registrationRevision: "0" })).toMatchObject({
+      response: { hosts: [], blockedHosts: [{ canVerify: false }] },
+    });
+    expect(await review()).toBe(false);
+    expect(electronState.confirm).not.toHaveBeenCalled();
+    expect(await read({ ...next, registrationRevision: "1" })).toMatchObject({
+      response: { hosts: [{ registrationRevision: "1" }] },
+    });
+  });
+  it("remembers a zero first returned by the confirmation read", async () => {
+    await read(next);
+    electronState.confirm.mockImplementationOnce(async () => {
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ hosts: [{ ...old, registrationRevision: "0" }] }),
+      );
+      return { response: 1 };
+    });
+    expect(await review()).toBe(false);
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await read(next)).toMatchObject({ response: { hosts: [] } });
+    expect(await review()).toBe(false);
+    expect(electronState.confirm).toHaveBeenCalledOnce();
+  });
+  it("never offers a team key for personal approval", async () => {
+    const team = { kind: "team" as const, id: "team-a", name: "Team A" };
+    await read({ ...old, owner: team });
+    expect(await read({ ...next, owner: team })).toMatchObject({
+      response: { hosts: [], blockedHosts: [{ canVerify: false }] },
+    });
+    expect(await review()).toBe(false);
+    expect(electronState.confirm).not.toHaveBeenCalled();
+  });
+  it.each(["complete", "pending"])(
+    "honors a %s zero arriving in the dialog and after restart",
+    async (kind) => {
+      expect(await read(next)).toMatchObject({
+        response: { blockedHosts: [{ canVerify: true }] },
+      });
+      electronState.confirm.mockImplementationOnce(async () => {
+        await read({
+          ...old,
+          registrationRevision: "0",
+          pqPublicKey: kind === "pending" ? null : old.pqPublicKey,
+        });
+        vi.stubGlobal("fetch", async () => Response.json({ hosts: [next] }));
+        return { response: 1 };
+      });
+      expect(await review()).toBe(false);
+      expect(electronState.confirm).toHaveBeenCalledOnce();
+      clearHostKeyPinStore();
+      installDesktopHostKeyPins();
+      expect(await read(next)).toMatchObject({ response: { hosts: [] } });
+      expect(await review()).toBe(false);
+      expect(electronState.confirm).toHaveBeenCalledOnce();
+    },
+  );
 });

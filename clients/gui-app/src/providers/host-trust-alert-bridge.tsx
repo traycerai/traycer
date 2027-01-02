@@ -7,15 +7,34 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { insecureConnectionToast } from "@/lib/toast/channels";
+import {
+  hostKeyPinMismatchToast,
+  insecureConnectionToast,
+} from "@/lib/toast/channels";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
+/**
+ * Main refuses the connection before delivering these events. Keep the
+ * alert separate from key review so a transient notification cannot grant
+ * trust or be the only way back to a blocked computer.
+ *
+ * Desktop-only by construction: the surfaces hang off the Electron preload
+ * bridge, so on the web and mobile shells this resolves to `null` and mounts
+ * nothing. Probed structurally for the same reason the windows bridge is - a
+ * preload built before either surface existed must degrade to silence, not
+ * throw.
+ */
 export function HostTrustAlertBridge(): null {
   const runnerHost = useRunnerHostOrNull();
 
   useEffect(() => {
     const bridge = resolveHostTrustBridge(runnerHost);
     if (bridge === null) return;
+    const pin = bridge.hostKeyPin?.onMismatch((entry) => {
+      hostKeyPinMismatchToast(entry.hostId).warning(
+        `Connection blocked because the key for ${entry.hostId} changed. Open Settings → Hosts to review it.`,
+      );
+    });
     // Servers are refused one by one, so an open toast gains each new one and a
     // closed toast never comes back.
     const errorByHostname = new Map<string, string>();
@@ -36,6 +55,7 @@ export function HostTrustAlertBridge(): null {
       });
     });
     return () => {
+      pin?.dispose();
       cert.dispose();
     };
   }, [runnerHost]);
@@ -88,6 +108,10 @@ function RefusedCertificatesInfo(props: {
   );
 }
 
+interface HostKeyPinMismatchAlert {
+  readonly hostId: string;
+}
+
 interface PendingCertificateAlert {
   readonly hostname: string;
   readonly error: string;
@@ -98,6 +122,9 @@ interface Disposable {
 }
 
 interface HostTrustBridge {
+  readonly hostKeyPin: null | {
+    onMismatch(handler: (entry: HostKeyPinMismatchAlert) => void): Disposable;
+  };
   readonly certTrust: {
     onPending(handler: (entry: PendingCertificateAlert) => void): Disposable;
   };
@@ -105,6 +132,12 @@ interface HostTrustBridge {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isHostKeyPinSurface(
+  value: unknown,
+): value is HostTrustBridge["hostKeyPin"] {
+  return isRecord(value) && typeof value.onMismatch === "function";
 }
 
 function isCertTrustSurface(
@@ -117,9 +150,13 @@ function resolveHostTrustBridge(runnerHost: unknown): HostTrustBridge | null {
   if (!isRecord(runnerHost)) return null;
   const platform: unknown = Reflect.get(runnerHost, "platform");
   if (!isRecord(platform)) return null;
+  const hostKeyPin = platform.hostKeyPin;
   const certTrust = platform.certTrust;
   if (!isCertTrustSurface(certTrust)) {
     return null;
   }
-  return { certTrust };
+  return {
+    hostKeyPin: isHostKeyPinSurface(hostKeyPin) ? hostKeyPin : null,
+    certTrust,
+  };
 }

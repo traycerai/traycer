@@ -409,6 +409,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<HostListFetchResult>;
   /** This tab could not open storage for remembered computer keys. */
   readonly temporaryHostKeys?: boolean;
+  /** Desktop verifies against its own session and confirms in a native prompt. */
+  verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
   /**
    * Fetch the user's sessions in Electron main on desktop to avoid CORS.

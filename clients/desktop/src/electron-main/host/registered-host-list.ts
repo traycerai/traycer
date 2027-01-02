@@ -1,3 +1,5 @@
+import { directoryRegistrationStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { registration } from "@traycer-clients/shared/host-client/host-registration";
 import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import type { RegistryAuthority } from "@traycer-clients/shared/host-client/host-registration";
 import {
@@ -5,6 +7,7 @@ import {
   type DirectoryResult,
 } from "@traycer-clients/shared/host-client/ordered-directory";
 import {
+  hostRegistryUrl,
   readHostDirectory,
   type BlockedHost,
   type HostRegistryCheck,
@@ -98,6 +101,27 @@ export function directoryLogin(
   return login;
 }
 
+function canReviewHostKey(
+  row: HostListItem,
+  userId: string,
+  registry: string,
+): boolean {
+  if (
+    row.owner?.kind !== "user" ||
+    row.owner.id !== userId ||
+    row.registrationRevision !== undefined
+  )
+    return false;
+  const prior = directoryRegistrationStore()?.legacy(registry, row.hostId);
+  const offered = registration(row);
+  return (
+    !!prior &&
+    !!offered &&
+    prior.publicKey !== offered.publicKey &&
+    (prior.pqPublicKey === null || offered.pqPublicKey !== null)
+  );
+}
+
 export function readDesktopDirectory(options: {
   service: string;
   login: DirectoryLogin;
@@ -138,7 +162,11 @@ export function readDesktopDirectory(options: {
           hostId: row.hostId,
           displayName: row.displayName,
           staging: config.environment === "staging",
-          canVerify: false,
+          canVerify: canReviewHostKey(
+            row,
+            authority.userId,
+            hostRegistryUrl(options.service),
+          ),
         });
       },
       live: changed
