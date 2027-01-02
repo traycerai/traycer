@@ -12,6 +12,7 @@ import {
   formatSharedWithProvidersLine,
   installErrorReasonLabel,
   installPackVersionRefusalMessage,
+  managedVersionsUnavailableMessage,
   packDiscoveryCheckOutcomeNotice,
   refreshPackDiscoveryRefusalMessage,
   removeResultUserMessage,
@@ -28,6 +29,16 @@ import {
   versionTroubleLine,
   versionUseEligibility,
 } from "@/components/settings/panels/provider-pack-version-manager-model";
+
+describe("managed versions unavailable message", () => {
+  it("describes an unavailable provider installer", () => {
+    expect(
+      managedVersionsUnavailableMessage("install-manager-unavailable"),
+    ).toBe(
+      "The registry was verified, but the provider installer is unavailable, so versions cannot be listed.",
+    );
+  });
+});
 
 function version(
   partial: Partial<ProviderPackVersion> & Pick<ProviderPackVersion, "version">,

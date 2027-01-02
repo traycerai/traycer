@@ -661,7 +661,7 @@ export function managedVersionsUnavailableMessage(
     case "registry-not-yet-checked":
       return "Traycer has not finished checking the provider registry yet. This should resolve on its own in a moment.";
     case "install-manager-unavailable":
-      return "The registry was verified, but Traycer could not start its installer, so versions cannot be listed. Restarting the host usually clears this.";
+      return "The registry was verified, but the provider installer is unavailable, so versions cannot be listed.";
   }
 }
 
@@ -697,7 +697,7 @@ export function managedInstallFailureMessage(
     case "live-owner-stalled":
       return `Another Traycer host on this computer was installing ${build} and stalled. Retrying takes the download over.`;
     case "trust-unavailable":
-      return `Traycer cannot verify downloads on this host, so ${build} was not installed. Retrying will not help until the registry's signing keys load.`;
+      return `Traycer cannot verify downloads on this host, so ${build} was not installed.`;
     case "local-storage-mismatch":
       return `The stored copy of ${build} does not match what Traycer expects, and it cannot be re-downloaded on this computer.`;
     case "unrepairable":

@@ -10,10 +10,15 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   ProviderId,
-  ProviderManagedInstallState,
+  ProviderCliState,
+  ProviderManagedLine,
 } from "@traycer/protocol/host/provider-schemas";
 import { guiHarnessIdSchema } from "@traycer/protocol/host/agent/shared";
-import { providerPackErrorDetail } from "@/components/providers/provider-pack-readiness";
+import {
+  providerUpdateSlot,
+  packTrustCause,
+  providerPackErrorDetail,
+} from "@/components/providers/provider-pack-readiness";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useProvidersEnsurePackForClient } from "@/hooks/providers/use-providers-ensure-pack-mutation";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -156,7 +161,7 @@ export function useProviderUpdateForClient(
       ours && press.error !== null
         ? (reportedSaveFailure(press.error, UPDATE_FAILED)?.message ?? null)
         : null,
-      installSlot(listed.data, following),
+      providerUpdateSlot(listed.data?.providers, following),
     ),
   };
 }
@@ -232,22 +237,12 @@ async function runPress(
   return variables;
 }
 
-function installSlot(
-  list: ProvidersList | undefined,
-  providerId: ProviderId | null,
-): ProviderManagedInstallState | null {
-  if (providerId === null) return null;
-  return (
-    list?.providers.find((candidate) => candidate.providerId === providerId)
-      ?.managedInstallState ?? null
-  );
-}
-
 function presentPress(
   inFlight: boolean,
   refusal: string | null,
-  slot: ProviderManagedInstallState | null,
+  row: ProviderCliState | ProviderManagedLine | undefined,
 ): Omit<ProviderUpdate, "update"> {
+  const slot = row?.managedInstallState;
   if (inFlight || slot?.status === "downloading") {
     return { pending: true, failure: null };
   }
@@ -255,7 +250,7 @@ function presentPress(
   if (slot?.status === "error") {
     return {
       pending: false,
-      failure: `The update failed: ${providerPackErrorDetail(slot.reason)}`,
+      failure: `The update failed: ${providerPackErrorDetail(slot.reason, row && packTrustCause(row))}`,
     };
   }
   return { pending: false, failure: null };

@@ -10,9 +10,13 @@ import { providerManagedInstallErrorReasonSchema } from "@traycer/protocol/host/
 import {
   newBotPack,
   newBotRail,
+  providerUpdateSlot,
+  packTrustCause,
+  providerPackErrorDetail,
   providerPackBlocksExecution,
   providerPackPreparingByHarnessId,
   providerPackPreparingForProvider,
+  providerPackPreparingForSandboxAgent,
   providerPackPreparingLabel,
   providerPackPreparingShortLabel,
   providerPackRetryable,
@@ -325,7 +329,7 @@ describe("preparing labels", () => {
     }
     expect(
       providerPackPreparingShortLabel(blockingFailure("network", null)),
-    ).toBe("Setup failed");
+    ).toContain("Setup failed - the download could not be reached");
   });
 });
 
@@ -374,7 +378,7 @@ describe("labels for an install that blocks nothing", () => {
       "Claude Code update failed - the download could not be reached. Retry when you're back online.",
     );
     expect(providerPackPreparingShortLabel(runnable("error", null))).toBe(
-      "Update failed",
+      "Update failed - the download could not be reached. Retry when you're back online.",
     );
   });
 
@@ -978,5 +982,118 @@ describe("New bot pack", () => {
         null,
       ),
     ).toMatchObject({ pending: false });
+  });
+
+  it.each([
+    [null, "could not verify this provider download"],
+    ["registry-unreachable", "signing keys"],
+    [
+      "install-manager-unavailable",
+      "could not verify the available versions of this provider",
+    ],
+    ["registry-not-yet-checked", "has not finished checking"],
+    ["registry-unconfigured", "no provider registry configured"],
+  ] as const)(
+    "uses only line 2's evidence for Traycer and sandbox setup (%s)",
+    (cause, detail) => {
+      const failed = {
+        status: "error",
+        reason: "trust-unavailable",
+        message: "untrusted diagnostic",
+        retryAtMs: null,
+      } as const;
+      const row = opencodeProviderRow(failed, {});
+      const opencode = {
+        ...row,
+        managedVersionsUnavailable: { reason: "registry-unreachable" as const },
+        managedLines: row.managedLines?.map((line) =>
+          line.line === 1
+            ? line
+            : {
+                ...line,
+                managedVersionsUnavailable:
+                  cause === null ? null : { reason: cause },
+              },
+        ),
+      };
+      const providers = [
+        {
+          ...providerState("traycer", null),
+          packId: "opencode",
+          managedLines: [],
+        },
+        { ...opencode, packId: "opencode" },
+      ];
+      const update = providerUpdateSlot(providers, "traycer");
+      if (update?.managedInstallState?.status !== "error")
+        throw new Error("missing second line failure");
+      expect(
+        providerPackErrorDetail(
+          update.managedInstallState.reason,
+          packTrustCause(update),
+        ),
+      ).toContain(detail);
+      const { rows, targets } = newBotRail(providers, true, 2);
+      expect(targets.get("traycer")).toBe("opencode-2");
+      for (const state of [
+        rows.get("traycer"),
+        providerPackPreparingForSandboxAgent("traycer", providers, 2),
+      ]) {
+        if (!state) throw new Error("missing Traycer pack");
+        const label = providerPackPreparingLabel(state, "Traycer");
+        expect(label).toContain("Traycer setup failed");
+        expect(label).toContain(detail);
+        expect(label).not.toContain("untrusted diagnostic");
+        expect(providerPackPreparingShortLabel(state)).toContain(detail);
+        expect(label.includes("signing keys")).toBe(
+          cause === "registry-unreachable",
+        );
+        expect(providerPackRetryable(state)).toBe(false);
+      }
+    },
+  );
+
+  it("names the failed pack verification even when a usable copy still runs", () => {
+    const row = opencodeProviderRow(
+      {
+        status: "error",
+        reason: "trust-unavailable",
+        message: "hidden",
+        retryAtMs: null,
+      },
+      {},
+    );
+    const opencode = {
+      ...row,
+      managedLines: row.managedLines?.map((line) =>
+        line.line === 1
+          ? line
+          : {
+              ...line,
+              candidate: { ...line.candidate, available: true },
+              managedVersions: {
+                available: [],
+                autoDownload: true,
+                pinnedVersion: null,
+                updateAvailable: null,
+                sharedWithProviders: [],
+                totalSizeBytes: null,
+              },
+            },
+      ),
+    };
+    const state = newBotRail(
+      [providerState("traycer", null), opencode],
+      true,
+      2,
+    ).rows.get("traycer");
+    if (!state) throw new Error("missing Traycer update");
+    expect(providerPackBlocksExecution(state)).toBe(false);
+    expect(providerPackPreparingLabel(state, "Traycer")).toBe(
+      "Traycer update failed - Traycer could not verify the available versions of this provider.",
+    );
+    expect(providerPackPreparingShortLabel(state)).toBe(
+      "Update failed - Traycer could not verify the available versions of this provider.",
+    );
   });
 });
