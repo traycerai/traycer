@@ -49,7 +49,7 @@ import {
   type CapacityWaitCancel,
 } from "@/hooks/sandboxes/use-capacity-wait-cancel";
 import {
-  sandboxOperationShown,
+  sandboxLifecycleOperationShown,
   sandboxRetryConfirmation,
   suspendAnywayTarget,
   useSandboxOperationInFlight,
@@ -723,7 +723,7 @@ function SandboxLifecycleRowActions(
     retrying;
   const shown = wait.waiting
     ? null
-    : sandboxOperationShown(summary.kind, operation, offered);
+    : sandboxLifecycleOperationShown(summary, operation, offered);
   const suspendAnyway = useSuspendAnyway({
     summary,
     offered: offered("suspend"),

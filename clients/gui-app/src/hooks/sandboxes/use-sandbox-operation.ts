@@ -280,13 +280,11 @@ export function useSandboxOperationInFlight(sandboxId: string): boolean {
 /**
  * The operation a surface shows, by what it offers now. Failures follow a
  * sandbox across surfaces, and a pod's Retry may act only where that surface
- * offers the action now, so a pod's failure shows only there. For any other
- * sandbox, a transition refused as a conflict only says the sandbox moved;
- * once the surface no longer offers that verb, its state line says where,
- * and a Retry would ask the same question again. A busy Suspend no longer
- * applies after the sandbox comes to rest. A failed Destroy's Retry opens the
- * confirmation, which stays open only where Destroy is offered. Every other
- * failure stays: its Retry can still succeed.
+ * offers the action now, so a pod's failure shows only there. Ordinarily a
+ * conflict stops applying when the surface stops offering that verb.
+ * A busy Suspend no longer applies after the sandbox comes to rest.
+ * A failed Destroy's Retry opens a confirmation that stays open only
+ * where Destroy is offered. Other failures can still be retried.
  */
 export function sandboxOperationShown(
   kind: SandboxSummary["kind"],
@@ -301,6 +299,25 @@ export function sandboxOperationShown(
     !offers(operation.verb)
     ? null
     : operation;
+}
+
+/**
+ * On the card and Settings row a Mac can lose permission to retry Start
+ * while still stopped. Keep that failure until the Mac moves or a later
+ * operation replaces it. Booking evidence only controls the retry.
+ */
+export function sandboxLifecycleOperationShown(
+  summary: SandboxSummary,
+  operation: SandboxRowOperation | null,
+  offers: (verb: SandboxRowVerb) => boolean,
+): SandboxRowOperation | null {
+  if (
+    summary.os === "macos" &&
+    operation?.kind === "failed" &&
+    operation.verb === "start"
+  )
+    return summary.state === "stopped" ? operation : null;
+  return sandboxOperationShown(summary.kind, operation, offers);
 }
 
 /**

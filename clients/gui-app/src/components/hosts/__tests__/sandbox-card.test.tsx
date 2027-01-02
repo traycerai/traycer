@@ -1789,9 +1789,18 @@ describe("verbs", () => {
     },
   );
 
-  it.each([...macReads, { read: "cutoff", macCost: covered, allowed: false }])(
-    "rechecks Mac Start after a 502 ($read)",
-    async ({ read, macCost, allowed }) => {
+  it.each(
+    [
+      refusal(502, "provider_failed"),
+      refusal(409, "sandbox_transition_conflict"),
+    ].flatMap((failure) =>
+      [...macReads, { read: "cutoff", macCost: covered, allowed: false }].map(
+        (test) => ({ ...test, failure }),
+      ),
+    ),
+  )(
+    "rechecks Mac Start after a $failure.status ($read)",
+    async ({ read, macCost, allowed, failure }) => {
       const clock = vi
         .spyOn(Date, "now")
         .mockReturnValue(workCutoffAtMs - 1000);
@@ -1799,7 +1808,7 @@ describe("verbs", () => {
         clock.mockRestore();
       });
       const request = mocks.binding?.auth.runSandboxVerb;
-      request?.mockResolvedValue(refusal(502, "provider_failed"));
+      request?.mockResolvedValue(failure);
       setMacCost(covered);
       const refresh = mountBookedMac();
       fireEvent.click(screen.getByTestId("sandbox-card-start"));
@@ -1826,6 +1835,20 @@ describe("verbs", () => {
       }
     },
   );
+
+  it("clears a failed Mac Start when a later retry succeeds", async () => {
+    const request = mocks.binding?.auth.runSandboxVerb;
+    request
+      ?.mockResolvedValueOnce(refusal(409, "sandbox_transition_conflict"))
+      .mockResolvedValueOnce({ kind: "ok", settled: true, state: "awake" });
+    mountBookedMac();
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByTestId("sandbox-card-operation")).toBeNull(),
+    );
+  });
 
   it.each(["linux", "windows"] as const)(
     "keeps %s Start retries after a 502",

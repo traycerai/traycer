@@ -93,7 +93,7 @@ import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
-  sandboxOperationShown,
+  sandboxLifecycleOperationShown,
   sandboxRetryConfirmation,
   suspendTarget,
   type SandboxRowOperation,
@@ -1895,8 +1895,8 @@ function useSandboxHeaderVerbs(
     stale ? undefined : press.now,
     startCost?.cost,
   );
-  const operation = sandboxOperationShown(
-    summary.kind,
+  const operation = sandboxLifecycleOperationShown(
+    summary,
     useSandboxOperation(summary.id),
     (action) => actions.includes(action),
   );

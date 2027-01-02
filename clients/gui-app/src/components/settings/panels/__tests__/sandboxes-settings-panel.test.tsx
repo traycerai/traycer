@@ -3436,9 +3436,19 @@ describe("<SandboxesSettingsPanel />", () => {
       },
     );
 
-    it.each(["conflict", "cutoff", "eligible"])(
-      "rechecks row Start after a 502 (%s)",
-      async (read) => {
+    it.each(
+      [
+        refusal(502, "provider_failed"),
+        refusal(409, "sandbox_transition_conflict"),
+      ].flatMap((failure) =>
+        ["uncertain", "shifted cutoff", "cutoff", "eligible"].map((read) => ({
+          failure,
+          read,
+        })),
+      ),
+    )(
+      "rechecks row Start after a $failure.status ($read)",
+      async ({ failure, read }) => {
         const clock = vi
           .spyOn(Date, "now")
           .mockReturnValue(workCutoffAtMs - 1000);
@@ -3446,7 +3456,7 @@ describe("<SandboxesSettingsPanel />", () => {
           clock.mockRestore();
         });
         const request = mocks.fallbackBinding?.auth.runSandboxVerb;
-        request?.mockResolvedValue(refusal(502, "provider_failed"));
+        request?.mockResolvedValue(failure);
         const panel = showMac(booked);
         const menu = () => openRowMenu(BOOKED_MAC_ROW.displayName);
         fireEvent.click(
@@ -3457,7 +3467,7 @@ describe("<SandboxesSettingsPanel />", () => {
         const retry = () =>
           items.queryByRole("menuitem", { name: "Retry start" });
         expect(retry()).toBeTruthy();
-        if (read === "conflict") {
+        if (read === "uncertain" || read === "shifted cutoff") {
           const costs = costsOf([], 0);
           mocks.costs = {
             ...costs,
@@ -3466,7 +3476,14 @@ describe("<SandboxesSettingsPanel />", () => {
                 ...costs.sandboxes[0],
                 sandboxId: booked.id,
                 state: "stopped",
-                macCost: { state: "uncertain" },
+                macCost:
+                  read === "uncertain"
+                    ? { state: "uncertain" }
+                    : {
+                        state: "covered",
+                        workCutoffAtMs: workCutoffAtMs + 1,
+                        paidUntilMs,
+                      },
               },
             ],
           };
@@ -3482,9 +3499,35 @@ describe("<SandboxesSettingsPanel />", () => {
               }),
             ).toBeNull();
         }
+        if (read !== "eligible")
+          expect(
+            within(rowOf(booked.id)).getByText("Couldn't start"),
+          ).toBeTruthy();
         await waitFor(() =>
           expect(request).toHaveBeenCalledTimes(read === "eligible" ? 2 : 1),
         );
+      },
+    );
+
+    it.each([
+      refusal(409, "sandbox_transition_conflict"),
+      refusal(502, "provider_failed"),
+    ])(
+      "clears a failed Mac Start ($status) when the row moves to awake",
+      async (failure) => {
+        mocks.fallbackBinding?.auth.runSandboxVerb.mockResolvedValue(failure);
+        const panel = showMac(booked);
+        fireEvent.click(
+          within(await openRowMenu(booked.displayName)).getByRole("menuitem", {
+            name: "Start",
+          }),
+        );
+        await within(rowOf(booked.id)).findByText("Couldn't start");
+        mocks.sandboxes = [{ ...booked, state: "awake" }];
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(
+          within(rowOf(booked.id)).queryByText("Couldn't start"),
+        ).toBeNull();
       },
     );
 
