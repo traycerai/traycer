@@ -47,6 +47,7 @@ export function useChatDockListFit(
     const list = listRef.current;
     if (list === null) return undefined;
     const pane = list.closest<HTMLElement>("[data-chat-pane]");
+    const slot = list.closest('[data-testid="chat-dock-attached-panel-slot"]');
     const fit = (): void => {
       const dock = list.closest('[data-testid="chat-lower-dock"]');
       if (dock === null) return;
@@ -57,7 +58,19 @@ export function useChatDockListFit(
       const paneTop = pane === null ? 0 : pane.getBoundingClientRect().top;
       const spare =
         line.getBoundingClientRect().top - paneTop - LIST_LINE_MARGIN_PX;
-      const room = Math.max(0, list.getBoundingClientRect().height + spare);
+      // An attached panel moves the line by its animated slot height.
+      // Its child already has the next height. Account for that difference
+      // so a resize never feeds the next frame's size back into this one.
+      const content = slot?.firstElementChild;
+      const adjustment =
+        slot && content
+          ? slot.getBoundingClientRect().height -
+            content.getBoundingClientRect().height
+          : 0;
+      const room = Math.max(
+        0,
+        list.getBoundingClientRect().height + adjustment + spare,
+      );
       list.style.setProperty(
         CHAT_DOCK_PANEL_HEIGHT_PROPERTY,
         `min(${cap}, ${room}px)`,

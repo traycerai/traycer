@@ -199,6 +199,48 @@ test("the last worker and its Stop are reachable below Stop all in a short pane"
   }
 });
 
+test("a question arriving below Workers keeps the Compact chip in reach", async ({
+  page,
+}) => {
+  const query = new URLSearchParams({
+    chat: "agent",
+    view: "detailed",
+    preset: "compact",
+    working: "agents",
+    agents: "1",
+    chips: "none",
+    pane: "340",
+    paneHeight: "573",
+    root: "20",
+  });
+  await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
+  await page.waitForFunction(() => window.__lowerDock?.ready === true);
+  const chipSelector = '[data-testid="chat-dock-chip-activeAgents"]';
+  await openAttachedList(page, chipSelector);
+
+  await page.evaluate(() => window.__lowerDock?.set({ question: true }));
+  await expect(
+    page.getByText("Which of these should the bot work on first?"),
+  ).toBeVisible();
+  const chip = page.locator(chipSelector);
+  await expect
+    .poll(() =>
+      chip.evaluate((button, paneSelector) => {
+        const pane = button.closest(paneSelector)?.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        return (
+          pane !== undefined &&
+          rect.top >= pane.top &&
+          rect.bottom <= pane.bottom
+        );
+      }, PANE),
+    )
+    .toBe(true);
+
+  await chip.click();
+  await expect(page.getByTestId("active-agents-list")).toHaveCount(0);
+});
+
 test("Files changed stays in the short pane with the attached list open", async ({
   page,
 }) => {
