@@ -205,7 +205,11 @@ export interface Reviewed {
 function onlyHere(ctx: ItemContext, scope: ShareScope) {
   return scope.kind === "here" && scope.environmentId === ctx.home.id;
 }
-function permitted(ctx: ItemContext, item: Item, { action, scope }: Intent) {
+function permitted(
+  ctx: ItemContext,
+  item: Item,
+  { action, scope, inverseOf }: Intent,
+) {
   const local = onlyHere(ctx, scope);
   const change = ctx.home.capabilities.includes("changeSettings");
   switch (action) {
@@ -225,8 +229,13 @@ function permitted(ctx: ItemContext, item: Item, { action, scope }: Intent) {
         local && change && ctx.home.capabilities.includes("disconnectHere")
       );
     case "onlyHere":
-    case "follow":
       return local && change;
+    case "follow":
+      // An inverse is bound to the previous source scope, even though
+      // only the current exception rejoins it.
+      return (
+        change && (local || (Boolean(inverseOf) && item.state === "exception"))
+      );
   }
 }
 
@@ -402,13 +411,13 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
   const [review, setReview] = useState<Reviewed | null>(null);
   const [revision, setRevision] = useState(0);
   const enabled = canWriteItems(ctx);
-  const reviewScope = (scope: ShareScope) => {
-    if (!enabled || pending || !canShare(ctx, scope)) return;
+  const reviewChange = (intent: Intent) => {
+    if (!enabled || pending || !permitted(ctx, item, intent)) return;
     const release = slot.take("review");
     if (!release) return;
     setError(false);
     const loadReview = async () =>
-      prepareItem(openCloud(source), ctx, item, { action: "share", scope });
+      prepareItem(openCloud(source), ctx, item, intent);
     void loadReview()
       .then(setReview, () => setError(true))
       .finally(release);
@@ -436,10 +445,7 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
         const { request } = input;
         if (
           request.action !== input.action ||
-          !permitted(ctx, item, {
-            action: input.action,
-            scope: request.scope,
-          }) ||
+          !permitted(ctx, item, { ...request, action: input.action }) ||
           request.kind !== item.kind ||
           request.os !== item.os ||
           request.key !== item.key ||
@@ -471,7 +477,9 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
     locked: !enabled || slot.holder !== null || pending !== null,
     error,
     review,
-    reviewScope,
+    reviewChange,
+    reviewScope: (scope: ShareScope) =>
+      reviewChange({ action: "share", scope }),
     cancel: () => setReview(null),
     save,
     revision,

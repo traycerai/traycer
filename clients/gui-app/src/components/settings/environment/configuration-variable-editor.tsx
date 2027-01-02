@@ -1,3 +1,4 @@
+import { ItemReview } from "./item-undo";
 import { VariableSharing } from "./scoped-variable";
 import { useState, type ReactNode } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
@@ -234,7 +235,10 @@ export function ConfigurationVariableEditor(
                 ).value,
               },
         status: (
-          <ConfigurationItemWriteStatus writes={props.writes} scope={scope} />
+          <>
+            {pending?.review ? <ItemReview {...pending.review} /> : null}
+            <ConfigurationItemWriteStatus writes={props.writes} scope={scope} />
+          </>
         ),
         newStatus: (
           <>
@@ -328,7 +332,11 @@ function serviceRow(
     status: (
       <>
         <ConfigurationPendingWriteStatus
-          write={rowPending?.accepted === null ? rowPending.write : null}
+          write={
+            rowPending?.accepted === null && !rowPending.review
+              ? rowPending.write
+              : null
+          }
         />
         <ConfigurationItemWriteError failure={rowFailure} />
       </>

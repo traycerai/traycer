@@ -1,5 +1,7 @@
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { ItemSharing, ItemFailure } from "./item-sharing";
+import { ItemSharing, ItemFailure, ReachPreview } from "./item-sharing";
 import {
   itemVisit,
   useItemContext,
@@ -36,6 +38,48 @@ function Variable({
 function Share({ ctx, item }: { ctx: ItemContext; item: Item }) {
   const write = useItemWrite(ctx, item);
   if (!write.enabled) return null;
+  if (item.state === "exception") {
+    return (
+      <div className="grid gap-2">
+        <Badge variant="info">Uses a different value here</Badge>
+        {write.error ? <ItemFailure retry={write.retry} /> : null}
+        {write.review ? (
+          <>
+            <ReachPreview ctx={ctx} review={write.review} />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={write.busy}
+              onClick={write.cancel}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={write.locked}
+              onClick={() => void write.save(write.review, undefined)}
+            >
+              Use shared value
+            </Button>
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={write.locked}
+            onClick={() =>
+              write.reviewChange({
+                action: "follow",
+                scope: { kind: "here", environmentId: ctx.home.id },
+              })
+            }
+          >
+            Who gets it
+          </Button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="grid gap-2">
       {write.error ? <ItemFailure retry={write.retry} /> : null}
