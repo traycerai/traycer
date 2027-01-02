@@ -155,6 +155,11 @@ export function createStreamFlushCoordinator(
         VISIBLE_FLUSH_MIN_INTERVAL_MS,
         tookMs + Math.min(tookMs, VISIBLE_FLUSH_MAX_REST_MS),
       );
+      // Text buffered since the flush was armed under the interval before.
+      const now = timers.now();
+      for (const entry of entries) {
+        if (entry.hasPending()) armFor(entry, now);
+      }
     });
   }
 

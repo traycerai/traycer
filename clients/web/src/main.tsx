@@ -38,10 +38,10 @@ if (blocked !== null) {
  */
 function fetchTaskPageFiles(): void {
   const list = document.getElementById("task-page-files")?.textContent ?? "";
-  for (const file of list.split(" ").filter(Boolean)) {
+  for (const name of list.split(" ").filter(Boolean)) {
     const link = document.createElement("link");
     link.rel = "modulepreload";
-    link.href = file;
+    link.href = `/app-assets/${name}`;
     document.head.append(link);
   }
 }

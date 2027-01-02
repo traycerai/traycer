@@ -25,6 +25,31 @@ it("returns a departed computer", () => {
   });
 });
 
+it.each(["local", "remote"] as const)(
+  "ends a %s computer at once when it stops",
+  (kind) => {
+    const hostId = "computer-a";
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId,
+          kind,
+          teamOwned: false,
+          route: kind === "local" ? "direct" : "relay",
+        },
+      ],
+      localHostId: kind === "local" ? hostId : null,
+      readyComputers: [hostId],
+    });
+
+    const { leases } = authority.stopComputer(hostId, "snapshot");
+
+    expect(leases.find((lease) => lease.hostId === hostId)?.status).toBe(
+      "dead",
+    );
+  },
+);
+
 it("waits for an explicit discovery answer before serving an empty fleet from the pool", () => {
   const authority = mountTestSelectionAuthority({
     hosts: [],

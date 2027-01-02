@@ -383,13 +383,14 @@ export function mountTestSelectionAuthority(
     },
     stopComputer: (hostId, delivery) => {
       requireComputerId(hostId);
+      // A live session that names no process would pass for a replacement.
+      lose(hostId);
       ingest({
         kind: "final-stop",
         hostId,
         hostInstanceId: "stopped-computer",
         at: clock.now(),
       });
-      lose(hostId);
       return deliverSelection(engine.snapshot(), delivery);
     },
     expectRestart: (hostId) => {

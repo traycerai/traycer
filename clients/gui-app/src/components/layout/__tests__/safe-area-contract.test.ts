@@ -152,6 +152,7 @@ const WIDTH_CAPPED_FIXED_FRAMES = [
   "components/ui/sheet.tsx",
   "components/ui/drawer.tsx",
   "components/layout/dialogs/promotable-modal-frame.tsx",
+  "components/loading/opening-sign.tsx",
 ];
 
 describe("safe-area token contract", () => {

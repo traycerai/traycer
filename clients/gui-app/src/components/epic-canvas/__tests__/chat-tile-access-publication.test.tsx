@@ -45,6 +45,7 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
@@ -306,6 +307,33 @@ describe("ChatTile T5 access & publication verdicts", () => {
     });
 
     expect(kept()).toBeNull();
+  });
+
+  it("still remembers the message box of a chat that names no settings yet", async () => {
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
+    const chat = {
+      userId: OWNER_ID,
+      hostId: CHAT_ARTIFACT.hostId,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+    };
+    keepReturningBox(chat, QUEUED_SETTINGS);
+    hostState.sessionSettings = null;
+    useSettingsStore.setState({
+      defaultSelection: { harnessId: "claude", modelSlug: "", profileId: null },
+    });
+    installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+
+    expect(tileChatHandle().store.getState().currentComposerSettings).toBe(
+      null,
+    );
+    expect(readReturningBox(chat)).toEqual(QUEUED_SETTINGS);
   });
 
   it("forgets the message box of a chat whose computer no longer opens it", async () => {

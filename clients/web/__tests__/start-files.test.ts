@@ -94,6 +94,7 @@ it("keeps modules that import each other in one file", () => {
   const circle = Array.from({ length: 41 }, (_, at) =>
     planned.get(`m${at + 5}`),
   );
+  expect(circle).not.toContain(undefined);
   expect(new Set(circle).size).toBe(1);
 });
 

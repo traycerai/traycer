@@ -6,6 +6,9 @@ type BuiltChunk = Pick<
   "fileName" | "imports" | "moduleIds"
 >;
 
+/** The page adds it back (`src/main.tsx`). */
+const FOLDER = "/app-assets/";
+
 /**
  * Lists in the page the files that a task needs and the app does not, so that a
  * page opened on a task asks for both at once (`src/main.tsx`). The app names
@@ -32,7 +35,11 @@ export function listedTaskPageFiles(options: {
           ...options,
         });
         const served = servedNames(html);
-        const list = files.map((file) => served.get(`/${file}`) ?? `/${file}`);
+        const list = files.map((file) => {
+          const url = served.get(`/${file}`) ?? `/${file}`;
+          if (!url.startsWith(FOLDER)) throw new Error(`${url}: wrong folder`);
+          return url.slice(FOLDER.length);
+        });
         page.source = html.replace(
           "</body>",
           () =>

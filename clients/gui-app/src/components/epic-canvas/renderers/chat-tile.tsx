@@ -6054,8 +6054,14 @@ function useKeepReturningBox(
       state.fatalClose !== null ||
       accessRefusesSend(connectionChatAccessVerdict(state)),
   );
-  const settled = refused || (view.snapshotLoaded && !access.accessPending);
-  const settings = writable && !refused ? composer.sessionSettingsSeed : null;
+  const takesMessage = writable && !refused;
+  const settings = takesMessage ? composer.sessionSettingsSeed : null;
+  // A box that takes a message but has no settings yet says nothing.
+  const settled =
+    refused ||
+    (view.snapshotLoaded &&
+      !access.accessPending &&
+      (!takesMessage || settings !== null));
   const { epicId, chatId } = tile;
   useEffect(() => {
     if (!settled || userId === null || servingHostId === undefined) return;

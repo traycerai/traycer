@@ -130,7 +130,12 @@ describe("the message box of a chat the person returns to", () => {
       editor.focus();
     });
     await userEvent.keyboard("half a thought");
-    expect(editor.textContent).toContain("half a thought");
+    expect(editor.textContent).toBe("half a thought");
+    const text = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    act(() => {
+      document.getSelection()?.collapse(text.nextNode(), "half".length);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
 
     view.takeover(
       vi.fn(() => null),
@@ -139,8 +144,8 @@ describe("the message box of a chat the person returns to", () => {
 
     expect(screen.getByRole("textbox")).toBe(editor);
     expect(document.activeElement).toBe(editor);
-    await userEvent.keyboard(" more");
-    expect(editor.textContent).toContain("half a thought more");
+    await userEvent.keyboard("X");
+    expect(editor.textContent).toBe("halfX a thought");
   });
 
   it("joins what it took with text from another browser that came meanwhile", async () => {

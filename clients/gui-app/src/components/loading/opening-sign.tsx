@@ -15,16 +15,14 @@ export function OpeningSign(): ReactNode {
         role="status"
         aria-label="Opening"
         data-testid="opening-sign"
-        className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center"
+        className="pointer-events-none fixed top-safe-center-y left-safe-center-x z-50 max-w-safe-dvw -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-popover p-4 shadow-md"
       >
-        <span className="rounded-lg border border-border bg-popover p-4 shadow-md">
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="dots2"
-            tone="muted"
-          />
-        </span>
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant="dots2"
+          tone="muted"
+        />
       </div>
     </DelayedPending>,
     document.body,

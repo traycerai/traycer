@@ -752,4 +752,21 @@ describe("stream flush coordinator", () => {
     fake.fireFrame();
     expect(store.flushCount()).toBe(2);
   });
+
+  it("does not hold text that came while a quick piece was drawn to a slow one's rest", () => {
+    const fake = createFakeTimers();
+    const store = registerFakeStore(createStreamFlushCoordinator(fake.timers));
+    store.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(900);
+    store.bufferDelta();
+    fake.advance(VISIBLE_FLUSH_MAX_REST_MS);
+    fake.fireFrame();
+    store.bufferDelta();
+    fake.drawFor(5);
+
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS - 5);
+
+    expect(fake.frameCount()).toBe(1);
+  });
 });

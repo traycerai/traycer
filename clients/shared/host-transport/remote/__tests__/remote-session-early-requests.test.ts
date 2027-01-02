@@ -7,8 +7,16 @@ import {
   defineRpcContract,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
-import { SESSION_CAPABILITY_EARLY_REQUESTS } from "@traycer/protocol/host-transport/mux";
+import {
+  defineStreamRpcContract,
+  defineVersionedStreamRpcRegistry,
+  type VersionedStreamRpcRegistry,
+} from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  MuxFrameType,
+  SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
+  SESSION_CAPABILITY_EARLY_REQUESTS,
+} from "@traycer/protocol/host-transport/mux";
 import {
   mayHaveReachedHost,
   RetryableTransportError,
@@ -37,6 +45,51 @@ const statusRegistry: VersionedRpcRegistry =
           },
         },
         downgradePathsFromLatest: {},
+      },
+    },
+    "host.extra": {
+      1: {
+        latestMinor: 0,
+        versions: {
+          0: {
+            contract: defineRpcContract({
+              method: "host.extra",
+              schemaVersion: { major: 1, minor: 0 } as const,
+              requestSchema: z.object({}),
+              responseSchema: z.object({ ready: z.boolean() }),
+            }),
+            upgradeFromPreviousVersion: null,
+          },
+        },
+        downgradePathsFromLatest: {},
+      },
+      degrade: { kind: "unsupported" },
+    },
+  });
+
+const streamRegistry: VersionedStreamRpcRegistry =
+  defineVersionedStreamRpcRegistry({
+    ...cursorStreamRegistry,
+    "extra.subscribe": {
+      1: {
+        latestMinor: 0,
+        versions: {
+          0: {
+            contract: defineStreamRpcContract({
+              method: "extra.subscribe",
+              schemaVersion: { major: 1, minor: 0 },
+              openRequestSchema: z.object({}),
+              serverFrameSchema: z.object({
+                kind: z.literal("snapshot"),
+                hasBinaryPayload: z.literal(false),
+              }),
+              clientFrameSchema: z.object({
+                kind: z.literal("noop"),
+                hasBinaryPayload: z.literal(false),
+              }),
+            }),
+          },
+        },
       },
     },
   });
@@ -77,14 +130,20 @@ function helloOf(relay: FakeRelayHost): string {
   });
 }
 
-function startSession(
-  relay: FakeRelayHost,
-  kept: Kept,
-): {
+interface Started {
   readonly session: Session;
   readonly established: Established;
   readonly dialSuccess: () => number;
-} {
+}
+
+const startSession = (relay: FakeRelayHost, kept: Kept): Started =>
+  startSessionWith(relay, kept, () => true);
+
+function startSessionWith(
+  relay: FakeRelayHost,
+  kept: Kept,
+  cloudAuthorized: () => boolean,
+): Started {
   let nextRequestId = 0;
   const established: Array<string | null | undefined> = [];
   let successes = 0;
@@ -99,6 +158,7 @@ function startSession(
         grant: { grant: "grant-jws", expiresInSeconds: 300 },
       }),
     keptHello: kept,
+    cloudAuthorized,
     releasedSignOn: null,
     hostToken: () => "valid-token",
     auth: null,
@@ -106,7 +166,7 @@ function startSession(
     showsNobodySignedIn: false,
     clock: null,
     rpcRegistry: statusRegistry,
-    streamRegistry: cursorStreamRegistry,
+    streamRegistry,
     webSocketFactory: relay.factory,
     requestId: () => `req-${(nextRequestId += 1)}`,
     evidence: {
@@ -131,17 +191,8 @@ function startSession(
   return { session, established, dialSuccess: () => successes };
 }
 
-const askStatus = (session: Session): Promise<unknown> =>
-  session.sendUnary(
-    "host.status",
-    {},
-    null,
-    null,
-    null,
-    undefined,
-    false,
-    null,
-  );
+const ask = (session: Session, method: string): Promise<unknown> =>
+  session.sendUnary(method, {}, null, null, null, undefined, false, null);
 
 describe("requests behind the first open", () => {
   it("leave before the host has answered it, and the answer confirms the connection", async () => {
@@ -150,7 +201,7 @@ describe("requests behind the first open", () => {
     const kept = new Kept(helloOf(relay));
     const { session, established, dialSuccess } = startSession(relay, kept);
     session.subscribe("cursor.subscribe", { cursor: null });
-    void askStatus(session).catch(() => undefined);
+    void ask(session, "host.status").catch(() => undefined);
 
     await vi.waitFor(() => {
       expect(relay.unaryRequests.map((r) => r.method)).toEqual(["host.status"]);
@@ -182,7 +233,7 @@ describe("requests behind the first open", () => {
     const relay = undecidedHost();
     const kept = new Kept(keptFor(relay));
     const { session } = startSession(relay, kept);
-    const answer = askStatus(session);
+    const answer = ask(session, "host.status");
     await relay.waitForOpenCount(1);
     expect(session.isReady()).toBe(false);
     expect(relay.unaryRequests).toEqual([]);
@@ -214,7 +265,9 @@ describe("requests behind the first open", () => {
       new Kept(helloOf(relay)),
     );
     session.subscribe("cursor.subscribe", { cursor: null });
-    const refused = askStatus(session).catch((error: unknown) => error);
+    const refused = ask(session, "host.status").catch(
+      (error: unknown) => error,
+    );
     await vi.waitFor(() => expect(relay.unaryRequests).toHaveLength(1), WAIT);
     await relay.releaseStalledOpens();
     expect(mayHaveReachedHost(await refused)).toBe(false);
@@ -245,7 +298,7 @@ describe("requests behind the first open", () => {
       },
     });
     const { session } = startSession(relay, new Kept(helloOf(relay)));
-    const ended = askStatus(session).catch((error: unknown) => error);
+    const ended = ask(session, "host.status").catch((error: unknown) => error);
     await vi.waitFor(() => expect(relay.unaryRequests).toHaveLength(1), WAIT);
     await relay.releaseStalledOpens();
     expect(mayHaveReachedHost(await ended)).toBe(true);
@@ -262,7 +315,9 @@ describe("requests behind the first open", () => {
     };
     relay.decideOpen = () => ({ kind: "fatal", details });
     const { session } = startSession(relay, new Kept(helloOf(relay)));
-    const refused = askStatus(session).catch((error: unknown) => error);
+    const refused = ask(session, "host.status").catch(
+      (error: unknown) => error,
+    );
     await vi.waitFor(() => expect(relay.unaryRequests).toHaveLength(1), WAIT);
     await relay.releaseStalledOpens();
     const error = await refused;
@@ -294,25 +349,95 @@ describe("requests behind the first open", () => {
     expect(relay.subscribeStreamIds).toHaveLength(2);
   });
 
-  it("stay on their connection when the host serves more than before", async () => {
+  it("wait for the answer when the kept one lacks their method, and go out on it", async () => {
     const relay = undecidedHost();
-    const kept = new Kept(
-      JSON.stringify({
-        manifest: {
-          rpc: relay.floorRpcManifest,
-          optionalRpc: {},
-          stream: {},
-        },
-        capabilities: relay.openAckCapabilities,
-      }),
-    );
+    const kept = new Kept(helloOf(relay));
+    relay.optionalRpcManifest = { "host.extra": V1 };
+    relay.streamManifest = { "cursor.subscribe": V1, "extra.subscribe": V1 };
     const { session, dialSuccess } = startSession(relay, kept);
-    expect(session.isReady()).toBe(false);
-    await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
-    expect(session.getMethodSupport("cursor.subscribe")).toBe("unsupported");
+    const extra = ask(session, "host.extra");
+    const early = session.subscribe("extra.subscribe", {});
+    await expect(ask(session, "host.status")).resolves.toEqual({ ready: true });
+    const late = session.subscribe("extra.subscribe", {});
+    const known = session.subscribe("cursor.subscribe", { cursor: null });
+    await vi.waitFor(
+      () => expect(relay.subscribeStreamIds).toHaveLength(1),
+      WAIT,
+    );
+
+    expect(relay.openDecisions).toEqual([]);
+    expect(relay.unaryRequests.map((r) => r.method)).toEqual(["host.status"]);
+    expect(session.getMethodSupport("extra.subscribe")).toBe("unknown");
+    expect(known.getHandshakeMethodSupport?.("extra.subscribe")).toBe(false);
+
     await relay.releaseStalledOpens();
-    await vi.waitFor(() => expect(dialSuccess()).toBe(1), WAIT);
-    expect(session.getMethodSupport("cursor.subscribe")).toBe("supported");
+    await expect(extra).resolves.toEqual({ ready: true });
+    await vi.waitFor(
+      () => expect(relay.subscribeStreamIds).toHaveLength(3),
+      WAIT,
+    );
+    expect(session.getMethodSupport("extra.subscribe")).toBe("supported");
+    expect(known.getHandshakeMethodSupport?.("extra.subscribe")).toBe(true);
+    expect(early.getNegotiatedSchemaVersion()).toEqual(V1);
+    expect(late.getNegotiatedSchemaVersion()).toEqual(V1);
+    expect(dialSuccess()).toBe(1);
     expect(relay.openBearers).toHaveLength(1);
+  });
+
+  it("are refused once the host itself answers that it lacks their method", async () => {
+    const relay = undecidedHost();
+    const { session } = startSession(relay, new Kept(helloOf(relay)));
+    const supports: string[] = [];
+    session.subscribeMethodSupport(() =>
+      supports.push(session.getMethodSupport("extra.subscribe")),
+    );
+    const extra = ask(session, "host.extra").catch((error: unknown) => error);
+    const closes: unknown[] = [];
+    session
+      .subscribe("extra.subscribe", {})
+      .onStatusChange((_status, reason) => closes.push(reason));
+    await expect(ask(session, "host.status")).resolves.toEqual({ ready: true });
+    expect(supports).toEqual(["unknown"]);
+    expect(closes).not.toContainEqual(
+      expect.objectContaining({ kind: "fatalError" }),
+    );
+
+    await relay.releaseStalledOpens();
+    expect(await extra).toMatchObject({ code: "E_HOST_UNSUPPORTED" });
+    expect(closes.at(-1)).toMatchObject({
+      kind: "fatalError",
+      details: { code: "INCOMPATIBLE" },
+    });
+    expect(supports).toEqual(["unknown", "unsupported"]);
+  });
+
+  it("wait behind the correction when the cloud verdict changed after the open", async () => {
+    const relay = undecidedHost();
+    relay.openAckCapabilities = [
+      SESSION_CAPABILITY_EARLY_REQUESTS,
+      SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
+    ];
+    let authorized = true;
+    const { session } = startSessionWith(
+      relay,
+      new Kept(helloOf(relay)),
+      () => authorized,
+    );
+    await expect(ask(session, "host.status")).resolves.toEqual({ ready: true });
+
+    authorized = false;
+    session.notifyCloudVerdictChanged();
+    session.subscribe("cursor.subscribe", { cursor: null });
+    const after = ask(session, "host.status");
+    await relay.releaseStalledOpens();
+    await expect(after).resolves.toEqual({ ready: true });
+
+    const sent = relay.clientFrames.map((frame) => frame.type);
+    expect(relay.cloudVerdictUpdates).toEqual([false]);
+    expect(sent.slice(sent.indexOf(MuxFrameType.REQUEST) + 1)).toEqual([
+      MuxFrameType.CLOUD_VERDICT_UPDATE,
+      MuxFrameType.SUBSCRIBE,
+      MuxFrameType.REQUEST,
+    ]);
   });
 });

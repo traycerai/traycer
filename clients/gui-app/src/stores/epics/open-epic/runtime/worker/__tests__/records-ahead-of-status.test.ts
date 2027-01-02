@@ -152,4 +152,39 @@ describe("the records stream opened beside the status", () => {
     expect(worker.view().artifactRecordMode).toBeNull();
     expect(title(worker)).not.toBe("Replaced since");
   });
+
+  it("shows the records its stream sends again under the named epoch", async () => {
+    const { worker, ahead } = await openTask();
+    openOn(ahead, 2, 1);
+    ahead.emitFrame(stateSnapshot(OTHER, "Replaced since"), null);
+    worker.status.emitFrame(statusSnapshot(EPOCH, "state2Read1"), null);
+    await worker.settle();
+
+    ahead.emitFrame(
+      { ...stateSnapshot(EPOCH, "Now"), basis: "authorityEpochChanged" },
+      null,
+    );
+    await worker.settle();
+
+    expect(title(worker)).toBe("Now");
+    expect(worker.sessions(RECORDS)).toEqual([ahead]);
+  });
+
+  it("asks again once the status names the epoch its records had", async () => {
+    const { worker, ahead } = await openTask();
+    openOn(ahead, 2, 1);
+    ahead.emitFrame(stateSnapshot(OTHER, "Replaced since"), null);
+    worker.status.emitFrame(statusSnapshot(EPOCH, "state2Read1"), null);
+    await worker.settle();
+
+    worker.status.emitFrame(statusSnapshot(OTHER, "state2Read1"), null);
+    await worker.settle();
+
+    expect(ahead.closeCount()).toBe(1);
+    expect(worker.sessions(RECORDS)).toHaveLength(2);
+    openOn(worker.latest(RECORDS), 2, 1);
+    worker.latest(RECORDS).emitFrame(stateSnapshot(OTHER, "Now"), null);
+    await worker.settle();
+    expect(title(worker)).toBe("Now");
+  });
 });
