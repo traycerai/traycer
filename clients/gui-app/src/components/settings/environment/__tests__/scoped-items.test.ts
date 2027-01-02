@@ -277,3 +277,16 @@ describe("scoped setting and connector intent", () => {
     },
   );
 });
+
+it("refuses a local replacement preview that would replace every follower", () => {
+  expect(() =>
+    validateItemPreview(
+      {
+        ...REQUEST,
+        action: "replace",
+        scope: { kind: "here", environmentId: DEFAULT_ID },
+      },
+      RESULT,
+    ),
+  ).toThrow();
+});

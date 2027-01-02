@@ -54,14 +54,15 @@ const local = {
 function mount(
   capabilities: string[],
   list: () => object[],
-  failFirstShare: boolean,
+  mode: "create" | "retry" | "existing",
 ) {
   const source = poolSource("editor");
   if (source.kind !== "pool") throw new Error("Expected a pool");
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: HOME_ID },
   });
-  let created = false;
+  let created = mode === "existing";
+  let updated: object | null = null;
   const team = mountTeamPage(
     { ...source, environmentId: HOME_ID },
     {
@@ -74,7 +75,10 @@ function mount(
   let attempts = 0;
   function answer(request: EnvironmentTransportRequest) {
     const url = new URL(request.url).pathname;
-    if (url === path + "/settings") return { items: created ? list() : [] };
+    if (url === path + "/settings") {
+      if (updated) return { items: [updated] };
+      return { items: created ? list() : [] };
+    }
     if (url === path + "/settings/preview") {
       const { operation, scope } = settingPreviewRequestSchema.parse(
         request.body,
@@ -102,10 +106,25 @@ function mount(
     if (url !== path + "/settings/commit")
       throw new Error("Unexpected settings request");
     const {
+      action,
+      scope,
       operation: { operationId },
     } = settingCommitRequestSchema.parse(request.body);
     attempts += 1;
-    if (failFirstShare && attempts === 1)
+    if (mode === "existing")
+      updated = {
+        ...local,
+        itemRevision: "33",
+        state: action === "onlyHere" ? "exception" : "following",
+        source: {
+          kind: "secret",
+          sourceId: "shared",
+          version: "1",
+          scopeGeneration: "1",
+          scope,
+        },
+      };
+    if (mode === "retry" && attempts === 1)
       return { kind: "stalePreview", changed: ["scope"], operationId };
     return {
       kind: "applied",
@@ -114,9 +133,10 @@ function mount(
       effectIds: [],
     };
   }
-  const methods = failFirstShare
-    ? ["scoped.item.preview", "scoped.item.commit", "scoped.item.status"]
-    : [];
+  const methods =
+    mode !== "create"
+      ? ["scoped.item.preview", "scoped.item.commit", "scoped.item.status"]
+      : [];
   const { ctx, requests } = scopedSession(
     capabilities,
     ["scoped.item.list", ...methods],
@@ -162,7 +182,7 @@ describe("scoped secret creation", () => {
     const { requests, creates } = mount(
       edit,
       () => [{ ...local, key: "ANOTHER_KEY" }, local],
-      false,
+      "create",
     );
     await save();
     await screen.findByTestId("environment-secret-details");
@@ -191,7 +211,7 @@ describe("scoped secret creation", () => {
               { ...local, kind: "variable" },
               { ...local, os: "linux" },
             ],
-      false,
+      "create",
     );
     await save();
     const retry = await screen.findByRole("button", { name: "Retry" });
@@ -203,7 +223,7 @@ describe("scoped secret creation", () => {
   });
 
   it("reviews the saved revision and retries a failed share without sending the value or creating twice", async () => {
-    const { requests, creates } = mount(share, () => [local], true);
+    const { requests, creates } = mount(share, () => [local], "retry");
     await save();
     fireEvent.click(await screen.findByRole("button", { name: "Who gets it" }));
     fireEvent.click(
@@ -240,8 +260,40 @@ describe("scoped secret creation", () => {
   });
 
   it("withholds Add without changeSettings even when sharing is available", async () => {
-    mount([...read, "shareFrom", "shareInto"], () => [], true);
+    mount([...read, "shareFrom", "shareInto"], () => [], "existing");
     await screen.findByText("No secrets.");
     expect(screen.queryByRole("button", { name: "Add secret" })).toBeNull();
   });
+});
+
+it("keeps Who gets it after replacing a previously unshared secret", async () => {
+  const { requests } = mount(share, () => [local], "existing");
+  const name = "Details for " + local.key;
+  fireEvent.click(await screen.findByRole("button", { name }));
+  fireEvent.click(screen.getByRole("button", { name: "Replace value" }));
+  fireEvent.change(screen.getByPlaceholderText("Paste the new value"), {
+    target: { value },
+  });
+  fireEvent.click(screen.getByTestId("secret-editor-submit"));
+  fireEvent.click(await screen.findByRole("button", { name, expanded: false }));
+  await screen.findByRole("button", { name: "Who gets it" });
+  const [preview, commit] = requests.filter((row) => row.method === "POST");
+  const input = settingPreviewRequestSchema.parse(preview.body);
+  expect(input).toMatchObject({
+    action: "replace",
+    key: local.key,
+    itemRevision: "32",
+    scope: { kind: "here", environmentId: HOME_ID },
+  });
+  expect(preview.body).not.toHaveProperty("value");
+  expect(commit.body).toEqual({ ...input, previewRef: "preview", value });
+});
+
+it("opens a secret for a Viewer without replacement controls", async () => {
+  mount(read, () => [local], "existing");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Details for " + local.key }),
+  );
+  await screen.findByTestId("environment-secret-details");
+  expect(screen.queryByRole("button", { name: "Replace value" })).toBeNull();
 });

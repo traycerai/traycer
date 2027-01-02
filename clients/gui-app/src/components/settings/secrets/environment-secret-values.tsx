@@ -98,20 +98,22 @@ export function EnvironmentSecretValues(props: {
     );
   }
   return (
-    <div className="grid gap-3 text-ui-sm">
-      <div className="flex justify-end">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={props.pending || !mayChange}
-          onClick={() => {
-            chooseShared(false);
-            edit(true);
-          }}
-        >
-          Replace value
-        </Button>
-      </div>
+    <div className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere text-ui-sm">
+      {mayChange ? (
+        <div className="flex justify-end">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={props.pending}
+            onClick={() => {
+              chooseShared(false);
+              edit(true);
+            }}
+          >
+            Replace value
+          </Button>
+        </div>
+      ) : null}
       {props.localOnly ? null : (
         <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
           {props.homes.map(({ home, localVersion }) => (
@@ -131,18 +133,20 @@ export function EnvironmentSecretValues(props: {
                     : "Uses a different value"}
                 </Badge>
               )}
-              {home.id === props.currentId && localVersion !== null && (
+              {mayChange &&
+              home.id === props.currentId &&
+              localVersion !== null ? (
                 <div className="ms-auto">
                   <Button
                     size="xs"
                     variant="outline"
-                    disabled={props.pending || !mayChange}
+                    disabled={props.pending}
                     onClick={() => props.onUseShared(home.id, localVersion)}
                   >
                     Use shared value
                   </Button>
                 </div>
-              )}
+              ) : null}
             </li>
           ))}
         </ul>

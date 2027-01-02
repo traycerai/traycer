@@ -39,7 +39,17 @@ export function SecretsSettingsPanel(): ReactNode {
   const source = useConfigurationSource();
   const ctx = useItemContext();
   if (ctx === "blocked") return <ItemFailure retry={null} />;
-  if (ctx) return <ScopedSecrets key={itemVisit(ctx)} ctx={ctx} />;
+  // Only a complete owner count can establish that the released editor
+  // cannot affect a sibling. A single visible home is not enough.
+  if (
+    ctx &&
+    !(
+      ctx.home.isDefault &&
+      ctx.owner.total === 1 &&
+      ctx.home.capabilities.includes("changeSettings")
+    )
+  )
+    return <ScopedSecrets key={itemVisit(ctx)} ctx={ctx} />;
   return source.kind === "pool" ? (
     <TeamSecretsSettingsPanel />
   ) : (

@@ -141,24 +141,28 @@ export function SharedSignInActions(
           </Badge>
         ))}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border/60 pt-3">
-        <p className="text-ui-xs text-muted-foreground">
-          {home.name} stops using this sign-in.{" "}
-          {others.length > 0 ? (
-            <>
-              {list.format(others)} {others.length === 1 ? "keeps" : "keep"} it.
-            </>
-          ) : null}
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!here}
-          onClick={here ?? undefined}
-        >
-          Disconnect here
-        </Button>
-      </div>
+      {home.capabilities.includes("disconnectHere") &&
+      home.capabilities.includes("changeSettings") ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border/60 pt-3">
+          <p className="text-ui-xs text-muted-foreground">
+            {home.name} stops using this sign-in.{" "}
+            {others.length > 0 ? (
+              <>
+                {list.format(others)} {others.length === 1 ? "keeps" : "keep"}{" "}
+                it.
+              </>
+            ) : null}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!here}
+            onClick={here ?? undefined}
+          >
+            Disconnect here
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border/60 pt-3">
         <p className="text-ui-xs text-muted-foreground">
           {props.complete === false ? (
