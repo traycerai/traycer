@@ -20,11 +20,15 @@ import { Names } from "./task-move-comparison";
 import type { SavedCopies } from "./use-saved-copies";
 function SourceWarning({
   source,
+  recipient,
 }: {
   readonly source: MoveFacts["work"][number];
+  readonly recipient: string | undefined;
 }): ReactNode {
-  if (source.state === "unlisted")
+  if (source.state === "unlisted" && !recipient)
     return <strong>We couldn’t check this computer.</strong>;
+  if (source.state === "unlisted")
+    return <strong>We couldn't check {source.label || "a computer"}.</strong>;
   return (
     <span>
       {source.state === "outdated" ? (
@@ -40,7 +44,9 @@ function SourceWarning({
         </>
       )}{" "}
       <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-        to move everything as it is now.
+        {recipient
+          ? "to hand over everything as it is now."
+          : "to move everything as it is now."}
       </span>
       <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
         for all messages.
@@ -49,10 +55,28 @@ function SourceWarning({
   );
 }
 
-function SavedWarning({
+function recipientWarning(
+  copy: SavedCopies["copies"][number],
+  recipient: string,
+): string {
+  if (copy.date === null) return `${copy.title} has to sync first.`;
+  if (copy.sources.some((source) => source.state === "unlisted"))
+    return `If ${recipient} takes ${copy.title} ${savedOn(copy.date)}, its newer messages are lost for good.`;
+  return `Otherwise ${recipient} can take ${copy.title} ${savedOn(copy.date)}. Its newer messages are lost for good.`;
+}
+
+export function SavedWarning({
   saved,
+  recipient,
   ...check
-}: RecheckProps & { readonly saved: SavedCopies }): ReactNode {
+}: RecheckProps &
+  (
+    | { readonly saved: SavedCopies; readonly recipient?: never }
+    | {
+        readonly saved: Pick<SavedCopies, "copies">;
+        readonly recipient: string;
+      }
+  )): ReactNode {
   const hosts = new Map(
     saved.copies.flatMap((copy) =>
       copy.sources.map((c) => [c.hostId, c] as const),
@@ -68,35 +92,44 @@ function SavedWarning({
                 aria-hidden
                 className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
               />
-              <SourceWarning source={c} />
+              <SourceWarning source={c} recipient={recipient} />
             </div>
           ))}
         </div>
         <CheckAgain {...check} />
       </div>
       <div className="space-y-2 pl-6 [@media(max-height:38rem)]:pl-0">
-        {saved.copies.map((copy) => (
-          <LabelledControl
-            key={copy.key}
-            label={`Move ${copy.title} ${savedOn(copy.date)}`}
-            sub={
-              <>
-                Its newer messages are lost for good.
-                <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                  {" "}
-                  Files stay on {copy.files}.
-                </span>
-              </>
-            }
-            testId={undefined}
-            control={{
-              kind: "checkbox",
-              checked: saved.checked.has(copy.key),
-              disabled: check.locked,
-              onToggle: () => saved.toggle(copy.key),
-            }}
-          />
-        ))}
+        {saved.copies.map((copy) =>
+          recipient !== undefined ? (
+            <p
+              key={copy.key}
+              className="text-[0.8125rem] leading-4.5 text-warning-foreground"
+            >
+              {recipientWarning(copy, recipient)}
+            </p>
+          ) : (
+            <LabelledControl
+              key={copy.key}
+              label={`Move ${copy.title} ${savedOn(copy.date)}`}
+              sub={
+                <>
+                  Its newer messages are lost for good.
+                  <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
+                    {" "}
+                    Files stay on {copy.files}.
+                  </span>
+                </>
+              }
+              testId={undefined}
+              control={{
+                kind: "checkbox",
+                checked: saved.checked.has(copy.key),
+                disabled: check.locked,
+                onToggle: () => saved.toggle(copy.key),
+              }}
+            />
+          ),
+        )}
       </div>
     </div>
   );

@@ -38,6 +38,7 @@ import {
   raise,
   routes,
   soon,
+  toolCall,
 } from "./call-controller-cards-support";
 import { estimateSpeechMs, READING_PAUSE_MS } from "@/lib/voice/scheduler";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -502,5 +503,81 @@ describe("only words begun after a whole hearing settle a card", () => {
       "I didn't get that. What's your answer?",
     ]);
     expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
+});
+
+describe("a short read-back read quickly", () => {
+  const PUSH = toolCall("approval-1", "Push the branch", "");
+  const PUSH_READ_BACK = "Allow: Push the branch. Is that right?";
+
+  /** A detector reports the end of a sound half a second late. */
+  const REPORTED_LATE_MS = 500;
+
+  /** The approval allowed in words, its read-back given and not yet said. */
+  async function givenReadBack(): Promise<void> {
+    await raiseApproval(PUSH);
+    await hear();
+    routes(ALLOW);
+    speak("let it run");
+    // Its acknowledgement sounds, and is no part of what comes after.
+    remoteSpeaking(true);
+    voiceSays("Okay.");
+    await advance(400 + REPORTED_LATE_MS);
+    remoteSpeaking(false);
+    await utteranceCloses();
+    await soon();
+    expectLast(PUSH_READ_BACK);
+  }
+
+  /** Its words at speaking pace, the sound beginning 300 ms after the first. */
+  async function saysUpToBranch(): Promise<void> {
+    voiceSays("Allow:");
+    await advance(250);
+    voiceSays(" Push");
+    await advance(50);
+    remoteSpeaking(true);
+    await advance(200);
+    voiceSays(" the branch.");
+    await advance(400);
+    voiceSays(" Is that right?");
+  }
+
+  function timesReadBack(): number {
+    return appendedTexts().filter((line) => line === PUSH_READ_BACK).length;
+  }
+
+  it("sends the approval on a yes after it sounded to its end", async () => {
+    await givenReadBack();
+
+    // 1,400 ms of sound for 29 letters, ending 800 ms after the last word.
+    await saysUpToBranch();
+    await advance(800 + REPORTED_LATE_MS);
+    remoteSpeaking(false);
+    await advance(2_000);
+    await answer("yes", YES);
+    await soon();
+
+    expect(cardActions(bot())).toMatchObject([APPROVED]);
+    expect(timesReadBack()).toBe(1);
+  });
+
+  it("reads it back again where its sound stopped early and the voice then said Okay.", async () => {
+    await givenReadBack();
+
+    // 800 ms of sound, then 1,200 ms of quiet and an "Okay." of 400 ms.
+    await saysUpToBranch();
+    await advance(200 + REPORTED_LATE_MS);
+    remoteSpeaking(false);
+    await advance(1_200 - REPORTED_LATE_MS);
+    remoteSpeaking(true);
+    voiceSays(" Okay.");
+    await advance(400 + REPORTED_LATE_MS);
+    remoteSpeaking(false);
+    await advance(2_000);
+    await answer("yes", YES);
+    await soon();
+
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+    expect(timesReadBack()).toBe(2);
   });
 });

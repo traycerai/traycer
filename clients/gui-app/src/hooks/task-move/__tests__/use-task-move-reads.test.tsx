@@ -75,6 +75,8 @@ const harness = vi.hoisted(() => ({
   extraChats: [] as ReadonlyArray<object>,
   // The list gave up, as an older host's refusal does.
   chatListFailed: false,
+  refreshMembers: vi.fn<() => Promise<void>>(),
+  refreshChats: vi.fn<() => Promise<{ isSuccess: boolean }>>(),
   secretsReachComputers: false,
 }));
 
@@ -186,9 +188,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
       ? {
           data: undefined,
           isError: true,
-          refetch: vi.fn(() =>
-            Promise.resolve({ isSuccess: harness.chatRefetchSuccess }),
-          ),
+          refetch: harness.refreshChats,
         }
       : {
           data: {
@@ -223,18 +223,17 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
             ],
           },
           isError: harness.chatIsError,
-          refetch: vi.fn(() =>
-            Promise.resolve({ isSuccess: harness.chatRefetchSuccess }),
-          ),
+          refetch: harness.refreshChats,
         },
 }));
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => ({
     ...harness.collaborators,
     query: {
-      refetch: vi.fn(() =>
-        Promise.resolve({ isSuccess: harness.collaboratorsRefetchSuccess }),
-      ),
+      refetch: async () => {
+        await harness.refreshMembers();
+        return { isSuccess: harness.collaboratorsRefetchSuccess };
+      },
     },
   }),
 }));
@@ -436,6 +435,12 @@ beforeEach(() => {
   harness.projectedTitles = null;
   harness.extraChats = [];
   harness.chatListFailed = false;
+  harness.refreshMembers.mockReset().mockResolvedValue(undefined);
+  harness.refreshChats
+    .mockReset()
+    .mockImplementation(() =>
+      Promise.resolve({ isSuccess: harness.chatRefetchSuccess }),
+    );
   harness.secretsReachComputers = false;
 });
 
@@ -539,6 +544,78 @@ describe("useTaskMoveReads for a team's task", () => {
     expect(result.current.outsideOwner).toBe(true);
     expect(result.current.failed).toBe(true);
     expect(result.current.loading).toBe(false);
+  });
+
+  it("retries failed task members and the request source computers together", async () => {
+    harness.collaborators = { data: undefined, isError: true };
+    harness.refreshMembers.mockImplementation(() => {
+      harness.collaborators = TEAM_OWNED;
+      return Promise.resolve();
+    });
+    harness.hostLists = new Map([["env-acme", []]]);
+    const client = newClient();
+    const view = renderHook(
+      () =>
+        useTaskMoveReads({ ...TARGET, environmentId: "env-acme" }, "request"),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(view.result.current.failed).toBe(true));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    harness.hostLists.set("env-acme", [
+      { hostId: "host-box", hostLabel: "Office", reachable: false },
+    ]);
+    act(() => view.result.current.refreshSources());
+    await waitFor(() =>
+      expect(view.result.current.inputs.sources).toContainEqual({
+        hostId: "host-box",
+        label: "Office",
+        state: "off",
+      }),
+    );
+    expect(view.result.current.failed).toBe(false);
+  });
+
+  it("rechecks the owning team's list for a computer that was off in the picker", async () => {
+    harness.collaborators = TEAM_OWNED;
+    const host = {
+      hostId: "host-box",
+      hostLabel: "Test desktop",
+      reachable: false,
+    };
+    harness.hostLists = new Map([["env-acme", [host]]]);
+    const client = newClient();
+    const { result } = renderHook(
+      () =>
+        useTaskMoveReads({ ...TARGET, environmentId: "env-acme" }, "request"),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() =>
+      expect(result.current.inputs.sources).toContainEqual({
+        hostId: "host-box",
+        label: "Test desktop",
+        state: "off",
+      }),
+    );
+    const gate = Promise.withResolvers<void>();
+    harness.gate = gate.promise;
+    harness.hostLists.set("env-acme", null);
+    act(() => result.current.refreshSources());
+    await waitFor(() => expect(result.current.recheckingSources).toBe(true));
+    gate.resolve();
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    expect(harness.refreshChats).toHaveBeenCalledOnce();
+    await waitFor(() => expect(result.current.recheckingSources).toBe(false));
+    harness.hostLists.set("env-acme", [{ ...host, reachable: true }]);
+    act(() => result.current.refreshSources());
+    await waitFor(() => expect(harness.asked).toEqual(["host-box"]));
   });
 
   it("preserves the privacy of another person's root on a team task", async () => {

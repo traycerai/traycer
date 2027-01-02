@@ -24,7 +24,7 @@ interface Place {
 }
 
 export function createTextReading(text: string): TextReading {
-  const words = spokenWords(text).map(canonicalWord);
+  const words = spokenWords(text);
   let place: Place = { read: 0, ofNumber: 0 };
   /** The word the transcript ends in, which its next piece may go on with. */
   let unfinished = "";
@@ -82,15 +82,24 @@ export function countSpokenWords(text: string): number {
   return spokenWords(text).length;
 }
 
-function spokenWords(text: string): string[] {
-  return wordTokens(normalizeReadingText(text)).filter(hasSpokenWords);
+/** The words of a text, as the voice says them one after the next. */
+export function spokenWords(text: string): string[] {
+  return wordTokens(normalizeReadingText(text))
+    .filter(hasSpokenWords)
+    .map(canonicalWord);
 }
 
 function wordTokens(text: string): string[] {
   return text.match(SPOKEN_WORD_RE) ?? [];
 }
 
-/** Apostrophes, variation selectors and keycap marks add nothing to a word. */
+/**
+ * An accent can be written in its letter or after it. Apostrophes, variation
+ * selectors and keycap marks add nothing to a word.
+ */
 function normalizeReadingText(text: string): string {
-  return text.toLowerCase().replace(/['’]|\uFE0E|\uFE0F|\u20E3/gu, "");
+  return text
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/['’]|\uFE0E|\uFE0F|\u20E3/gu, "");
 }

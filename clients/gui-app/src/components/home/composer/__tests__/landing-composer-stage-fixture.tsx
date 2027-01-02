@@ -672,7 +672,10 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useLandingComposerMentionRoots: () => [],
   useLandingRunWorkingDirectory: () => null,
 }));
-vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
+vi.mock("@/hooks/providers/use-provider-pack-gate", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/providers/use-provider-pack-gate")
+  >()),
   useProviderPackGate: () => ({ blocked: false, hint: null, preparing: null }),
   useProviderPackGateForClient: () => ({
     blocked: false,

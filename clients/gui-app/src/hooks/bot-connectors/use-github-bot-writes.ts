@@ -27,6 +27,7 @@ import {
 } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import type { GithubChosenReach } from "@/components/task-bots/bot-channels/github/github-repositories-menu";
 import type { MentionListing } from "@/components/task-bots/bot-channels/mention-model";
 import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
 import {
@@ -132,41 +133,84 @@ export function useGithubBotReread(bot: ConnectorBotKey): () => Promise<void> {
 }
 
 /** Where a bot's name is to work: in one account and in others, or at all. */
-export interface GithubReachWrite<Reach> {
+export interface GithubReachWrite {
   readonly write: Pick<
     ConnectorMentionUpdate,
     "installKey" | "scopeKeys" | "otherInstalls"
   >;
   /** What `write` stands for, for the row to show until it is stored. */
-  readonly reach: Reach;
+  readonly reach: GithubChosenReach;
 }
 
 /** Where the bot's name works. Each write replaces the whole choice. */
-export function useGithubBotReachSave<Reach>(
+export function useGithubBotReachSave(
   bot: ConnectorBotKey,
-): UseMutationResult<void, Error, GithubReachWrite<Reach>> {
+): UseMutationResult<void, Error, GithubReachWrite> {
   const viewer = useBotConnectorViewer();
-  return usePressCapturedMutation<
-    void,
-    Error,
-    GithubReachWrite<Reach>,
-    Pressed
-  >(useCapture(bot), {
-    mutationKey: botConnectorMutationKeys.githubReach(viewer, bot),
-    scope: inPressOrder(viewer, bot),
-    mutationFn: async ({ write }, pressed) => {
-      await settleGithubReads(pressed);
-      requireGithub(pressed, [write, ...(write.otherInstalls ?? [])]);
-      try {
-        await sendBotConnectorRead(pressed.viewer, {
-          op: "mentions.update",
-          write: { ...pressed.bot, provider: "github", ...write },
-        });
-      } finally {
-        await reread(pressed);
-      }
+  return usePressCapturedMutation<void, Error, GithubReachWrite, Pressed>(
+    useCapture(bot),
+    {
+      mutationKey: botConnectorMutationKeys.githubReach(viewer, bot),
+      scope: inPressOrder(viewer, bot),
+      mutationFn: async ({ write, reach }, pressed) => {
+        await settleGithubReads(pressed);
+        requireGithub(pressed, [write, ...(write.otherInstalls ?? [])]);
+        const { client, viewer, bot } = pressed;
+        try {
+          const { mention } = await sendBotConnectorRead(viewer, {
+            op: "mentions.update",
+            write: { ...bot, provider: "github", ...write },
+          });
+          // Closing settings drops the optimistic choice and leaves the list inactive.
+          const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
+          await client.cancelQueries({ queryKey, exact: true });
+          if (mention.provider !== "github") return;
+          // The write returns ids only. A picked label can be on a later options page.
+          const picked = reach.kind === "picked" ? reach.repositories : [];
+          const scopes = mention.scopes.map((scope) => {
+            const known = picked.find(
+              (item) =>
+                item.installKey === scope.installKey &&
+                item.scopeKey === scope.scopeKey,
+            );
+            return known ? { ...scope, label: known.label } : scope;
+          });
+          client.setQueryData<MentionListing>(
+            queryKey,
+            (listing) =>
+              listing && {
+                ...listing,
+                mentions: listing.mentions.map((choice) =>
+                  choice.provider === "github"
+                    ? {
+                        ...choice,
+                        state: mention.state,
+                        scopes,
+                      }
+                    : choice,
+                ),
+              },
+          );
+        } finally {
+          // The regular refresh only refetches active lists. A change of reach
+          // can end or restore conversations while Listening is closed.
+          await Promise.all([
+            reread(pressed),
+            client.refetchQueries({
+              queryKey: botConnectorQueryKeys.places(
+                viewer,
+                bot,
+                { provider: "github", installKey: null },
+                "all",
+              ),
+              exact: true,
+              type: "inactive",
+            }),
+          ]);
+        }
+      },
     },
-  });
+  );
 }
 
 /** Putting a bot that was taken off GitHub back, in every repository. */
