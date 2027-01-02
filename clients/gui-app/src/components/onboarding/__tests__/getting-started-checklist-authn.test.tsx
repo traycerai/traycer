@@ -20,6 +20,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { useGettingStartedChecklist } from "@/components/onboarding/getting-started-checklist";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -654,6 +661,44 @@ describe("who the Guide's credits card is about", () => {
       });
       expect(screen.getByTestId("credits-payer").textContent).toBe(
         JSON.stringify(payer),
+      );
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "has a card to add them on $name only where the app may lead there",
+    async (buyingCase) => {
+      const runnerHost = createFakeRunnerHost({
+        appStorefront: enterBuyingCase(buyingCase),
+      });
+      onTestFinished(leaveBuyingCase);
+      chooseAcme();
+      profileTeams = [teamSubscription(100)];
+      guideFacts.sandboxes = [sandboxSummaryFixture({ id: "sbx_1" })];
+      mountTestSelectionAuthority({ hosts: [] });
+      useStagedSandboxStore.getState().stage("start-page", created);
+      onTestFinished(() => {
+        useStagedSandboxStore.getState().clear("start-page");
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      render(
+        <RunnerHostContext value={runnerHost}>
+          <OwnEnvironmentAuthProvider binding={runtime.binding}>
+            <QueryClientProvider client={queryClient}>
+              <CreditsPayer />
+            </QueryClientProvider>
+          </OwnEnvironmentAuthProvider>
+        </RunnerHostContext>,
+      );
+      await waitFor(() => {
+        expect(authnRequestsFor("/api/sandboxes")).not.toHaveLength(0);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+
+      expect(screen.getByTestId("credits-payer").textContent).toBe(
+        buyingCase.offer === "link" ? JSON.stringify(ACME_ACCOUNT) : "",
       );
     },
   );

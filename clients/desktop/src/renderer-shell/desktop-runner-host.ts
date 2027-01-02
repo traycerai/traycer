@@ -1129,6 +1129,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly pushPermission: null = null;
   // The Dock, taskbar and launcher show the header bell's number.
   readonly appIconBadge: IAppIconBadgeHost;
+  readonly appStorefront: null = null;
   // No OS back request on the desktop: back is the header arrows, the mouse
   // buttons and the keybinding, all of which the GUI owns itself.
   readonly systemBack: null = null;

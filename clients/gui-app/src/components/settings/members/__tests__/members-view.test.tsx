@@ -23,7 +23,11 @@ vitest.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "u-admin",
 }));
 
-const openLinkMock = vitest.hoisted(() => vitest.fn());
+const openLinkMock = vitest.hoisted(() =>
+  vitest.fn<(url: string, kind: string, event: object | null) => Promise<void>>(
+    () => Promise.resolve(),
+  ),
+);
 vitest.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => openLinkMock,
 }));
@@ -74,6 +78,18 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+  FakeAppStorefront,
+} from "../../../../../__tests__/buying-cases";
+
+/** The App Store account of the next drawn view's shell. */
+let appStorefront: IAppStorefrontHost | null = null;
 
 afterEach(() => {
   cleanup();
@@ -82,6 +98,8 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
   toasts.success.mockReset();
   toasts.info.mockReset();
+  appStorefront = null;
+  leaveBuyingCase();
 });
 
 function member(
@@ -210,9 +228,12 @@ function renderView(options: {
   const rowDetails = (subject: MembersDetailsSubject): ReactNode => (
     <DetailsEntry subjectKey={subject.key} />
   );
+  const shell = dashboardRunnerHost();
+  // The mock shell declares no storefront of its own.
+  Object.assign(shell, { appStorefront });
   render(
     <harness.Wrapper>
-      <RunnerHostContext.Provider value={dashboardRunnerHost()}>
+      <RunnerHostContext.Provider value={shell}>
         <MembersView
           environmentId="env-1"
           teamName="Acme"
@@ -969,5 +990,124 @@ describe("MembersView pending writes", () => {
     await waitFor(() => expect(confirm.disabled).toBe(true));
     await host.settle({ outcome: "changed" });
     await waitFor(() => expect(confirm.disabled).toBe(false));
+  });
+});
+
+describe("MembersView where buying may not be offered", () => {
+  it.each(BUYING_CASES)(
+    "names the dashboard and leads to it on $name only as that place may",
+    async (buyingCase) => {
+      appStorefront = enterBuyingCase(buyingCase);
+      const user = userEvent.setup();
+      renderView({
+        ...BASE,
+        viewerRole: "admin",
+        members: [ADMIN, SECOND_ADMIN],
+        removeOutcome: { outcome: "plan_required" },
+      });
+      const lead = "Who is in Acme and what each person can change.";
+
+      expect(
+        screen.getByText(
+          buyingCase.offer === "nothing"
+            ? lead
+            : `${lead} Seats and allowances are on the dashboard.`,
+        ),
+      ).toBeTruthy();
+      if (buyingCase.offer === "link") {
+        await user.click(
+          screen.getByRole("button", { name: /Manage seats and allowances/ }),
+        );
+        expect(openLinkMock).toHaveBeenLastCalledWith(
+          `${DASHBOARD_ORIGIN}/team/acme/seat-management`,
+          "account",
+          expect.anything(),
+        );
+      } else {
+        expect(screen.queryByTestId("members-seats-link")).toBeNull();
+      }
+      if (buyingCase.offer === "nothing") {
+        expect(document.body.textContent).not.toMatch(SAYS_OF_BUYING);
+      }
+
+      await user.click(
+        within(rowOf("u-admin2")).getByRole("button", { name: "Remove" }),
+      );
+      await user.click(await screen.findByTestId("members-remove-confirm"));
+      const banner = await screen.findByTestId("members-banner");
+
+      // The cause itself names the plan the team lacks.
+      expect(banner.textContent).toContain("Acme has no plan.");
+      expect(banner.textContent.includes("dashboard")).toBe(
+        buyingCase.offer !== "nothing",
+      );
+      expect(screen.queryByTestId("members-plan-required-link") === null).toBe(
+        buyingCase.offer !== "link",
+      );
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "refuses a role change for want of a plan on $name in that place's words",
+    async (buyingCase) => {
+      appStorefront = enterBuyingCase(buyingCase);
+      const user = userEvent.setup();
+      renderView({
+        ...BASE,
+        viewerRole: "admin",
+        members: [ADMIN, SECOND_ADMIN],
+        setRoleOutcome: { outcome: "plan_required" },
+      });
+      await user.click(
+        screen.getByRole("combobox", { name: "Role for Grace" }),
+      );
+      await user.click(await screen.findByRole("option", { name: "Editor" }));
+      await user.click(await screen.findByTestId("members-demotion-confirm"));
+
+      const line = await screen.findByTestId("members-demotion-refusal");
+      expect(line.textContent).toBe(
+        buyingCase.offer === "nothing"
+          ? "Acme has no plan."
+          : "Acme has no plan. Add one on the dashboard.",
+      );
+      expect(screen.queryByTestId("members-plan-required-link") === null).toBe(
+        buyingCase.offer !== "link",
+      );
+    },
+  );
+
+  it("rewords a refused Remove on screen when the App Store account moves", async () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const storefront = new FakeAppStorefront("USA");
+    appStorefront = storefront;
+    const user = userEvent.setup();
+    renderView({
+      ...BASE,
+      viewerRole: "admin",
+      members: [ADMIN, SECOND_ADMIN],
+      removeOutcome: { outcome: "plan_required" },
+    });
+    await user.click(
+      within(rowOf("u-admin2")).getByRole("button", { name: "Remove" }),
+    );
+    await user.click(await screen.findByTestId("members-remove-confirm"));
+    const line = await screen.findByTestId("members-remove-refusal");
+    const banner = screen.getByTestId("members-banner");
+    const expectWords = (said: string, leads: boolean): void => {
+      expect(line.textContent).toBe(said);
+      expect(banner.querySelector("p")?.textContent).toBe(said);
+      expect(screen.queryByTestId("members-plan-required-link") !== null).toBe(
+        leads,
+      );
+    };
+    const withDashboard = "Acme has no plan. Add one on the dashboard.";
+    expectWords(withDashboard, true);
+
+    act(() => storefront.change("DEU"));
+    expectWords("Acme has no plan.", false);
+
+    act(() => storefront.change("USA"));
+    expectWords(withDashboard, true);
   });
 });

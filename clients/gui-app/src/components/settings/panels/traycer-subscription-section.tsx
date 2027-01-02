@@ -15,9 +15,8 @@
  * purchase, and keeps the half the user genuinely needs - how much credit has
  * been consumed (the shared body renders those amounts currency-free; see
  * `creditMeterDetail`). Refresh and the account picker stay: neither offers
- * anything to buy. Branched on `isMobileApp()`, the build-level installed-app
- * signal, NOT the viewport - this is product policy, so a narrow desktop
- * window must keep its billing.
+ * anything to buy. `showsPlans` decides it for the build, never for the
+ * viewport: a narrow desktop window must keep its billing.
  */
 import { ExternalLink } from "lucide-react";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -57,7 +56,7 @@ import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useNamesTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
-import { isMobileApp } from "@/lib/mobile-app";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { useOpenLink } from "@/lib/links/open-link";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { SHOW_CREDIT_FOR } from "@/lib/traycer-accounts/traycer-account-hint";
@@ -86,7 +85,7 @@ export function TraycerSubscriptionSection() {
   const stored = useAccountContextStore((s) => s.accountContext);
   // Immutable after boot, so a plain read is stable for this component's whole
   // life - no resize can flip it the way the viewport hook flips.
-  const installedApp = isMobileApp();
+  const installedApp = !showsPlans();
 
   const user = query.data ?? null;
   const teams = user?.teamSubscriptions ?? [];
@@ -244,7 +243,7 @@ function SubscriptionBody({
   // a "subscription" the phone is not allowed to talk about. The report
   // context below keeps its original title: that string identifies the failure
   // in telemetry and issue reports, and is not the card's copy.
-  const subject = isMobileApp() ? "usage" : "subscription";
+  const subject = showsPlans() ? "subscription" : "usage";
   if (query.isPending) {
     return (
       <div className="flex items-center gap-2 text-ui-sm text-muted-foreground">

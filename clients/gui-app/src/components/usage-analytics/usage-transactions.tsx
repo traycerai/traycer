@@ -10,7 +10,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuthListCreditTransactions } from "@/hooks/auth/use-credit-transactions-query";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { formatTransactionAmount } from "@/lib/auth/traycer-subscription-content";
-import { isMobileApp } from "@/lib/mobile-app";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { useSampledNow } from "@/lib/relative-time";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import {
@@ -226,7 +226,7 @@ function TransactionTable(props: {
   /** The one the period's days are counted in. */
   readonly timeZone: string;
 }): ReactNode {
-  const installedApp = isMobileApp();
+  const installedApp = !showsPlans();
   const { timeZone } = props;
   const postedFormat = useMemo(
     () =>

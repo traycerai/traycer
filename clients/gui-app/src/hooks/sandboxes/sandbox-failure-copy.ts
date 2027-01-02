@@ -30,6 +30,11 @@ import {
   SANDBOX_CREATE_ENVIRONMENT_UNAVAILABLE_LINE,
   sandboxNotAMemberLine,
 } from "@/components/hosts/sandbox-create-model";
+import {
+  creditLine,
+  currentBuyingOffer,
+  type BuyingOffer,
+} from "@/lib/buying/buying-offer";
 import { ownValue } from "@/lib/own-value";
 
 /** Keep the control-plane refusal available to the row and its diagnostics. */
@@ -56,6 +61,7 @@ const SHAPE_REASON_COPY: Record<string, string> = {
 
 function insufficientCreditCopy(
   failure: Extract<SandboxControlFailure, { kind: "refused" }>,
+  offer: BuyingOffer,
 ): string {
   // A refusal the server words itself (a team seat waiting on payment) is
   // about the person, not the sandbox's cost.
@@ -75,9 +81,16 @@ function insufficientCreditCopy(
   if (failure.creditSource === "team") pot = "The team's credits";
   const cover = failure.creditSource === "team-allowance" ? "doesn't" : "don't";
   const sentence = `${pot} ${cover} cover an hour of this sandbox.`;
-  return failure.shortfallMc === null
-    ? sentence
-    : `${sentence} Add $${formatCreditsRequired(failure.shortfallMc)} and try again.`;
+  // An admin raises an allowance; nobody adds credit to one.
+  if (offer === "words" && failure.creditSource === "team-allowance")
+    return sentence;
+  return creditLine(
+    sentence,
+    failure.shortfallMc === null
+      ? null
+      : `Add $${formatCreditsRequired(failure.shortfallMc)} and try again.`,
+    offer,
+  );
 }
 
 /** The refusals whose sentence depends on nothing but the code. */
@@ -106,10 +119,6 @@ const REFUSAL_COPY: ReadonlyMap<string, string> = new Map([
     SANDBOX_REFUSAL_CODE_BUSY,
     "It's in use (an agent turn or a running shell), so it stays awake.",
   ],
-  [
-    SANDBOX_REFUSAL_CODE_FROZEN,
-    "This sandbox is out of credits. Add credits to wake it.",
-  ],
   [SANDBOX_REFUSAL_CODE_NOT_FOUND, "This sandbox no longer exists."],
   [SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE, "This action isn't available yet."],
   [SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS, "The team already has a host."],
@@ -130,11 +139,12 @@ export function sandboxCapacityFailureMessage(
 /**
  * The user-facing sentence for a control-plane failure. Every known code gets
  * this build's copy; an unknown one says the server refused, never the raw
- * code.
+ * code. What it says of credits is for this moment: a place that stays on
+ * screen words them with {@link sandboxFailureMessageFor}.
  */
 export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   return (
-    sandboxFailureReason(failure) ??
+    sandboxFailureReason(failure, currentBuyingOffer()) ??
     (failure.kind === "refused" &&
     failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED
       ? "Couldn't complete the sandbox action."
@@ -161,6 +171,7 @@ export function sandboxPayerChangeFailureMessage(
 /** {@link sandboxFailureMessage}, or `null` where it could not say why. */
 export function sandboxFailureReason(
   failure: SandboxControlFailure,
+  offer: BuyingOffer,
 ): string | null {
   if (failure.kind === "unauthorized") {
     return "Sign in again to try that.";
@@ -179,7 +190,13 @@ export function sandboxFailureReason(
         sandboxSuspendUnansweredMessage(failure.failureCode)
       );
     case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
-      return insufficientCreditCopy(failure);
+      return insufficientCreditCopy(failure, offer);
+    case SANDBOX_REFUSAL_CODE_FROZEN:
+      return creditLine(
+        SANDBOX_OUT_OF_CREDITS,
+        "Add credits to wake it.",
+        offer,
+      );
     case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
       return (
         ownValue(SHAPE_REASON_COPY, failure.reason ?? "") ??
@@ -210,12 +227,15 @@ export interface SandboxFailureReader {
   readonly teamName: string | null;
   /** The team pays for the reader's own sandbox. */
   readonly paysForOwn: boolean;
+  /** What this app may say about buying. */
+  readonly offer: BuyingOffer;
 }
 
 /**
- * Someone who cannot buy the credits is never told to add them. A refusal the
- * server words itself (a spending limit, a seat waiting on payment) names no
- * purchase, so its sentence stays.
+ * `message`, a failure's sentence, as `reader` may see it. Someone who cannot
+ * buy the credits is never told to add them, and nobody is told more about
+ * buying than this app may say. A refusal the server words itself (a spending
+ * limit, a seat waiting on payment) names no purchase, so its sentence stays.
  */
 export function sandboxFailureMessageFor(
   failure: SandboxControlFailure,
@@ -227,19 +247,33 @@ export function sandboxFailureMessageFor(
   const named = reader.teamName !== null && reader.teamName.length > 0;
   if (frozen && reader.paysForOwn && named)
     return ownSandboxOutOfCreditsLine(reader.teamName);
-  if (reader.buysTeamCredits) return message;
+  const overCredits =
+    frozen || failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT;
+  const sentence = overCredits
+    ? (sandboxFailureReason(failure, reader.offer) ?? message)
+    : message;
+  if (reader.buysTeamCredits) return sentence;
   if (frozen) {
     return named
       ? teamSandboxOutOfCreditsLine(reader.teamName)
       : SANDBOX_OUT_OF_CREDITS;
   }
-  const teamCreditRefusal =
+  return isTeamCreditRefusal(failure)
+    ? TEAM_CREDITS_DONT_COVER_AN_HOUR
+    : sentence;
+}
+
+/** The team's credits are too few, and the server adds no words of its own. */
+function isTeamCreditRefusal(
+  failure: Extract<SandboxControlFailure, { kind: "refused" }>,
+): boolean {
+  return (
     failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT &&
     failure.creditSource === "team" &&
     (failure.message === null || failure.message.length === 0) &&
     failure.reason !== "unverified" &&
-    failure.reason !== "unsupported-subscription";
-  return teamCreditRefusal ? TEAM_CREDITS_DONT_COVER_AN_HOUR : message;
+    failure.reason !== "unsupported-subscription"
+  );
 }
 
 /**

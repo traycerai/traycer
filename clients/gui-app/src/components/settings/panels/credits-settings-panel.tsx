@@ -60,7 +60,9 @@ import {
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
-import { isMobileApp } from "@/lib/mobile-app";
+import { CreditRemedy } from "@/components/buying/credit-remedy";
+import { useOpenBillingPage } from "@/hooks/buying/use-buying-offer";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { useSampledNow } from "@/lib/relative-time";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { accountBalanceMc } from "@/lib/sandboxes/sandbox-balance";
@@ -145,7 +147,7 @@ export function CreditsSettingsPanel(): ReactNode {
   const billing = useBillingCredits();
   const { roster, bundle, view } = billing;
   useRefreshCreditsOnTraycerTurn();
-  const installedApp = isMobileApp();
+  const installedApp = !showsPlans();
   const user = roster.data ?? null;
   // The verified payer, not the figure: a later user read that fails takes the
   // figure away, and the reads for the claimed offers go on and bring it back.
@@ -302,9 +304,7 @@ function CreditsCard(props: {
       {view.sharedUnread ? (
         <div className="w-full border-t border-border/60 pt-3">{problem}</div>
       ) : null}
-      {props.installedApp || view.sharedUnread ? null : (
-        <BillingButton figure={view.figure} />
-      )}
+      {view.sharedUnread ? null : <BillingButton figure={view.figure} />}
     </BillingCard>
   );
 }
@@ -615,22 +615,38 @@ function BillingButton(props: { readonly figure: CreditsFigure }): ReactNode {
   const { payer, name, canBuy } = props.figure;
   const { signInUrl } = useRunnerHost();
   const openLink = useOpenLink();
+  const openBillingPage = useOpenBillingPage();
   const billingPage = resolvePlatformBillingUrl(
     signInUrl,
     payer,
     payer.type === "TEAM" ? [{ teamId: payer.teamId, slug: name }] : [],
   );
-  // Only a top-up offers the way back to the waiting composer.
-  const billingUrl = canBuy ? addCreditsUrl(billingPage) : billingPage;
+  if (canBuy)
+    return (
+      <CreditRemedy>
+        <BillingLink
+          label={CREDITS_PAGE.addCredits}
+          testId="credits-add-link"
+          size="inline-xs"
+          busy={false}
+          disabled={false}
+          // Only a top-up offers the way back to the waiting composer.
+          onClick={(event) =>
+            openBillingPage(addCreditsUrl(billingPage), event)
+          }
+        />
+      </CreditRemedy>
+    );
+  if (!showsPlans()) return null;
   return (
     <BillingLink
-      label={canBuy ? CREDITS_PAGE.addCredits : CREDITS_PAGE.viewTeamBilling}
+      label={CREDITS_PAGE.viewTeamBilling}
       testId="credits-add-link"
       size="inline-xs"
       busy={false}
       disabled={false}
       onClick={(event) =>
-        void openLink(billingUrl, "account", event).catch(ignoreError)
+        void openLink(billingPage, "account", event).catch(ignoreError)
       }
     />
   );

@@ -1,5 +1,7 @@
 import { TaskAttentionScope } from "../task-attention-scope";
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
   Suspense,
   use,
@@ -212,6 +214,8 @@ export interface BotsListState {
   mobileTileTarget: MobileTileOpenTarget | null;
   /** Gives the list a host runtime, which a dialog opened from a row reads. */
   hostRuntime: boolean;
+  /** The shell the panel runs in; null: none is provided. */
+  runnerHost: IRunnerHost | null;
 }
 
 export const botsListState: BotsListState = {
@@ -231,6 +235,7 @@ export const botsListState: BotsListState = {
   tooltipsSuppressed: true,
   mobileTileTarget: null,
   hostRuntime: false,
+  runnerHost: null,
 };
 
 function indicators() {
@@ -424,53 +429,55 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
     .openEpicTab(EPIC_ID, "Task");
   const queryClient = new QueryClient();
   const panelTree = (state: PanelState): ReactElement => (
-    <QueryClientProvider client={queryClient}>
-      <NotificationIndicatorsContext
-        value={createNotificationIndicatorsStore(indicators())}
-      >
-        <EpicSessionContext.Provider value={handle}>
-          <EpicViewTabContext.Provider value={botsListState.tabId}>
-            <DndContext sensors={[]}>
-              <TooltipProvider delayDuration={150}>
-                <TooltipsSuppressedProvider
-                  value={botsListState.tooltipsSuppressed}
-                >
-                  <MobileTileOpenTargetContext
-                    value={botsListState.mobileTileTarget}
+    <RunnerHostContext value={botsListState.runnerHost}>
+      <QueryClientProvider client={queryClient}>
+        <NotificationIndicatorsContext
+          value={createNotificationIndicatorsStore(indicators())}
+        >
+          <EpicSessionContext.Provider value={handle}>
+            <EpicViewTabContext.Provider value={botsListState.tabId}>
+              <DndContext sensors={[]}>
+                <TooltipProvider delayDuration={150}>
+                  <TooltipsSuppressedProvider
+                    value={botsListState.tooltipsSuppressed}
                   >
-                    <Suspense
-                      fallback={<div data-testid="bots-suspense-fallback" />}
+                    <MobileTileOpenTargetContext
+                      value={botsListState.mobileTileTarget}
                     >
-                      {state === "unmounted" ? null : (
-                        <BotConnectorSettingsClientContext
-                          value={botsListState.connectors}
-                        >
-                          <Scroller>
-                            <ChatsAheadScope>
-                              {botsListState.hostRuntime ? (
-                                <HostRuntimeTestProvider>
+                      <Suspense
+                        fallback={<div data-testid="bots-suspense-fallback" />}
+                      >
+                        {state === "unmounted" ? null : (
+                          <BotConnectorSettingsClientContext
+                            value={botsListState.connectors}
+                          >
+                            <Scroller>
+                              <ChatsAheadScope>
+                                {botsListState.hostRuntime ? (
+                                  <HostRuntimeTestProvider>
+                                    <Panel state={state} />
+                                  </HostRuntimeTestProvider>
+                                ) : (
                                   <Panel state={state} />
-                                </HostRuntimeTestProvider>
-                              ) : (
-                                <Panel state={state} />
-                              )}
-                            </ChatsAheadScope>
-                          </Scroller>
-                        </BotConnectorSettingsClientContext>
-                      )}
-                      <SuspendPanel active={state === "suspended"} />
-                    </Suspense>
-                  </MobileTileOpenTargetContext>
-                  <HostRuntimeTestProvider>
-                    <BotSettingsDialogMount epicId={EPIC_ID} />
-                  </HostRuntimeTestProvider>
-                </TooltipsSuppressedProvider>
-              </TooltipProvider>
-            </DndContext>
-          </EpicViewTabContext.Provider>
-        </EpicSessionContext.Provider>
-      </NotificationIndicatorsContext>
-    </QueryClientProvider>
+                                )}
+                              </ChatsAheadScope>
+                            </Scroller>
+                          </BotConnectorSettingsClientContext>
+                        )}
+                        <SuspendPanel active={state === "suspended"} />
+                      </Suspense>
+                    </MobileTileOpenTargetContext>
+                    <HostRuntimeTestProvider>
+                      <BotSettingsDialogMount epicId={EPIC_ID} />
+                    </HostRuntimeTestProvider>
+                  </TooltipsSuppressedProvider>
+                </TooltipProvider>
+              </DndContext>
+            </EpicViewTabContext.Provider>
+          </EpicSessionContext.Provider>
+        </NotificationIndicatorsContext>
+      </QueryClientProvider>
+    </RunnerHostContext>
   );
   const view = render(panelTree("visible"));
   return { view, queryClient, panelTree };
@@ -579,6 +586,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.tooltipsSuppressed = true;
   botsListState.mobileTileTarget = null;
   botsListState.hostRuntime = false;
+  botsListState.runnerHost = null;
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,

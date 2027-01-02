@@ -1,4 +1,5 @@
 import { withIndefiniteArticle } from "@traycer/protocol/host/notifications/indefinite-article";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import type {
   MemberWorkNow,
   MembersListMember,
@@ -64,8 +65,14 @@ export function removePreviewFailed(memberName: string): string {
   return `Couldn't load what removing ${memberName} interrupts, so Remove stays off until it loads.`;
 }
 
-export function membersHeaderLine(teamName: string): string {
-  return `Who is in ${teamName} and what each person can change. Seats and allowances are on the dashboard.`;
+export function membersHeaderLine(
+  teamName: string,
+  offer: BuyingOffer,
+): string {
+  const lead = `Who is in ${teamName} and what each person can change.`;
+  return offer === "nothing"
+    ? lead
+    : `${lead} Seats and allowances are on the dashboard.`;
 }
 
 export function membersCardTitle(
@@ -76,8 +83,12 @@ export function membersCardTitle(
   return `${teamName} · ${String(peopleCount)} ${noun}`;
 }
 
-export function planRequiredRefusal(teamName: string): string {
-  return `${teamName} has no plan. Add one on the dashboard.`;
+export function planRequiredRefusal(
+  teamName: string,
+  offer: BuyingOffer,
+): string {
+  const cause = `${teamName} has no plan.`;
+  return offer === "nothing" ? cause : `${cause} Add one on the dashboard.`;
 }
 
 export function addPlanOnDashboardLabel(): string {
@@ -448,8 +459,11 @@ export function revokeInviteLead(address: string, teamName: string): string {
   return `${address} will not join ${teamName}. The pending seat is released.`;
 }
 
-export function seatLimitRefusal(): string {
-  return "The team has no remaining seats. Manage seats and allowances on the dashboard.";
+export function seatLimitRefusal(offer: BuyingOffer): string {
+  const cause = "The team has no remaining seats.";
+  return offer === "nothing"
+    ? cause
+    : `${cause} Manage seats and allowances on the dashboard.`;
 }
 
 export function inviteForbiddenRefusal(): string {

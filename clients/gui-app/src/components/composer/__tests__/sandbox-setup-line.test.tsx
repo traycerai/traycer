@@ -30,12 +30,23 @@ import {
   clearSandboxPageRequest,
   useSandboxPageRequestStore,
 } from "@/stores/sandboxes/sandbox-page-request-store";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
 }));
+const links = vi.hoisted(() => ({
+  open: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
+}));
 vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => vi.fn(),
+  useOpenLink: () => links.open,
 }));
 
 const computers = vi.hoisted(() => ({ noOwn: false, connect: vi.fn() }));
@@ -59,6 +70,7 @@ const clipboardDescriptor = Object.getOwnPropertyDescriptor(
 
 afterEach(() => {
   cleanup();
+  leaveBuyingCase();
   clearSandboxPageRequest();
   if (clipboardDescriptor === undefined) {
     Reflect.deleteProperty(navigator, "clipboard");
@@ -415,6 +427,57 @@ describe("SandboxSetupLine's refusal for credits", () => {
       "Cancel the message",
     ]);
   });
+
+  const SHORT = {
+    link: "Not enough credits. $0.12 more starts this sandbox for an hour.",
+    words:
+      "Not enough credits. $0.12 more starts this sandbox for an hour. You can add credit on our website.",
+    nothing: "Not enough credits to start this sandbox for an hour.",
+  } as const;
+
+  it.each(BUYING_CASES)(
+    "says and offers on $name only what that place may about buying",
+    (buyingCase) => {
+      const runnerHost = createFakeRunnerHost({
+        appStorefront: enterBuyingCase(buyingCase),
+      });
+      renderWithQueryClient(
+        <RunnerHostContext value={runnerHost}>
+          <SandboxSetupLine
+            stage={refused(
+              { kind: "personal" },
+              { kind: "credits", shortfallMc: 120 },
+            )}
+            name="api-refactor"
+            harnessId="traycer"
+            facts={facts(false)}
+            actions={ACTIONS}
+          />
+        </RunnerHostContext>,
+      );
+      const line = screen.getByTestId("sandbox-refusal-line");
+
+      expect(within(line).getByText(SHORT[buyingCase.offer])).toBeDefined();
+      expect(buttonLabels(line)).toEqual([
+        ...(buyingCase.offer === "link" ? ["Add credits ↗"] : []),
+        "Use This computer",
+        "Cancel the message",
+      ]);
+      if (buyingCase.offer === "nothing") {
+        expect(line.textContent).not.toMatch(SAYS_OF_BUYING);
+      }
+      if (buyingCase.offer === "link") {
+        fireEvent.click(
+          within(line).getByRole("button", { name: "Add credits ↗" }),
+        );
+        expect(links.open).toHaveBeenCalledWith(
+          "https://example.test/billing",
+          "account",
+          null,
+        );
+      }
+    },
+  );
 });
 
 describe("SandboxSetupLine's refusal whose answer never came", () => {

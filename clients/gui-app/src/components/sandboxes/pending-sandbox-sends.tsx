@@ -72,7 +72,11 @@ import { useBillingUrlOf } from "@/hooks/sandboxes/use-configuration-billing-url
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
+import { creditLine } from "@/lib/buying/buying-offer";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   isNewConversationDraftOccupied,
@@ -648,6 +652,7 @@ function PendingDispatchCreditsLine(props: {
   const credits =
     props.row === null ? null : sandboxCreditsOf(props.row, configurations);
   const offersAddCredits = useOffersAddCredits(credits);
+  const offer = useBuyingOffer();
   // Not known whose: a team's row (only a team agent sandbox names a creator)
   // reads as the sandbox page's header does for a team it cannot name; a row
   // not in hand, or one that may be the person's own, has no line.
@@ -661,7 +666,9 @@ function PendingDispatchCreditsLine(props: {
     return ownSandboxOutOfCreditsLine(credits.teamName);
   if (credits.kind === "team" && !offersAddCredits)
     return teamCreditsRanOutLine(credits.teamName);
-  return pendingDispatchLineCopy(props.kind, "credits");
+  return offer === "link"
+    ? pendingDispatchLineCopy(props.kind, "credits")
+    : creditLine(SANDBOX_OUT_OF_CREDITS, null, offer);
 }
 
 /** Repairs a live sandbox without releasing a possibly accepted request. */
@@ -675,9 +682,11 @@ function PendingDispatchRemedy(props: {
   const credits =
     props.row === null ? null : sandboxCreditsOf(props.row, configurations);
   const billingUrlOf = useBillingUrlOf();
-  const openLink = useOpenLink();
+  const offer = useBuyingOffer();
+  const openBillingPage = useOpenBillingPage();
+  const offersAddCredits = useOffersAddCredits(credits);
   const addCredits =
-    useOffersAddCredits(credits) && props.failure === "credits";
+    offersAddCredits && offer === "link" && props.failure === "credits";
   if (props.failure === "settings" && props.row !== null)
     return (
       <SandboxRetryApplyingButton
@@ -694,7 +703,7 @@ function PendingDispatchRemedy(props: {
         if ((useAuthStore.getState().profile?.userId ?? null) !== props.userId)
           return;
         if (addCredits && credits !== null)
-          void openLink(billingUrlOf(credits), "account", null);
+          openBillingPage(billingUrlOf(credits), null);
         else requestSandboxPage(props.id, null);
       }}
     >

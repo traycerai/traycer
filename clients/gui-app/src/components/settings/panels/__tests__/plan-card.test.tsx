@@ -25,6 +25,11 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { setMobileApp, setWebApp } from "@/lib/mobile-app";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   creditsDestination,
@@ -45,6 +50,8 @@ import {
   resetEnvironmentPick,
 } from "./credits-environment-fixture";
 
+const INSTALLED_CASES = BUYING_CASES.filter((entry) => entry.platform !== null);
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => useCreditsAuthFixture(),
@@ -59,6 +66,10 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
+  useRunnerHostOrNull: () => ({
+    signInUrl: "https://traycer.ai/sign-in",
+    appStorefront: null,
+  }),
 }));
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
@@ -249,6 +260,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   setMobileApp(false);
+  leaveBuyingCase();
   setWebApp(false);
   useSettingsScopeStore.setState({ credits: null });
   vi.unstubAllGlobals();
@@ -608,19 +620,22 @@ describe("the Plan card's words", () => {
     },
   );
 
-  it("keeps Retry for an unread next bill in the installed app", async () => {
-    setMobileApp(true);
+  it.each(INSTALLED_CASES)(
+    "keeps Retry for an unread next bill in the installed app: $name",
+    async (installed) => {
+      enterBuyingCase(installed);
 
-    const card = await showCard({ ...OWNER, next: { kind: "unknown" } });
+      const card = await showCard({ ...OWNER, next: { kind: "unknown" } });
 
-    expect(cardLines(card)).toEqual([
-      "Plan",
-      "Sync",
-      "Couldn't read the next bill.",
-      "Retry",
-    ]);
-    expect(buttonNames(card)).toEqual(["Retry"]);
-  });
+      expect(cardLines(card)).toEqual([
+        "Plan",
+        "Sync",
+        "Couldn't read the next bill.",
+        "Retry",
+      ]);
+      expect(buttonNames(card)).toEqual(["Retry"]);
+    },
+  );
 
   it("reads again from the Retry of an unread next bill", async () => {
     await showCard({ ...OWNER, next: { kind: "unknown" } });

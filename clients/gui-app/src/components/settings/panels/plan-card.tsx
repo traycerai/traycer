@@ -36,7 +36,7 @@ import {
 import { resolvePlatformBillingUrl } from "@/lib/auth/platform-base-url";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink } from "@/lib/links/open-link";
-import { isMobileApp } from "@/lib/mobile-app";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 /** Mount it by its state's `key`. */
@@ -152,7 +152,7 @@ function ReadyPlan(props: {
 }): ReactNode {
   const { answer, account, asking } = props;
   const headingId = useId();
-  const installedApp = isMobileApp();
+  const installedApp = !showsPlans();
   // The installed app names no price and links to no place to pay.
   const stripe =
     answer.role === "member" || installedApp

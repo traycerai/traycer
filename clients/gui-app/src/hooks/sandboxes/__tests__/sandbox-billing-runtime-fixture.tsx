@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { billingShell } from "@/hooks/sandboxes/__tests__/sandbox-billing-shell";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -57,6 +58,8 @@ function buildRunnerHost(hostId: string): MockRunnerHost {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  // The mock shell declares no storefront of its own.
+  Object.assign(runnerHost, { appStorefront: billingShell.appStorefront });
   vi.spyOn(runnerHost, "validateAuthTokenIdentity").mockResolvedValue({
     kind: "valid",
     user: BILLING_USER,

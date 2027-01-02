@@ -20,6 +20,7 @@ import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-histo
 import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useStatusColumn } from "@/lib/layout/status-column";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
@@ -234,7 +235,7 @@ export function MobileNavDrawer(): ReactNode {
                 {profile.email}
               </span>
             </div>
-            {installedApp ? null : (
+            {showsPlans() ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -245,7 +246,7 @@ export function MobileNavDrawer(): ReactNode {
               >
                 <SquareArrowOutUpRight className="size-4" />
               </Button>
-            )}
+            ) : null}
             {/* Opens the confirm rather than signing out: unlike its
                 neighbours this control doesn't `close()` first, so cancelling
                 puts the user back in the drawer where they were. */}

@@ -19,6 +19,7 @@ import {
 const h = vi.hoisted(() => ({
   mutate: vi.fn<(verb: string) => void>(),
   verbSandboxId: [] as string[],
+  openLink: vi.fn<(url: string) => Promise<void>>(),
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
@@ -32,7 +33,7 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
 }));
 vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => () => undefined,
+  useOpenLink: () => h.openLink,
 }));
 
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
@@ -49,6 +50,14 @@ import {
   HOST_FROZEN_WORD,
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 function render(ui: ReactNode) {
   const queryClient = new QueryClient({
@@ -115,11 +124,13 @@ function unreachable(lastContactMinutes: number | null): ChatSandboxState {
 beforeEach(() => {
   h.mutate.mockReset();
   h.verbSandboxId.length = 0;
+  h.openLink.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
   cleanup();
   clearSandboxPageRequest();
+  leaveBuyingCase();
 });
 
 describe("<ChatSandboxFooter /> a resting sandbox", () => {
@@ -389,6 +400,55 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
       "Resuming changes the payer",
     );
   });
+
+  const PERSONAL_CAUSE = {
+    link: "Your credits ran out.",
+    words: "Your credits ran out. You can add credit on our website.",
+    nothing: "Your credits ran out.",
+  } as const;
+
+  it.each(BUYING_CASES)(
+    "says as much about buying as $name may, for the person's own credits and a team's",
+    (buyingCase) => {
+      const runnerHost = createFakeRunnerHost({
+        appStorefront: enterBuyingCase(buyingCase),
+      });
+      const footer = (team: boolean): ReactNode => (
+        <RunnerHostContext value={runnerHost}>
+          <ChatSandboxFooter
+            line={lineOf(frozen(team))}
+            typingStarts
+            changeHost={null}
+          />
+        </RunnerHostContext>
+      );
+      const { unmount } = render(footer(false));
+
+      expect(screen.getByText(PERSONAL_CAUSE[buyingCase.offer])).toBeTruthy();
+      const add = screen.queryByRole("button", { name: "Add credits ↗" });
+      if (buyingCase.offer === "link") {
+        expect(add).not.toBeNull();
+        expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Add credits ↗" }));
+        expect(h.openLink.mock.calls.map(([url]) => url)).toEqual([
+          "https://example.test/billing",
+        ]);
+      } else {
+        expect(add).toBeNull();
+        expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+      }
+      if (buyingCase.offer === "nothing") {
+        expect(document.body.textContent).not.toMatch(SAYS_OF_BUYING);
+      }
+
+      unmount();
+      render(footer(true));
+      expect(screen.getByText("Acme's credits ran out.")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Add credits ↗" }),
+      ).toBeNull();
+    },
+  );
 });
 
 describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => {

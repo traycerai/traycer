@@ -488,6 +488,7 @@ export function createFakeRunnerHost(
     deliveredNotifications: null,
     pushPermission: null,
     appIconBadge: null,
+    appStorefront: null,
     deviceDictation: null,
     systemBack: null,
     statusBarTap: null,

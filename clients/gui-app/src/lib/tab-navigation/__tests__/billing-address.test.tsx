@@ -82,6 +82,7 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
 }));
 vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
 }));
 

@@ -20,6 +20,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMobileApp } from "@/lib/mobile-app";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
@@ -87,6 +92,8 @@ vi.mock("@/hooks/host/use-refresh-rate-limit-usage-on-traycer-turn", () => ({
 }));
 
 import { TraycerSubscriptionSection } from "../traycer-subscription-section";
+
+const INSTALLED_CASES = BUYING_CASES.filter((entry) => entry.platform !== null);
 
 const EPOCH = new Date(0);
 
@@ -341,10 +348,11 @@ describe("TraycerSubscriptionSection", () => {
   // App Store review guideline 3.1.1: the installed app must not present or
   // link to a subscription that cannot be bought through Apple. What survives
   // is the half the user actually needs - how much credit has been used.
-  describe("installed mobile app", () => {
+  describe.each(INSTALLED_CASES)("installed mobile app: $name", (installed) => {
     beforeEach(() => {
-      setMobileApp(true);
+      enterBuyingCase(installed);
     });
+    afterEach(leaveBuyingCase);
 
     it("titles the card Usage and offers nothing that opens billing", () => {
       render(<TraycerSubscriptionSection />);

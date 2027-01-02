@@ -4,6 +4,7 @@ import {
   type TaskMovePreviewResponse,
   type TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
   inMovePreview,
@@ -61,6 +62,7 @@ interface Context {
   readonly names: ReadonlyMap<string, string>;
   readonly sourceAdmin: boolean;
   readonly planHandle: string | null;
+  readonly offer: BuyingOffer;
   readonly move: TaskMove | null;
   readonly refusals: readonly TaskMoveRefusalCode[];
   readonly failed: boolean;
@@ -705,17 +707,33 @@ function permission(
         code,
         `${team} has no paid plan`,
         "A team needs one to own tasks.",
-        way(
-          `Start a plan for ${team}`,
-          "An admin of the team can do it.",
-          context.planHandle
-            ? { label: "Open Plans", handle: context.planHandle }
-            : null,
-        ),
+        ...planWays(context, team),
       );
     case "CO_OWNER_OUTSIDE_TEAM": {
       return coOwner(facts, context, team);
     }
+  }
+}
+
+function planWays(context: Context, team: string): readonly Way[] {
+  const who = "An admin of the team can do it.";
+  switch (context.offer) {
+    case "link":
+      return [
+        way(
+          `Start a plan for ${team}`,
+          who,
+          context.planHandle
+            ? { label: "Open Plans", handle: context.planHandle }
+            : null,
+        ),
+      ];
+    case "words":
+      return [
+        way(`You can start a plan for ${team} on our website`, who, null),
+      ];
+    case "nothing":
+      return [];
   }
 }
 

@@ -17,6 +17,7 @@ import type {
   TraycerTeamSubscription,
   TraycerUserSubscription,
 } from "@traycer/protocol/auth";
+import type { CreditLeftPart } from "@traycer/protocol/auth/credit-left";
 import { titleCaseFromToken } from "@/lib/provider-rate-limit-content";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 
@@ -263,21 +264,30 @@ export function formatTransactionAmount(
   return installedApp ? `${amount.replace("$", "")} credits` : amount;
 }
 
-const PRICE_PATTERN =
-  /\p{Sc}|\d\s*(?:usd|eur|gbp|inr|dollars?|euros?)\b|\b(?:usd|eur|gbp|inr)\s*\d/iu;
+/** Any number may be a price: no list holds every currency's name. */
+const MAY_NAME_A_PRICE = /[\p{Sc}\p{N}]/u;
 
 /**
- * An offer's name or description as this app may show it: null for one with a
- * price or a currency sign in the installed app, which shows neither
- * (`formatCreditsPlain`).
+ * An offer's name or description as this app may show it: null for one that may
+ * name a price in the installed app, which shows none (`formatCreditsPlain`).
  */
 export function offerWords(
   words: string | null,
   installedApp: boolean,
 ): string | null {
-  return words !== null && installedApp && PRICE_PATTERN.test(words)
+  return words !== null && installedApp && MAY_NAME_A_PRICE.test(words)
     ? null
     : words;
+}
+
+/** The same for one part of what an account has left. People name bundles. */
+export function creditPartName(
+  part: CreditLeftPart,
+  installedApp: boolean,
+): string | null {
+  return installedApp && part.source === "bundle"
+    ? null
+    : offerWords(part.name, installedApp);
 }
 
 // Local mirror of the extension's `getCreditBreakdown` (the helper lives in

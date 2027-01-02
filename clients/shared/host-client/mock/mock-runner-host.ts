@@ -449,6 +449,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly deliveredNotifications: null = null;
   readonly pushPermission: null = null;
   readonly appIconBadge: null = null;
+  readonly appStorefront: null = null;
   readonly systemBack: null = null;
   readonly statusBarTap: null = null;
   readonly haptics: null = null;

@@ -5,6 +5,7 @@ import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { useEpicShown } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
@@ -153,7 +154,7 @@ export function PanelNeedsYouDot(props: {
   readonly reason: NeedsYouReason;
 }): ReactNode {
   const workers = use(ShowWorkersContext);
-  const label = `Needs you: ${needsYouAsk(props.reason)}`;
+  const label = `Needs you: ${needsYouAsk(props.reason, useBuyingOffer())}`;
   const dot = (
     <span data-testid="thread-needs-you-glyph" className="flex shrink-0">
       <NeedsYouDot />

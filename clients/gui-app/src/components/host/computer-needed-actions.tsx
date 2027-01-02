@@ -57,6 +57,10 @@ import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-c
 import { useEpicAttachEnvironment } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import {
+  currentBuyingOffer,
+  shownShortfallMc,
+} from "@/lib/buying/buying-offer";
+import {
   authQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
@@ -623,7 +627,7 @@ function createFailureLine(
       return sandboxCreditShortLine(
         credits === null ? null : stageConfigurationCopy(credits),
         failure.creditSource ?? null,
-        failure.shortfallMc,
+        shownShortfallMc(failure.shortfallMc, currentBuyingOffer()),
         { waking: false, context: "sentence" },
       );
     case "shape": {

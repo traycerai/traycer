@@ -29,6 +29,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink } from "@/lib/links/open-link";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 
@@ -189,7 +190,7 @@ export function UserMenu(props: UserMenuProps) {
               desktop one for the `app` variant, so `host-loading` renders
               `DesktopAppHeader`, identity menu included. Sign out and App
               settings are unaffected. */}
-          {isMobileApp() ? null : (
+          {showsPlans() ? (
             <DropdownMenuItem
               data-testid="user-menu-manage-subscription"
               onSelect={() => {
@@ -210,7 +211,7 @@ export function UserMenu(props: UserMenuProps) {
               <ExternalLink className="size-3.5" />
               Manage subscription
             </DropdownMenuItem>
-          )}
+          ) : null}
           {siteUrl === null ? null : (
             <DropdownMenuItem
               data-testid="user-menu-website"

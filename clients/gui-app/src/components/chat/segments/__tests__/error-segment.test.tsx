@@ -50,6 +50,17 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { ErrorSegment } from "../error-segment";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { billingShell } from "@/hooks/sandboxes/__tests__/sandbox-billing-shell";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+  type BuyingCase,
+} from "../../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
 const billing = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -838,8 +849,14 @@ describe("<ErrorSegment />", () => {
 // interruption with the sandbox's own words, not a red error carrying the
 // host's raw `SANDBOX_FROZEN: sandbox host '...'` message.
 describe("<ErrorSegment /> sandbox refusals", () => {
+  /** The shell the next frozen row is drawn in; `null` leaves it with none. */
+  let frozenRowShell: IRunnerHost | null = null;
+
   afterEach(() => {
     cleanup();
+    leaveBuyingCase();
+    frozenRowShell = null;
+    billingShell.appStorefront = null;
     resetHostDirectoryRows();
     billing.binding = null;
     billing.sandboxRow = undefined;
@@ -993,27 +1010,29 @@ describe("<ErrorSegment /> sandbox refusals", () => {
   ): HTMLElement {
     installHostDirectoryRows(rows);
     const { container } = render(
-      <ChatTranscriptProvider
-        value={{
-          chatId: "chat-on-frozen-host",
-          hostId: TRANSCRIPT_HOST_ID,
-          payerHostId: TRANSCRIPT_HOST_ID,
-        }}
-      >
-        <ErrorSegment
-          hostTimestamp={null}
-          reportTurnId={null}
-          turnId={null}
-          message={input.message}
-          code={input.code}
-          recoverable={false}
-          findUnitId={null}
-          harnessId="traycer"
-          failure={null}
-          settledNotice={null}
-          settledNoticeFindUnitId={null}
-        />
-      </ChatTranscriptProvider>,
+      <RunnerHostContext value={frozenRowShell}>
+        <ChatTranscriptProvider
+          value={{
+            chatId: "chat-on-frozen-host",
+            hostId: TRANSCRIPT_HOST_ID,
+            payerHostId: TRANSCRIPT_HOST_ID,
+          }}
+        >
+          <ErrorSegment
+            hostTimestamp={null}
+            reportTurnId={null}
+            turnId={null}
+            message={input.message}
+            code={input.code}
+            recoverable={false}
+            findUnitId={null}
+            harnessId="traycer"
+            failure={null}
+            settledNotice={null}
+            settledNoticeFindUnitId={null}
+          />
+        </ChatTranscriptProvider>
+      </RunnerHostContext>,
     );
     const root = container.querySelector("[data-failure-presentation]");
     if (!(root instanceof HTMLElement)) {
@@ -1271,5 +1290,147 @@ describe("<ErrorSegment /> sandbox refusals", () => {
     });
 
     expectUnplacedRow();
+  });
+
+  const ENDED = "This sandbox ran out of credits, which ended the turn.";
+  const BUYERS_WORDS = {
+    link: `${ENDED} Add credits, then send a message to pick up where it stopped.`,
+    words: `${ENDED} You can add credit on our website.`,
+    nothing: ENDED,
+  } as const;
+
+  it.each(BUYING_CASES)(
+    "tells the person whose own sandbox froze only what $name may about buying",
+    (buyingCase) => {
+      frozenRowShell = createFakeRunnerHost({
+        appStorefront: enterBuyingCase(buyingCase),
+      });
+      billing.sandboxRow = ownFrozenRow();
+
+      const root = renderFrozenOnHostRows(
+        [sandboxHostEntry(TRANSCRIPT_HOST_ID, null)],
+        { code: "SANDBOX_FROZEN", message: RAW_MESSAGE },
+      );
+
+      expect(screen.getByText(BUYERS_WORDS[buyingCase.offer])).toBeDefined();
+      if (buyingCase.offer === "nothing") {
+        expect(root.textContent).not.toMatch(SAYS_OF_BUYING);
+      }
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "tells a team's Admin only what $name may about buying",
+    async (buyingCase) => {
+      billingShell.appStorefront = enterBuyingCase(buyingCase);
+
+      renderTranscriptRow({
+        team: { id: "team-acme", name: "Acme" },
+        code: "SANDBOX_FROZEN",
+        answer: { kind: "ready", role: "admin" },
+      });
+
+      expect(
+        await screen.findByText(BUYERS_WORDS[buyingCase.offer]),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "tells a team's member the same on $name",
+    async (buyingCase) => {
+      billingShell.appStorefront = enterBuyingCase(buyingCase);
+
+      const queryClient = renderTranscriptRow({
+        team: { id: "team-acme", name: "Acme" },
+        code: "SANDBOX_FROZEN",
+        answer: { kind: "ready", role: "editor" },
+      });
+
+      await expectEnvironmentListRead(queryClient);
+      expect(
+        await screen.findByText(
+          `${ENDED} Once Acme has credits again, send a message to pick up where it stopped.`,
+        ),
+      ).toBeTruthy();
+    },
+  );
+});
+
+describe("<ErrorSegment /> a Traycer server's refusal over credits", () => {
+  afterEach(() => {
+    cleanup();
+    leaveBuyingCase();
+  });
+
+  const REFUSAL =
+    "You're out of credits. Please purchase credits or upgrade your plan to continue using Traycer.";
+  const SHOWN = {
+    link: REFUSAL,
+    words: "You're out of credits. You can add credit on our website.",
+    nothing: "You're out of credits.",
+  } as const;
+
+  function renderRefusal(
+    buyingCase: BuyingCase,
+    focused: boolean,
+    count: number,
+  ): HTMLElement {
+    const runnerHost = createFakeRunnerHost({
+      appStorefront: enterBuyingCase(buyingCase),
+    });
+    const items = Array.from({ length: count }, (_, index) => {
+      const error = {
+        ...brokenTurn(index + 1),
+        code: "RUNTIME_THROWN",
+        message: REFUSAL,
+      };
+      return courierFailure(
+        failedRow(failedRowAt(index + 1, index, error)),
+        error,
+      );
+    });
+    const { container } = render(
+      <RunnerHostContext value={runnerHost}>
+        <TooltipProvider>
+          <CourierSkinContext value={focused}>
+            <ErrorSegment
+              {...items[0].error}
+              reportTurnId={items[0].reportTurnId}
+              turnId={null}
+              findUnitId={null}
+              harnessId={null}
+              settledNotice={null}
+              settledNoticeFindUnitId={null}
+              failures={focused ? items : undefined}
+            />
+          </CourierSkinContext>
+        </TooltipProvider>
+      </RunnerHostContext>,
+    );
+    return container;
+  }
+
+  it.each(BUYING_CASES)("shows as much of it as $name may", (buyingCase) => {
+    const plain = renderRefusal(buyingCase, false, 1);
+    expect(screen.getByText(SHOWN[buyingCase.offer])).toBeDefined();
+    if (buyingCase.offer === "nothing") {
+      expect(plain.textContent).not.toMatch(SAYS_OF_BUYING);
+    }
+    cleanup();
+
+    renderRefusal(buyingCase, true, 1);
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText(SHOWN[buyingCase.offer])).toBeDefined();
+    cleanup();
+
+    renderRefusal(buyingCase, true, 2);
+    fireEvent.click(screen.getByRole("button", { name: "All 2" }));
+    for (const row of screen.getAllByRole("button", {
+      name: /couldn't reply/,
+    })) {
+      fireEvent.click(row);
+    }
+    expect(screen.getAllByText(SHOWN[buyingCase.offer])).toHaveLength(2);
   });
 });

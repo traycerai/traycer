@@ -1304,6 +1304,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly appIconBadge: IAppIconBadgeHost | null;
 
   /**
+   * The country of the App Store account on this phone. Present on the iPhone
+   * app alone, and `null` in every other shell and in an iPhone app without the
+   * native part. See {@link IAppStorefrontHost}.
+   */
+  readonly appStorefront: IAppStorefrontHost | null;
+
+  /**
    * The Traycer notifications this device's OS lists, which the shell takes
    * out of the list once their item is read or cleared on any device. Present
    * on the phone shells and `null` everywhere else. See
@@ -1631,6 +1638,21 @@ export interface IAppIconBadgeHost {
   readonly countSource: AppIconBadgeCountSource;
   /** `count` is a non-negative integer; `0` clears the badge. */
   setCount(count: number): Promise<void>;
+}
+
+/**
+ * Which country's App Store the person's Apple account buys in. It is the
+ * account's, never the phone's language, region setting or network, and it can
+ * change while the app runs.
+ */
+export interface IAppStorefrontHost {
+  /**
+   * ISO 3166-1 alpha-3, such as `"USA"`. `null` until the phone has answered,
+   * and whenever it can't say.
+   */
+  country(): string | null;
+  /** Calls `handler` after every change of {@link country}. */
+  subscribe(handler: () => void): Disposable;
 }
 
 /**

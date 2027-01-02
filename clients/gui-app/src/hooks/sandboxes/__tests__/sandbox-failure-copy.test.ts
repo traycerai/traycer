@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   sandboxCreateFailureMessage,
   sandboxFailureMessage,
+  sandboxFailureMessageFor,
 } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { installRunnerHostSnapshot } from "@/lib/host/runner-host-snapshot";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { refusal } from "./sandbox-binding-fixture";
 
 type RefusedFailure = Extract<
@@ -448,3 +456,90 @@ describe("sandboxCreateFailureMessage", () => {
     );
   });
 });
+
+describe.each(BUYING_CASES)(
+  "a credit refusal's words on $name",
+  (buyingCase) => {
+    beforeEach(() => {
+      const appStorefront = enterBuyingCase(buyingCase);
+      installRunnerHostSnapshot(createFakeRunnerHost({ appStorefront }));
+    });
+
+    afterEach(leaveBuyingCase);
+
+    function personalShortfall(): RefusedFailure {
+      return {
+        ...refused("insufficient_credit", {
+          reason: "denied",
+          shortfallMc: 1_250,
+        }),
+        creditSource: "personal",
+      };
+    }
+
+    it("says a frozen sandbox is out of credits", () => {
+      expect(sandboxFailureMessage(refused("sandbox_frozen", NO_DETAIL))).toBe(
+        {
+          link: "This sandbox is out of credits. Add credits to wake it.",
+          words:
+            "This sandbox is out of credits. You can add credit on our website.",
+          nothing: "This sandbox is out of credits.",
+        }[buyingCase.offer],
+      );
+    });
+
+    it("says the credits are too few, with the amount only where it is said", () => {
+      expect(sandboxFailureMessage(personalShortfall())).toBe(
+        {
+          link: "Your credits don't cover an hour of this sandbox. Add $1.25 and try again.",
+          words:
+            "Your credits don't cover an hour of this sandbox. You can add credit on our website.",
+          nothing: "Your credits don't cover an hour of this sandbox.",
+        }[buyingCase.offer],
+      );
+    });
+
+    it("never sends someone to add credit to an allowance", () => {
+      const message = sandboxFailureMessage({
+        ...personalShortfall(),
+        creditSource: "team-allowance",
+      });
+
+      expect(message).toBe(
+        {
+          link: "Your team allowance doesn't cover an hour of this sandbox. Add $1.25 and try again.",
+          words: "Your team allowance doesn't cover an hour of this sandbox.",
+          nothing: "Your team allowance doesn't cover an hour of this sandbox.",
+        }[buyingCase.offer],
+      );
+    });
+
+    it.each([
+      {
+        code: "sandbox_frozen",
+        said: "This sandbox is out of credits. Acme's bundle is out.",
+      },
+      {
+        code: "insufficient_credit",
+        said: "The team's credits don't cover an hour of this sandbox.",
+      },
+    ])(
+      "tells a member who may not buy the same thing for $code",
+      ({ code, said }) => {
+        const failure: RefusedFailure = {
+          ...refused(code, { reason: "denied", shortfallMc: 1_250 }),
+          creditSource: "team",
+        };
+
+        expect(
+          sandboxFailureMessageFor(failure, sandboxFailureMessage(failure), {
+            buysTeamCredits: false,
+            teamName: "Acme",
+            paysForOwn: false,
+            offer: buyingCase.offer,
+          }),
+        ).toBe(said);
+      },
+    );
+  },
+);

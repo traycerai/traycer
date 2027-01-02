@@ -16,6 +16,7 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { currentBuyingOffer } from "@/lib/buying/buying-offer";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import {
   authQueryKeys,
@@ -171,7 +172,12 @@ export function useSandboxCreate(
             sandboxFailureMessageFor(
               result,
               sandboxCreateFailureMessage(result, teamName),
-              { buysTeamCredits, teamName, paysForOwn: false },
+              {
+                buysTeamCredits,
+                teamName,
+                paysForOwn: false,
+                offer: currentBuyingOffer(),
+              },
             ),
             result.kind === "refused" ? result.code : null,
             result.kind === "refused" ? result.reason : null,

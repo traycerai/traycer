@@ -65,6 +65,12 @@ import {
 } from "@/lib/sandboxes/sandbox-payer";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ADD_CREDIT_ON_WEBSITE,
+  currentBuyingOffer,
+  shownShortfallMc,
+  type BuyingOffer,
+} from "@/lib/buying/buying-offer";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
   TEAM_NO_LONGER_PAYS,
@@ -489,29 +495,43 @@ async function joinWake(
   return { kind: "joined", run: { outcome, reports: false } };
 }
 
+function toastWarning(title: string, description: string | null): void {
+  if (description === null) toast.warning(title);
+  else toast.warning(title, { description });
+}
+
+/**
+ * What a frozen sandbox's toast says under its title. A team sandbox's wake is
+ * on the team's bundle, not the viewer's credits, so the personal "your
+ * credits ran out" would misdirect. Whose sandbox it is not known, the title
+ * says it alone.
+ */
+function frozenDescription(
+  message: string,
+  configuration: SandboxConfigurationCopy | null,
+  offer: BuyingOffer,
+): string | null {
+  if (configuration === null) return null;
+  return configuration.kind === "team"
+    ? teamFrozenCause(configuration)
+    : toastRemedy(message, offer);
+}
+
 /** `null`: nothing is said as the person's own credits. */
 function toastWakeOutcome(
   outcome: SandboxWakeOutcome,
   configuration: SandboxConfigurationCopy | null,
 ): void {
+  const offer = currentBuyingOffer();
   switch (outcome.kind) {
     case "awake":
     case "stopped":
       return;
     case "refused":
-      // A team sandbox's wake is on the team's bundle, not the viewer's
-      // credits, so the personal "your credits ran out" would misdirect.
-      // Whose sandbox it is not known, the title says it alone.
-      if (configuration === null) {
-        toast.warning(SANDBOX_OUT_OF_CREDITS);
-        return;
-      }
-      toast.warning(SANDBOX_OUT_OF_CREDITS, {
-        description:
-          configuration.kind === "team"
-            ? teamFrozenCause(configuration)
-            : outcome.message,
-      });
+      toastWarning(
+        SANDBOX_OUT_OF_CREDITS,
+        frozenDescription(outcome.message, configuration, offer),
+      );
       return;
     case "credit-gate": {
       if (outcome.message !== undefined) {
@@ -526,12 +546,10 @@ function toastWakeOutcome(
         });
         return;
       }
-      const description = creditGateDescription(outcome, configuration);
-      if (description === null) {
-        toast.warning(NOT_ENOUGH_CREDITS_TO_WAKE);
-        return;
-      }
-      toast.warning(NOT_ENOUGH_CREDITS_TO_WAKE, { description });
+      toastWarning(
+        NOT_ENOUGH_CREDITS_TO_WAKE,
+        creditGateDescription(outcome, configuration, offer),
+      );
       return;
     }
     case "wake-not-available":
@@ -581,6 +599,7 @@ const NOT_ENOUGH_CREDITS_TO_WAKE = "Not enough credits to wake this sandbox";
 function creditGateDescription(
   outcome: Extract<SandboxWakeOutcome, { readonly kind: "credit-gate" }>,
   configuration: SandboxConfigurationCopy | null,
+  offer: BuyingOffer,
 ): string | null {
   if (configuration === null) return null;
   const creditSource = outcome.creditSource ?? null;
@@ -591,14 +610,23 @@ function creditGateDescription(
   )
     return null;
   if (creditSource === null || creditSource === "personal") {
-    return addCreditsLine(outcome.shortfallMc);
+    return toastRemedy(addCreditsLine(outcome.shortfallMc), offer);
   }
   return sandboxCreditShortLine(
     configuration,
     creditSource,
-    outcome.shortfallMc,
+    shownShortfallMc(outcome.shortfallMc, offer),
     { waking: true, context: "sentence" },
   );
+}
+
+/**
+ * Under a toast's title, which gives the cause: `remedy`, which tells the
+ * person to buy, as far as `offer` lets this app say it.
+ */
+function toastRemedy(remedy: string, offer: BuyingOffer): string | null {
+  if (offer === "link") return remedy;
+  return offer === "words" ? ADD_CREDIT_ON_WEBSITE : null;
 }
 
 function addCreditsLine(shortfallMc: number | null): string {

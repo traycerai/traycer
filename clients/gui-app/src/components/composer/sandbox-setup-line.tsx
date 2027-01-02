@@ -16,6 +16,10 @@ import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canc
 import { AlertCircle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
 import { useConfigurationBillingUrl } from "@/hooks/sandboxes/use-configuration-billing-url";
 import { useNoCreditsFallback } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
@@ -23,7 +27,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { formatStopwatch } from "@/lib/format-duration";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
-import { useOpenLink } from "@/lib/links/open-link";
+import { creditLine, shownShortfallMc } from "@/lib/buying/buying-offer";
 import { STAGED_TAKING_LONGER_MS } from "@/lib/sandboxes/staged-sandbox-run";
 import {
   stageConfigurationCopy,
@@ -539,11 +543,7 @@ function SandboxRefusalLine(props: {
 }): ReactNode {
   const { failure, actions } = props;
   const { credits } = props.facts;
-  // Add credits is offered only for credits the app can name.
-  const billingUrl = useConfigurationBillingUrl(
-    credits ?? props.stage.target.configuration,
-  );
-  const openLink = useOpenLink();
+  const offer = useBuyingOffer();
   const offersAddCredits = useOffersAddCredits(credits);
   let sentence: string;
   let remedies: ReactNode;
@@ -552,29 +552,21 @@ function SandboxRefusalLine(props: {
       sentence = sandboxCreditShortLine(
         credits,
         failure.creditSource ?? null,
-        failure.shortfallMc,
+        shownShortfallMc(failure.shortfallMc, offer),
         {
           waking: props.stage.target.kind === "existing",
           context: "sentence",
         },
       );
+      if (offersAddCredits) sentence = creditLine(sentence, null, offer);
       remedies = (
-        <>
-          {offersAddCredits ? (
-            <LineButton
-              label={ADD_CREDITS_LINK}
-              testId="sandbox-refusal-add-credits"
-              onClick={() => void openLink(billingUrl, "account", null)}
-            />
-          ) : null}
-          {props.facts.smallerShapeAffordable ? (
-            <LineButton
-              label={CHOOSE_A_SMALLER_SHAPE}
-              testId="sandbox-refusal-smaller-shape"
-              onClick={actions.onChangeShape}
-            />
-          ) : null}
-        </>
+        <CreditsRefusalRemedies
+          credits={credits}
+          fallback={props.stage.target.configuration}
+          offersAddCredits={offersAddCredits}
+          smallerShapeAffordable={props.facts.smallerShapeAffordable}
+          onChangeShape={actions.onChangeShape}
+        />
       );
       break;
     case "unverified":
@@ -665,6 +657,39 @@ function SandboxRefusalLine(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+function CreditsRefusalRemedies(props: {
+  readonly credits: StageConfiguration | null;
+  readonly fallback: StageConfiguration;
+  readonly offersAddCredits: boolean;
+  readonly smallerShapeAffordable: boolean;
+  readonly onChangeShape: (() => void) | null;
+}): ReactNode {
+  // Add credits is offered only for credits the app can name.
+  const billingUrl = useConfigurationBillingUrl(
+    props.credits ?? props.fallback,
+  );
+  const offer = useBuyingOffer();
+  const openBillingPage = useOpenBillingPage();
+  return (
+    <>
+      {props.offersAddCredits && offer === "link" ? (
+        <LineButton
+          label={ADD_CREDITS_LINK}
+          testId="sandbox-refusal-add-credits"
+          onClick={() => openBillingPage(billingUrl, null)}
+        />
+      ) : null}
+      {props.smallerShapeAffordable ? (
+        <LineButton
+          label={CHOOSE_A_SMALLER_SHAPE}
+          testId="sandbox-refusal-smaller-shape"
+          onClick={props.onChangeShape}
+        />
+      ) : null}
+    </>
   );
 }
 

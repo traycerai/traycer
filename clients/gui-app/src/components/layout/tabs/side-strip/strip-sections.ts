@@ -1,4 +1,5 @@
 import { shallow } from "zustand/shallow";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import {
   groupNeedsYouByEpic,
@@ -34,7 +35,7 @@ const STRIP_SECTIONS: ReadonlyArray<StripSection> = [
 ];
 
 /** What a prompt asks of the person, in a word or two. */
-export const NEEDS_YOU_VERB: Readonly<Record<FiledNeedsYouReason, string>> = {
+const NEEDS_YOU_VERB: Readonly<Record<FiledNeedsYouReason, string>> = {
   approval: "Approve",
   reply: "Reply",
   secret: "Approve",
@@ -42,6 +43,15 @@ export const NEEDS_YOU_VERB: Readonly<Record<FiledNeedsYouReason, string>> = {
   sign_in: "Sign in",
   access_ended: "Reconnect",
 };
+
+export function needsYouVerb(
+  reason: FiledNeedsYouReason,
+  offer: BuyingOffer,
+): string {
+  return reason === "credits" && offer !== "link"
+    ? "Out of credits"
+    : NEEDS_YOU_VERB[reason];
+}
 
 /** How an unread task finished. */
 export type ReviewOutcome = "done" | "failed";

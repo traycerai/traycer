@@ -56,6 +56,10 @@ import { useTaskMoveNavigation } from "@/hooks/task-move/use-task-move-navigatio
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -724,6 +728,7 @@ function useReviewedMove(
 
 function useRemedyContext(reads: TaskMoveReads) {
   const runner = useRunnerHostOrNull();
+  const offer = useBuyingOffer();
   const { inputs } = reads;
   return {
     viewerUserId: inputs.viewerUserId,
@@ -738,6 +743,7 @@ function useRemedyContext(reads: TaskMoveReads) {
     localNotInPersonal: reads.localNotInPersonal,
     sharingReachable: useTaskPanelViewReachable("sharing"),
     planHandle: runner?.signInUrl ? reads.planHandle : null,
+    offer,
     removedHostIds: reads.removedHostIds,
   };
 }
@@ -1436,6 +1442,7 @@ function BlockedDialog(props: {
   const destination = mode.kind === "direct" ? environmentId : null;
   const connect = useOpenConnectComputer();
   const link = useOpenLink();
+  const openBillingPage = useOpenBillingPage();
   const runner = useRunnerHostOrNull();
   const namedAction = (action: Exclude<MoveRemedy, string>) => {
     switch (action.label) {
@@ -1448,7 +1455,7 @@ function BlockedDialog(props: {
       case "Open Plans": {
         const url =
           runner?.signInUrl && teamBillingUrl(runner.signInUrl, action.handle);
-        if (url) void link(url, "account", null);
+        if (url) openBillingPage(url, null);
         return;
       }
       case "See chats":

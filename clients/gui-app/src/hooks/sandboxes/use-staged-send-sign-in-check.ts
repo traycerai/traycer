@@ -6,7 +6,11 @@ import {
   useTeamBundleBalances,
 } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { useNoCreditsFallback } from "@/hooks/sandboxes/use-stage-fallback-host-line";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
+import { creditLine, shownShortfallMc } from "@/lib/buying/buying-offer";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { sandboxAddCreditsUrl } from "@/lib/sandboxes/sandbox-row-lines";
 import {
@@ -122,18 +126,23 @@ export function useStagedSendSignInCheck(
   const readTeamBalance = useReadTeamBundleBalance();
   const accountCredits = useAccountCredits(null);
   const runnerHost = useRunnerHost();
-  const openLink = useOpenLink();
+  const offer = useBuyingOffer();
+  const openBillingPage = useOpenBillingPage();
+  const canBuy = useCallback(
+    (configuration: StageConfiguration): boolean =>
+      configuration.kind === "personal" || isTeamAdmin(configuration.teamId),
+    [isTeamAdmin],
+  );
   const addCreditsAction = useCallback(
     (configuration: StageConfiguration): ComposerHostNoticeAction | null => {
-      if (configuration.kind === "team" && !isTeamAdmin(configuration.teamId))
-        return null;
+      if (offer !== "link" || !canBuy(configuration)) return null;
       const url = sandboxAddCreditsUrl(runnerHost.signInUrl, configuration);
       return {
         label: ADD_CREDITS_LINK,
-        onAction: () => void openLink(url, "account", null),
+        onAction: () => openBillingPage(url, null),
       };
     },
-    [isTeamAdmin, openLink, runnerHost.signInUrl],
+    [canBuy, offer, openBillingPage, runnerHost.signInUrl],
   );
   // A Traycer model the sandbox's own list leaves out, once that list answers.
   const modelNotice = useCallback(
@@ -199,13 +208,19 @@ export function useStagedSendSignInCheck(
           teamBalance,
         );
         if (stageNeedsCredits(balance, price)) {
-          const shortfall = stageCreditShortfallMc(balance, price);
+          const shortfall = shownShortfallMc(
+            stageCreditShortfallMc(balance, price),
+            offer,
+          );
+          const cause =
+            configuration.kind === "team"
+              ? teamCreditsShortLine(configuration.teamName, shortfall)
+              : notEnoughCreditsLine(shortfall);
           return restore(stage, {
             credit: true,
-            message:
-              configuration.kind === "team"
-                ? teamCreditsShortLine(configuration.teamName, shortfall)
-                : notEnoughCreditsLine(shortfall),
+            message: canBuy(configuration)
+              ? creditLine(cause, null, offer)
+              : cause,
           });
         }
       }
@@ -215,6 +230,8 @@ export function useStagedSendSignInCheck(
       active,
       catalogue.data,
       accountCredits,
+      canBuy,
+      offer,
       restore,
       checksModel,
       modelNotice,

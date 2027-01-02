@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -23,10 +24,22 @@ import {
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+  SAYS_OF_BUYING,
+} from "../../../../__tests__/buying-cases";
+
 const fake = vi.hoisted(() => ({
   getSandboxCosts: vi.fn<() => Promise<SandboxCostsFetchResult>>(),
   runSandboxVerb: vi.fn(),
   destroySandbox: vi.fn(),
+}));
+const shell = vi.hoisted(() => ({
+  appStorefront: null as IAppStorefrontHost | null,
+  configuration: null as { readonly kind: "personal" } | null,
 }));
 /** An offer table that gives a pod Stop and Destroy, which today's does not. */
 const offer = vi.hoisted(() => ({
@@ -51,7 +64,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
-  useRunnerHostOrNull: () => null,
+  useRunnerHostOrNull: () => shell,
 }));
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => null,
@@ -69,7 +82,7 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-configurations")
     >()),
     useSandboxConfigurations: () => ({ configurations: [] }),
-    sandboxConfigurationOf: () => null,
+    sandboxConfigurationOf: () => shell.configuration,
     useSandboxWakeString: () => null,
   }),
 );
@@ -93,6 +106,8 @@ vi.mock("@/hooks/sandboxes/use-team-billing-admin", async (importOriginal) => ({
 const VIEWER = "viewer-1";
 
 beforeEach(() => {
+  shell.appStorefront = null;
+  shell.configuration = null;
   fake.getSandboxCosts.mockReset();
   fake.runSandboxVerb.mockReset();
   fake.destroySandbox.mockReset();
@@ -104,6 +119,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  leaveBuyingCase();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -152,6 +168,43 @@ it("shows a lost payer in the frozen status pill", () => {
   expect(view.container.textContent).toContain("The team no longer pays");
   expect(view.container.textContent).not.toMatch(/out of credits/i);
 });
+
+it.each(BUYING_CASES)(
+  "holds a frozen sandbox's Resume back only where there is a link: $name",
+  (buyingCase) => {
+    shell.appStorefront = enterBuyingCase(buyingCase);
+    shell.configuration = { kind: "personal" };
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <LiveSandboxStatusRow
+          summary={sandboxSummaryFixture({
+            state: "suspended",
+            frozen: true,
+            frozenAt: 1,
+          })}
+          readOnly={false}
+          className={undefined}
+          testId={undefined}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.keyDown(
+      view.getByRole("button", { name: "Actions for build-box" }),
+      { key: "Enter" },
+    );
+
+    // With a link the top-up is the way out, so a wake is not offered.
+    expect(
+      view.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(
+      buyingCase.offer === "link" ? ["Destroy"] : ["Resume", "Destroy"],
+    );
+    if (buyingCase.offer === "nothing") {
+      expect(document.body.textContent).not.toMatch(SAYS_OF_BUYING);
+    }
+  },
+);
 
 describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
   it.each(["destroy", "stop"] as const)(

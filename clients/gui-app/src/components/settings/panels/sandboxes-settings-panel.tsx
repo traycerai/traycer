@@ -100,6 +100,7 @@ import {
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useTeamBillingAdminOf } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import {
@@ -1595,6 +1596,11 @@ const SandboxListRow = memo(function SandboxListRow(
   );
   const quickLookId = useId();
   const rowElement = useRedrawnRowFocus();
+  const offer = useBuyingOffer();
+  // Never while whose credits it uses is unknown.
+  const buysCredits =
+    credits !== null &&
+    sandboxFrozenOffersAddCredits(credits, props.teamBillingAdmin);
   const drawRow = (use: SandboxRowUse): ReactNode => {
     if (!props.shown) return null;
     const status: SandboxRowStatusInput = {
@@ -1641,7 +1647,7 @@ const SandboxListRow = memo(function SandboxListRow(
             id={quickLookId}
             sandboxId={summary.id}
             hostId={summary.hostId}
-            need={sandboxRowNeed(status)}
+            need={sandboxRowNeed(status, buysCredits ? offer : "nothing")}
             fix={use.fix}
             focusRow={use.focusRow}
             sessions={sessions.report}
@@ -1658,11 +1664,7 @@ const SandboxListRow = memo(function SandboxListRow(
       credits={credits}
       payerLost={props.payerLost}
       unreachable={unreachable}
-      // Never while whose credits it uses is unknown.
-      frozenOffersAddCredits={
-        credits !== null &&
-        sandboxFrozenOffersAddCredits(credits, props.teamBillingAdmin)
-      }
+      frozenOffersAddCredits={buysCredits}
       settingsFailed={settingsFailed}
       listFailed={props.listFailed}
       facts={props.facts}

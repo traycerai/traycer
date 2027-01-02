@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { Check, X } from "lucide-react";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { StripElapsedTime } from "./strip-elapsed-time";
 import {
-  NEEDS_YOU_VERB,
+  needsYouVerb,
   type NeedsYouRow,
   type ReviewOutcome,
   type ToReviewRow,
@@ -26,7 +27,7 @@ export function NeedsYouDetail(props: {
   readonly row: NeedsYouRow;
 }): ReactNode {
   const { row } = props;
-  const verb = NEEDS_YOU_VERB[row.reason];
+  const verb = needsYouVerb(row.reason, useBuyingOffer());
   const text =
     row.agentTitle === null
       ? verb
@@ -56,6 +57,7 @@ export function PairNeedsYouDetail(props: {
   readonly halves: ReadonlyArray<NeedsYouRow>;
   readonly className: string;
 }): ReactNode {
+  const offer = useBuyingOffer();
   const first = props.halves.reduce<NeedsYouRow | null>(
     (oldest, row) =>
       oldest === null || waitedLonger(row, oldest) ? row : oldest,
@@ -63,7 +65,7 @@ export function PairNeedsYouDetail(props: {
   );
   if (first === null) return null;
   const words = [
-    NEEDS_YOU_VERB[first.reason],
+    needsYouVerb(first.reason, offer),
     ...(first.agentTitle === null
       ? []
       : [displayTitle(first.agentTitle, first.agentTitleKind)]),

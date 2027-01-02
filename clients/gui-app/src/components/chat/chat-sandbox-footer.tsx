@@ -38,7 +38,11 @@ import {
   sandboxFrozenClock,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { useConfigurationBillingUrl } from "@/hooks/sandboxes/use-configuration-billing-url";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
+import { creditLine } from "@/lib/buying/buying-offer";
 
 /**
  * The resolver's footer line under a chat: a resting sandbox whose
@@ -208,18 +212,23 @@ function FrozenSandboxFooter(props: {
   readonly changeHost: ReactNode;
 }): ReactNode {
   const { sandbox, credits } = props;
+  const offer = useBuyingOffer();
   const personal = credits?.kind === "personal";
+  // Credit can also be added elsewhere, so where this app leads nowhere the
+  // sandbox can still be resumed from here.
+  const addsCredits = personal && offer === "link";
+  const cause = sandboxFrozenCause(credits);
   const verb = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =
-    !personal &&
+    !addsCredits &&
     operation?.kind === "failed" &&
     (operation.verb === "start" || operation.verb === "resume")
       ? operation.verb
       : null;
   const billingUrl = useConfigurationBillingUrl(PERSONAL_CREDITS);
-  const openLink = useOpenLink();
+  const openBillingPage = useOpenBillingPage();
   const removal = sandboxFrozenClock(sandbox.frozenAt);
   return (
     <div
@@ -230,18 +239,18 @@ function FrozenSandboxFooter(props: {
         {hostSandboxStateWord(sandbox.state)} · {HOST_FROZEN_WORD}
       </p>
       <p className="min-w-0 w-full wrap-anywhere">
-        {sandboxFrozenCause(credits)}
+        {personal ? creditLine(cause, null, offer) : cause}
       </p>
       {removal === null ? null : (
         <p className="min-w-0 w-full wrap-anywhere">{removal}</p>
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {personal ? (
+        {addsCredits ? (
           <Button
             type="button"
             size="sm"
             variant="ghost"
-            onClick={() => void openLink(billingUrl, "account", null)}
+            onClick={() => openBillingPage(billingUrl, null)}
           >
             Add credits ↗
           </Button>

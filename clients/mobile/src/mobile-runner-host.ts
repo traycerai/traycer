@@ -268,6 +268,7 @@ export class MobileRunnerHost extends InPageRunnerHost implements IRunnerHost {
    */
   readonly pushPermission: IPushPermissionHost | null;
   readonly appIconBadge: MobileAppIconBadge | null;
+  readonly appStorefront: null = null;
   readonly deliveredNotifications: MobileDeliveredNotifications | null;
   readonly systemBack: ISystemBackHost | null;
   readonly statusBarTap: IStatusBarTapHost | null;

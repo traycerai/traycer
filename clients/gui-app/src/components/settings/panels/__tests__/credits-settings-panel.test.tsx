@@ -30,7 +30,15 @@ import type {
   ClaimCreditOfferFetchResult,
   ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import {
   awaitingSeatPayment,
@@ -68,6 +76,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   data: null as AuthenticatedUser | null,
+  storefront: null as IAppStorefrontHost | null,
   openLink: vi.fn(() => Promise.resolve()),
   toastFromAuthError: vi.fn<(error: unknown, fallback: string) => void>(),
 }));
@@ -92,9 +101,20 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
+  useRunnerHostOrNull: () => ({
+    signInUrl: "https://traycer.ai/sign-in",
+    appStorefront: mocks.storefront,
+  }),
 }));
 
 import { CreditsSettingsPanel } from "../credits-settings-panel";
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 
 let queryClient: QueryClient;
 
@@ -161,6 +181,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   queryClient.clear();
+  mocks.storefront = null;
+  leaveBuyingCase();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useSettingsScopeStore.setState({ credits: null });
 });
@@ -563,6 +585,72 @@ describe("CreditsSettingsPanel", () => {
         "account",
         expect.objectContaining({ type: "click" }),
       );
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "offers more personal credit on $name only as that place may",
+    async (buyingCase) => {
+      mocks.storefront = enterBuyingCase(buyingCase);
+      mocks.data = userWith(
+        userSubscription({
+          totalPlanCredits: 0,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [],
+      );
+
+      await renderPanel();
+      const panel = screen.getByTestId("credits-ready");
+      const add = screen.queryByRole("button", { name: "Add credits" });
+
+      expect(
+        panel.textContent.includes("You can add credit on our website."),
+      ).toBe(buyingCase.offer === "words");
+      if (buyingCase.offer !== "link") {
+        expect(add).toBeNull();
+        if (buyingCase.offer === "nothing") {
+          expect(panel.textContent).not.toMatch(SAYS_OF_BUYING);
+        }
+        return;
+      }
+      mocks.openLink.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+      expect(mocks.openLink).toHaveBeenCalledWith(
+        "https://traycer.ai/billing?from=app",
+        "account",
+        expect.objectContaining({ type: "click" }),
+      );
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "shows a team's member the team billing page on $name only outside an installed app",
+    async (buyingCase) => {
+      mocks.storefront = enterBuyingCase(buyingCase);
+      selectTeam();
+      creditsAuth.teamTransport.mockResolvedValue({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 18.25 },
+          isOrgAdmin: false,
+        }),
+      });
+
+      await renderPanel();
+      await screen.findByTestId("credits-remaining");
+
+      expect(
+        screen.queryByRole("button", { name: "View team billing" }) === null,
+      ).toBe(buyingCase.platform !== null);
+      expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+      expect(
+        screen.queryByText("You can add credit on our website."),
+      ).toBeNull();
     },
   );
 
@@ -2001,14 +2089,25 @@ describe("CreditsSettingsPanel claiming offers", () => {
   );
 
   it.each(
-    [true, false].flatMap((mobile) => [
-      { mobile, title: "$10 launch credit", description: "Get $10 today" },
-      { mobile, title: "$.50 launch credit", description: "Save $$$" },
+    BUYING_CASES.flatMap((buyingCase) => [
+      {
+        buyingCase,
+        app: buyingCase.name,
+        title: "$10 launch credit",
+        description: "Get $10 today",
+      },
+      {
+        buyingCase,
+        app: buyingCase.name,
+        title: "$.50 launch credit",
+        description: "Save $$$",
+      },
     ]),
   )(
-    "handles $title in the balance and both offer rows (installed mobile: $mobile)",
-    async ({ mobile, title, description }) => {
-      setMobileApp(mobile);
+    "handles $title in the balance and both offer rows on $app",
+    async ({ buyingCase, title, description }) => {
+      mocks.storefront = enterBuyingCase(buyingCase);
+      const mobile = buyingCase.platform !== null;
       const priced = claimed(
         listed({
           name: title,
@@ -2304,5 +2403,53 @@ it.each(
       await vi.advanceTimersByTimeAsync(60000);
     });
     expect(read).toHaveBeenCalledTimes(moved ? 1 : 2);
+  },
+);
+
+it.each(BUYING_CASES)(
+  "names a credit bundle, and an offer whose name holds a number, on $name only outside an installed app",
+  (buyingCase) => {
+    enterBuyingCase(buyingCase);
+    onTestFinished(leaveBuyingCase);
+    const part = (source: "bundle" | "offer", name: string) => ({
+      source,
+      name,
+      left: 5,
+      endsAt: null,
+      renewsAt: null,
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CreditLeftView
+          personalTitle="Credit left"
+          updating={false}
+          account={{
+            kind: "personal",
+            creditLeft: {
+              total: 15,
+              lines: [
+                {
+                  pays: "any",
+                  left: 15,
+                  low: false,
+                  parts: [
+                    part("bundle", "Starter pack"),
+                    part("offer", "Weekend 50"),
+                    part("offer", "Launch week"),
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      </QueryClientProvider>,
+    );
+
+    const text = screen.getByTestId("credit-left").textContent;
+    const installed = buyingCase.platform !== null;
+    expect(text).toContain("Launch week");
+    expect(text.includes("Starter pack")).toBe(!installed);
+    expect(text.includes("Weekend 50")).toBe(!installed);
   },
 );

@@ -7,6 +7,9 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
+import { seedRows } from "@/components/chat/__tests__/child-request-support";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
   __setHostAgentActivityStateForTests,
   useAgentActivityStore,
@@ -25,6 +28,12 @@ import {
   warmEpic,
   warmEpicAhead,
 } from "./warm-epic-fixture";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../../../__tests__/create-fake-runner-host";
 
 /**
  * What the selected Tasks-list row says of its task's bots: one winner, as it
@@ -220,6 +229,39 @@ describe("the selected row's line for the bot that moved last", () => {
       byChatId: { bot: { lastSeenAt: 1 } },
     });
     expect(line()).toMatch(/^Replied · \S+/);
+  });
+});
+
+describe.each(BUYING_CASES)("a wait over credits on $name", (buyingCase) => {
+  afterEach(leaveBuyingCase);
+
+  it("is said on the selected row's line", () => {
+    const runnerHost = createFakeRunnerHost({
+      appStorefront: enterBuyingCase(buyingCase),
+    });
+    warm([]);
+    seedRows([
+      botServiceEntry({
+        epicId: TASK,
+        chatId: "bot",
+        updatedAt: 10,
+        stop: { cause: "credits", account: null },
+      }),
+    ]);
+
+    const { container } = render(
+      <RunnerHostContext value={runnerHost}>
+        <QueryClientProvider client={new QueryClient()}>
+          <TaskSummaryIdleLine taskId={TASK} fallbackAt={0} />
+        </QueryClientProvider>
+      </RunnerHostContext>,
+    );
+
+    expect(container.textContent).toBe(
+      buyingCase.offer === "link"
+        ? "Needs you · add credits"
+        : "Needs you · out of credits",
+    );
   });
 });
 

@@ -2,7 +2,11 @@ import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
 import { useReturnToCall } from "@/components/layout/voice/use-return-to-call";
 import { useCallBillingUrl } from "@/hooks/auth/use-platform-billing-url";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
+import { creditLine } from "@/lib/buying/buying-offer";
 import { onceNothingRaised } from "@/lib/sandbox/overlay-owner";
 import {
   callOutcomeLine,
@@ -22,18 +26,21 @@ import {
 export function CallOutcomeNotice(): null {
   const returnToCall = useReturnToCall();
   const billingUrl = useCallBillingUrl();
-  const openLink = useOpenLink();
+  const offer = useBuyingOffer();
+  const openBillingPage = useOpenBillingPage();
 
   const showOutcomeOf = useEffectEvent((sessionToken: number) => {
     const state = useVoiceSessionStore.getState();
-    const line = callOutcomeLine(state);
+    const outcome = callOutcomeLine(state);
     if (
-      line === null ||
+      outcome === null ||
       state.sessionToken !== sessionToken ||
       !ownsLastCall(state)
     ) {
       return null;
     }
+    const needsCredits = callOutcomeNeedsCredits(state);
+    const line = needsCredits ? creditLine(outcome, null, offer) : outcome;
     const id = toast(
       <button
         type="button"
@@ -48,12 +55,13 @@ export function CallOutcomeNotice(): null {
         {line}
       </button>,
       {
-        action: callOutcomeNeedsCredits(state)
-          ? {
-              label: "Get credits",
-              onClick: (event) => void openLink(billingUrl, "account", event),
-            }
-          : undefined,
+        action:
+          needsCredits && offer === "link"
+            ? {
+                label: "Get credits",
+                onClick: (event) => openBillingPage(billingUrl, event),
+              }
+            : undefined,
       },
     );
     return id;

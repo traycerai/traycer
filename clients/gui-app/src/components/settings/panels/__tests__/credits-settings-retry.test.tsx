@@ -36,6 +36,10 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
+  useRunnerHostOrNull: () => ({
+    signInUrl: "https://traycer.ai/sign-in",
+    appStorefront: null,
+  }),
 }));
 
 import { CreditsSettingsPanel } from "../credits-settings-panel";

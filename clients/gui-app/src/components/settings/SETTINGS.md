@@ -1182,6 +1182,18 @@ Account; the rest is the app itself.
   opens nothing. A server without the read
   gives no card. The installed mobile app shows the plan's name, its dates and a
   failed payment: no amount and no link.
+  What an app may say where more credit would help is one decision,
+  `lib/buying/buying-offer.ts`, and every place that offers credit asks it, here
+  and outside Settings (`useBuyingOffer`; `currentBuyingOffer` for a toast or an
+  error): `link`, its button, on desktop, on the website and in the iPhone app
+  while the App Store account is a US one; `words`, "You can add credit on our
+  website.", in the Android app; `nothing`, only that credit has run out, in the
+  iPhone app everywhere else and until the phone has named its store
+  (`IRunnerHost.appStorefront`). `useOpenBillingPage` asks again at the press.
+  Plans, prices, **Manage subscription** and **View team billing** are
+  `showsPlans`: on no installed app. Who may buy is separate
+  (`useOffersAddCredits`). `buying-offer-boundary-lint.test.ts` holds each user
+  of a billing address to it.
 - **Usage** (section id `usage`, route `/settings/usage`) sits directly after
   Billing and shows the usage of the account behind the pick. Like Billing it
   mounts outside `PersonalPageFrame`'s boundaries, so a team that is gone stays
@@ -1407,8 +1419,8 @@ state's main one first and **Destroy** last. **Give it another {period}** leads
 on a resting row inside its warning lead. After a failed setup, **Retry
 applying** (or **Repair setup** on an older host) leads. Where available,
 **Suspend** comes just before **Stop**, followed by **Choose another host**.
-A frozen row leads with **Add credits** for whoever can add them and
-**Resume** for everyone else. A resting sandbox whose team no longer pays, since
+A frozen row leads with **Add credits** for whoever can add them, in an app that
+may lead to billing, and **Resume** for everyone else. A resting sandbox whose team no longer pays, since
 the person left it, says so and leads with **Change who pays…** in place of
 what would start it. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
@@ -4057,7 +4069,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     (TanStack Query against `AuthService.fetchAuthenticatedUser` →
     `/api/v3/user`, `refetchOnWindowFocus`); they live only in the query cache,
     never the auth store.
-    - **Mobile-app variant (`isMobileApp()`).** App Store review guideline
+    - **Mobile-app variant (`showsPlans()`).** App Store review guideline
       3.1.1 forbids an app from presenting or linking to a subscription that
       cannot be bought through Apple, and Traycer's is bought on the web - so
       the INSTALLED mobile app renders this card as a usage readout with
@@ -4067,7 +4079,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
       view are all unchanged except for denomination: `formatCreditAmount`
       names the unit there instead of the `$`, an offer whose name or
-      description names a price goes without it (`offerWords`), and
+      description holds a number or a currency sign goes without it
+      (`offerWords`), a bundle goes without its name (`creditPartName`), and
       `creditMeterDetail`
       (`traycer-subscription-views.tsx`) states a bar's reading as
       `C / T credits` (no spelled-out percent - the bar

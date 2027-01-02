@@ -24,8 +24,15 @@ import {
 import { UsageTransactions } from "@/components/usage-analytics/usage-transactions";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { setMobileApp } from "@/lib/mobile-app";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
 import type { TransactionDates } from "@/lib/usage-analytics/transaction-period";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+const INSTALLED_CASES = BUYING_CASES.filter((entry) => entry.platform !== null);
 
 const viewerZone = vi.hoisted((): { current: string | null } => ({
   current: null,
@@ -137,6 +144,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   setMobileApp(false);
+  leaveBuyingCase();
   viewerZone.current = null;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
@@ -159,28 +167,34 @@ describe("<UsageTransactions />", () => {
     );
   });
 
-  it("shows credits, and no price in a bundle's name, in the installed phone app", async () => {
-    setMobileApp(true);
-    const priced = creditTransaction({
-      ...SHARES,
-      sources: [
-        { kind: "plan", label: "Plan", amount: 0.005 },
-        { kind: "bundle", label: "Starter CAD 20", amount: 0.055 },
-      ],
-    });
-    creditsAuth.listCreditTransactions.mockResolvedValue(
-      transactionsAnswer([ONE_SOURCE, priced], null),
-    );
-    mount();
-    await screen.findByTestId("usage-transactions");
+  it.each(INSTALLED_CASES)(
+    "shows credits, and no price in a bundle's name, in the installed app: $name",
+    async (installed) => {
+      enterBuyingCase(installed);
+      const priced = creditTransaction({
+        ...SHARES,
+        sources: [
+          { kind: "plan", label: "Plan", amount: 0.005 },
+          { kind: "bundle", label: "Starter CAD 20", amount: 0.055 },
+        ],
+      });
+      creditsAuth.listCreditTransactions.mockResolvedValue(
+        transactionsAnswer([ONE_SOURCE, priced], null),
+      );
+      mount();
+      await screen.findByTestId("usage-transactions");
 
-    expect(paidAndAmount("Sandbox compute")).toEqual(["Plan", "0.055 credits"]);
-    expect(paidAndAmount("Traycer Inference")).toEqual([
-      "Plan 0.005 credits\nBundle 0.055 credits",
-      "0.06 credits",
-    ]);
-    expect(document.body.textContent).not.toContain("CAD");
-  });
+      expect(paidAndAmount("Sandbox compute")).toEqual([
+        "Plan",
+        "0.055 credits",
+      ]);
+      expect(paidAndAmount("Traycer Inference")).toEqual([
+        "Plan 0.005 credits\nBundle 0.055 credits",
+        "0.06 credits",
+      ]);
+      expect(document.body.textContent).not.toContain("CAD");
+    },
+  );
 
   it.each([
     { amount: 0.0045, desktop: "$0.004", phone: "0.004 credits" },

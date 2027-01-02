@@ -23,6 +23,7 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import { creditLine, type BuyingOffer } from "@/lib/buying/buying-offer";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
@@ -159,8 +160,11 @@ export function formatSandboxDay(at: number): string {
  * says when the row froze (`frozenAt`); a server from before that field gets
  * the sentence without it.
  */
-export function sandboxFrozenLine(frozenAt: number | null): string {
-  const base = `${HOST_FROZEN_WORD}. Top up to resume.`;
+export function sandboxFrozenLine(
+  frozenAt: number | null,
+  offer: BuyingOffer,
+): string {
+  const base = creditLine(`${HOST_FROZEN_WORD}.`, "Top up to resume.", offer);
   const clock = sandboxFrozenClock(frozenAt);
   // The clock is the removal clause. This banner is a sentence, so it
   // closes that clause with a period the clause itself does not carry.

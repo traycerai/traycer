@@ -62,6 +62,13 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "@uiw/react-codemirror";
+import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import type {
@@ -264,6 +271,7 @@ const mocks = vi.hoisted(() => ({
   openAutomation: vi.fn<() => Promise<SandboxAutomationOpened>>(),
   openLink: vi.fn<(url: string, kind: string, event: null) => void>(),
   close: vi.fn(),
+  storefront: null as IAppStorefrontHost | null,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -555,6 +563,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://platform.example.dev/sign-in" }),
   useRunnerHostOrNull: () => ({
     signInUrl: "https://platform.example.dev/sign-in",
+    appStorefront: mocks.storefront,
   }),
 }));
 vi.mock("@/lib/links/open-link", () => ({
@@ -1033,6 +1042,8 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.openAutomation.mockReset();
     mocks.openLink.mockReset();
     mocks.close.mockReset();
+    mocks.storefront = null;
+    leaveBuyingCase();
     useLandingPanelStore.getState().resetForTests();
     useSurfaceHostSelectionStore.setState({ selections: {} });
     host.environments = [descriptor(PERSONAL_ENV, "user", "u1", "owner")];
@@ -1705,6 +1716,116 @@ describe("<SandboxesSettingsPanel />", () => {
 
     expect(stateOf("stopping-automation")).toBe("Stopping…");
   });
+
+  it.each(BUYING_CASES)(
+    "offers and words a frozen Personal row on $name only as that place may",
+    async (buyingCase) => {
+      mocks.storefront = enterBuyingCase(buyingCase);
+      mocks.realActions = true;
+      mocks.openLink.mockResolvedValue(undefined);
+      renderPanel([
+        row("frozen", {
+          state: "suspended",
+          frozen: true,
+          frozenAt: null,
+          environmentId: PERSONAL_ENV,
+        }),
+      ]);
+
+      expect((await menuOfRow("frozen"))[0]).toBe(
+        buyingCase.offer === "link" ? "Add credits ↗" : "Resume",
+      );
+      const toggle = rowOf("frozen").querySelector("[data-sandbox-row-toggle]");
+      if (toggle === null) throw new Error("expected a row toggle");
+      fireEvent.click(toggle);
+      expect(
+        screen.getByText(
+          buyingCase.offer === "words"
+            ? "Your credits ran out, so this sandbox is suspended. You can add credit on our website."
+            : "Your credits ran out, so this sandbox is suspended.",
+        ),
+      ).toBeTruthy();
+      // The folded-out row's own way to fix it.
+      expect(
+        within(rowOf("frozen")).queryByRole("button", {
+          name: "Add credits ↗",
+        }) === null,
+      ).toBe(buyingCase.offer !== "link");
+      if (buyingCase.offer === "nothing") {
+        // A sandbox's running price sells nothing, so "$" is not looked for.
+        expect(rowOf("frozen").textContent).not.toMatch(
+          /add credit|top up|buy|purchase|upgrade|plan|dashboard|website/i,
+        );
+      }
+      if (buyingCase.offer === "link") {
+        await openRowMenu("frozen");
+        fireEvent.click(
+          screen.getByRole("menuitem", { name: "Add credits ↗" }),
+        );
+        expect(mocks.openLink).toHaveBeenCalledWith(
+          "https://platform.example.dev/billing?from=app",
+          "account",
+          null,
+        );
+      }
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "words a Resume refused for credits on $name only as that place may",
+    async (buyingCase) => {
+      mocks.storefront = enterBuyingCase(buyingCase);
+      mocks.realActions = true;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "u1", username: "viewer" },
+      });
+      renderPanel([
+        row("short", { state: "suspended", environmentId: PERSONAL_ENV }),
+      ]);
+      const client = harness?.queryClient;
+      if (client === undefined) throw new Error("expected the panel's client");
+      const resume = client.getMutationCache().build(client, {
+        mutationKey: sandboxMutationKeys.verb("short"),
+        mutationFn: () =>
+          Promise.reject(
+            new SandboxOperationError({
+              kind: "refused",
+              status: 402,
+              code: "insufficient_credit",
+              reason: null,
+              shortfallMc: 100,
+              newRateMcPerHour: null,
+              currentAwakeBurnMcPerHour: null,
+              message: null,
+            }),
+          ),
+        onMutate: () => ({ userId: "u1" }),
+        retry: false,
+      });
+
+      await act(async () => {
+        await resume.execute("resume").catch(() => undefined);
+      });
+      const toggle = rowOf("short").querySelector("[data-sandbox-row-toggle]");
+      if (toggle === null) throw new Error("expected a row toggle");
+      fireEvent.click(toggle);
+
+      const short = "Not enough credits. $0.10 more wakes it for an hour.";
+      expect(
+        screen.getByText(
+          {
+            link: short,
+            words: `${short} You can add credit on our website.`,
+            nothing: "Not enough credits to wake this sandbox for an hour.",
+          }[buyingCase.offer],
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Add credits ↗" }) === null,
+      ).toBe(buyingCase.offer !== "link");
+    },
+  );
 
   it("offers no Add credits on a frozen row whose owner is not known", () => {
     renderPanel([

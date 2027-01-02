@@ -1,5 +1,12 @@
 import "./sandbox-shape-sheet.test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { StageSize } from "@/lib/sandboxes/sandbox-stage-model";
 import type { SandboxShapeRung } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -369,6 +376,45 @@ describe("<SandboxShapeSheet />", () => {
       );
       expect(costCell("Paid from")).toBe("Paid fromacme's credits");
     });
+
+    it.each(BUYING_CASES)(
+      "names the missing amount and offers the top-up only where said: $name",
+      (buyingCase) => {
+        onTestFinished(leaveBuyingCase);
+        const appStorefront = enterBuyingCase(buyingCase);
+        withPersonalCredits(0);
+        renderWithQueryClient(
+          <RunnerHostContext value={createFakeRunnerHost({ appStorefront })}>
+            <SandboxShapeSheet
+              open
+              onOpenChange={() => undefined}
+              configuration={{ kind: "personal" }}
+              defaults={null}
+              initialShape={null}
+              initialName=""
+              initialAccount={null}
+              chatAccount={null}
+              context={{ audience: "private", reachHost: null }}
+              onUseShape={() => undefined}
+            />
+          </RunnerHostContext>,
+        );
+
+        const box = screen.getByTestId("sandbox-shape-sheet-price");
+        const priced =
+          "Not enough credits. $0.21 more starts this sandbox for an hour.";
+        expect(box.textContent).toContain(
+          {
+            link: `${priced}Add credits ↗`,
+            words: `${priced}You can add credit on our website.`,
+            nothing: "Not enough credits to start this sandbox for an hour.",
+          }[buyingCase.offer],
+        );
+        expect(
+          within(box).queryByTestId("sandbox-shape-sheet-add-credits") !== null,
+        ).toBe(buyingCase.offer === "link");
+      },
+    );
 
     it("offers no Add credits when the balance covers the price", () => {
       withPersonalCredits(1_000);

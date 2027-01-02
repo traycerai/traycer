@@ -22,6 +22,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
+import { withinOffer } from "@/lib/buying/purchase-sentences";
 import { cn } from "@/lib/utils";
 import {
   type CardFind,
@@ -71,6 +73,7 @@ function FailureListRow(props: {
     useCourierDisclosureFrom(`courier-failure:${error.id}`, alone),
   );
   const timesShown = useTimestampsShown();
+  const offer = useBuyingOffer();
   const { title, broke, detail } = failureWords(error);
   const tried = settled === null ? null : accountsTriedText(settled);
   const names = settled === null && title.length > 0;
@@ -125,7 +128,7 @@ function FailureListRow(props: {
             <div className="px-3 pb-2.5 text-ui-xs text-muted-foreground">
               {settled === null ? (
                 <span className="block whitespace-pre-wrap break-words">
-                  {detail}
+                  {withinOffer(detail, offer)}
                 </span>
               ) : (
                 <SettledDetail settled={settled} />

@@ -50,6 +50,8 @@ import type {
 import { DashboardLinkButton } from "@/components/settings/host-scope/dashboard-link-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { useEnvironmentSecretsReachComputersOnceRead } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentMembersRemovalPreviewQuery } from "@/hooks/environment/use-environment-members-removal-preview-query";
 import {
@@ -165,7 +167,8 @@ function refusalFromRemove(
   outcome: MembersRemoveOutcome,
 ): string | null {
   if (outcome.outcome === "last_admin") return LAST_ADMIN_REFUSAL;
-  if (outcome.outcome === "plan_required") return planRequiredRefusal(teamName);
+  if (outcome.outcome === "plan_required")
+    return planRequiredRefusal(teamName, "link");
   if (outcome.outcome === "forbidden") return REMOVE_FORBIDDEN_REFUSAL;
   if (outcome.outcome === "failed") return REMOVE_FAILED;
   return null;
@@ -176,10 +179,25 @@ function refusalFromSetRole(
   outcome: MembersSetRoleOutcome,
 ): string | null {
   if (outcome.outcome === "last_admin") return LAST_ADMIN_REFUSAL;
-  if (outcome.outcome === "plan_required") return planRequiredRefusal(teamName);
+  if (outcome.outcome === "plan_required")
+    return planRequiredRefusal(teamName, "link");
   if (outcome.outcome === "forbidden") return SET_ROLE_FORBIDDEN_REFUSAL;
   if (outcome.outcome === "failed") return SET_ROLE_FAILED;
   return null;
+}
+
+/**
+ * A kept refusal as this app may say it now: the store can change while it is
+ * on screen.
+ */
+function shownRefusal(
+  refusal: string | null,
+  teamName: string,
+  offer: BuyingOffer,
+): string | null {
+  return refusal === planRequiredRefusal(teamName, "link")
+    ? planRequiredRefusal(teamName, offer)
+    : refusal;
 }
 
 /**
@@ -247,6 +265,7 @@ function MembersBanner(props: {
   readonly teamName: string;
   readonly teamHandle: string;
 }): ReactNode {
+  const offer = useBuyingOffer();
   if (props.banner === null) return null;
   const billingPage = (signInUrl: string): string => {
     return teamBillingUrl(signInUrl, props.teamHandle) ?? signInUrl;
@@ -257,8 +276,10 @@ function MembersBanner(props: {
       role="status"
       data-testid="members-banner"
     >
-      <p className="max-w-[72ch] text-ui-sm text-destructive">{props.banner}</p>
-      {props.banner === planRequiredRefusal(props.teamName) &&
+      <p className="max-w-[72ch] text-ui-sm text-destructive">
+        {shownRefusal(props.banner, props.teamName, offer)}
+      </p>
+      {props.banner === planRequiredRefusal(props.teamName, "link") &&
       props.teamHandle.length > 0 ? (
         <DashboardLinkButton
           page={billingPage}
@@ -463,6 +484,7 @@ export function MembersView(props: {
     );
   };
 
+  const offer = useBuyingOffer();
   const seatsPage = (signInUrl: string): string => {
     return seatsManagementUrl(signInUrl, teamHandle) ?? signInUrl;
   };
@@ -480,7 +502,7 @@ export function MembersView(props: {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-2">
           <p className="max-w-[72ch] text-ui-sm text-muted-foreground">
-            {membersHeaderLine(teamName)}
+            {membersHeaderLine(teamName, offer)}
           </p>
           {teamHandle.length === 0 ? null : (
             <DashboardLinkButton
@@ -554,7 +576,7 @@ export function MembersView(props: {
         teamName={teamName}
         preview={removePreview}
         busy={removePending}
-        blockedReason={removeRefusal}
+        blockedReason={shownRefusal(removeRefusal, teamName, offer)}
         onOpenChange={(open) => {
           if (!open) closeRemove();
         }}
@@ -570,7 +592,7 @@ export function MembersView(props: {
         currentRole={demotionRoleChange.currentRole}
         nextRole={demotionRoleChange.nextRole}
         busy={setRolePending}
-        blockedReason={demotionRefusal}
+        blockedReason={shownRefusal(demotionRefusal, teamName, offer)}
         onOpenChange={(open) => {
           if (!open) closeDemotion();
         }}
@@ -581,7 +603,7 @@ export function MembersView(props: {
         teamName={teamName}
         member={revoking}
         busy={removePending}
-        blockedReason={removeRefusal}
+        blockedReason={shownRefusal(removeRefusal, teamName, offer)}
         onOpenChange={(open) => {
           if (!open) closeRemove();
         }}

@@ -5,12 +5,14 @@ import {
   useSandboxBalancePoll,
   useSandboxCostsObserver,
 } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
 import {
   formatRunway,
   type SandboxRunwayWarning,
 } from "@/lib/sandboxes/sandbox-balance";
+import { creditLine, type BuyingOffer } from "@/lib/buying/buying-offer";
 import { cn } from "@/lib/utils";
 
 /**
@@ -37,11 +39,29 @@ function LiveSandboxBalanceBanner(): ReactNode {
   return <SandboxRunwayWarningLine warning={warning} />;
 }
 
+function runwaySentence(
+  runway: string,
+  critical: boolean,
+  offer: BuyingOffer,
+): string {
+  if (!critical)
+    return creditLine(
+      `Credits cover about ${runway} at your sandboxes' current burn.`,
+      "Add credits to keep them running.",
+      offer,
+    );
+  const cause = `Credits run out in ${runway} at your sandboxes' current burn. Awake sandboxes freeze when they do`;
+  return offer === "link"
+    ? `${cause}; add credits to keep them running.`
+    : creditLine(`${cause}.`, null, offer);
+}
+
 /** The warning itself, with no queries of its own. */
 export function SandboxRunwayWarningLine(props: {
   readonly warning: SandboxRunwayWarning;
 }): ReactNode {
   const { warning } = props;
+  const offer = useBuyingOffer();
   if (warning.kind === "none") return null;
   const critical = warning.kind === "critical";
   return (
@@ -58,9 +78,7 @@ export function SandboxRunwayWarningLine(props: {
     >
       <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />
       <span>
-        {critical
-          ? `Credits run out in ${formatRunway(warning.runwayMinutes)} at your sandboxes' current burn. Awake sandboxes freeze when they do; add credits to keep them running.`
-          : `Credits cover about ${formatRunway(warning.runwayMinutes)} at your sandboxes' current burn. Add credits to keep them running.`}
+        {runwaySentence(formatRunway(warning.runwayMinutes), critical, offer)}
       </span>
     </p>
   );

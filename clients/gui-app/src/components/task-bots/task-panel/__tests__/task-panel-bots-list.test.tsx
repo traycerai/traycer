@@ -1,5 +1,13 @@
 import { use, useState } from "react";
 import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { seedRows } from "@/components/chat/__tests__/child-request-support";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
+import {
   PanelScrollContext,
   ShowWorkersContext,
 } from "../panel-worker-context";
@@ -5600,4 +5608,52 @@ it("refuses the displayed null-host title for its live set-aside owner", () => {
   });
 
   expect(press(displayed, undefined)).toBe(false);
+});
+
+describe.each(BUYING_CASES)("a wait over credits on $name", (buyingCase) => {
+  const ask = buyingCase.offer === "link" ? "add credits" : "out of credits";
+
+  afterEach(leaveBuyingCase);
+
+  it("is named on a bot's, a thread's and a worker's row", async () => {
+    botsListState.runnerHost = createFakeRunnerHost({
+      appStorefront: enterBuyingCase(buyingCase),
+    });
+    botsListState.tooltipsSuppressed = false;
+    mountBotsList([
+      bot("botA", 900),
+      thread("th1", "botA", 800),
+      worker("w1", "botA", 700),
+    ]);
+    seedRows(
+      ["botA", "th1", "w1"].map((chatId) =>
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId,
+          updatedAt: 10,
+          stop: { cause: "credits", account: null },
+        }),
+      ),
+    );
+
+    expect(
+      within(botRow("botA")).getByTestId("bot-needs-you-label").textContent,
+    ).toBe(`Needs you: ${ask}`);
+
+    const dot = within(screen.getByTestId("task-panel-thread-row")).getByTestId(
+      "thread-needs-you-glyph",
+    );
+    await userEvent.setup().hover(dot);
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      `Needs you: ${ask}`,
+    );
+
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    screen.getByRole("button", {
+      name: "Worker w1",
+      description: (said) => said.endsWith(`Needs you: ${ask}`),
+    });
+  });
 });

@@ -497,6 +497,7 @@ function createBaseRunnerHost(): IRunnerHost {
     deliveredNotifications: null,
     pushPermission: null,
     appIconBadge: null,
+    appStorefront: null,
     systemBack: null,
     statusBarTap: null,
     haptics: null,

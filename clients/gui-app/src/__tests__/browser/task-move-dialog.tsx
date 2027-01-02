@@ -1378,6 +1378,7 @@ function OverviewFixture(): ReactElement {
     names: inputs.names,
     sourceAdmin: pending,
     planHandle: null,
+    offer: "link",
     failed: false,
     move: pending ? REQUEST_MOVE : null,
     refusals:

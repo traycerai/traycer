@@ -18,7 +18,7 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { autoSizingListedNoRatesCatalogue } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import {
@@ -44,10 +44,13 @@ const answers = vi.hoisted(() => ({
   refetchCatalogue: vi.fn<() => Promise<unknown>>(),
   onOpenTerminalInstead: vi.fn<() => void>(),
   onChooseAnotherHost: vi.fn<() => void>(),
+  appStorefront: null as IAppStorefrontHost | null,
+  openLink: vi.fn<(url: string) => Promise<void>>(),
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://billing.test" }),
+  useRunnerHostOrNull: () => ({ appStorefront: answers.appStorefront }),
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: answers.user, refetch: answers.refetchUser }),
@@ -67,7 +70,9 @@ vi.mock(
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://billing.test",
 }));
-vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => answers.openLink,
+}));
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({
     data:
@@ -87,9 +92,20 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: answers.refetchCatalogue,
   }),
 }));
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 
+afterEach(leaveBuyingCase);
+
 beforeEach(() => {
+  answers.appStorefront = null;
+  answers.openLink.mockReset();
+  answers.openLink.mockResolvedValue(undefined);
   answers.user = null;
   answers.teamBalancesMc = new Map();
   answers.freshTeamBalancesMc = new Map();
@@ -356,3 +372,66 @@ describe("useStagedSendSignInCheck", () => {
     expect(checkFor(null)(stageIn({ kind: "personal" }, null))).toBeNull();
   });
 });
+
+describe.each(BUYING_CASES)(
+  "the staged send short of credits on $name",
+  (buyingCase) => {
+    beforeEach(() => {
+      answers.appStorefront = enterBuyingCase(buyingCase);
+      answers.catalogue = QUOTED_CATALOGUE;
+    });
+
+    it("offers the top-up only where there is a link", () => {
+      // A stage from before accounts were chosen spends the person's own credits.
+      answers.user = memberWithoutPersonalCredits();
+
+      const notice = checkFor("codex")({
+        ...stageIn({ kind: "personal" }, null),
+        clientRequestId: "legacy",
+      });
+
+      expect(notice?.message).toBe(
+        {
+          link: "Not enough credits. $0.21 more starts this sandbox for an hour.",
+          words:
+            "Not enough credits. $0.21 more starts this sandbox for an hour. You can add credit on our website.",
+          nothing: "Not enough credits to start this sandbox for an hour.",
+        }[buyingCase.offer],
+      );
+      notice?.action?.onAction();
+      expect(notice?.action?.label ?? null).toBe(
+        buyingCase.offer === "link" ? "Add credits ↗" : null,
+      );
+      expect(answers.openLink.mock.calls.map(([url]) => url)).toEqual(
+        buyingCase.offer === "link"
+          ? [expect.stringContaining("https://billing.test")]
+          : [],
+      );
+    });
+
+    it("tells a member who may not buy the same thing", () => {
+      answers.user = userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [teamSubscription(0)],
+      );
+      answers.teamBalancesMc.set("team-1", 0);
+
+      const notice = checkFor("codex")(
+        stageIn({ kind: "team", teamId: "team-1", teamName: "Acme" }, null),
+      );
+
+      expect(notice?.action ?? null).toBeNull();
+      expect(notice?.message).toBe(
+        buyingCase.offer === "nothing"
+          ? "Acme's credits don't cover an hour of this sandbox."
+          : "Acme's credits are short $0.21. $0.21 more starts this sandbox for an hour.",
+      );
+    });
+  },
+);
