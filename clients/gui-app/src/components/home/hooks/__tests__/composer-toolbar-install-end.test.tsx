@@ -17,6 +17,7 @@ import {
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -329,6 +330,15 @@ function mountHeldPick(newBot: boolean) {
     pick: (harnessId: GuiHarnessId) =>
       act(() => {
         commitSelection(hook.result.current, harnessId, null, null);
+      }),
+    pickModel: (slug: string) =>
+      act(() => {
+        commitSelection(
+          hook.result.current,
+          toolbar().selection.harnessId,
+          slug,
+          null,
+        );
       }),
     /** A draft's saved settings arrive as the composer's new seed. */
     restoreDraft: (harnessId: GuiHarnessId) => {
@@ -1236,19 +1246,99 @@ describe("New bot with a remembered Pi model", () => {
     );
   });
 
-  it("recovers a failed model read without a catalog poll", async () => {
+  it("keeps a refused model read visible until a later successful read", async () => {
     const { bot } = await warmNewBotAndReconnect(false);
+    const entry = queryForMethod(bot.queryClient, "agent.gui.listModels");
     act(() => {
       reads[1].answer([]);
-      models[1](new Error("model read failed"));
+      models[1](
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "No access",
+          method: "agent.gui.listModels",
+          requestId: "test",
+          fatalDetails: null,
+        }),
+      );
     });
-    await waitFor(() => expect(models).toHaveLength(3));
+    await queriesNotified();
+    expect(models).toHaveLength(2);
+    expect(entry.state).toMatchObject({
+      status: "error",
+      fetchStatus: "idle",
+      error: { code: "FORBIDDEN" },
+    });
     expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    const later = entry.fetch();
+    await waitFor(() => expect(models).toHaveLength(3));
     act(() => models[2](true));
+    await later;
     await waitFor(() =>
       expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
     );
   });
+
+  it("keeps the same catalog reads when another model is picked", async () => {
+    const { bot } = await warmNewBotAndReconnect(true);
+    bot.pickModel("other-model");
+    await queriesNotified();
+    expect(bot.toolbar().values.selection.modelSlug).toBe("other-model");
+    expect([reads.length, models.length, providerList.reads]).toEqual([
+      2, 2, 1,
+    ]);
+  });
+
+  it.each(["switching accounts", "signing out and back in"] as const)(
+    "requires fresh answers on the same computer after %s",
+    async (change) => {
+      const { bot } = await warmNewBotAndReconnect(false);
+      const client = bot.clients["host-a"];
+      // Only the model read is still pending when the account changes.
+      act(() => reads[1].answer([]));
+      await queriesNotified();
+      const context = createRequestContextFixture({ origin: "renderer" });
+      if (change === "signing out and back in") {
+        act(() => client.setRequestContext(null));
+        await queriesNotified();
+        expect([reads.length, models.length, providerList.reads]).toEqual([
+          2, 2, 1,
+        ]);
+      }
+      const freshProvider = Promise.withResolvers<void>();
+      providerList.blocked = freshProvider.promise;
+      const next =
+        change === "switching accounts"
+          ? createRequestContextFixture({
+              origin: "renderer",
+              identity: { ...context.identity, userId: "other" },
+            })
+          : context;
+      act(() => client.setRequestContext(next));
+      await queriesNotified();
+      await waitFor(() =>
+        expect([reads.length, models.length, providerList.reads]).toEqual([
+          3, 3, 2,
+        ]),
+      );
+      act(() => {
+        models[1](true);
+        if (change === "switching accounts") models[2](true);
+      });
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+      act(() => reads[2].answer([]));
+      await queriesNotified();
+      expect(earlyStartSettings(bot.toolbar())).toBeNull();
+      freshProvider.resolve();
+      await queriesNotified();
+      if (change === "signing out and back in") {
+        expect(earlyStartSettings(bot.toolbar())).toBeNull();
+        act(() => models[2](true));
+        await queriesNotified();
+      }
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+    },
+  );
 
   it("waits for a replacement already in flight and ignores manual writes", async () => {
     const { bot } = await warmNewBotAndReconnect(false);
@@ -1275,7 +1365,8 @@ describe("New bot with a remembered Pi model", () => {
   it("does not request a third model read when the replacement is cancelled", async () => {
     const { bot } = await warmNewBotAndReconnect(false);
     const entry = queryForMethod(bot.queryClient, "agent.gui.listModels");
-    await entry.cancel({ revert: true });
+    // Without a revert, the query reports cancellation as an error.
+    await entry.cancel({ revert: false });
     await waitFor(() => expect(models).toHaveLength(3));
     await entry.cancel({ revert: true });
     await queriesNotified();

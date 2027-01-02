@@ -117,10 +117,6 @@ export function useNewBotVerification(input: {
   const current = useRef<string | null>(null);
   const owed = useRef<Check>(null);
   const checking = useStore(store, (state) => state.checkingNewBot === true);
-  const modelSlug = useStore(
-    store,
-    (state) => state.values.selection.modelSlug,
-  );
   const { cached, strict, version, matches } = input;
   const history = useRef<CatalogHistory>(new Map());
   const [needsMatch, setNeedsMatch] = useState(false);
@@ -166,10 +162,15 @@ export function useNewBotVerification(input: {
     // An off-screen composer must remember a reconnect without starting
     // reads or drawing the hidden box. Its model cache can be infinite-fresh.
     let refresh: (() => void) | undefined;
-    const account = readHostReadiness(client).requestContextUserId;
+    let account = readHostReadiness(client).requestContextUserId;
     const stop = client.onChange((event) => {
       if (event.reason === "auth-changed") {
-        if (readHostReadiness(client).requestContextUserId !== account) leave();
+        const next = readHostReadiness(client).requestContextUserId;
+        if (account === next) return;
+        // Host query keys survive account changes. Discard even partial
+        // answers and resume an outstanding check under the new account.
+        account = next;
+        if (owed.current) refresh?.();
         return;
       }
       if (event.currentHostId !== hostId) return;
@@ -180,7 +181,7 @@ export function useNewBotVerification(input: {
       let cancel: (() => void) | undefined;
       function start(cache: QueryClient) {
         cancel?.();
-        if (!owed.current || installing) return;
+        if (!owed.current || installing || account === null) return;
         const reads = [
           { entryHash: harnessKey, refetch: readHarnesses },
           { entryHash: modelKey, refetch: readModels },
@@ -216,7 +217,6 @@ export function useNewBotVerification(input: {
     providerKey,
     harnessKey,
     modelKey,
-    modelSlug,
     readProviders,
     readHarnesses,
     readModels,

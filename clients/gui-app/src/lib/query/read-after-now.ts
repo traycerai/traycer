@@ -1,4 +1,8 @@
-import { notifyManager, type QueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  notifyManager,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 /**
  * Calls `onAnswer` once, at the first good answer to a read that the entry
@@ -11,7 +15,7 @@ export function onReadAfterNow(input: {
   readonly queryClient: QueryClient;
   readonly queryHash: string;
   readonly onAnswer: () => void;
-  /** For entries without a poll, request one replacement if the read ends unanswered. */
+  /** Replace one cancelled read if nobody else does. Errors follow the query retry policy. */
   readonly retryOnce?: () => void;
 }): () => void {
   const { queryClient, queryHash, onAnswer } = input;
@@ -39,7 +43,7 @@ export function onReadAfterNow(input: {
       answered();
     } else if (
       retry &&
-      (action.type === "error" ||
+      ((action.type === "error" && action.error instanceof CancelledError) ||
         (action.type === "setState" && action.state.fetchStatus === "idle"))
     ) {
       // A cancellation with revert restores the cached status, even "success".
