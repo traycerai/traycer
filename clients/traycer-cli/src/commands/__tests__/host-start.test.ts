@@ -2671,23 +2671,50 @@ describe("runHostStart - signal/exit propagation", () => {
   describe("crash-report settling at exit", () => {
     const exec = "/opt/traycer/host/install/traycer-host";
 
-    interface Gate {
-      readonly promise: Promise<void>;
-      readonly open: () => void;
-    }
-
-    function gate(): Gate {
-      let open: () => void = () => undefined;
-      const promise = new Promise<void>((resolve) => {
-        open = resolve;
+    // The report's own deadline is unref'd. Only the supervisor's exit
+    // deadline keeps the process alive. Wait for that timer before releasing
+    // the held work or advancing the clock, even if startup is still doing I/O.
+    async function startUntilExitWait(
+      deps: Partial<RunHostStartDeps>,
+      release: () => void,
+    ): Promise<{ run: Promise<void> }> {
+      const armed = Promise.withResolvers<void>();
+      const watchdog = setTimeout(() => {
+        armed.reject(
+          new Error("supervisor never armed its telemetry exit deadline"),
+        );
+      }, 5_000);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const arm = globalThis.setTimeout;
+      const spy = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((...args) => {
+          const timer = arm(...args);
+          if (args[1] === HOST_CRASH_REPORT_TIMEOUT_MS) {
+            queueMicrotask(() => {
+              if (timer.hasRef()) armed.resolve();
+            });
+          }
+          return timer;
+        });
+      const run = runHostStart(FOREGROUND_START, deps);
+      onTestFinished(async () => {
+        release();
+        try {
+          await run;
+        } finally {
+          spy.mockRestore();
+          vi.useRealTimers();
+          clearTimeout(watchdog);
+        }
       });
-      return { promise, open };
-    }
-
-    async function flushUntil(condition: () => boolean): Promise<void> {
-      for (let turn = 0; turn < 200 && !condition(); turn += 1) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
+      await Promise.race([
+        armed.promise,
+        run.then(() => {
+          throw new Error("supervisor exited without waiting for telemetry");
+        }),
+      ]);
+      return { run };
     }
 
     /** `deps` with `probe` called as the supervisor exits, before the exit. */
@@ -2708,17 +2735,9 @@ describe("runHostStart - signal/exit propagation", () => {
       };
     }
 
-    beforeEach(() => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
     it("lets the last crash report land before the supervisor exits", async () => {
       const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-      const reporting = gate();
+      const reporting = Promise.withResolvers<void>();
       let reportStarted = false;
       let landed = false;
       let landedAtExit: boolean | null = null;
@@ -2731,8 +2750,7 @@ describe("runHostStart - signal/exit propagation", () => {
         },
       };
 
-      const run = runHostStart(
-        { environment: "production", cwd: null },
+      const { run } = await startUntilExitWait(
         withChildExit(
           withExitProbe(slowReporting, () => {
             landedAtExit = landed;
@@ -2741,12 +2759,12 @@ describe("runHostStart - signal/exit propagation", () => {
           7,
           null,
         ),
+        reporting.resolve,
       );
-      await flushUntil(() => reportStarted);
-      await flushUntil(() => recorded.exited !== null);
+      expect(reportStarted).toBe(true);
       // The bound has not passed, so the exit is still waiting.
       expect(recorded.exited).toBeNull();
-      reporting.open();
+      reporting.resolve();
       await run;
 
       expect(recorded.exited).toBe(7);
@@ -2755,7 +2773,7 @@ describe("runHostStart - signal/exit propagation", () => {
 
     it("does not wait past the report bound for a crash report that is merely slow", async () => {
       const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-      const reporting = gate();
+      const reporting = Promise.withResolvers<void>();
       let reportStarted = false;
       let landed = false;
       let landedAtExit: boolean | null = null;
@@ -2768,8 +2786,7 @@ describe("runHostStart - signal/exit propagation", () => {
         },
       };
 
-      const run = runHostStart(
-        { environment: "production", cwd: null },
+      const { run } = await startUntilExitWait(
         withChildExit(
           withExitProbe(slowReporting, () => {
             landedAtExit = landed;
@@ -2778,8 +2795,9 @@ describe("runHostStart - signal/exit propagation", () => {
           7,
           null,
         ),
+        reporting.resolve,
       );
-      await flushUntil(() => reportStarted);
+      expect(reportStarted).toBe(true);
       await vi.advanceTimersByTimeAsync(HOST_CRASH_REPORT_TIMEOUT_MS - 1);
       expect(recorded.exited).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
@@ -2787,44 +2805,34 @@ describe("runHostStart - signal/exit propagation", () => {
 
       expect(recorded.exited).toBe(7);
       expect(landedAtExit).toBe(false);
-      reporting.open();
     }, 10_000);
 
     it("never holds a relaunch on a crash report that never resolves", async () => {
       const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-      const reporting = gate();
+      const reporting = Promise.withResolvers<void>();
+      let reportStarted = false;
       const scripted = withScriptedAttempts(
         {
           ...deps,
-          reportHostCrash: async () => reporting.promise,
+          reportHostCrash: async () => {
+            reportStarted = true;
+            await reporting.promise;
+          },
         },
         [
           { code: 9, signal: null },
           { code: 0, signal: null },
         ],
       );
-      const originalSpawn = scripted.deps.spawn;
-      if (originalSpawn === undefined) {
-        throw new Error("test spawn dependency missing");
-      }
-      let spawns = 0;
-
-      const run = runHostStart(
-        { environment: "production", cwd: null },
-        {
-          ...scripted.deps,
-          maxRelaunches: 1,
-          spawn: (command, args, options) => {
-            spawns += 1;
-            return originalSpawn(command, args, options);
-          },
-        },
+      // The supervisor must reach its final exit wait with the report
+      // still pending and without advancing the clock for the relaunch.
+      const { run } = await startUntilExitWait(
+        { ...scripted.deps, maxRelaunches: 1 },
+        reporting.resolve,
       );
-      // No timer is advanced: a relaunch that waited on the report would be
-      // waiting on its bound timer and never spawn the second attempt.
-      await flushUntil(() => spawns >= 2);
-      expect(spawns).toBe(2);
-      reporting.open();
+      expect(scripted.children).toHaveLength(2);
+      expect(reportStarted).toBe(true);
+      reporting.resolve();
       await vi.advanceTimersByTimeAsync(HOST_CRASH_REPORT_TIMEOUT_MS);
       await run;
       expect(recorded.exited).toBe(0);
@@ -2832,7 +2840,7 @@ describe("runHostStart - signal/exit propagation", () => {
 
     it("lets a throttle-state resume still in flight finish before a supervisor exit", async () => {
       const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-      const resuming = gate();
+      const resuming = Promise.withResolvers<void>();
       let resumeStarted = false;
       let resumed = false;
       let resumedAtExit: boolean | null = null;
@@ -2845,8 +2853,7 @@ describe("runHostStart - signal/exit propagation", () => {
         },
       };
 
-      const run = runHostStart(
-        { environment: "production", cwd: null },
+      const { run } = await startUntilExitWait(
         withChildExit(
           withExitProbe(slowResume, () => {
             resumedAtExit = resumed;
@@ -2855,11 +2862,11 @@ describe("runHostStart - signal/exit propagation", () => {
           7,
           null,
         ),
+        resuming.resolve,
       );
-      await flushUntil(() => resumeStarted);
-      await flushUntil(() => recorded.exited !== null);
+      expect(resumeStarted).toBe(true);
       expect(recorded.exited).toBeNull();
-      resuming.open();
+      resuming.resolve();
       await run;
 
       expect(resumedAtExit).toBe(true);
@@ -2867,7 +2874,7 @@ describe("runHostStart - signal/exit propagation", () => {
 
     it("lets a throttle-state resume still in flight finish before the exit that declines for a live incumbent", async () => {
       const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-      const resuming = gate();
+      const resuming = Promise.withResolvers<void>();
       let resumeStarted = false;
       let resumed = false;
       let resumedAtExit: boolean | null = null;
@@ -2885,16 +2892,15 @@ describe("runHostStart - signal/exit propagation", () => {
         },
       };
 
-      const run = runHostStart(
-        { environment: "production", cwd: null },
+      const { run } = await startUntilExitWait(
         withExitProbe(guarded, () => {
           resumedAtExit = resumed;
         }),
+        resuming.resolve,
       );
-      await flushUntil(() => resumeStarted);
-      await flushUntil(() => recorded.exited !== null);
+      expect(resumeStarted).toBe(true);
       expect(recorded.exited).toBeNull();
-      resuming.open();
+      resuming.resolve();
       await run;
 
       expect(recorded.exited).toBe(0);
@@ -2904,6 +2910,7 @@ describe("runHostStart - signal/exit propagation", () => {
     it("stops waiting for a throttle-state resume that never resolves at the report bound", async () => {
       const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
       let resumeStarted = false;
+      const resuming = Promise.withResolvers<void>();
       const stuck: Partial<RunHostStartDeps> = {
         ...deps,
         findIncumbentHost: async () => ({
@@ -2913,12 +2920,12 @@ describe("runHostStart - signal/exit propagation", () => {
         }),
         resumeCrashReports: async () => {
           resumeStarted = true;
-          return new Promise<void>(() => undefined);
+          return resuming.promise;
         },
       };
 
-      const run = runHostStart({ environment: "production", cwd: null }, stuck);
-      await flushUntil(() => resumeStarted);
+      const { run } = await startUntilExitWait(stuck, resuming.resolve);
+      expect(resumeStarted).toBe(true);
       await vi.advanceTimersByTimeAsync(HOST_CRASH_REPORT_TIMEOUT_MS - 1);
       expect(recorded.exited).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
