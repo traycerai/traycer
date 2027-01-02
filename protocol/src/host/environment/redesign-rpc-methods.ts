@@ -52,6 +52,8 @@ import {
 import {
   environmentMoveAcceptV10,
   environmentMoveExecuteV10,
+  environmentMoveExecuteV11,
+  environmentMoveExecuteUpgradeV10ToV11,
   environmentMovePlanUpgradeV10ToV11,
   environmentMovePlanUpgradeV11ToV12,
   environmentMovePlanUpgradeV12ToV20,
@@ -781,11 +783,15 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "environment.move.execute": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentMoveExecuteV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentMoveExecuteV11,
+          upgradeFromPreviousVersion: environmentMoveExecuteUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

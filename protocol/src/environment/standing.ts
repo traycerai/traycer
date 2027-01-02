@@ -19,6 +19,8 @@ export const bindingSchema = lazySchema(() =>
       kind: z.enum(["personal", "sandbox"]),
       mode: z.enum(["local", "personal", "team"]),
       boundEnvironmentId: environmentKeySchema.nullable(),
+      // Legacy records cannot establish a current registration.
+      registrationGen: counterSchema.optional(),
       sharingGeneration: counterSchema,
       remoteAccessEpoch: counterSchema,
       movingAcceptanceId: referenceSchema.nullable(),

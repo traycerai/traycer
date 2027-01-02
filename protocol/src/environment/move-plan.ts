@@ -66,6 +66,7 @@ export const MOVE_DIRECTIONS = [
   "personal_to_local",
   "local_to_team",
   "personal_to_team",
+  "personal_to_personal",
   "team_to_local",
   "team_to_team",
   "team_to_personal",
@@ -318,6 +319,12 @@ export const movePlanSummarySchema = lazySchema(() =>
 );
 export type MovePlanSummary = z.infer<typeof movePlanSummarySchema>;
 
+export const moveDisclosureSchema = lazySchema(() =>
+  z.strictObject({
+    additionalReaderCount: z.int().nonnegative(),
+    stoppedChatCount: z.int().nonnegative(),
+  }),
+);
 export const movePlanSchema = lazySchema(() =>
   z.object({
     planHash: sha256HexSchema,
@@ -1377,6 +1384,7 @@ function buildFooterNote(
   destLabel: string | null,
 ): string {
   switch (direction) {
+    case "personal_to_personal":
     case "local_to_personal":
     case "team_to_personal":
       return `You can move ${hostName} back to local later.`;
@@ -2399,7 +2407,8 @@ export function keepMoveRowOperation(
     source === null ||
     plan.targetEnvironmentId === null ||
     (plan.direction !== "local_to_personal" &&
-      plan.direction !== "team_to_personal") ||
+      plan.direction !== "team_to_personal" &&
+      plan.direction !== "personal_to_personal") ||
     !plan.choosableRowIds?.includes(rowId)
   )
     return null;

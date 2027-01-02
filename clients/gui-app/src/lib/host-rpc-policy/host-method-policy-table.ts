@@ -1251,6 +1251,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
+  "epic.discoverTask": { ...LATEST_SCHEDULING, poll: null },
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // The first open creates the person's assistant task.
   "epic.openAssistant": {

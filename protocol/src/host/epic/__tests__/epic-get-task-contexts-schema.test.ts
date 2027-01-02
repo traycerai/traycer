@@ -46,17 +46,19 @@ describe("epic.getTaskContexts", () => {
   const v15Contract = line.versions[5].contract;
   const v16Contract = line.versions[6].contract;
   const v17Contract = line.versions[7].contract;
+  const v18Contract = line.versions[8].contract;
 
-  it("registers @1.5 to @1.7 as an optional unsupported-degrade method", () => {
+  it("registers @1.5 to @1.8 as an optional unsupported-degrade method", () => {
     expect(v15Contract.method).toBe("epic.getTaskContexts");
     expect(v15Contract.schemaVersion).toEqual({ major: 1, minor: 5 });
     expect(v16Contract.method).toBe("epic.getTaskContexts");
     expect(v16Contract.schemaVersion).toEqual({ major: 1, minor: 6 });
-    expect(line.latestMinor).toBe(7);
-    expect(Object.keys(line.versions)).toEqual(["5", "6", "7"]);
+    expect(line.latestMinor).toBe(8);
+    expect(Object.keys(line.versions)).toEqual(["5", "6", "7", "8"]);
     expect(line.versions[5].upgradeFromPreviousVersion).toBeNull();
     expect(line.versions[6].upgradeFromPreviousVersion).not.toBeNull();
     expect(line.versions[7].upgradeFromPreviousVersion).not.toBeNull();
+    expect(line.versions[8].upgradeFromPreviousVersion).not.toBeNull();
     expect(hostRpcRegistry["epic.getTaskContexts"].degrade).toEqual({
       kind: "unsupported",
     });
@@ -66,7 +68,9 @@ describe("epic.getTaskContexts", () => {
     expect(v16Contract.responseSchema).toBe(getTaskContextsResponseSchemaPre17);
     expect(v17Contract.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(v17Contract.requestSchema).toBe(getTaskContextsRequestSchema);
-    expect(v17Contract.responseSchema).toBe(getTaskContextsResponseSchema);
+    expect(v18Contract.schemaVersion).toEqual({ major: 1, minor: 8 });
+    expect(v18Contract.requestSchema).toBe(getTaskContextsRequestSchema);
+    expect(v18Contract.responseSchema).toBe(getTaskContextsResponseSchema);
   });
 
   it("accepts optional `localHomedTaskIds`, `recentAtByTaskId`, `taskKindByTaskId`, and `ownerEnvironmentIdByTaskId`", () => {
