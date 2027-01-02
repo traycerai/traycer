@@ -6,7 +6,10 @@ import type {
 } from "@traycer/protocol/host/environment/contracts";
 import { readLeaseBearer } from "@traycer-clients/shared/auth/bearer-source";
 import { hostSignInKey } from "@traycer-clients/shared/auth/host-token-source";
-import { validateAuthTokenIdentityAccessOnly } from "../../../shared/auth/auth-validation";
+import {
+  validateAuthTokenIdentityAccessOnly,
+  type AuthIdentityValidResult,
+} from "../../../shared/auth/auth-validation";
 import { config } from "../config";
 import { cliError, CLI_ERROR_CODES, type CliError } from "../runner/errors";
 import { acquireCliSignIn } from "./cli-host-tokens";
@@ -195,6 +198,8 @@ export async function adviceForRefusedSend(
   return issued.kind === "advice" ? issued.advice : notConfirmed();
 }
 
+type ValidatedSignIn = AuthIdentityValidResult & { readonly auth: HostAuth };
+
 /**
  * `auth`'s person's stored sign-in as authn takes it. Sign-in advice only
  * through {@link issuedAdvice}. A save of that person's sign-in after a
@@ -204,7 +209,7 @@ export async function adviceForRefusedSend(
 export async function storedSignInAsAuthnTakesIt(
   auth: HostAuth,
   notConfirmed: () => CliError,
-): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+): Promise<ValidatedSignIn> {
   return judgeSignInForTaskOrCommand(auth, notConfirmed, null);
 }
 
@@ -227,7 +232,7 @@ async function judgeSignInForTaskOrCommand(
   auth: HostAuth,
   notConfirmed: () => CliError,
   allowed: ((candidate: HostAuth) => boolean) | null,
-): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+): Promise<ValidatedSignIn> {
   let current = auth;
   for (let judged = 1; ; judged += 1) {
     if (allowed !== null && !allowed(current)) throw notConfirmed();
@@ -238,14 +243,14 @@ async function judgeSignInForTaskOrCommand(
         allowed !== null &&
         !allowed({
           ...current,
-          userId: judgment.user.user.id,
+          userId: judgment.identity.user.user.id,
           token: judgment.token,
         })
       )
         throw notConfirmed();
       return {
         auth: { ...current, token: judgment.token },
-        user: judgment.user,
+        ...judgment.identity,
       };
     }
     const issued = await issuedAdvice(judgment.advice, judgment.refusedKey);
@@ -279,7 +284,7 @@ async function judgeStoredSignIn(
   | {
       readonly kind: "accepted";
       readonly token: string;
-      readonly user: AuthenticatedUser;
+      readonly identity: AuthIdentityValidResult;
     }
   | {
       readonly kind: "refused";
@@ -293,7 +298,11 @@ async function judgeStoredSignIn(
     null,
   );
   if (first.kind === "valid")
-    return { kind: "accepted", token: auth.token, user: first.user };
+    return {
+      kind: "accepted",
+      token: auth.token,
+      identity: first,
+    };
   if (first.kind === "network-error") throw unreachable();
   // The person's one sign-in in this process, refreshed through its one
   // writer of the judge's facts.
@@ -343,7 +352,11 @@ async function judgeStoredSignIn(
       null,
     );
     if (second.kind === "valid")
-      return { kind: "accepted", token, user: second.user };
+      return {
+        kind: "accepted",
+        token,
+        identity: second,
+      };
     if (second.kind === "network-error") throw unreachable();
     // authn's own answer refusing this sign-in just now, not a host-token
     // mint verdict: the gate judges only those.

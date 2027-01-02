@@ -55,6 +55,7 @@ import {
   type WindowsHandoffRequest,
   type WindowsHostHandoffOutcome,
 } from "./service/windows-handoff-record";
+import { buildEnvironmentCommand } from "./commands/environment";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
 import { cliIdentityCommand } from "./commands/cli-identity";
 import { mldsaCountersignatureRequired } from "./registry/trusted-keys";
@@ -901,6 +902,9 @@ function registerCommands(program: Command): void {
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
   registerSandboxCommands(program);
+  withRunner(program.command("environment").command("list"), () =>
+    buildEnvironmentCommand({ kind: "list" }),
+  );
   registerTaskCommands(program);
   registerMetricsCommands(program);
   registerAgentCommands(program);
@@ -1055,6 +1059,14 @@ function registerHostCommands(program: Command): void {
       "Install, run, update, and troubleshoot the Traycer host on this machine",
     );
 
+  withRunner(
+    host.command("list").requiredOption("--environment <environment>"),
+    (opts) =>
+      buildEnvironmentCommand({
+        kind: "hostList",
+        environment: String(opts.environment),
+      }),
+  );
   registerHostStartCommand(host, "cli");
 
   // The service wrapper obtains this opaque value immediately before it execs

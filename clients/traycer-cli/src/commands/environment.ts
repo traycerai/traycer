@@ -1,0 +1,174 @@
+import { z } from "zod";
+import {
+  bindingSchema,
+  sameOwner,
+} from "@traycer/protocol/environment/multi-environment";
+import { hostListResponseSchema } from "@traycer/protocol/host/host-status";
+import {
+  denied,
+  discover,
+  openDirectory,
+  request,
+  resolveEnvironment,
+  unavailable,
+  type EnvironmentRow,
+  type EnvironmentSession,
+} from "../internal/environment-directory";
+import type { CommandFn, CommandResult } from "../runner/runner";
+
+type EnvironmentCommand =
+  | { kind: "list" }
+  | { kind: "hostList"; environment: string };
+
+export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
+  return async () => {
+    const session = await openDirectory();
+    if (input.kind === "list") {
+      await discover(session);
+      return list(session);
+    }
+    if (!session.rows.some((row) => row.environmentId === input.environment))
+      await discover(session);
+    return listHosts(session, resolveEnvironment(session, input.environment));
+  };
+}
+
+function labelForRole(role: string): string {
+  return role.charAt(0).toUpperCase() + role.slice(1);
+}
+
+function list(session: EnvironmentSession): CommandResult {
+  const environments = [...session.rows]
+    .sort((a, b) =>
+      a.owner.kind === b.owner.kind ? 0 : a.owner.kind === "team" ? -1 : 1,
+    )
+    .map(
+      ({
+        label,
+        owner,
+        name,
+        environmentId,
+        entry,
+        discovery,
+        capabilities,
+      }) => ({
+        environmentId,
+        name,
+        owner,
+        label,
+        role: entry?.role ?? null,
+        ...(entry
+          ? {
+              isDefault: entry.isDefault,
+              generation: entry.generation,
+              rosterRevision: entry.rosterRevision,
+            }
+          : {}),
+        ...(discovery
+          ? { requestId: discovery.ownRequestId, status: discovery.ownRequest }
+          : {}),
+        capabilities,
+      }),
+    );
+  const lines = environments.map((row) => [
+    row.environmentId,
+    row.label,
+    row.role !== null
+      ? labelForRole(row.role)
+      : row.status === "pending"
+        ? "Waiting for an Editor"
+        : row.capabilities.includes("askToJoin")
+          ? "Ask to join"
+          : "",
+  ]);
+  const width = (i: number) =>
+    lines.reduce((n, line) => Math.max(n, line[i].length), 0);
+  const first = width(0) + 3;
+  const second = width(1) + 4;
+  return {
+    data: { environments },
+    human: lines
+      .map(
+        ([id, label, role]) => id.padEnd(first) + label.padEnd(second) + role,
+      )
+      .join("\n"),
+    exitCode: 0,
+  };
+}
+
+async function placements(session: EnvironmentSession, row: EnvironmentRow) {
+  if (
+    !row.entry ||
+    !row.capabilities.includes("read") ||
+    !row.capabilities.includes("useComputer")
+  )
+    throw denied();
+  const { bindings } = await request(
+    session,
+    "scoped.host.directory",
+    "api/v3/hosts/placements?environmentId=" +
+      encodeURIComponent(row.environmentId),
+    z.strictObject({ bindings: z.array(bindingSchema) }),
+  );
+  const ids = new Set<string>();
+  for (const binding of bindings) {
+    if (
+      ids.has(binding.hostId) ||
+      binding.environmentId !== row.environmentId ||
+      !sameOwner(binding.owner, row.owner) ||
+      binding.generation !== row.entry.generation ||
+      (binding.mode === "local" && !row.entry.isDefault)
+    )
+      throw unavailable();
+    ids.add(binding.hostId);
+  }
+  return bindings;
+}
+
+async function hostInventory(session: EnvironmentSession) {
+  const inventory = await request(
+    session,
+    "scoped.host.directory",
+    "api/v3/hosts?include=sandboxState",
+    hostListResponseSchema,
+  );
+  return new Map(inventory.hosts.map((host) => [host.hostId, host]));
+}
+
+async function listHosts(
+  session: EnvironmentSession,
+  row: EnvironmentRow,
+): Promise<CommandResult> {
+  const bindings = await placements(session, row);
+  const byId = await hostInventory(session);
+  const hosts = bindings.map(({ hostId, environmentId }) => {
+    const host = byId.get(hostId);
+    if (!host) throw unavailable();
+    return {
+      hostId,
+      environmentId,
+      name: host.displayName ?? hostId,
+      status: host.status.connectivity,
+    };
+  });
+  return {
+    data: { environmentId: row.environmentId, hosts },
+    human: hosts
+      .map(
+        (host) =>
+          host.hostId +
+          "  " +
+          host.name +
+          "    " +
+          host.environmentId +
+          "    " +
+          (host.status === "connectable"
+            ? "Online"
+            : host.status === "offline"
+              ? "Offline"
+              : host.status),
+      )
+      .join("\n"),
+    exitCode: 0,
+  };
+}
