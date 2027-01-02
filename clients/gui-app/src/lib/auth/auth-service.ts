@@ -182,7 +182,10 @@ import {
   type SandboxLifecycleVerbRequest,
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
-import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import {
+  credentialsIdentityFromAuthenticatedUser,
+  followSignInDirectory,
+} from "@traycer-clients/shared/auth/auth-validation";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import {
   DefaultRequestContextProvider,
@@ -1109,6 +1112,12 @@ export class AuthService
     ProfileRecordEnablementClient,
     ProfileRecordColorClient
 {
+  // Only a verified identity can publish its own negotiated methods. A
+  // validation that lost a race with a session change must not replace them.
+  private readonly methodsByIdentity = new WeakMap<
+    AuthenticatedUser,
+    AuthContextMetadata["scopedMethods"]
+  >();
   private readonly runnerHost: IRunnerHost;
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
@@ -2501,11 +2510,20 @@ export class AuthService
     }
   }
 
-  private applyProvisionalPostRotateOutcome(
+  private applyPostRotateOutcome(
     revalidated: ValidationOutcome,
     pending: ProvisionalValidationPending,
   ): void {
     if (!this.holdsUnconfirmedSession()) {
+      // A verified rotation normally keeps the prior presentation.
+      // A new directory belongs to the replacement bearer alone.
+      if (
+        revalidated.kind === "valid" &&
+        revalidated.user.user.id === pending.provisionalUserId &&
+        revalidated.user.environments.directory
+      ) {
+        this.reprojectSameUserIdentity(revalidated.user);
+      }
       return;
     }
     if (this.isInteractiveAttemptInFlight()) {
@@ -4152,7 +4170,54 @@ export class AuthService
     return true;
   }
 
+  private directoryRead: AbortController | null = null;
+
+  private refreshDirectory(
+    user: AuthenticatedUser,
+    metadata: AuthContextMetadata,
+  ): void {
+    this.directoryRead?.abort();
+    const token = this.currentBearer;
+    const scopedMethods = this.methodsByIdentity.get(user);
+    if (
+      !token ||
+      !user.environments.directory?.nextCursor ||
+      !scopedMethods?.has("scoped.directory.list") ||
+      this.disposed
+    )
+      return;
+    const generation = this.identityGeneration;
+    const read = new AbortController();
+    this.directoryRead = read;
+    void followSignInDirectory(
+      this.runnerHost.authnBaseUrl,
+      token,
+      { kind: "valid", user, scopedMethods },
+      read.signal,
+    ).then(({ user: completed }) => {
+      const directory = completed.environments.directory;
+      const state = useAuthStore.getState();
+      const presentation = this.committedPresentation;
+      if (
+        directory?.nextCursor !== null ||
+        read.signal.aborted ||
+        !this.isIdentityCurrent(generation) ||
+        this.currentBearer !== token ||
+        state.status !== "signed-in" ||
+        state.contextMetadata !== metadata ||
+        presentation?.status !== "signed-in" ||
+        presentation.contextMetadata !== metadata
+      )
+        return;
+      // No new credential verdict, analytics identification or snapshot.
+      const contextMetadata = { ...metadata, directory };
+      this.committedPresentation = { ...presentation, contextMetadata };
+      useAuthStore.setState({ contextMetadata });
+    });
+  }
+
   private projectSignedInPresentation(
+    user: AuthenticatedUser,
     profile: AuthProfile,
     contextMetadata: AuthContextMetadata,
     shareableTeams: ReadonlyArray<EpicShareableTeam>,
@@ -4166,6 +4231,7 @@ export class AuthService
     useAuthStore
       .getState()
       .setSignedIn(profile, contextMetadata, shareableTeams);
+    this.refreshDirectory(user, contextMetadata);
   }
 
   /**
@@ -4198,7 +4264,13 @@ export class AuthService
       ...(this.committedPresentation?.desktopAvatar === null
         ? { desktopAvatar: null }
         : {}),
-      contextMetadata: state.contextMetadata,
+      contextMetadata:
+        state.contextMetadata === null
+          ? null
+          : {
+              userId: state.contextMetadata.userId,
+              username: state.contextMetadata.username,
+            },
       signedOutCause:
         state.status === "signed-out" ? state.signedOutCause : null,
     };
@@ -4394,10 +4466,9 @@ export class AuthService
         userId: liveContext.identity.userId,
         bearerToken: session.token,
       });
-      const contextMetadata =
-        useAuthStore.getState().contextMetadata ??
-        this.contextMetadataFromUser(session.user);
+      const contextMetadata = this.contextMetadataFromUser(session.user);
       this.projectSignedInPresentation(
+        session.user,
         session.profile,
         contextMetadata,
         projectShareableTeams(session.user),
@@ -6274,7 +6345,7 @@ export class AuthService
         revalidated.kind === "valid" ||
         revalidated.kind === "network-error"
       ) {
-        this.applyProvisionalPostRotateOutcome(revalidated, pending);
+        this.applyPostRotateOutcome(revalidated, pending);
         return revalidated;
       }
       // Authn rejected the newly rotated token. Without the demotion the store
@@ -7612,6 +7683,7 @@ export class AuthService
       return;
     }
     this.disposed = true;
+    this.directoryRead?.abort();
     this.disposal.abort();
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
@@ -7767,6 +7839,7 @@ export class AuthService
     const user = readSignInDirectory(outcome.user);
     // Unreadable scope is not rejection of the stored credential.
     if (user === null) return { kind: "network-error" };
+    this.methodsByIdentity.set(user, outcome.scopedMethods);
     return user === outcome.user ? outcome : { ...outcome, user };
   }
 
@@ -7955,6 +8028,7 @@ export class AuthService
         });
       }
       this.projectSignedInPresentation(
+        user,
         profile,
         contextMetadata,
         projectShareableTeams(user),
@@ -8032,6 +8106,7 @@ export class AuthService
       this.currentBearer !== null && this.currentProfile !== null
         ? this.localCredentialRemoval
         : null;
+    this.directoryRead?.abort();
     this.committedPresentation = null;
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
@@ -8421,8 +8496,7 @@ export class AuthService
       current.profile.email === profile.email &&
       current.profile.avatarUrl === profile.avatarUrl &&
       current.profile.displayCachedAvatar !== true &&
-      current.contextMetadata.userId === contextMetadata.userId &&
-      current.contextMetadata.username === contextMetadata.username &&
+      sameSessionMetadata(current.contextMetadata, contextMetadata) &&
       current.shareableTeams.length === shareableTeams.length &&
       shareableTeams.every((next) => {
         const team = currentTeamsById.get(next.teamId);
@@ -8432,7 +8506,10 @@ export class AuthService
           team.avatarUrl === next.avatarUrl
         );
       });
-    if (unchanged) return;
+    if (unchanged) {
+      this.refreshDirectory(user, current.contextMetadata);
+      return;
+    }
     // The service's OWN copy moves too, through the single commit site and
     // BEFORE the announcement, exactly as every other identity write does.
     // What this method must not disturb is the context provider and the
@@ -8448,7 +8525,12 @@ export class AuthService
     // identity, it does not mint a token, and the pair must be written
     // together rather than one field at a time.
     this.commitLiveCredential(this.currentBearer, profile, null);
-    this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
+    this.projectSignedInPresentation(
+      user,
+      profile,
+      contextMetadata,
+      shareableTeams,
+    );
     // The windows bridge holds a PUSHED copy of the same snapshot, so fixing
     // only the pull-side read would leave every other window on the old
     // identity. Reached only past the gate above, so an unchanged identity
@@ -8468,7 +8550,14 @@ export class AuthService
   private contextMetadataFromUser(
     user: AuthenticatedUser,
   ): AuthContextMetadata {
+    const directory = user.environments.directory;
+    const scopedMethods = this.methodsByIdentity.get(user);
     return {
+      ...(directory?.nextCursor === null ? { directory } : {}),
+      ...(scopedMethods ? { scopedMethods } : {}),
+      ...(user.actingAs
+        ? { actingEnvironmentId: user.actingAs.environmentId }
+        : {}),
       userId: user.user.id,
       username: usernameFromAuthenticatedUser(user),
     };
@@ -9159,3 +9248,17 @@ const SIGN_IN_FAILURE_BLOCKERS: Readonly<Record<string, AnalyticsBlocker>> = {
   [AUTH_ERROR_DEVICE_EXPIRED]: "timeout",
   [AUTH_ERROR_SIGN_IN_FAILED]: "authentication",
 };
+
+function sameSessionMetadata(
+  a: AuthContextMetadata,
+  b: AuthContextMetadata,
+): boolean {
+  return (
+    a.userId === b.userId &&
+    a.username === b.username &&
+    a.actingEnvironmentId === b.actingEnvironmentId &&
+    JSON.stringify(a.directory) === JSON.stringify(b.directory) &&
+    JSON.stringify(Array.from(a.scopedMethods ?? [])) ===
+      JSON.stringify(Array.from(b.scopedMethods ?? []))
+  );
+}

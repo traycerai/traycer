@@ -1,3 +1,5 @@
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
+import type { SchemaVersion } from "@traycer/protocol/framework";
 import { create } from "zustand";
 import type { SubscriptionStatus } from "@traycer/protocol/auth/user";
 import { Analytics } from "@/lib/analytics";
@@ -211,6 +213,9 @@ export interface AuthProfile {
  * / chat presence widgets where the narrow profile email is not a fit.
  */
 export interface AuthContextMetadata {
+  readonly directory?: DirectoryPage;
+  readonly scopedMethods?: ReadonlyMap<string, SchemaVersion>;
+  readonly actingEnvironmentId?: string;
   readonly userId: string;
   readonly username: string;
 }
@@ -547,7 +552,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
         ...profile,
         userName: coalesceUserName(profile.userName, profile.email),
       },
-      contextMetadata,
+      contextMetadata: {
+        userId: contextMetadata.userId,
+        username: contextMetadata.username,
+      },
       // No server verdict is held, so no team list and no entitlement can be
       // projected. Sharing surfaces read `shareableTeams` and gate themselves
       // on emptiness; entitlement-gated surfaces read `subscriptionStatus`
