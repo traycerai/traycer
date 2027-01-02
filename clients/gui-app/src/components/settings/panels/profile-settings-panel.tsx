@@ -87,10 +87,10 @@ export function ProfileSettingsPanel(): ReactNode {
               />
             )}
             <ProfileSignIn onOpenWebsite={openWebsite} />
+            <ProfileDeleteAccount
+              email={savedEmailOrNull(person?.email ?? undefined)}
+            />
           </SettingsGroup>
-          <ProfileDeleteAccount
-            email={savedEmailOrNull(person?.email ?? undefined)}
-          />
         </div>
       )}
     </SettingsPanelShell>

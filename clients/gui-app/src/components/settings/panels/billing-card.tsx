@@ -2,18 +2,27 @@ import { ExternalLink } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 
-/** One card of an Account page. On a narrow page its links wrap under. */
+/**
+ * One card of an Account page, its sides in line with the rows of a
+ * `SettingsGroup`. On a narrow page its links wrap under.
+ */
 export function BillingCard(props: {
   readonly testId: string;
   /** The id of the card's own heading, when it has one. */
   readonly labelledBy: string | undefined;
   readonly children: ReactNode;
 }): ReactNode {
+  const compact = useSettingsDensity() === "compact";
   return (
     <section
       aria-labelledby={props.labelledBy}
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/40 py-6",
+        compact ? "px-4" : "px-5",
+      )}
       data-testid={props.testId}
     >
       {props.children}

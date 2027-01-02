@@ -153,6 +153,16 @@ describe("buildUsageChartOption", () => {
     expect(defaultFormat(12.345, 0, undefined)).toBe("$12.35");
   });
 
+  it.each([
+    { millicredits: 1_234_500, shown: "$1,234.50" },
+    { millicredits: -1_234_500, shown: "-$1,234.50" },
+  ])(
+    "groups the thousands of a sandbox amount: $shown",
+    ({ millicredits, shown }) => {
+      expect(formatSandboxMillicredits(millicredits)).toBe(shown);
+    },
+  );
+
   it("keeps the default model tooltip's zero suppression and value formatting", () => {
     const tooltip = Array.isArray(option.tooltip)
       ? option.tooltip[0]

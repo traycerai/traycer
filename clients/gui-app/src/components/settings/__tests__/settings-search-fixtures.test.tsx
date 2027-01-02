@@ -72,6 +72,7 @@ vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
     typeof import("@/hooks/auth/use-auth-user-query")
   >()),
   useAuthUser: () => ({ data: authUserState.current }),
+  useAuthRereadUser: () => () => Promise.resolve(null),
   useAuthUserWhen: () => ({ data: null }),
 }));
 

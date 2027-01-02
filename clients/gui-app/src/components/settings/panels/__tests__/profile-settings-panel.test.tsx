@@ -1,5 +1,5 @@
 /**
- * App Store review guideline 5.1.1(v) is satisfied by what the deletion section
+ * App Store review guideline 5.1.1(v) is satisfied by what the deletion confirm
  * SAYS as much as by what it does: it has to state what is removed and how long
  * it takes, and must not claim the account is gone when the button is pressed.
  * A reviewer reads these sentences, so the copy is pinned here.
@@ -18,6 +18,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenLink } from "@/lib/links/open-link";
+import {
+  SettingsDensityContext,
+  type SettingsDensity,
+} from "@/providers/settings-density-context";
+import { describedFacts } from "@/components/settings/__tests__/described-facts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const mocks = vi.hoisted(() => ({
@@ -36,6 +41,7 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
     isFetching: false,
     refetch: mocks.refetch,
   }),
+  useAuthRereadUser: () => () => Promise.resolve(null),
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -69,10 +75,30 @@ function answer(name: string | null, email: string | null): AuthenticatedUser {
   });
 }
 
+const DELETION_FACTS = [
+  "We delete your account within 30 days, then email you. This can't be undone.",
+  "You lose access before the deletion is finished.",
+  "Your tasks and agents are deleted.",
+  "Your plan ends, and unused credits are lost.",
+  "A team where you're the only member is deleted too, with its sandboxes. Claim any computer in it first.",
+  "If you're the only admin of a team with other members, make someone else an admin first.",
+  "Tasks that belong to a team stay. So do your comments in other people's tasks, without your name.",
+];
+
+function openDeletionConfirm(): HTMLElement {
+  fireEvent.click(screen.getByRole("button", { name: "Request deletion" }));
+  return screen.getByRole("dialog", { name: "Request account deletion?" });
+}
+
+/** The side padding class an element carries. */
+function sidePadding(element: HTMLElement): string[] {
+  return element.className.split(" ").filter((name) => name.startsWith("px-"));
+}
+
 /** Presses through the deletion confirm and returns the form's address. */
 function requestDeletion(): URL {
-  fireEvent.click(screen.getByTestId("delete-account-request"));
-  fireEvent.click(screen.getByTestId("confirm-action"));
+  openDeletionConfirm();
+  fireEvent.click(screen.getByRole("button", { name: "Open the form" }));
   expect(mocks.openLink).toHaveBeenCalledTimes(1);
   return new URL(mocks.openLink.mock.calls[0][0]);
 }
@@ -127,7 +153,7 @@ describe("<ProfileSettingsPanel />", () => {
     ).toBeDefined();
   });
 
-  it("offers the sign-in and deletion sections before the first answer", () => {
+  it("offers the sign-in and deletion rows before the first answer", () => {
     mocks.data = undefined;
     render(<ProfileSettingsPanel />);
 
@@ -212,49 +238,41 @@ describe("<ProfileSettingsPanel />", () => {
     );
   });
 
-  it("states what is removed, that it is final, and how long it takes", () => {
+  it("offers deletion as a row of the Account group, with no facts before the press", () => {
     render(<ProfileSettingsPanel />);
 
-    const section = within(screen.getByTestId("profile-delete-account"));
-    expect(
-      section.getByText(
-        "Deleting your account removes your profile, sessions, tasks, agents and generated documents from Traycer. This cannot be undone.",
+    const row = within(
+      within(screen.getByTestId("profile-account")).getByTestId(
+        "profile-delete-account",
       ),
-    ).toBeDefined();
-    expect(
-      section.getAllByRole("listitem").map((item) => item.textContent),
-    ).toEqual([
-      "Teams where you are the only member are deleted too.",
-      "Credits you haven't used are lost.",
-      "If you are the only admin of a team with other members, make someone else an admin first.",
+    );
+    expect(row.getByText("Delete account")).toBeDefined();
+    expect(row.getByRole("button", { name: "Request deletion" })).toBeDefined();
+    for (const fact of DELETION_FACTS) {
+      expect(screen.queryByText(fact)).toBeNull();
+    }
+    expect(screen.queryByText(/You're asking to delete/)).toBeNull();
+  });
+
+  it("describes the confirm by the account's address and every fact, and opens nothing yet", () => {
+    render(<ProfileSettingsPanel />);
+
+    const dialog = openDeletionConfirm();
+
+    expect(describedFacts(dialog)).toEqual([
+      "You're asking to delete the account of ada@example.com.",
+      ...DELETION_FACTS,
     ]);
-    expect(
-      section.getByText(
-        "Requests are processed by our team within 30 days. You will receive a confirmation email at the address on your account when the deletion is complete.",
-      ),
-    ).toBeDefined();
-  });
-
-  it("opens nothing until the confirm, which names the email, is accepted", () => {
-    render(<ProfileSettingsPanel />);
-
-    fireEvent.click(screen.getByTestId("delete-account-request"));
-
     expect(mocks.openLink).not.toHaveBeenCalled();
-    expect(
-      within(screen.getByTestId("confirm-destructive-dialog")).getByText(
-        "We will open a short form to confirm your request for ada@example.com. Your account stays active until our team completes the deletion.",
-      ),
-    ).toBeDefined();
   });
 
-  it("opens the prefilled form through the account link seam on Continue", () => {
+  it("opens the prefilled form through the account link seam on Open the form", () => {
     render(<ProfileSettingsPanel />);
 
-    fireEvent.click(screen.getByTestId("delete-account-request"));
-    const confirm = screen.getByTestId("confirm-action");
-    expect(confirm.textContent).toBe("Continue");
-    fireEvent.click(confirm);
+    const dialog = openDeletionConfirm();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Open the form" }),
+    );
 
     expect(mocks.openLink).toHaveBeenCalledTimes(1);
     const [url, kind, event] = mocks.openLink.mock.calls[0];
@@ -273,10 +291,10 @@ describe("<ProfileSettingsPanel />", () => {
   it("opens nothing on Cancel", () => {
     render(<ProfileSettingsPanel />);
 
-    fireEvent.click(screen.getByTestId("delete-account-request"));
-    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    const dialog = openDeletionConfirm();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(mocks.openLink).not.toHaveBeenCalled();
   });
 
@@ -284,13 +302,8 @@ describe("<ProfileSettingsPanel />", () => {
     mocks.data = answer("Ada Lovelace", "   ");
     render(<ProfileSettingsPanel />);
 
-    fireEvent.click(screen.getByTestId("delete-account-request"));
-    expect(
-      screen.getByText(
-        "We will open a short form to confirm your request. Your account stays active until our team completes the deletion.",
-      ),
-    ).toBeDefined();
-    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(describedFacts(openDeletionConfirm())).toEqual(DELETION_FACTS);
+    fireEvent.click(screen.getByRole("button", { name: "Open the form" }));
 
     expect(mocks.openLink).toHaveBeenCalledTimes(1);
     const parsed = new URL(mocks.openLink.mock.calls[0][0]);
@@ -298,4 +311,19 @@ describe("<ProfileSettingsPanel />", () => {
     expect(parsed.searchParams.has("entry.833738174")).toBe(false);
     expect(parsed.searchParams.has("entry.671973110")).toBe(false);
   });
+
+  it.each<SettingsDensity>(["relaxed", "compact"])(
+    "pads the sides of its cards like its rows when %s",
+    (density) => {
+      render(
+        <SettingsDensityContext.Provider value={density}>
+          <ProfileSettingsPanel />
+        </SettingsDensityContext.Provider>,
+      );
+
+      const row = sidePadding(screen.getByTestId("profile-delete-account"));
+      expect(row).toHaveLength(1);
+      expect(sidePadding(screen.getByTestId("profile-person"))).toEqual(row);
+    },
+  );
 });

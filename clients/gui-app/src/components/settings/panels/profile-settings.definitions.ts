@@ -44,12 +44,11 @@ export const PROFILE = defineSettingsSection("profile", {
     ],
   },
   deleteAccount: {
-    kind: "group",
+    kind: "row",
+    group: "account",
     search: { anchor: "profile-delete-account" },
     label: "Delete account",
-    description:
-      "Permanently delete your Traycer account and all associated data.",
-    breadcrumb: null,
+    description: "Delete your Traycer account for good.",
     availableWhen: alwaysAvailable,
     // What someone who wants to leave types, whatever the page calls it.
     keywords: [

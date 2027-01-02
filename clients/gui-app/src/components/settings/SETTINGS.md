@@ -7829,18 +7829,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   deleting theirs from inside the app.
 
   There is no deletion RPC: the request goes to a Google Form that notifies
-  support, and the team performs the deletion by hand. What the page owes the
-  reader is therefore honesty about that shape - what goes with the account,
-  that it cannot be undone, that a PERSON does it within 30 days, and that a
-  confirmation email follows - and it never claims the account is gone when the
-  button is pressed. Two deliberate shapes:
+  support, and the team performs the deletion by hand. It is one row like the
+  others, and its confirm says what the deletion does before the form opens,
+  one fact per line: each has to match the team's deletion runbook. The page
+  never claims the account is gone when the button is pressed. Two deliberate
+  shapes:
 
-  - **A confirm in front of the button** (`ConfirmDestructiveDialog`, action
-    label `Continue`). Not because the tap destroys anything - it opens a form -
-    but because it leaves the app for the browser, and a destructive-sounding
-    control that silently backgrounds the app reads as "it already happened".
-    The confirm is where "your account stays active until our team completes the
-    deletion" lands, which is the one sentence a reader needs BEFORE the handoff.
+  - **A confirm in front of the form** (`ConfirmDestructiveDialog`, action
+    label `Open the form`). Not because the tap destroys anything, but because
+    it leaves the app for the browser, and the facts are needed before that.
   - **The account's address, named** in that confirm. The form is pre-filled
     from it, so this is what lets someone notice they are about to request
     deletion of the wrong account. Left out when the address has not resolved
