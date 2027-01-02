@@ -33,12 +33,14 @@ export function SandboxSetupOnSave(props: {
               Running sandboxes
               {facts.running === null ? null : ` (${facts.running})`}
             </Lead>{" "}
-            {facts.os === "macos"
-              ? "keep the tools they have."
-              : runningEffect(facts)}
-            {facts.os !== "macos" && facts.packages
-              ? packagesEffect(facts)
-              : null}
+            {facts.os === "macos" ? (
+              "run the script now if it changed. New terminals get the new tools; open ones keep theirs."
+            ) : (
+              <>
+                {runningEffect(facts)}
+                {facts.packages ? packagesEffect(facts) : null}
+              </>
+            )}
           </p>
         )}
       </div>

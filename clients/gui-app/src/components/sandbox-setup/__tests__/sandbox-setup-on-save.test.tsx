@@ -401,7 +401,7 @@ describe("what saving a proposed setup sets off", () => {
     );
   });
 
-  it("names the Mac that checked the tools and keeps running Macs unchanged", async () => {
+  it("names the checking Mac and distinguishes new terminals from open ones", async () => {
     state.sandboxes = [
       sandbox("here", { hostId: HERE, os: "macos", displayName: "ios-app" }),
       sandbox("other", {}),
@@ -413,7 +413,7 @@ describe("what saving a proposed setup sets off", () => {
     );
     await screen.findByText("Running sandboxes (1)");
     expect(paragraph(/^Running sandboxes/)).toBe(
-      "Running sandboxes (1) keep the tools they have.",
+      "Running sandboxes (1) run the script now if it changed. New terminals get the new tools; open ones keep theirs.",
     );
     expect(paragraph(/^New macOS sandboxes/)).toBe(
       "New macOS sandboxes run this script when they are created. Saving is free.",
@@ -421,10 +421,36 @@ describe("what saving a proposed setup sets off", () => {
     fireEvent.click(screen.getByRole("button", { name: /Installs/ }));
     expect(
       await screen.findByText(
-        "ios-app already has them: they were installed there while the proposal was checked, and Discard does not remove them.",
+        "Checked on ios-app. What the script changed there stays, also after Discard.",
       ),
     ).toBeTruthy();
     expect(view.container.textContent).not.toMatch(/image|credits/i);
+  });
+
+  it("counts only running Macs for a tool change without image or package promises", async () => {
+    state.sandboxes = [
+      sandbox("here", { hostId: HERE, os: "macos", displayName: "nightly" }),
+      sandbox("second", { os: "macos" }),
+      sandbox("stopped", { os: "macos", state: "stopped" }),
+      sandbox("other", { os: "windows" }),
+    ];
+    const view = renderProposal(
+      { ...moves, systemPackages: ["jq"] },
+      { ...here, os: "macos" },
+    );
+    await screen.findByText("Running sandboxes (2)");
+    expect(paragraph(/^Running sandboxes/)).toBe(
+      "Running sandboxes (2) run the script now if it changed. New terminals get the new tools; open ones keep theirs.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Installs/ }));
+    expect(
+      await screen.findByText(
+        "Checked on nightly. What the script changed there stays, also after Discard.",
+      ),
+    ).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(
+      /image|OS packages|already has them/i,
+    );
   });
 
   it("counts the awake sandboxes of this place and OS, and no build's own", async () => {

@@ -36,10 +36,7 @@ export function SandboxSetupInstallsRow(props: {
       ...tools.map((tool) => `${tool.tool} ${tool.version}`),
       ...packages,
     ];
-    const note =
-      version.state === "ready" && props.source
-        ? `${props.source} already has them: they were installed there while the proposal was checked, and Discard does not remove them.`
-        : packagesNotes[version.state];
+    const note = `Checked on ${props.source || "the Mac"}. What the script changed there stays, also after Discard.`;
     return (
       <SandboxSetupCardRow
         stacked
