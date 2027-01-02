@@ -1452,7 +1452,7 @@ describe("useEpicDeleteChat", () => {
     ).toEqual([true, true, false, false, false]);
   });
 
-  it("invalidates archived counts for the task after deleting a chat", () => {
+  it("invalidates archived counts for the task after deleting a chat", async () => {
     const { wrapper, queryClient } = makeWrapperWithClient();
     const method = "epic.listArchivedChatRecords";
     const key = (epicId: string) =>
@@ -1490,7 +1490,9 @@ describe("useEpicDeleteChat", () => {
       { client: queryClient, meta: undefined },
     );
 
-    expect(queryClient.getQueryState(task)?.isInvalidated).toBe(true);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(task)?.isInvalidated).toBe(true),
+    );
     expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
   });
 

@@ -202,7 +202,7 @@ describe("useCloudChatList with the environment arm", () => {
         predicate: (query) => query.queryKey.includes("epic.listCloudChats"),
       });
     expect(reads().map(({ queryKey }) => queryKey.slice(-3))).toEqual([
-      ["move-review", "review-1", VIEWER],
+      [VIEWER, "move-review", "review-1"],
     ]);
 
     rendered.unmount();

@@ -256,6 +256,20 @@ it.each([
   },
 );
 
+it("does not open early if the task's create marker expires during the readiness wait", async () => {
+  vi.useFakeTimers();
+  markEpicCreatedThisSession("task", "origin");
+  vi.advanceTimersByTime(119_000);
+  fixture.ready = false;
+  renderHook(() => usePendingTaskStatus(send));
+
+  vi.advanceTimersByTime(2_000);
+  fixture.ready = true;
+  fixture.readiness.notify();
+  await vi.dynamicImportSettled();
+  expect(fixture.open).not.toHaveBeenCalled();
+});
+
 it("drops a pending import when the window hides before transport issue", async () => {
   fixture.ready = false;
   renderHook(() => usePendingTaskStatus(send));

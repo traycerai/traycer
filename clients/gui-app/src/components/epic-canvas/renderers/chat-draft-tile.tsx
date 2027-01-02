@@ -161,7 +161,6 @@ import {
 } from "@/hooks/workspace/use-resolved-workspace-folders-query";
 import {
   latestCreatedConversationOwner,
-  latestCreatedConversationOwnerForHost,
   useLatestConversationWorkspaceSeed,
 } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 import { useWorktreeGetBinding } from "@/hooks/worktree/use-worktree-get-binding-query";
@@ -2030,10 +2029,7 @@ function useLatestConversationSettingsSeed(input: {
   const chats = useEpicStore((state) => state.chats);
   const latestOwner = useMemo(() => {
     if (!enabled) return null;
-    return (
-      latestCreatedConversationOwnerForHost({ chats }, activeHostId) ??
-      latestCreatedConversationOwner({ chats })
-    );
+    return latestCreatedConversationOwner({ chats }, activeHostId);
   }, [activeHostId, chats, enabled]);
   const projectedSettings =
     latestOwner === null ? null : (chats.byId[latestOwner.id].settings ?? null);

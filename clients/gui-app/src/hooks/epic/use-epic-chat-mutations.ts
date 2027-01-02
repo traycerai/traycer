@@ -1,5 +1,6 @@
 import { publishChatDeletion } from "@/lib/chats/deleted-chat-tabs";
 import { toast } from "sonner";
+import { invalidateArchivedChatRecords } from "@/hooks/chats/use-archive-window-refresh";
 import {
   followDiscordRename,
   refreshConnectorUsage,
@@ -116,10 +117,7 @@ import {
   confirmCloudChatDeletion,
   settleCloudChatDeletion,
 } from "@/lib/chats/cloud-chat-deletions";
-import {
-  cloudChatListQueryKey,
-  invalidateArchivedChatRecords,
-} from "@/lib/chats/cloud-chat-list-cache";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";

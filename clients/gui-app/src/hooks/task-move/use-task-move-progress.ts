@@ -298,6 +298,13 @@ function useExactMoveChatRows(
       },
     }));
   }, [hostId, chats, taskId]);
+  const canRead =
+    enabled &&
+    viewerId.length > 0 &&
+    requestUserId === viewerId &&
+    version !== null &&
+    version.major === 1 &&
+    version.minor >= CHAT_RECORD_SELECT_LIST_MINOR;
   return useHostQueries<
     HostRpcRegistry,
     typeof CHAT_RECORDS,
@@ -308,22 +315,20 @@ function useExactMoveChatRows(
     requests,
     requiredHostMethodVersion: () => EXACT_CHAT_RECORDS,
     options: {
-      enabled:
-        enabled &&
-        viewerId.length > 0 &&
-        requestUserId === viewerId &&
-        version !== null &&
-        version.major === 1 &&
-        version.minor >= CHAT_RECORD_SELECT_LIST_MINOR,
+      enabled: canRead,
       poll: false,
     },
     combine: (results) =>
-      results.flatMap((result, index) =>
-        result.isSuccess
-          ? (rowsAnswerForIds(requests[index].params.select.ids, result.data)
-              ?.chats ?? [])
-          : [],
-      ),
+      canRead
+        ? results.flatMap((result, index) =>
+            result.isSuccess
+              ? (rowsAnswerForIds(
+                  requests[index].params.select.ids,
+                  result.data,
+                )?.chats ?? [])
+              : [],
+          )
+        : [],
   });
 }
 

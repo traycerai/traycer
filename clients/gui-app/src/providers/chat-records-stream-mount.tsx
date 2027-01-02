@@ -27,8 +27,9 @@ import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import {
   invalidateArchivedChatRecords,
-  invalidateCloudChatListOnRecordDelta,
-} from "@/lib/chats/cloud-chat-list-cache";
+  invalidateArchivedChatRecordsOnHost,
+} from "@/hooks/chats/use-archive-window-refresh";
+import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
 import {
   noteRecordStream,
   noteRecordListPositionLost,
@@ -193,10 +194,6 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (userId !== undefined) {
         for (const delta of deltas) noteHistory(userId, delta);
       }
-      const handle = getOpenEpicRegistry().peek(epicId);
-      if (handle === null) return;
-      if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      applyRecordDeltas(handle, deltas, answeredForViewer);
       if (answeredForViewer !== null) {
         if (
           deltas.some(
@@ -212,6 +209,10 @@ export function ChatRecordsStreamMount(): ReactNode {
           );
         }
       }
+      const handle = getOpenEpicRegistry().peek(epicId);
+      if (handle === null || getEpicSessionHandleHostId(handle) !== hostId)
+        return;
+      applyRecordDeltas(handle, deltas, answeredForViewer);
       // Publish the composite revision for both lists only after dispatching
       // the rows. A skipped session or host must never advance the revision.
       // Recheck the viewer so an unknown or signed-out viewer's frames cannot
@@ -271,6 +272,7 @@ export function ChatRecordsStreamMount(): ReactNode {
               ownsViewer()
             ) {
               noteRecordListPositionLost(recordHostId);
+              invalidateArchivedChatRecordsOnHost(queryClient, recordHostId);
             }
           },
           onConnectionStatus: (status, reason) => {

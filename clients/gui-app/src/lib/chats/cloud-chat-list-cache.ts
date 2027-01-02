@@ -104,21 +104,6 @@ export function invalidateCloudChatList(
   });
 }
 
-/** Refresh archived counts and windows for the changed task. */
-export function invalidateArchivedChatRecords(
-  queryClient: QueryClient,
-  epicId: string,
-): void {
-  void queryClient.invalidateQueries({
-    predicate: ({ queryKey }) =>
-      hostQueryKeys.matchesTaskMethodOnAnyHost(
-        queryKey,
-        "epic.listArchivedChatRecords",
-        epicId,
-      ),
-  });
-}
-
 /** The cached answer, with what this app noted beside it. */
 export interface CachedCloudChatList extends ListCloudChatsResponseV17 {
   /**
@@ -173,18 +158,34 @@ export function invalidateCloudChatListOnRecordDelta(
   delta: ChatRecordDelta,
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  const queryKey = cloudChatListQueryKey(args);
-  const list = queryClient.getQueryData<CachedCloudChatList>(queryKey);
+  const { ownerUserId } = delta.kind === "upsert" ? delta.record : delta;
+  if (ownerUserId === args.viewerUserId) return;
+  for (const [
+    queryKey,
+    list,
+  ] of queryClient.getQueriesData<CachedCloudChatList>({
+    queryKey: cloudChatListQueryKey(args),
+  })) {
+    if (list !== undefined)
+      refreshCloudChatEntryOnRecordDelta(queryClient, queryKey, list, delta);
+  }
+}
+
+function refreshCloudChatEntryOnRecordDelta(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  list: CachedCloudChatList,
+  delta: ChatRecordDelta,
+): void {
   const { ownerUserId, chatId } =
     delta.kind === "upsert" ? delta.record : delta;
-  if (list === undefined || ownerUserId === args.viewerUserId) return;
   const row = list.chats.find(
     (chat) =>
       chat.identity.ownerUserId === ownerUserId &&
       chat.identity.chatId === chatId,
   );
   if (rowMissesRecordDelta(row, delta)) {
-    invalidateCloudChatList(queryClient, args);
+    void queryClient.invalidateQueries({ queryKey, exact: true });
     return;
   }
   if (row === undefined || delta.kind !== "upsert") return;
@@ -223,7 +224,7 @@ function readForPlaces(
   // The entry that is read, never one put in its place meanwhile.
   const query = queryClient
     .getQueryCache()
-    .find<CachedCloudChatList>({ queryKey });
+    .find<CachedCloudChatList>({ queryKey, exact: true });
   const keep = (): void => {
     const list = query?.state.data;
     if (query === undefined || list === undefined) return;
@@ -238,7 +239,7 @@ function readForPlaces(
       query.setState({ data: { ...list, statedPlaces } });
   };
   keep();
-  void queryClient.invalidateQueries({ queryKey }).then(keep);
+  void queryClient.invalidateQueries({ queryKey, exact: true }).then(keep);
 }
 
 /**
@@ -357,7 +358,11 @@ export function matchesCloudChatTaskQueryKey(
   if (!hostQueryKeys.matchesMethodOnAnyHost(key, "epic.listCloudChats")) {
     return false;
   }
-  const params = key[key[1] === "epic.listCloudChats" ? 2 : 3];
+  const paramsIndex = key[1] === LIST_CLOUD_CHATS_METHOD ? 2 : 3;
+  // Move owns its review inventory. Only ordinary list slots feed shared
+  // navigation, chat ownership, and marks.
+  if (key.length !== paramsIndex + 2) return false;
+  const params = key[paramsIndex];
   if (
     typeof params !== "object" ||
     params === null ||

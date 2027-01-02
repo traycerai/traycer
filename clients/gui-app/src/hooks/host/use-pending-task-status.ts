@@ -143,6 +143,7 @@ export function usePendingTaskStatus(input: {
       };
       cleanup.add(getOpenEpicRegistry().subscribe(validate));
       cleanup.add(task.store.subscribe(validate));
+      if (sessionCreatedEpicHostId(taskId) !== createdTaskHostId) return stop();
       const transport =
         getEpicSessionController().openStatusTransport(destination);
       if (!transport) return stop();

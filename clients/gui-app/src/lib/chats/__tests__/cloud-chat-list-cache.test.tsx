@@ -21,6 +21,7 @@ import {
   invalidateCloudChatList,
   invalidateCloudChatListOnRecordDelta,
   readCloudKnownChatIds,
+  readCachedCloudChatsForTask,
 } from "@/lib/chats/cloud-chat-list-cache";
 import type { CachedCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -539,6 +540,29 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     const harness = await listWithTheirChat("bot");
 
     expect(apply(harness, delta)).toBe(false);
+  });
+
+  it("updates a dialog-only inventory on a collaborator's share without exposing it to navigation", async () => {
+    let chats = [row("mine", true, LOCAL_HOST)];
+    const harness = createHarness(() => chats);
+    const { result } = renderHook(
+      () =>
+        useCloudChatList({
+          client: harness.client,
+          taskId: TASK_ID,
+          dialogId: "review",
+          enabled: true,
+        }),
+      { wrapper: wrapperFor(harness.queryClient) },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(
+      readCachedCloudChatsForTask(harness.queryClient, TASK_ID, LOCAL_HOST),
+    ).toBeUndefined();
+
+    chats = [...chats, row("shared", false, LOCAL_HOST)];
+    expect(apply(harness, upsert("shared", "someone-else", "task"))).toBe(true);
+    await waitFor(() => expect(result.current.data?.chats).toEqual(chats));
   });
 
   it("reads the list again when a collaborator's listed chat changes kind", async () => {

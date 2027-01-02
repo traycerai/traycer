@@ -190,9 +190,9 @@ export function useCloudChatList(
       args.dialogId === undefined
         ? cloudChatListCacheKeyIdentity(viewerUserId)
         : [
+            ...cloudChatListCacheKeyIdentity(viewerUserId),
             "move-review",
             args.dialogId,
-            ...cloudChatListCacheKeyIdentity(viewerUserId),
           ],
     client: args.client,
     method: "epic.listCloudChats",

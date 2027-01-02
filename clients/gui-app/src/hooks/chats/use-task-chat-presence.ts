@@ -5,13 +5,10 @@ import {
   type ArchivedChatPagesResponse,
 } from "@traycer/protocol/host/epic/archived-chat-pages";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import {
-  useHostQuery,
-  type SingleHostQueryResult,
-} from "@/hooks/host/use-host-query";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import { useArchiveWindowRefresh } from "@/hooks/chats/use-archive-window-refresh";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
-import type { HostRpcRegistry } from "@/lib/host";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -29,10 +26,9 @@ export function useArchivedChatCounts(args: {
   const client = useHostClientForHostId(args.hostId);
   const requestUserId = useRequestContextUserId(client);
   const supported = useHostMethodSupport(args.hostId, METHOD);
-  return useHostQuery<HostRpcRegistry, typeof METHOD>({
+  return useArchiveWindowRefresh({
     client: args.hostId === null ? null : client,
     cacheKeyIdentity: [args.viewerId],
-    method: METHOD,
     params: {
       kind: "counts",
       epicId: args.epicId,
@@ -46,7 +42,6 @@ export function useArchivedChatCounts(args: {
         args.viewerId !== null &&
         requestUserId === args.viewerId,
       staleTime: 0,
-      retry: false,
     },
   });
 }
