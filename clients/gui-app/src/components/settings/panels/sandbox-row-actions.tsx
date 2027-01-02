@@ -74,7 +74,7 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useOpenLink } from "@/lib/links/open-link";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
-  macStartEligible,
+  canDispatchSandboxStart,
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
   sandboxPayerChangeDue,
@@ -736,12 +736,7 @@ function SandboxLifecycleRowActions(
 
   // A team wake no longer asks first: its payer is said where it is picked.
   const wake = (pressed: SandboxLifecycleVerb): void => {
-    if (
-      pressed === "start" &&
-      summary.os === "macos" &&
-      !macStartEligible(summary, Date.now(), props)
-    )
-      return;
+    if (pressed === "start" && !canDispatchSandboxStart(summary, props)) return;
     verb.mutate(pressed, {
       onSuccess: (outcome) => toastSandboxVerbOutcome(pressed, outcome, name),
     });

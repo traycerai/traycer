@@ -112,7 +112,7 @@ import {
 import {
   macAmount,
   macCostLine,
-  macStartEligible,
+  canDispatchSandboxStart,
   sandboxMemberName,
   sandboxPayerChangeDue,
   sandboxRegionLabel,
@@ -1908,12 +1908,7 @@ function SandboxHeaderActionSet(props: {
       setDialog(action);
       return;
     }
-    if (
-      action === "start" &&
-      summary.os === "macos" &&
-      !macStartEligible(summary, Date.now(), null)
-    )
-      return;
+    if (action === "start" && !canDispatchSandboxStart(summary, null)) return;
     verb.mutate(action, {
       onSuccess: (outcome) =>
         toastSandboxVerbOutcome(action, outcome, summary.displayName),

@@ -1737,6 +1737,16 @@ export function macStartEligible(
   );
 }
 
+/** A Start control can stay mounted past the cutoff between list clock ticks. */
+export function canDispatchSandboxStart(
+  summary: SandboxSummary,
+  evidence: MacRowEvidence | null,
+): boolean {
+  return (
+    summary.os !== "macos" || macStartEligible(summary, Date.now(), evidence)
+  );
+}
+
 /** Its idle rule while it is up or moving, and what ends it once it rests. */
 function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   const { summary, now } = input;
