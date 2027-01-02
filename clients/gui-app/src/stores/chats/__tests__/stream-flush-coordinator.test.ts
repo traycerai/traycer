@@ -807,4 +807,22 @@ describe("stream flush coordinator", () => {
     fake.fireFrame();
     expect(store.flushCount()).toBe(3);
   });
+
+  it("keeps no rest for a chat that opens after the last one closed", () => {
+    const fake = createFakeTimers();
+    const coordinator = createStreamFlushCoordinator(fake.timers);
+    const closed = registerFakeStore(coordinator);
+    closed.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(900);
+    closed.unregister();
+
+    const opened = registerFakeStore(coordinator);
+    opened.bufferDelta();
+    fake.fireFrame();
+    opened.bufferDelta();
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+
+    expect(fake.frameCount()).toBe(1);
+  });
 });
