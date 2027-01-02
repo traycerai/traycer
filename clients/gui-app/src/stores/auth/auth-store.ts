@@ -213,6 +213,8 @@ export interface AuthProfile {
  * / chat presence widgets where the narrow profile email is not a fit.
  */
 export interface AuthContextMetadata {
+  /** The session is valid, but a scoped action still needs the remaining pages. */
+  readonly directoryIncomplete?: true;
   readonly directory?: DirectoryPage;
   readonly scopedMethods?: ReadonlyMap<string, SchemaVersion>;
   readonly actingEnvironmentId?: string;

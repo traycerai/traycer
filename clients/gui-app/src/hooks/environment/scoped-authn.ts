@@ -1,0 +1,94 @@
+import type { z } from "zod";
+import {
+  dispatchScoped,
+  type ScopedMethod,
+} from "@traycer/protocol/environment/compatibility";
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
+import {
+  EnvironmentCloudError,
+  NEEDS_CONNECTION_MESSAGE,
+  SETTINGS_REFUSED_MESSAGE,
+  parseSettings,
+  sendSettings,
+  type EnvironmentCloud,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  useAuthStore,
+  type AuthContextMetadata,
+} from "@/stores/auth/auth-store";
+
+export type DirectoryIdentity = AuthContextMetadata & {
+  readonly directory: DirectoryPage;
+};
+
+export function scopedIdentity(
+  metadata: AuthContextMetadata | null,
+): DirectoryIdentity | null {
+  if (
+    !metadata?.directory ||
+    metadata.directoryIncomplete ||
+    metadata.directory.nextCursor !== null
+  )
+    return null;
+  return { ...metadata, directory: metadata.directory };
+}
+
+export function negotiated(
+  identity: DirectoryIdentity,
+  method: ScopedMethod,
+): boolean {
+  return (
+    dispatchScoped(
+      method,
+      identity.scopedMethods ?? new Map(),
+      method,
+      () => true,
+    ) === true
+  );
+}
+
+function requireCurrent(
+  cloud: EnvironmentCloud,
+  identity: DirectoryIdentity,
+): void {
+  const state = useAuthStore.getState();
+  if (
+    !cloud.onOriginSignIn() ||
+    state.status !== "signed-in" ||
+    state.contextMetadata?.userId !== identity.userId ||
+    state.contextMetadata.actingEnvironmentId !==
+      identity.actingEnvironmentId ||
+    state.contextMetadata.directoryIncomplete ||
+    state.contextMetadata.scopedMethods !== identity.scopedMethods ||
+    state.contextMetadata.directory !== identity.directory
+  ) {
+    throw new EnvironmentCloudError(
+      "no_response",
+      NEEDS_CONNECTION_MESSAGE.settings,
+    );
+  }
+}
+
+export async function scopedAuthn<T>(
+  cloud: EnvironmentCloud,
+  identity: DirectoryIdentity,
+  request: {
+    method: "scoped.environment.counts" | "scoped.host.directory";
+    path: string;
+    schema: z.ZodType<T>;
+  },
+): Promise<T> {
+  requireCurrent(cloud, identity);
+  const { method, path, schema } = request;
+  const sent = dispatchScoped(
+    method,
+    identity.scopedMethods ?? new Map(),
+    method,
+    () => sendSettings(cloud, "GET", path, null),
+  );
+  if ("kind" in sent)
+    throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+  const response = await sent;
+  requireCurrent(cloud, identity);
+  return parseSettings(response, schema);
+}

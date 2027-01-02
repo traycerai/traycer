@@ -1745,7 +1745,7 @@ function buildLegacyTeamPage(
             ownerKind:
               source.configuration === "personal" ? "user" : "organization",
             ownerId: source.configuration === "personal" ? "user-me" : "team-a",
-            roomId: source.roomId,
+            roomId: source.roomId ?? "room-personal",
             label: source.configuration === "personal" ? "Personal" : "Acme",
             effectiveRole:
               source.configuration === "personal"
@@ -2004,7 +2004,7 @@ function assembleTeamPage(
               source.configuration === "personal" ? "user" : "organization",
             ownerId:
               source.configuration === "personal" ? TEAM_TEST_VIEWER : "team-a",
-            roomId: source.roomId,
+            roomId: source.roomId ?? "room-personal",
             label: source.configuration === "personal" ? "Personal" : "Acme",
             effectiveRole:
               source.configuration === "personal"

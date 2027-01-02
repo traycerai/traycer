@@ -1,3 +1,4 @@
+import { NamedSettingsProvider } from "./environments/named-settings-provider";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -106,7 +107,11 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
       </div>
     </div>
   );
-  return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
+  return (
+    <SettingsDefaultHost value={held}>
+      <NamedSettingsProvider>{content}</NamedSettingsProvider>
+    </SettingsDefaultHost>
+  );
 }
 
 function settingsSectionFromPath(

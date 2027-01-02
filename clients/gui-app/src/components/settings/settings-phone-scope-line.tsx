@@ -5,6 +5,8 @@ import {
   useHostScope,
   type SettingsHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { PhoneEnvironmentPicker } from "@/components/settings/environments/environment-picker";
+import { SettingsPickerContext } from "@/components/settings/environments/settings-picker-context";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -15,11 +17,14 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 export function SettingsPhoneScopeLine(): ReactNode {
   const section = useContext(SettingsSectionContext);
   const mobile = useIsMobileViewport();
+  const picker = useContext(SettingsPickerContext);
   const group = SETTINGS_SECTIONS.find((entry) => entry.id === section)?.group;
   if (!mobile || section === "environments" || group !== "personal")
     return null;
-  return section === "host" || section === "worktrees" ? (
-    <PhoneHostScopeLine />
+  if (section === "host" || section === "worktrees")
+    return <PhoneHostScopeLine />;
+  return picker ? (
+    <PhoneEnvironmentPicker {...picker} computer={null} />
   ) : (
     <PhoneScopeLine prefix host={null} />
   );
@@ -31,6 +36,12 @@ export function SettingsPhoneScopeLine(): ReactNode {
  */
 function PhoneHostScopeLine(): ReactNode {
   const scope = useHostScope();
+  const picker = useContext(SettingsPickerContext);
+  if (picker && !scope.shownFromRow && scope.vanishedSelection === null) {
+    return (
+      <PhoneEnvironmentPicker {...picker} computer={scope.host?.name ?? null} />
+    );
+  }
   return (
     <PhoneScopeLine
       prefix={!scope.shownFromRow}

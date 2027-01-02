@@ -4194,7 +4194,7 @@ export class AuthService
       token,
       { kind: "valid", user, scopedMethods },
       read.signal,
-    ).then(({ user: completed }) => {
+    ).then(({ user: completed, scopedMethods: methods }) => {
       const directory = completed.environments.directory;
       const state = useAuthStore.getState();
       const presentation = this.committedPresentation;
@@ -4210,9 +4210,19 @@ export class AuthService
       )
         return;
       // No new credential verdict, analytics identification or snapshot.
-      const contextMetadata = { ...metadata, directory };
-      this.committedPresentation = { ...presentation, contextMetadata };
-      useAuthStore.setState({ contextMetadata });
+      const contextMetadata: AuthContextMetadata = {
+        ...metadata,
+        directory,
+        directoryIncomplete: undefined,
+        scopedMethods: methods,
+      };
+      const shareableTeams = projectShareableTeams(completed);
+      this.committedPresentation = {
+        ...presentation,
+        contextMetadata,
+        shareableTeams,
+      };
+      useAuthStore.setState({ contextMetadata, shareableTeams });
     });
   }
 
@@ -8554,6 +8564,7 @@ export class AuthService
     const scopedMethods = this.methodsByIdentity.get(user);
     return {
       ...(directory?.nextCursor === null ? { directory } : {}),
+      ...(directory?.nextCursor ? { directoryIncomplete: true as const } : {}),
       ...(scopedMethods ? { scopedMethods } : {}),
       ...(user.actingAs
         ? { actingEnvironmentId: user.actingAs.environmentId }
@@ -9257,6 +9268,7 @@ function sameSessionMetadata(
     a.userId === b.userId &&
     a.username === b.username &&
     a.actingEnvironmentId === b.actingEnvironmentId &&
+    a.directoryIncomplete === b.directoryIncomplete &&
     JSON.stringify(a.directory) === JSON.stringify(b.directory) &&
     JSON.stringify(Array.from(a.scopedMethods ?? [])) ===
       JSON.stringify(Array.from(b.scopedMethods ?? []))

@@ -22,11 +22,13 @@ export type ConfigurationSource =
       readonly kind: "pool";
       readonly configuration: "personal" | "team";
       readonly environmentId: string;
-      readonly roomId: string;
+      /** A continued sign-in page carries an environment ID but no room. */
+      readonly roomId: string | null;
       readonly providerHandle: string | null;
       /** Read through `mayChangeConfiguration`, never against `null`: a Viewer is not absent. */
       readonly effectiveRole: ConfigurationRole | null;
       readonly transportReadOnly?: boolean;
+      readonly selectionKey?: string;
     };
 
 /** Never changed while the window's host is a team's computer: Personal talks only to Personal. */
@@ -144,15 +146,13 @@ export function configurationRoleOf(
 export function configurationSourceOf(
   descriptor: Pick<
     EnvironmentDescriptorV11,
-    | "environmentId"
-    | "roomId"
-    | "providerHandle"
-    | "ownerKind"
-    | "effectiveRole"
-  >,
+    "environmentId" | "providerHandle" | "ownerKind" | "effectiveRole"
+  > & { readonly roomId: string | null },
   read: {
     /** The environments couldn't be read again. */
     readonly listFailed: boolean;
+    readonly readOnly?: boolean;
+    readonly selectionKey?: string;
     /** The window's host is, or may be, a team's computer. */
     readonly onTeamComputer: boolean;
   },
@@ -169,15 +169,18 @@ export function configurationSourceOf(
       read.listFailed && configuration === "team"
         ? null
         : configurationRoleOf(descriptor),
-    transportReadOnly: personalReadOnlyOnTeamComputer(
-      configuration,
-      read.onTeamComputer,
-    ),
+    ...(read.selectionKey === undefined
+      ? {}
+      : { selectionKey: read.selectionKey }),
+    transportReadOnly:
+      read.readOnly === true ||
+      personalReadOnlyOnTeamComputer(configuration, read.onTeamComputer),
   };
 }
 
 export function useHostSelectionKey(): string {
   const source = useConfigurationSource();
+  if (source.kind === "pool" && source.selectionKey) return source.selectionKey;
   return source.kind === "pool" && source.configuration === "team"
     ? `team:${source.environmentId}`
     : "personal";

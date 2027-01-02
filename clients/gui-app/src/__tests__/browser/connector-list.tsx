@@ -625,14 +625,14 @@ if (jiraState !== null) {
   world.jira.connectAnswers = query.get("jira-connect") ?? "install";
 }
 
-const SOURCE: ConfigurationSource = {
+const SOURCE = {
   kind: "pool",
   configuration: personal ? "personal" : "team",
   environmentId: ENVIRONMENT_ID,
   roomId: "room-a",
   providerHandle: "handle-a",
   effectiveRole: viewer ? "viewer" : "editor",
-};
+} satisfies ConfigurationSource;
 
 const CARD_ENVIRONMENT: ProposalEnvironmentResolver = {
   resolve: () =>

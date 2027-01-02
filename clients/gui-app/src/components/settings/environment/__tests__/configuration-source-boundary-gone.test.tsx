@@ -10,8 +10,15 @@ vi.mock("sonner", () => ({
   ),
 }));
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useSyncExternalStore, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { use, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   EnvironmentDescriptorV11,
@@ -49,6 +56,10 @@ import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/h
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { SettingsSurface } from "@/components/settings/settings-surface";
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import { NamedSettingsProvider } from "@/components/settings/environments/named-settings-provider";
+import { SettingsPickerContext } from "@/components/settings/environments/settings-picker-context";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -496,6 +507,80 @@ function mountFrame(options: {
       }),
   };
 }
+
+function PickSibling({ id }: { id: string }) {
+  const picker = use(SettingsPickerContext);
+  return (
+    <button type="button" onClick={() => picker?.onSelect(id)}>
+      {picker?.selected.name}
+    </button>
+  );
+}
+
+it("keeps the selected second-page Personal configuration on Host when the server lists only the first page", async () => {
+  const owner = { kind: "personal", userId: PERSONAL.ownerId };
+  const authorized = Array.from({ length: 42 }, (_, index) => ({
+    ...directory.authorized[0],
+    owner,
+    role: "owner",
+    audience: "personal",
+    capabilities: ["read", "readSettings", "changeSettings"],
+    environmentId: "env_" + String(index + 1).padStart(26, "0"),
+    isDefault: index === 0,
+    name: index === 0 ? "Default" : "Workspace " + String(index),
+    orderKey: String(index + 1),
+  }));
+  const page = directoryPageSchema.parse({
+    authorized,
+    owners: [
+      { ...directory.owners[0], owner, seatId: null, total: authorized.length },
+    ],
+    nextCursor: null,
+  });
+  const sibling = page.authorized[41];
+  const harness = mountTeamPage(poolSource("editor"), {
+    "environment.list": () => ({
+      environments: page.authorized.slice(0, 40).map((entry) => ({
+        ...PERSONAL,
+        environmentId: entry.environmentId,
+        roomId: "room-" + entry.environmentId,
+      })),
+    }),
+  });
+  answerInvitations(() => ({ invitations: [] }));
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: owner.userId,
+      username: "Meera",
+      directory: page,
+      scopedMethods: new Map([
+        ["scoped.directory.list", { major: 1, minor: 0 }],
+      ]),
+    },
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+  render(
+    <HeldValueHostRuntime>
+      <NamedSettingsProvider>
+        <PickSibling id={sibling.environmentId} />
+        <PersonalPageFrame section="host">
+          <Probe />
+        </PersonalPageFrame>
+      </NamedSettingsProvider>
+    </HeldValueHostRuntime>,
+    { wrapper: harness.Wrapper },
+  );
+  await screen.findByText(page.authorized[0].environmentId);
+  fireEvent.click(screen.getByRole("button", { name: "Default" }));
+  await screen.findByText(sibling.environmentId);
+  expect(screen.getByRole("button", { name: sibling.name })).not.toBeNull();
+  expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+    kind: "personal",
+    environmentId: sibling.environmentId,
+  });
+  expect(hoisted.toasts).toEqual([]);
+});
 
 describe("a team the environment list no longer carries", () => {
   it("says the person is no longer in it, once, and moves the selection to Personal", async () => {

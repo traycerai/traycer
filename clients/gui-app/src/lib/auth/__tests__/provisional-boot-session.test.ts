@@ -629,6 +629,52 @@ describe("AuthService provisional boot session", () => {
     },
   );
 
+  it("publishes team names and scoped methods from the same restarted directory", async () => {
+    const { service, host } = makeService();
+    await signInStoredCredentials(host, "person", "persisted-token");
+    const teams = authenticatedUserWithTeams("person", "FREE", [
+      { id: "team", slug: "new-team" },
+    ]);
+    const user = authenticatedUser31Schema.parse(JSON.parse(user31Bytes));
+    const completed = Promise.withResolvers<void>();
+    statusSubscriptions.push(
+      useAuthStore.subscribe((state) => {
+        if (state.contextMetadata?.directory?.nextCursor === null)
+          completed.resolve();
+      }),
+    );
+    let first = true;
+    restoreFetch();
+    restoreFetch = installFetch(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has("cursor")) return status(409);
+      if (!url.pathname.endsWith("/user/negotiated")) return status(404);
+      if (first) {
+        first = false;
+        return pagedIdentity();
+      }
+      return Response.json(
+        { ...user, actingAs: null, teamSubscriptions: teams.teamSubscriptions },
+        {
+          headers: {
+            "x-traycer-user-record-version": "3.1",
+            "x-traycer-scoped-methods":
+              "scoped.directory.list@1.0,scoped.directory.discovery@1.0",
+          },
+        },
+      );
+    });
+    await service.start();
+    await completed.promise;
+    const state = useAuthStore.getState();
+    expect(state.shareableTeams).toMatchObject([
+      { teamId: "team", slug: "new-team" },
+    ]);
+    expect(
+      state.contextMetadata?.scopedMethods?.has("scoped.directory.discovery"),
+    ).toBe(true);
+  });
+
   it.each(["current", "signed out"])(
     "publishes a late page only to its original session (%s)",
     async (session) => {
@@ -651,12 +697,16 @@ describe("AuthService provisional boot session", () => {
       expect(
         useAuthStore.getState().contextMetadata?.directory,
       ).toBeUndefined();
+      expect(useAuthStore.getState().contextMetadata?.directoryIncomplete).toBe(
+        true,
+      );
       if (session === "signed out") await service.signOut();
       page.resolve(Response.json(directory));
       await flush();
       const state = useAuthStore.getState();
       if (session === "current") {
         expect(state.contextMetadata?.directory).toEqual(directory);
+        expect(state.contextMetadata?.directoryIncomplete).toBeUndefined();
         expect(host.secureStorageEntries.get(SNAPSHOT_KEY)).not.toContain(
           "directory",
         );

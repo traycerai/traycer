@@ -58,10 +58,12 @@ function field(value: object, key: string): unknown {
 function savedPick(pick: unknown): EnvironmentPick | null {
   if (typeof pick !== "object" || pick === null) return null;
   const kind = field(pick, "kind");
-  if (kind === "personal") return PERSONAL_PICK;
-  if (kind === "team") {
-    const environmentId = text(field(pick, "environmentId"));
-    return environmentId === null ? null : { kind: "team", environmentId };
+  if (kind === "personal" || kind === "team") {
+    const saved = field(pick, "environmentId");
+    if (kind === "personal" && saved === undefined) return PERSONAL_PICK;
+    const environmentId = text(saved);
+    if (environmentId === null) return null;
+    return { kind, environmentId };
   }
   if (kind !== "local") return null;
   const hostId = text(field(pick, "hostId"));
