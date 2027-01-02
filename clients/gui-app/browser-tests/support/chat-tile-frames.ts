@@ -150,7 +150,6 @@ export async function record(page: Page) {
     });
     return {
       first: () => frames[0],
-      latest: () => frames.at(-1),
       finish() {
         stop();
         return frames;
@@ -159,11 +158,7 @@ export async function record(page: Page) {
   });
 }
 
-export type Recording = JSHandle<{
-  first(): Frame;
-  latest(): Frame | undefined;
-  finish(): Frame[];
-}>;
+export type Recording = JSHandle<{ first(): Frame; finish(): Frame[] }>;
 
 export async function stop(track: Recording, info: TestInfo, name: string) {
   const frames = await track.evaluate((recording) => recording.finish());
