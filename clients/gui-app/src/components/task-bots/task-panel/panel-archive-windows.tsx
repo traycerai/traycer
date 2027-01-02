@@ -2,11 +2,8 @@ import {
   createContext,
   use,
   useEffect,
-  useLayoutEffect,
-  useRef,
   useMemo,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -19,49 +16,70 @@ import {
   type ArchivedChatPagesResponse,
 } from "@traycer/protocol/host/epic/archived-chat-pages";
 import { createStore, useStore, type StoreApi } from "zustand";
-import { useQueryClient } from "@tanstack/react-query";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHoldChats } from "@/hooks/chats/use-chat-lookups";
-import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { chatRow } from "@/components/task-bots/chat-rows";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
-import {
-  SidebarArchiveActive,
-  TaskPanelScrollerContext,
-} from "./task-rail-context";
+import { WorkerFoldButton } from "./panel-workers";
+import { PanelListFailure } from "./task-panel-parts";
+import { SidebarArchiveActive } from "./task-rail-context";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
+import type { PanelVirtualRow } from "./task-panel-virtual-list";
 
 const METHOD = "epic.listArchivedChatRecords";
-const ARCHIVED_BOTS: ArchivedChatGroup = { kind: "bots" };
-const WINDOW_STEP = 24;
-const WINDOW_ROWS = 3 * WINDOW_STEP;
+const PAGE_ROWS = 24;
+const NO_CHILDREN: readonly SidebarArchivePlan[] = [];
+const READ_FAILED = "failed";
 
-interface CountState {
+export interface SidebarArchivePlan {
+  readonly group: ArchivedChatGroup;
+  readonly exclude?: ReadonlySet<string> | undefined;
+  readonly depth?: number | undefined;
+  readonly inherited?: boolean | undefined;
+  readonly render: (chat: TaskChatRow) => ReactNode;
+  readonly childGroups?: (
+    row: ArchivedChatPageRow,
+  ) => readonly SidebarArchivePlan[];
+}
+
+type Page = readonly ArchivedChatPageRow[] | typeof READ_FAILED;
+type Counts = ReadonlyMap<
+  string,
+  { readonly total: number | null; readonly failed: boolean }
+>;
+
+interface ArchiveState {
   readonly requested: ReadonlyMap<
     string,
     { group: ArchivedChatGroup; readers: number }
   >;
-  readonly counts: ReadonlyMap<string, number>;
+  readonly counts: Counts;
+  readonly pages: ReadonlyMap<string, ReadonlyMap<number, Page>>;
+  readonly open: ReadonlySet<string>;
 }
 
-function createArchiveCounts() {
-  return createStore<CountState>(() => ({
+function createArchiveStore() {
+  return createStore<ArchiveState>(() => ({
     requested: new Map(),
     counts: new Map(),
+    pages: new Map(),
+    open: new Set(),
   }));
 }
 
 const ArchiveScope = createContext<{
   readonly epicId: string;
-  readonly counts: StoreApi<CountState>;
-  readonly open: ReadonlySet<string>;
-  readonly toggle: (key: string) => void;
+  readonly store: StoreApi<ArchiveState>;
 } | null>(null);
 
 export function SidebarArchiveSource(props: {
@@ -71,35 +89,36 @@ export function SidebarArchiveSource(props: {
 }) {
   const client = useEpicSessionHostClient();
   const version = useHostNegotiatedMethodVersion(client, METHOD);
-  const enabled = Boolean(version && version.major === 1);
+  const enabled = Boolean(version && version.major === 1 && props.showArchived);
   const identity = useMaybeEpicStoreWhen(
     (state) => state.ingestFenceIdentity,
     null,
-    enabled && props.showArchived,
+    enabled,
   );
   if (identity === null) return props.children;
   return (
-    <ArchiveDisclosureState
+    <ArchiveSourceState
       key={JSON.stringify([identity, client?.getActiveHostId() ?? null])}
       epicId={props.epicId}
+      identity={identity}
     >
       {props.children}
-    </ArchiveDisclosureState>
+    </ArchiveSourceState>
   );
 }
 
-function ArchiveDisclosureState(props: {
+function ArchiveSourceState(props: {
   readonly epicId: string;
+  readonly identity: number;
   readonly children: ReactNode;
 }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const [counts] = useState(createArchiveCounts);
-  const requested = useStore(counts, (state) => state.requested);
-  const cache = useQueryClient();
-  const identity = useEpicStore((state) => state.ingestFenceIdentity);
+  const { epicId, identity } = props;
+  const [store] = useState(createArchiveStore);
+  const requested = useStore(store, (state) => state.requested);
+  const queryClient = useQueryClient();
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void cache.refetchQueries(
+      void queryClient.refetchQueries(
         {
           type: "active",
           predicate: ({ queryKey }) =>
@@ -110,22 +129,7 @@ function ArchiveDisclosureState(props: {
       );
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, [cache, identity]);
-  const scope = useMemo(
-    () => ({
-      epicId: props.epicId,
-      counts,
-      open,
-      toggle: (key: string) => {
-        setOpen((current) => {
-          const next = new Set(current);
-          if (!next.delete(key)) next.add(key);
-          return next;
-        });
-      },
-    }),
-    [counts, open, props.epicId],
-  );
+  }, [identity, queryClient]);
   const batches = useMemo(() => {
     const groups = [...requested.values()].map((entry) => entry.group);
     const batches: ArchivedChatGroup[][] = [];
@@ -137,15 +141,16 @@ function ArchiveDisclosureState(props: {
       batches.push(groups.slice(index, index + ARCHIVED_CHAT_MAX_GROUPS));
     return batches;
   }, [requested]);
+  const scope = useMemo(() => ({ epicId, store }), [epicId, store]);
   return (
     <SidebarArchiveActive value>
       <ArchiveScope value={scope}>
-        {batches.map((batch) => (
+        {batches.map((groups) => (
           <ArchiveCountRead
-            key={JSON.stringify(batch.map(archivedChatGroupKey))}
-            groups={batch}
-            store={counts}
-            epicId={props.epicId}
+            key={JSON.stringify(groups.map(archivedChatGroupKey))}
+            epicId={epicId}
+            groups={groups}
+            store={store}
           />
         ))}
         {props.children}
@@ -154,7 +159,7 @@ function ArchiveDisclosureState(props: {
   );
 }
 
-function useArchiveQuery(request: ArchivedChatPagesRequest, enabled: boolean) {
+function useArchiveQuery(request: ArchivedChatPagesRequest) {
   const client = useEpicSessionHostClient();
   const scope = useEpicStore((state) => state.ingestFenceIdentity);
   return useHostQuery<
@@ -166,47 +171,14 @@ function useArchiveQuery(request: ArchivedChatPagesRequest, enabled: boolean) {
     method: METHOD,
     params: request,
     cacheKeyIdentity: [scope],
-    options: {
-      enabled,
-      staleTime: 5_000,
-      gcTime: 5_000,
-      retry: false,
-    },
+    options: { staleTime: 5_000, gcTime: 5_000, retry: false },
   });
-}
-
-export function SidebarArchiveGroup(props: {
-  readonly group: ArchivedChatGroup | null;
-  readonly exclude: ReadonlySet<string> | undefined;
-  readonly children: (chat: TaskChatRow) => ReactNode;
-}) {
-  const scope = use(ArchiveScope);
-  if (scope === null || props.group === null) return null;
-  const id = archivedChatGroupKey(props.group);
-  return (
-    <ArchiveGroup
-      key={id}
-      {...props}
-      group={props.group}
-      epicId={scope.epicId}
-      counts={scope.counts}
-      open={scope.open.has(id)}
-      toggle={() => scope.toggle(id)}
-    />
-  );
-}
-
-export function SidebarArchivedBots(props: {
-  readonly exclude: ReadonlySet<string>;
-  readonly children: (chat: TaskChatRow) => ReactNode;
-}) {
-  return <SidebarArchiveGroup {...props} group={ARCHIVED_BOTS} />;
 }
 
 function ArchiveCountRead(props: {
   readonly epicId: string;
   readonly groups: ArchivedChatGroup[];
-  readonly store: StoreApi<CountState>;
+  readonly store: StoreApi<ArchiveState>;
 }) {
   const { epicId, groups, store } = props;
   const request: ArchivedChatPagesRequest = {
@@ -215,7 +187,7 @@ function ArchiveCountRead(props: {
     hasDocReplica: false,
     groups,
   };
-  const query = useArchiveQuery(request, true);
+  const query = useArchiveQuery(request);
   const data = query.data;
   const answer =
     !query.isError &&
@@ -227,35 +199,189 @@ function ArchiveCountRead(props: {
     if (data === undefined && !query.isError) return;
     store.setState((state) => {
       const counts = new Map(state.counts);
-      for (const group of groups) counts.delete(archivedChatGroupKey(group));
-      for (const result of answer ?? []) {
-        const key = archivedChatGroupKey(result.group);
-        if (result.kind === "count" && state.requested.has(key))
-          counts.set(key, result.count);
+      let changed = false;
+      for (const [index, group] of groups.entries()) {
+        const key = archivedChatGroupKey(group);
+        if (!state.requested.has(key)) continue;
+        const previous = counts.get(key);
+        const result = answer?.[index];
+        const next =
+          result?.kind === "count"
+            ? { total: result.count, failed: false }
+            : { total: previous?.total ?? null, failed: true };
+        if (previous?.total === next.total && previous.failed === next.failed)
+          continue;
+        counts.set(key, next);
+        changed = true;
       }
-      return counts.size === state.counts.size &&
-        [...counts].every(([key, count]) => state.counts.get(key) === count)
-        ? state
-        : { counts };
+      return changed ? { counts } : state;
     });
   }, [answer, data, groups, query.isError, store]);
   return null;
 }
 
-function ArchiveGroup(props: {
-  readonly group: ArchivedChatGroup;
-  readonly epicId: string;
-  readonly counts: StoreApi<CountState>;
-  readonly open: boolean;
-  readonly toggle: () => void;
-  readonly exclude: ReadonlySet<string> | undefined;
-  readonly children: (chat: TaskChatRow) => ReactNode;
+/** The sidebar keeps its measured rows. Archive positions occupy slots in that same list. */
+export function SidebarArchiveRows(props: {
+  readonly rows: readonly PanelVirtualRow[];
+  readonly children: (rows: readonly PanelVirtualRow[]) => ReactNode;
 }) {
-  const { counts, epicId, group, open, exclude } = props;
+  const scope = use(ArchiveScope);
+  if (scope === null) return props.children(props.rows);
+  return <ArchiveRowsWithScope {...props} scope={scope} />;
+}
+
+function ArchiveRowsWithScope(props: {
+  readonly rows: readonly PanelVirtualRow[];
+  readonly children: (rows: readonly PanelVirtualRow[]) => ReactNode;
+  readonly scope: NonNullable<React.ContextType<typeof ArchiveScope>>;
+}) {
+  const { rows, scope } = props;
+  const counts = useStore(scope.store, (state) => state.counts);
+  const pages = useStore(scope.store, (state) => state.pages);
+  const open = useStore(scope.store, (state) => state.open);
+  const coarse = useCoarsePointer();
+  const knownChats = useEpicStore((state) => state.chats.byId);
+  const flattened = useMemo(() => {
+    const seen = new Set(
+      rows.flatMap((row) => {
+        const id = row.chatId ?? row.nodeId ?? row.worker?.id;
+        return id === undefined ? [] : [id];
+      }),
+    );
+    const result: PanelVirtualRow[] = [];
+
+    function append(plan: SidebarArchivePlan): void {
+      const groupKey = archivedChatGroupKey(plan.group);
+      const known = counts.get(groupKey);
+      const total = known?.total ?? null;
+      const visible =
+        total === null ? null : Math.max(0, total - (plan.exclude?.size ?? 0));
+      const expanded = open.has(groupKey) && total !== null;
+      const empty = visible === 0 || known === undefined;
+      const key =
+        plan.group.kind === "bots"
+          ? "heading:archived-window"
+          : `archive-window:${plan.group.kind}:${plan.group.parent.chatId}`;
+      result.push({
+        // When a count arrives, the measured list anchors the first surviving
+        // visible row across the disclosure's insertion.
+        key: empty ? key : `${key}:disclosure`,
+        nodeId: null,
+        archiveGroup: plan,
+        estimate: empty ? 0 : 28,
+        content: (
+          <ArchiveDisclosure
+            plan={plan}
+            count={visible}
+            known={known !== undefined}
+            open={expanded}
+          />
+        ),
+      });
+      if (!expanded || !visible) return;
+
+      const held = pages.get(groupKey);
+      const failed = held && [...held].find(([, page]) => page === READ_FAILED);
+      if (failed) {
+        result.push({
+          key: `archive-error:${groupKey}`,
+          nodeId: null,
+          estimate: 36,
+          content: <ArchivePageRead plan={plan} offset={failed[0]} showError />,
+        });
+        return;
+      }
+
+      const chatEstimate = coarse ? 44 : 29;
+      appendSlots({
+        plan,
+        total,
+        groupKey,
+        held,
+        result,
+        seen,
+        knownChats,
+        chatEstimate,
+        append,
+      });
+    }
+
+    for (const row of rows) {
+      if (row.archiveGroup) append(row.archiveGroup);
+      else result.push(row);
+    }
+    return result;
+  }, [coarse, counts, knownChats, open, pages, rows]);
+  return props.children(flattened);
+}
+
+function appendSlots(input: {
+  readonly plan: SidebarArchivePlan;
+  readonly total: number;
+  readonly groupKey: string;
+  readonly held: ReadonlyMap<number, Page> | undefined;
+  readonly result: PanelVirtualRow[];
+  readonly seen: Set<string>;
+  readonly knownChats: Readonly<Record<string, ChatProjection>>;
+  readonly chatEstimate: number;
+  readonly append: (plan: SidebarArchivePlan) => void;
+}) {
+  const {
+    plan,
+    total,
+    groupKey,
+    held,
+    result,
+    seen,
+    knownChats,
+    chatEstimate,
+    append,
+  } = input;
+  const estimate = plan.group.kind === "bots" ? 48 : chatEstimate;
+  for (let index = 0; index < total; index += 1) {
+    const offset = Math.floor(index / PAGE_ROWS) * PAGE_ROWS;
+    const page = held?.get(offset);
+    const row = page === READ_FAILED ? undefined : page?.[index - offset];
+    if (row && !shouldDrawSlot(plan, row, seen, knownChats)) continue;
+    result.push({
+      key: `archive-slot:${groupKey}:${index}`,
+      nodeId: null,
+      ...(row ? { chatId: row.chatId } : {}),
+      estimate,
+      archivePage: { plan, offset },
+      content: row ? <HeldArchiveRow row={row} plan={plan} /> : null,
+    });
+    if (!row) continue;
+    seen.add(row.chatId);
+    for (const child of plan.childGroups?.(row) ?? NO_CHILDREN) append(child);
+  }
+}
+
+function shouldDrawSlot(
+  plan: SidebarArchivePlan,
+  row: ArchivedChatPageRow,
+  seen: ReadonlySet<string>,
+  knownChats: Readonly<Record<string, ChatProjection>>,
+): boolean {
+  if (seen.has(row.chatId) || plan.exclude?.has(row.chatId)) return false;
+  const current = chatRow(knownChats, row.chatId);
+  return current === null || isCurrentArchiveRow(plan, row, current);
+}
+
+function ArchiveDisclosure(props: {
+  readonly plan: SidebarArchivePlan;
+  readonly count: number | null;
+  readonly known: boolean;
+  readonly open: boolean;
+}) {
+  const scope = use(ArchiveScope);
+  const queryClient = useQueryClient();
+  const group = useStableValue(props.plan.group, sameGroup);
   const key = archivedChatGroupKey(group);
-  const count = useStore(counts, (state) => state.counts.get(key));
   useEffect(() => {
-    counts.setState((state) => {
+    if (scope === null) return;
+    const { store } = scope;
+    store.setState((state) => {
       const requested = new Map(state.requested);
       requested.set(key, {
         group,
@@ -264,211 +390,260 @@ function ArchiveGroup(props: {
       return { requested };
     });
     return () => {
-      counts.setState((state) => {
+      store.setState((state) => {
         const requested = new Map(state.requested);
-        const entry = requested.get(key);
-        if (entry && entry.readers > 1) {
-          requested.set(key, { group, readers: entry.readers - 1 });
-          return { requested };
-        }
-        requested.delete(key);
-        const known = new Map(state.counts);
-        known.delete(key);
-        return { requested, counts: known };
+        const readers = (requested.get(key)?.readers ?? 1) - 1;
+        if (readers > 0) requested.set(key, { group, readers });
+        else requested.delete(key);
+        return { requested };
       });
     };
-  }, [counts, group, key]);
-  if (count === undefined) return null;
-  const visibleCount = Math.max(0, count - (exclude?.size ?? 0));
-  if (visibleCount === 0) return null;
+  }, [group, key, scope]);
+  if (scope === null || !props.known || props.count === 0) return null;
   const noun = group.kind === "threads" ? "thread" : "worker";
-  const plural = visibleCount === 1 ? "" : "s";
-  const label =
-    group.kind === "bots"
-      ? "Archived"
-      : `${visibleCount} archived ${noun}${plural}`;
+  let label = "Archived";
+  if (group.kind !== "bots")
+    label =
+      props.count === null
+        ? label + " " + noun + "s"
+        : `${props.count} archived ${noun}${props.count === 1 ? "" : "s"}`;
   return (
-    <>
-      <button
-        type="button"
-        className={cn(
-          "flex min-h-7 w-full items-center gap-1 rounded-md px-2 text-start text-ui-xs text-muted-foreground hover:bg-foreground/6",
-          group.kind !== "bots" && "ms-5.5 w-[calc(100%-1.375rem)]",
-        )}
-        aria-expanded={open}
-        onClick={props.toggle}
-      >
-        <ChevronRight
-          aria-hidden
-          size={12}
-          className={cn("shrink-0", open && "rotate-90")}
-        />
-        <span>{label}</span>
-        {group.kind === "bots" ? <span>{visibleCount}</span> : null}
-      </button>
-      {open && count > 0 ? (
-        <ArchiveWindow
-          epicId={epicId}
-          group={group}
-          count={count}
-          exclude={exclude}
-        >
-          {props.children}
-        </ArchiveWindow>
+    <button
+      type="button"
+      className={cn(
+        "flex min-h-7 w-full items-center gap-1 rounded-md px-2 text-start text-ui-xs text-muted-foreground hover:bg-foreground/6",
+        group.kind !== "bots" && "ms-5.5 w-[calc(100%-1.375rem)]",
+      )}
+      aria-expanded={props.open}
+      onClick={() => {
+        if (props.count === null) {
+          void queryClient.refetchQueries({
+            type: "active",
+            predicate: ({ queryKey }) =>
+              hostQueryKeys.matchesTaskMethodOnAnyHost(
+                queryKey,
+                METHOD,
+                scope.epicId,
+              ),
+          });
+          return;
+        }
+        toggleGroup(scope.store, key);
+      }}
+    >
+      <ChevronRight
+        aria-hidden
+        size={12}
+        className={cn("shrink-0", props.open && "rotate-90")}
+      />
+      <span>{label}</span>
+      {group.kind === "bots" && props.count !== null ? (
+        <span>{props.count}</span>
       ) : null}
-    </>
+    </button>
   );
 }
 
-function ArchiveWindow(props: {
-  readonly group: ArchivedChatGroup;
-  readonly epicId: string;
-  readonly count: number;
-  readonly exclude: ReadonlySet<string> | undefined;
-  readonly children: (chat: TaskChatRow) => ReactNode;
-}) {
-  const { group, count, epicId } = props;
-  const coarse = useCoarsePointer();
-  const chatHeight = coarse ? 44 : 29;
-  const height = group.kind === "bots" ? 48 : chatHeight;
-  const [region, setRegion] = useState<HTMLDivElement | null>(null);
-  const scroller = use(TaskPanelScrollerContext);
-  const [first, setFirst] = useState(0);
-  const anchor = useRef<{ id: string; relativeTop: number } | null>(null);
-  const lastWindow = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (region === null || scroller === null) return;
-    const sync = () => {
-      const top =
-        scroller.getBoundingClientRect().top -
-        region.getBoundingClientRect().top;
-      const viewport = scroller.getBoundingClientRect();
-      const visible = [
-        ...region.querySelectorAll<HTMLElement>(":scope > [data-archive-chat]"),
-      ].find((entry) => entry.getBoundingClientRect().bottom > viewport.top);
-      if (visible?.dataset.archiveChat)
-        anchor.current = {
-          id: visible.dataset.archiveChat,
-          relativeTop: visible.getBoundingClientRect().top - viewport.top,
-        };
-      const row = Math.max(0, Math.floor(top / height));
-      setFirst(Math.floor(row / WINDOW_STEP) * WINDOW_STEP);
-    };
-    sync();
-    scroller.addEventListener("scroll", sync, { passive: true });
-    const observer = new ResizeObserver(sync);
-    observer.observe(scroller);
-    observer.observe(region);
-    return () => {
-      observer.disconnect();
-      scroller.removeEventListener("scroll", sync);
-    };
-  }, [height, region, scroller]);
-  const offset = Math.max(
-    0,
-    Math.min(first, Math.floor((count - 1) / WINDOW_STEP) * WINDOW_STEP) -
-      WINDOW_STEP,
-  );
-  const request: ArchivedChatPagesRequest = {
-    kind: "window",
-    epicId,
-    hasDocReplica: false,
-    group,
-    position: { kind: "offset", offset },
-    limit: WINDOW_ROWS,
-  };
-  const query = useArchiveQuery(request, true);
-  const answer = query.isError ? undefined : query.data;
-  const rows =
-    answer?.kind === "window" && archivedChatPagesMatchRequest(request, answer)
-      ? answer.rows
-      : [];
-  const loading = query.isPending ? Math.min(count - offset, WINDOW_ROWS) : 0;
-  const used = Math.min(rows.length, count - offset);
-  useLayoutEffect(() => {
-    if (!region || !scroller || query.isPending) return;
-    const previous = lastWindow.current;
-    lastWindow.current = offset;
-    if (previous !== offset || anchor.current === null) return;
-    const { id, relativeTop } = anchor.current;
-    const row = [
-      ...region.querySelectorAll<HTMLElement>(":scope > [data-archive-chat]"),
-    ].find((entry) => entry.dataset.archiveChat === id);
-    if (row)
-      scroller.scrollBy(
-        0,
-        row.getBoundingClientRect().top -
-          scroller.getBoundingClientRect().top -
-          relativeTop,
-      );
-  }, [offset, query.data, query.isPending, region, count, scroller]);
+function toggleGroup(store: StoreApi<ArchiveState>, key: string): void {
+  store.setState((state) => {
+    const open = new Set(state.open);
+    if (!open.delete(key)) open.add(key);
+    return { open };
+  });
+}
+
+export function SidebarArchiveWorkerFold(props: {
+  readonly parent: TaskChatRow;
+  readonly title: string;
+}): ReactNode {
+  const scope = use(ArchiveScope);
+  const { id, userId, hostId } = props.parent;
+  if (scope === null || !userId || !hostId) return null;
+  const key = archivedChatGroupKey({
+    kind: "workers",
+    parent: { chatId: id, ownerUserId: userId, originHostId: hostId },
+  });
   return (
-    <div ref={setRegion}>
-      <div aria-hidden style={{ height: offset * height }} />
-      {loading > 0 ? (
-        <div data-testid="task-panel-archive-window-loading" aria-hidden>
-          {Array.from({ length: loading }, (_, index) => (
-            <div
-              key={offset + index}
-              className={cn(
-                "flex items-center",
-                group.kind === "bots" ? "ps-12" : "ps-18",
-              )}
-              style={{ height }}
-            >
-              <div className="h-2 w-2/5 animate-pulse rounded-sm bg-foreground/10" />
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {rows.slice(0, used).map((row) =>
-        props.exclude?.has(row.chatId) ? null : (
-          <div
-            key={row.chatId}
-            data-archive-chat={row.chatId}
-            className="min-h-(--archive-row-height)"
-            style={{ "--archive-row-height": `${height}px` } as CSSProperties}
-          >
-            <ArchiveWindowRow row={row} group={group}>
-              {props.children}
-            </ArchiveWindowRow>
-          </div>
-        ),
-      )}
-      <div
-        aria-hidden
-        style={{ height: (count - offset - used - loading) * height }}
-      />
+    <ArchiveWorkerFold groupKey={key} store={scope.store} title={props.title} />
+  );
+}
+
+function ArchiveWorkerFold(props: {
+  readonly groupKey: string;
+  readonly store: StoreApi<ArchiveState>;
+  readonly title: string;
+}): ReactNode {
+  const { groupKey, store, title } = props;
+  const count = useStore(store, (state) => state.counts.get(groupKey)?.total);
+  const open = useStore(store, (state) => state.open.has(groupKey));
+  if (!count) return null;
+  return (
+    <WorkerFoldButton
+      title={title}
+      open={open}
+      toggle={() => toggleGroup(store, groupKey)}
+    />
+  );
+}
+
+function sameGroup(left: ArchivedChatGroup, right: ArchivedChatGroup): boolean {
+  return archivedChatGroupKey(left) === archivedChatGroupKey(right);
+}
+
+export function SidebarArchiveThreadTotal({
+  chat,
+}: {
+  readonly chat: TaskChatRow;
+}) {
+  const scope = use(ArchiveScope);
+  if (scope === null || !chat.userId || !chat.hostId) return null;
+  const key = archivedChatGroupKey({
+    kind: "threads",
+    parent: {
+      chatId: chat.id,
+      ownerUserId: chat.userId,
+      originHostId: chat.hostId,
+    },
+  });
+  return <ArchiveThreadTotal groupKey={key} store={scope.store} />;
+}
+
+function ArchiveThreadTotal(props: {
+  readonly groupKey: string;
+  readonly store: StoreApi<ArchiveState>;
+}) {
+  const total = useStore(
+    props.store,
+    (state) => state.counts.get(props.groupKey)?.total,
+  );
+  if (total === null || total === undefined) return null;
+  return (
+    <span className="truncate text-ui-xs text-muted-foreground">
+      {total === 1 ? "1 thread" : `${total} threads`}
+    </span>
+  );
+}
+
+export function ArchivePageRead(props: {
+  readonly plan: SidebarArchivePlan;
+  readonly offset: number;
+  readonly showError?: boolean;
+}) {
+  const scope = use(ArchiveScope);
+  if (scope === null) return null;
+  return (
+    <ArchivePageReader {...props} epicId={scope.epicId} store={scope.store} />
+  );
+}
+
+function ArchivePageReader(props: {
+  readonly plan: SidebarArchivePlan;
+  readonly offset: number;
+  readonly showError?: boolean;
+  readonly epicId: string;
+  readonly store: StoreApi<ArchiveState>;
+}) {
+  const { epicId, offset, store, plan } = props;
+  const request: ArchivedChatPagesRequest = {
+    epicId,
+    kind: "window",
+    hasDocReplica: false,
+    group: plan.group,
+    position: { kind: "offset", offset },
+    limit: PAGE_ROWS,
+  };
+  const query = useArchiveQuery(request);
+  const data = query.data;
+  const page =
+    !query.isError &&
+    data?.kind === "window" &&
+    archivedChatPagesMatchRequest(request, data)
+      ? data.rows
+      : READ_FAILED;
+  const key = archivedChatGroupKey(plan.group);
+  useEffect(() => {
+    if (data === undefined && !query.isError) return;
+    store.setState((state) => {
+      const sameGroup = state.pages.get(key);
+      if (
+        sameGroup &&
+        replaceEqualDeep(sameGroup.get(offset), page) === sameGroup.get(offset)
+      )
+        return state;
+      const groups = new Map(state.pages);
+      groups.set(key, new Map(sameGroup).set(offset, page));
+      return { pages: groups };
+    });
+  }, [data, key, offset, page, query.isError, store]);
+  if (!props.showError) return null;
+  return (
+    <div className="flex items-center gap-2 px-2">
+      <PanelListFailure list="bots" />
+      <button
+        className="text-ui-xs underline"
+        type="button"
+        onClick={() => void query.refetch()}
+      >
+        Try again
+      </button>
     </div>
   );
 }
 
-function ArchiveWindowRow(props: {
-  readonly row: ArchivedChatPageRow;
-  readonly group: ArchivedChatGroup;
-  readonly children: (chat: TaskChatRow) => ReactNode;
+export function ArchiveLoadingRow({
+  plan,
+}: {
+  readonly plan: SidebarArchivePlan;
 }) {
-  const { row } = props;
+  const group = plan.group;
+  return (
+    <div
+      aria-hidden
+      data-testid="task-panel-archive-window-loading"
+      className={cn(
+        "flex min-h-7 items-center pointer-coarse:min-h-11",
+        group.kind === "bots" ? "ps-12" : "ps-18",
+      )}
+    >
+      <div className="h-2 w-2/5 animate-pulse rounded-sm bg-foreground/10" />
+    </div>
+  );
+}
+
+function HeldArchiveRow(props: {
+  readonly row: ArchivedChatPageRow;
+  readonly plan: SidebarArchivePlan;
+}) {
+  const { row, plan } = props;
   const id = row.chatId;
   const chat = useEpicStore((state) => chatRow(state.chats.byId, id));
   const starters = useEpicStore((state) => state.chatRecordStarters);
-  const exact =
-    chat?.userId === row.ownerUserId && chat.hostId === row.originHostId;
-  const wanted = useMemo(() => new Set(exact ? [] : [id]), [exact, id]);
+  const wanted = useMemo(() => new Set([id]), [id]);
   useHoldChats(wanted);
-  const held = useMemo(
-    () => (exact && !chat.pendingMove ? taskChatRowOf(chat, starters) : null),
-    [chat, exact, starters],
-  );
-  const { group } = props;
+  if (chat === null) return <ArchiveLoadingRow plan={plan} />;
+  if (!isCurrentArchiveRow(plan, row, chat)) return null;
+  return plan.render(taskChatRowOf(chat, starters));
+}
+
+function isCurrentArchiveRow(
+  plan: SidebarArchivePlan,
+  row: ArchivedChatPageRow,
+  current: ChatProjection,
+): boolean {
   if (
-    held === null ||
-    (group.kind !== "workers" && held.archivedAt === null) ||
-    (group.kind === "threads" && held.threadOf !== group.parent.chatId) ||
-    (group.kind === "workers" &&
-      (held.threadOf ?? held.parentId) !== group.parent.chatId)
-  ) {
-    return null;
-  }
-  return props.children(held);
+    current.userId !== row.ownerUserId ||
+    current.hostId !== row.originHostId ||
+    current.pendingMove
+  )
+    return false;
+  const { group } = plan;
+  if (group.kind === "bots") return current.archivedAt !== null;
+  if (group.kind === "threads")
+    return (
+      current.archivedAt !== null && current.threadOf === group.parent.chatId
+    );
+  return (
+    (plan.inherited || current.archivedAt !== null) &&
+    (current.threadOf ?? current.parentId) === group.parent.chatId
+  );
 }

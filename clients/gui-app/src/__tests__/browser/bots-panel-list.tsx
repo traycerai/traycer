@@ -114,6 +114,7 @@ interface BotsPanelProbe {
   /** The task's saved archive view: "unarchived", "all" or "archived". */
   readonly archive: (view: "unarchived" | "all" | "archived") => void;
   readonly releaseArchiveCounts: () => void;
+  readonly rename: (chatId: string, title: string) => void;
   readonly failed: (chatIds: ReadonlyArray<string>) => void;
   /** The task's "Reveal in Sidebar" for a chat. */
   readonly reveal: (chatId: string) => void;
@@ -151,6 +152,15 @@ const archiveMode = new URLSearchParams(window.location.search).get(
 );
 const archiveReview = archiveMode === "1";
 const archiveFixture = archiveReview || archiveMode === "legacy";
+const archiveNesting = new URLSearchParams(window.location.search).has(
+  "archiveNesting",
+);
+const keepArchiveBots = new URLSearchParams(window.location.search).has(
+  "keepArchiveBots",
+);
+const archiveThreadTail = new URLSearchParams(window.location.search).has(
+  "archiveThreadTail",
+);
 const heldArchiveCounts =
   new URLSearchParams(window.location.search).get("holdArchiveCounts") === "1"
     ? Promise.withResolvers<void>()
@@ -184,7 +194,12 @@ recordNegotiatedHostManifest(HOST_ID, {
 function archiveRows(group: ArchivedChatGroup): ArchivedChatPageRow[] {
   const kind = { bots: "bot", threads: "thread", workers: "worker" } as const;
   return CHATS.flatMap((row): ArchivedChatPageRow[] => {
-    if (row.archivedAt === null) return [];
+    const archivedAt =
+      row.archivedAt ??
+      (group.kind === "workers"
+        ? CHATS.find((parent) => parent.id === group.parent.chatId)?.archivedAt
+        : null);
+    if (archivedAt === null || archivedAt === undefined) return [];
     if (group.kind === "bots" && row.chatKind !== "bot") return [];
     if (
       group.kind === "threads" &&
@@ -205,7 +220,7 @@ function archiveRows(group: ArchivedChatGroup): ArchivedChatPageRow[] {
         originHostId: HOST_ID,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
-        archivedAt: row.archivedAt,
+        archivedAt,
       },
     ];
   }).sort((left, right) => right.createdAt - left.createdAt);
@@ -748,15 +763,17 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
         ...Object.values(nestedChats.byId),
         ...(archiveFixture
           ? [
-              ...Array.from({ length: 320 }, (_, index) =>
-                chat({
-                  id: `archive-review-thread-${index}`,
-                  title: `Release check ${String(index + 1).padStart(3, "0")}`,
-                  kind: "thread",
-                  parentId: "wp-release-bot",
-                  age: 20_000 + index,
-                  archived: true,
-                }),
+              ...Array.from(
+                { length: archiveThreadTail ? 73 : 320 },
+                (_, index) =>
+                  chat({
+                    id: `archive-review-thread-${index}`,
+                    title: `Release check ${String(index + 1).padStart(3, "0")}`,
+                    kind: "thread",
+                    parentId: "wp-release-bot",
+                    age: 20_000 + index,
+                    archived: true,
+                  }),
               ),
               chat({
                 id: "wp-old-release-check",
@@ -766,6 +783,60 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                 age: 18_000,
                 archived: true,
               }),
+              ...(archiveNesting
+                ? [
+                    ...Array.from({ length: 80 }, (_, index) =>
+                      chat({
+                        id: `archive-review-bot-${index}`,
+                        title: `Older bot ${index + 1}`,
+                        kind: "bot",
+                        parentId: null,
+                        age: index + 1,
+                        archived: true,
+                      }),
+                    ),
+                    ...(keepArchiveBots
+                      ? Array.from({ length: 72 }, (_, index) =>
+                          chat({
+                            id: `archive-kept-worker-${index}`,
+                            title: `Active work ${index + 1}`,
+                            kind: "agent",
+                            parentId: `archive-review-bot-${index}`,
+                            age: index + 100,
+                          }),
+                        )
+                      : []),
+                    ...Array.from({ length: 120 }, (_, index) =>
+                      chat({
+                        id: `triage-archive-thread-${index}`,
+                        title:
+                          index === 119
+                            ? "Triage check 120 with a long conversation title that wraps across several lines"
+                            : `Triage check ${index + 1}`,
+                        kind: "thread",
+                        parentId: "wp-triage-bot",
+                        age: 25_000 + index,
+                        archived: true,
+                      }),
+                    ),
+                    chat({
+                      id: "triage-review-worker",
+                      title: "Prior triage summary",
+                      kind: "agent",
+                      parentId: "triage-archive-thread-119",
+                      age: 21_000,
+                    }),
+                  ]
+                : [
+                    chat({
+                      id: "triage-archive-thread",
+                      title: "Triage check",
+                      kind: "thread",
+                      parentId: "wp-triage-bot",
+                      age: 25_000,
+                      archived: true,
+                    }),
+                  ]),
             ]
           : []),
         ...(MANY_WORKER_COUNT > 0
@@ -833,7 +904,16 @@ const workingChatIds = LAST_ROOT_FOCUS
   ? []
   : ["wp-deps", "wp-api-ref", "wp-screens"];
 if (!LAST_ROOT_FOCUS && !ARCHIVED_PATH) workingChatIds.push("wp-changelog");
-const WORKING = new Set(workingChatIds);
+const WORKING = new Set(
+  keepArchiveBots
+    ? [
+        ...workingChatIds,
+        ...CHATS.map((chat) => chat.id).filter((id) =>
+          id.startsWith("archive-kept-worker-"),
+        ),
+      ]
+    : workingChatIds,
+);
 
 useAgentActivityStore.setState((state) => {
   const next = new Map(state.byHost);
@@ -1066,6 +1146,17 @@ export function Column(): ReactNode {
           .setChatArchiveVisibility(EPIC_ID, ARCHIVE_VIEWS[view]);
       },
       releaseArchiveCounts: () => heldArchiveCounts?.resolve(),
+      rename: (chatId, title) => {
+        const { chats } = SESSION.store.getState();
+        const chat = chatRow(chats.byId, chatId);
+        if (chat === null) return;
+        SESSION.store.setState({
+          chats: {
+            ...chats,
+            byId: { ...chats.byId, [chatId]: { ...chat, title } },
+          },
+        });
+      },
       failed: (chatIds) => {
         failedChatIds = new Set(chatIds);
         INDICATORS.setState(indicatorState(), true);

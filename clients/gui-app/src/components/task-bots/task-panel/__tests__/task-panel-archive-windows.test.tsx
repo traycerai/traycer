@@ -1,22 +1,44 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import type { ArchivedChatPagesRequest } from "@traycer/protocol/host/epic/archived-chat-pages";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { BotListStatusContext } from "../task-rail-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   archived,
   bot,
+  botsListState,
   cleanupBotsListAfterEach,
+  EPIC_ID,
   HOST,
   mountBotsList,
   OWNER,
   resetBotsListBeforeEach,
   setShowArchived,
   thread,
+  worker,
 } from "./task-panel-bots-list-test-fixture";
 
 const mocks = vi.hoisted(() => ({
   archiveReads: [] as ArchivedChatPagesRequest[],
   capable: true,
+  held: [] as ReadonlySet<string>[],
+  countFails: false,
+  windowFails: false,
+  refetch: vi.fn(),
 }));
+
+vi.mock("@/hooks/chats/use-chat-lookups", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/hooks/chats/use-chat-lookups")>();
+  return {
+    ...original,
+    useHoldChats: (ids: ReadonlySet<string>) => {
+      mocks.held.push(ids);
+      original.useHoldChats(ids);
+    },
+  };
+});
 
 vi.mock(
   "@/hooks/host/use-host-negotiated-method-version",
@@ -47,34 +69,56 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
         return actual.useHostQuery(...args);
       const request = args[0].params as ArchivedChatPagesRequest;
       mocks.archiveReads.push(request);
-      const data =
-        request.kind === "counts"
-          ? {
-              kind: "counts",
-              counts: request.groups.map((group) => ({
-                kind: "count",
-                group,
-                count: group.kind === "threads" ? 1 : 0,
-              })),
-            }
+      if (request.kind === "counts") {
+        return {
+          data: {
+            kind: "counts",
+            counts: request.groups.map((group) =>
+              mocks.countFails
+                ? { kind: "incomplete", group }
+                : {
+                    kind: "count",
+                    group,
+                    count:
+                      group.kind === "bots" || group.parent.chatId === "root"
+                        ? 1
+                        : 0,
+                  },
+            ),
+          },
+          isError: false,
+        };
+      }
+      const { group } = request;
+      const id = { bots: "removed", threads: "older", workers: "restored" }[
+        group.kind
+      ];
+      const kind = { bots: "bot", threads: "thread", workers: "worker" }[
+        group.kind
+      ];
+      return {
+        data: mocks.windowFails
+          ? { kind: "incomplete", group }
           : {
               kind: "window",
-              group: request.group,
+              group,
               rows: [
                 {
-                  chatId: "older",
+                  chatId: id,
                   ownerUserId: OWNER,
                   originHostId: HOST,
-                  kind: "thread",
-                  title: "Thread older",
+                  kind,
+                  title: "Older chat",
                   createdAt: 1,
                   updatedAt: 2,
                   archivedAt: 5,
                 },
               ],
               next: null,
-            };
-      return { data, isError: false, isPending: false };
+            },
+        isError: false,
+        refetch: mocks.refetch,
+      };
     },
   };
 });
@@ -89,6 +133,10 @@ beforeEach(() => {
   resetBotsListBeforeEach();
   mocks.capable = true;
   mocks.archiveReads.length = 0;
+  mocks.held.length = 0;
+  mocks.countFails = false;
+  mocks.windowFails = false;
+  mocks.refetch.mockClear();
 });
 
 afterEach(cleanupBotsListAfterEach);
@@ -110,6 +158,7 @@ describe("archived threads from the addressed sidebar reader", () => {
     expect(
       await panel.findAllByTestId("task-panel-archived-thread-row"),
     ).toHaveLength(1);
+    expect(mocks.held.some((ids) => ids.has("older"))).toBe(true);
     expect(mocks.archiveReads).toContainEqual(
       expect.objectContaining({
         kind: "window",
@@ -120,6 +169,86 @@ describe("archived threads from the addressed sidebar reader", () => {
         position: { kind: "offset", offset: 0 },
       }),
     );
+  });
+
+  it("keeps own archived bots when teammate discovery fails", async () => {
+    const { view, panelTree } = mountBotsList([
+      bot("root", 1),
+      archived(bot("removed", 2)),
+    ]);
+    view.rerender(
+      <BotListStatusContext value="failed">
+        {panelTree("visible")}
+      </BotListStatusContext>,
+    );
+    setShowArchived(true);
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    fireEvent.click(
+      await panel.findByRole("button", { name: /^Archived\s*1$/i }),
+    );
+    expect(
+      await panel.findAllByTestId("task-panel-archived-bot-row"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps an incomplete count distinct from zero and gives an open page a retry", async () => {
+    mocks.countFails = true;
+    const { view, panelTree } = mountBotsList([
+      bot("root", 1),
+      archived(thread("older", "root", 2)),
+    ]);
+    setShowArchived(true);
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    expect(
+      (
+        await panel.findByRole("button", { name: "Archived threads" })
+      ).getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    mocks.countFails = false;
+    view.rerender(panelTree("visible"));
+    const disclosure = await panel.findByRole("button", {
+      name: "1 archived thread",
+    });
+    mocks.countFails = true;
+    mocks.windowFails = true;
+    fireEvent.click(disclosure);
+    expect(await panel.findByText("Couldn’t load all bots.")).toBeTruthy();
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(panel.getByRole("button", { name: "Try again" }));
+    expect(mocks.refetch).toHaveBeenCalledOnce();
+  });
+
+  it("draws a restored worker once while the opened archive still includes its old row", async () => {
+    const current = worker("restored", "root", 2);
+    mountBotsList([bot("root", 1), archived(current)]);
+    setShowArchived(true);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    fireEvent.click(
+      await panel.findByRole("button", { name: "1 archived worker" }),
+    );
+    expect(await panel.findAllByTestId("task-panel-worker-row")).toHaveLength(
+      1,
+    );
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    act(() =>
+      handle.store.setState(({ chats }) => ({
+        chats: { ...chats, byId: { ...chats.byId, restored: current } },
+      })),
+    );
+    expect(await panel.findAllByTestId("task-panel-worker-row")).toHaveLength(
+      1,
+    );
+    expect(
+      panel
+        .getByRole("button", { name: current.title })
+        .closest("[data-archive-chat]"),
+    ).toBeNull();
   });
 
   it("keeps the existing sidebar rows on a peer without the method", () => {
