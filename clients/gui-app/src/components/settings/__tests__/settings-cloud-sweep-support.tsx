@@ -282,6 +282,10 @@ const SWEEP_ACCOUNT_ID = "user-me";
  */
 function signInForSection(section: SettingsSectionId): void {
   if (section !== "credits") return;
+  signInSweepAccount();
+}
+
+export function signInSweepAccount(): void {
   const personal = userWith(
     userSubscription({
       totalPlanCredits: 100,

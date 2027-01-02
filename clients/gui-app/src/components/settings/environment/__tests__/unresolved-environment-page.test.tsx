@@ -102,14 +102,15 @@ beforeEach(() => {
 afterEach(cleanup);
 
 // The Environments page is where a configuration gets picked, so it is never
-// held back, and Billing says for itself what it can't show yet
+// held back, and Billing and Usage say for themselves what they can't show yet
 // (`PersonalPageFrame`).
 it.each(
   SETTINGS_SECTIONS.filter(
     (section) =>
       section.group === "personal" &&
       section.id !== "environments" &&
-      section.id !== "credits",
+      section.id !== "credits" &&
+      section.id !== "usage",
   ),
 )(
   "holds $id without mounting its editors until a configuration is known",

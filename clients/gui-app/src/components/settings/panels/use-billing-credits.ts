@@ -1,14 +1,16 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect } from "react";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import {
-  isTeamRow,
-  useListedTeam,
   useRereadEnvironmentList,
-  type ListedTeam,
   type TeamKey,
 } from "@/components/settings/environment/use-listed-team";
+import {
+  isOutsideTeam,
+  useNamedTeam,
+  type NamedTeam,
+} from "@/components/settings/environment/use-named-team";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
 import {
   usePayerCredits,
@@ -24,7 +26,6 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import type { AccountContext } from "@/stores/auth/account-context-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -112,7 +113,7 @@ export function useBillingCredits() {
 
 function billingAccount(
   payer: AccountContext | null,
-  team: BillingTeam | null,
+  team: NamedTeam | null,
 ): BillingAccount | null {
   if (payer?.type === "PERSONAL")
     return { id: "personal", role: "owner", payer, teamName: null, slug: null };
@@ -143,14 +144,6 @@ function useAskedAccount(): CreditsDestination | null {
   return destination?.act === acts ? destination : null;
 }
 
-interface BillingTeam {
-  readonly listed: ListedTeam;
-  /** `null` for a team this page never read the name of. */
-  readonly name: string | null;
-  /** Null while the signed-in account does not name the team. */
-  readonly slug: string | null;
-}
-
 function teamKeyOf(
   asked: CreditsDestination | null,
   pick: EnvironmentPick,
@@ -168,32 +161,8 @@ function teamKeyOf(
 function useBillingTeam(
   asked: CreditsDestination | null,
   pick: EnvironmentPick,
-): BillingTeam | null {
-  const key = teamKeyOf(asked, pick);
-  const listed = useListedTeam(key, asked?.act ?? null);
-  const known = useLastRow(key, listed?.row ?? null);
-  const teamId = key?.teamId ?? known?.ownerId;
-  const slug = useAuthStore(
-    (state) =>
-      state.shareableTeams.find((team) => team.teamId === teamId)?.slug ?? null,
-  );
-  if (listed === null) return null;
-  return {
-    listed,
-    name: known?.label ?? slug,
-    slug,
-  };
-}
-
-/** The list drops a team together with its name, which the page still says. */
-function useLastRow(
-  key: TeamKey | null,
-  row: SettingsEnvironment | null,
-): SettingsEnvironment | null {
-  const [seen, setSeen] = useState<SettingsEnvironment | null>(null);
-  if (row !== null && row !== seen) setSeen(row);
-  if (row !== null) return row;
-  return key !== null && seen !== null && isTeamRow(key, seen) ? seen : null;
+): NamedTeam | null {
+  return useNamedTeam(teamKeyOf(asked, pick), asked?.act ?? null);
 }
 
 /** Moves the picker to the asked account, once the list holds it. */
@@ -236,7 +205,7 @@ function payerOf(
 
 function billingView(input: {
   readonly payer: AccountContext | null;
-  readonly team: BillingTeam | null;
+  readonly team: NamedTeam | null;
   /** The picker names the account this page is about. */
   readonly picked: boolean;
   readonly pending: boolean;
@@ -248,12 +217,7 @@ function billingView(input: {
   if (input.pending || team?.listed.state === "loading")
     return { kind: "loading" };
   if (team !== null && team.listed.state !== "listed")
-    return {
-      kind:
-        team.listed.state === "missing" && team.slug === null
-          ? "no-access"
-          : "failed",
-    };
+    return { kind: isOutsideTeam(team) ? "no-access" : "failed" };
   if (!input.picked) return { kind: "loading" };
   if (figure === null || unread === "share") return { kind: "failed" };
   return { kind: "ready", figure, sharedUnread: unread === "account" };
@@ -261,7 +225,7 @@ function billingView(input: {
 
 function problemLine(
   view: BillingView,
-  team: BillingTeam | null,
+  team: NamedTeam | null,
   requested: boolean,
 ): string {
   if (team === null) return CREDITS_PAGE.readFailed;

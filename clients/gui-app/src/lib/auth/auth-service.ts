@@ -174,6 +174,11 @@ import {
   type ClaimCreditOfferFetchResult,
   type ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
+import {
+  listCreditTransactionsViaHttp,
+  type CreditTransactionsRequest,
+  type ListCreditTransactionsFetchResult,
+} from "@traycer-clients/shared/auth/credit-transactions";
 import type {
   EnvironmentInvitationsListResponse,
   EnvironmentInvitationsAcceptResponse,
@@ -7541,6 +7546,23 @@ export class AuthService
       this.runnerHost.authnBaseUrl,
       bearer,
       campaignId,
+    );
+  }
+
+  /** Settings ▸ Usage: one page of the signed-in user's credit transactions. */
+  async listCreditTransactions(
+    request: CreditTransactionsRequest,
+    signal: AbortSignal,
+  ): Promise<ListCreditTransactionsFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return listCreditTransactionsViaHttp(
+      this.runnerHost.authnBaseUrl,
+      bearer,
+      request,
+      signal,
     );
   }
 

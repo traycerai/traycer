@@ -162,6 +162,19 @@ export const authQueryKeys = {
     "credit-offers",
     "missing",
   ],
+  creditTransactions: (read: {
+    readonly auth: object;
+    readonly userId: string | null;
+    readonly from: string;
+    readonly to: string | null;
+  }): readonly unknown[] => [
+    "auth",
+    "credit-transactions",
+    read.auth,
+    read.userId,
+    read.from,
+    read.to,
+  ],
   /** The role is in the key, so an admin's answer ends with the role. */
   billingPlan: (read: {
     readonly auth: object;

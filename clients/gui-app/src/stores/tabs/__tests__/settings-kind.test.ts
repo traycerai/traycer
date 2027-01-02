@@ -35,6 +35,10 @@ describe("settings tab kind - host section", () => {
     expect(settingsSectionFromPath("/settings/devices")).toBe("devices");
   });
 
+  it("settingsSectionFromPath still maps /settings/usage to the Usage section", () => {
+    expect(settingsSectionFromPath("/settings/usage")).toBe("usage");
+  });
+
   it("settingsSectionPath builds /settings/host for the host section", () => {
     expect(settingsSectionPath("host")).toBe("/settings/host");
   });

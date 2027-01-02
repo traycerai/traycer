@@ -320,6 +320,7 @@ describe("settings search", () => {
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
       ["Worktrees", "worktrees", "Worktrees"],
+      ["Usage", "usage", "Usage"],
     ] as const) {
       expect(pageScopeFor(query, section, label), query).toBe("Environment");
     }
@@ -362,6 +363,10 @@ describe("settings search", () => {
     expect(landingFor("connectors", DESKTOP)).toBe("mcp-servers#<top>");
     expect(landingFor("mcp servers", DESKTOP)).toBe("mcp-servers#<top>");
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
+  });
+
+  it.each(["usage", "transactions"])("opens Usage for %s", (query) => {
+    expect(landingFor(query, DESKTOP)).toBe("usage#<top>");
   });
 
   it.each(["funny", "jokes", "bot messages"])(

@@ -25,6 +25,7 @@ import { UsageSettingsPanelForClient } from "@/components/settings/panels/usage-
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { resetEnvironmentPick } from "./credits-environment-fixture";
 
 type UsageSummaryResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -44,6 +45,7 @@ const usageResponseOverride: {
 } = { current: null };
 
 beforeEach(() => {
+  resetEnvironmentPick();
   // The panel is a cloud surface: it only mounts for a session that holds a
   // cloud verdict. Every case below presumes one unless it says otherwise.
   useAuthStore
@@ -256,14 +258,6 @@ describe("<UsageSettingsPanel />", () => {
     for (const request of usageRequests.requests) {
       expect(JSON.stringify(request)).not.toContain('"plane"');
     }
-  });
-
-  it("hides the surface entirely - renders the capability notice, never the panel body - on a host that hasn't negotiated host.usage.summary", () => {
-    // No `recordNegotiatedHostMethods` call: the negotiated-manifest registry
-    // fails closed to "unknown", which this hook collapses to "unsupported".
-    renderPanel(makeUsageSummaryResponse());
-    expect(screen.getByTestId("usage-unsupported-notice")).toBeTruthy();
-    expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
   });
 
   it("renders the real data path end to end once the host negotiates the method", async () => {

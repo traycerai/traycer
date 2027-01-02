@@ -18,6 +18,7 @@ import type {
   TraycerUserSubscription,
 } from "@traycer/protocol/auth";
 import { titleCaseFromToken } from "@/lib/provider-rate-limit-content";
+import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 
 /** The account-scoped subscription arms the account-context store can select between. */
 export type TraycerSubscription =
@@ -242,6 +243,18 @@ export function formatCreditAmount(
   return installedApp
     ? `${formatCreditsPlain(credits)} credits`
     : formatCredits(credits);
+}
+
+/**
+ * {@link formatCreditAmount} for one transaction, to the thousandth of a credit
+ * the account is charged by: two decimals would show most of them as nothing.
+ */
+export function formatTransactionAmount(
+  credits: number,
+  installedApp: boolean,
+): string {
+  const amount = formatSandboxMillicredits(Math.round(credits * 1000));
+  return installedApp ? `${amount.replace("$", "")} credits` : amount;
 }
 
 const PRICE_PATTERN =

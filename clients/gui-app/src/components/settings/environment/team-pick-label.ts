@@ -30,7 +30,7 @@ type PickedTeamLabel =
   | { readonly kind: "unavailable" };
 
 /**
- * What the picker says for a team pick, `null` for none. Billing and the
+ * What the picker says for a team pick, `null` for none. Billing, Usage and the
  * Environments page keep a pick whose team is gone, and the picker says so; the
  * other Environment pages move it to Personal.
  */

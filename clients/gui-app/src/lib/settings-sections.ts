@@ -252,18 +252,6 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: QrCode,
     group: "account",
   },
-  // Account, not Host: what this reports is the ACCOUNT's token and cost
-  // spend, with the host as one filter INSIDE the page (defaulting to all of
-  // them). Under the sidebar's host picker it would have put two competing
-  // host scopes on one screen, with the outer one unable to describe the
-  // number the inner one produced. It still reads through a host client -
-  // every RPC does - but that is a transport fact, not a scope one.
-  {
-    id: "usage",
-    label: "Usage",
-    icon: LineChart,
-    group: "account",
-  },
   // Retired with notification hooks, the last thing it held
   // (`RETIRED_SETTINGS_SECTION_IDS`). The id stays so a remembered section, a
   // link and a host-surface row resolve, and all of them open Alerts.
@@ -298,6 +286,15 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     id: "credits",
     label: "Billing",
     icon: Coins,
+    group: "personal",
+  },
+  // The same account's use, beside what pays for it. It reads through a host,
+  // as every RPC does, but that is how it travels and not whose it is: the
+  // computers are a filter inside the page.
+  {
+    id: "usage",
+    label: "Usage",
+    icon: LineChart,
     group: "personal",
   },
   // The configuration's machines, each with its own tabs. The id stays

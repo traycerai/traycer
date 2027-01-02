@@ -737,11 +737,11 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["app-diagnostics", "app"],
   ["devices", "account"],
   ["link-phone", "account"],
-  ["usage", "account"],
   ["notifications", "account"],
   ["delete-account", "account"],
   ["environments", "personal"],
   ["credits", "personal"],
+  ["usage", "personal"],
   ["host", "personal"],
   ["worktrees", "personal"],
   ["providers", "personal"],
@@ -1048,6 +1048,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const PERSONAL_ROWS = [
     "Billing",
+    "Usage",
     "Hosts",
     "Worktrees",
     "Providers",
@@ -1064,6 +1065,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const LOCAL_ROWS = [
     "Billing",
+    "Usage",
     "Host",
     "Worktrees",
     "Providers",
@@ -1129,9 +1131,9 @@ describe("<SettingsSidebar /> Environment pick", () => {
       await renderRail();
 
       expect(environmentRows()).toEqual([
-        ...PERSONAL_ROWS.slice(0, 7),
+        ...PERSONAL_ROWS.slice(0, 8),
         "Message review",
-        ...PERSONAL_ROWS.slice(7),
+        ...PERSONAL_ROWS.slice(8),
         "Members",
       ]);
       fireEvent.change(screen.getByRole("combobox"), {

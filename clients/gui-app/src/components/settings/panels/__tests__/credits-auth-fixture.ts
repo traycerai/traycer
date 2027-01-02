@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { projectShareableTeams } from "@/hooks/epic/use-epic-shareable-teams";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EnvironmentInvitationsListResponse } from "@traycer/protocol/host/environment/contracts";
 import type { BillingPortalRequest } from "@traycer/protocol/auth/billing-plan";
 import type {
   OpenBillingPortalFetchResult,
@@ -12,6 +13,10 @@ import type {
   ClaimCreditOfferFetchResult,
   ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
+import type {
+  CreditTransactionsRequest,
+  ListCreditTransactionsFetchResult,
+} from "@traycer-clients/shared/auth/credit-transactions";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -23,6 +28,17 @@ export class CreditsAuthFixture {
     vi.fn<(signal: AbortSignal) => Promise<ListCreditOffersFetchResult>>();
   readonly claimCreditOffer =
     vi.fn<(campaignId: string) => Promise<ClaimCreditOfferFetchResult>>();
+  readonly listCreditTransactions =
+    vi.fn<
+      (
+        request: CreditTransactionsRequest,
+        signal: AbortSignal,
+      ) => Promise<ListCreditTransactionsFetchResult>
+    >();
+  /** No invitation waits for the person. */
+  readonly listEnvironmentInvitations = vi.fn<
+    () => Promise<EnvironmentInvitationsListResponse>
+  >(() => Promise.resolve({ invitations: [] }));
   /** A server without the plan read, until a test gives it a plan. */
   readonly readBillingPlan = vi.fn<
     (

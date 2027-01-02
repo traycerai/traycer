@@ -8,25 +8,19 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import {
   createUsageHostClient,
-  ENVIRONMENTS,
-  PERSONAL_ID,
-  TEAM_ID,
+  PERSONAL_ACCOUNT,
+  TEAM_ACCOUNT,
   hostBucket,
   response,
   type UsageSummaryRequest,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
-import type { UsageOwnerControl } from "@/hooks/usage-analytics/use-usage-owner-control";
-import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
+import type { UsageAccount } from "@/components/settings/panels/use-usage-account";
 
 afterEach(cleanup);
 
-const STRANGER_ID = "env_01ARZ3NDEKTSV4RRFFQ69G5FAX";
-
-const OPTIONS = buildUsageOwnerOptions(ENVIRONMENTS, false);
-
-function renderPanel(initial: UsageOwnerControl): {
+function renderPanel(initial: UsageAccount): {
   readonly requests: UsageSummaryRequest[];
-  readonly setControl: (control: UsageOwnerControl) => void;
+  readonly setAccount: (account: UsageAccount) => void;
 } {
   const { client, requests } = createUsageHostClient(
     (request) =>
@@ -48,107 +42,60 @@ function renderPanel(initial: UsageOwnerControl): {
       <TooltipProvider>{props.children}</TooltipProvider>
     </QueryClientProvider>
   );
-  const panel = (ownerControl: UsageOwnerControl): ReactNode => (
+  const panel = (account: UsageAccount): ReactNode => (
     <UsageSummaryPanel
       client={client}
       hostNames={new Map()}
       currentHostId={mockLocalHostEntry.hostId}
       plane={null}
-      ownerControl={ownerControl}
+      account={account}
+      notice={null}
+      transactions={false}
     />
   );
   const view = render(panel(initial), { wrapper });
   return {
     requests,
-    setControl: (control) => view.rerender(panel(control)),
+    setAccount: (account) => view.rerender(panel(account)),
   };
 }
 
 describe("<UsageSummaryPanel /> owner scope", () => {
-  it("opens on the default owner, lists the environments before No environment, and sends a pick on the window and activity reads", async () => {
-    const user = userEvent.setup();
-    const { requests } = renderPanel({
-      kind: "picker",
-      options: OPTIONS,
-      defaultOwner: { kind: "environment", environmentId: TEAM_ID },
-    });
+  it("sends the account's owner on the window and activity reads, and the next account's on both", async () => {
+    const { requests, setAccount } = renderPanel(TEAM_ACCOUNT);
 
-    await screen.findByTestId("usage-cost-figure");
     await waitFor(() => {
       expect(requests.map((request) => request.windowDays).sort()).toEqual([
         30, 365,
       ]);
     });
     for (const request of requests) {
-      expect(request.owner).toEqual({
-        kind: "environment",
-        environmentId: TEAM_ID,
-      });
+      expect(request.owner).toEqual(TEAM_ACCOUNT.owner);
     }
-    const picker = screen.getByTestId("usage-owner-picker");
-    expect(picker.textContent).toContain("acme");
-
-    await user.click(picker);
-    const names = (await screen.findAllByRole("option"))
-      .filter((option) =>
-        option.getAttribute("data-testid")?.startsWith("usage-owner-option-"),
-      )
-      .map((option) => option.textContent);
-    expect(names).toEqual(["Personal", "acme", "No environment"]);
 
     const before = requests.length;
-    await user.click(screen.getByTestId("usage-owner-option-none"));
-    await waitFor(() => {
-      expect(requests.length).toBeGreaterThan(before);
-    });
+    setAccount(PERSONAL_ACCOUNT);
     await waitFor(() => {
       const fresh = requests.slice(before);
       expect(fresh.map((request) => request.windowDays).sort()).toEqual([
         30, 365,
       ]);
-      expect(fresh.every((request) => request.owner?.kind === "none")).toBe(
-        true,
-      );
+      for (const request of fresh) {
+        expect(request.owner).toEqual(PERSONAL_ACCOUNT.owner);
+      }
     });
   });
 
-  it("offers My usage before the team option", async () => {
+  it("keeps the account's owner when the window and the host filter change", async () => {
     const user = userEvent.setup();
-    renderPanel({
-      kind: "picker",
-      options: buildUsageOwnerOptions(ENVIRONMENTS, true),
-      defaultOwner: { kind: "mine" },
-    });
-
-    await screen.findByTestId("usage-cost-figure");
-    const picker = screen.getByTestId("usage-owner-picker");
-    expect(picker.textContent).toContain("My usage");
-    await user.click(picker);
-    expect(
-      (await screen.findAllByRole("option")).map(
-        (option) => option.textContent,
-      ),
-    ).toEqual(["My usage", "acme"]);
-  });
-
-  it("keeps the picked owner when the window and the host filter change", async () => {
-    const user = userEvent.setup();
-    const { requests } = renderPanel({
-      kind: "picker",
-      options: OPTIONS,
-      defaultOwner: { kind: "environment", environmentId: PERSONAL_ID },
-    });
+    const { requests } = renderPanel(TEAM_ACCOUNT);
     await screen.findByTestId("usage-cost-figure");
 
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
-    );
     await user.click(screen.getByTestId("usage-window-7"));
     await waitFor(() => {
       expect(requests.at(-1)).toMatchObject({
         windowDays: 7,
-        owner: { kind: "environment", environmentId: TEAM_ID },
+        owner: TEAM_ACCOUNT.owner,
       });
     });
 
@@ -156,7 +103,7 @@ describe("<UsageSummaryPanel /> owner scope", () => {
     await user.click(
       await screen.findByTestId("usage-host-filter-option-host-a"),
     );
-    const owner = { kind: "environment", environmentId: TEAM_ID };
+    const owner = TEAM_ACCOUNT.owner;
     await waitFor(() => {
       const narrowed = requests
         .filter((request) => request.hostId === "host-a")
@@ -173,61 +120,20 @@ describe("<UsageSummaryPanel /> owner scope", () => {
     });
   });
 
-  it("sends no read and says so while the default owner is unresolved, then reads with it", async () => {
-    const { requests, setControl } = renderPanel({
-      kind: "picker",
-      options: OPTIONS,
-      defaultOwner: null,
+  it("sends no read and says so while the account is being found, then reads with it", async () => {
+    const { requests, setAccount } = renderPanel({
+      ...TEAM_ACCOUNT,
+      owner: null,
     });
 
     expect(await screen.findByText("Loading usage…")).toBeTruthy();
     expect(requests).toHaveLength(0);
-    expect(screen.queryByRole("tablist", { name: "Usage" })).toBeNull();
 
-    setControl({
-      kind: "picker",
-      options: OPTIONS,
-      defaultOwner: { kind: "environment", environmentId: TEAM_ID },
-    });
+    setAccount(TEAM_ACCOUNT);
     await screen.findByTestId("usage-cost-figure");
-    expect(screen.getByRole("tablist", { name: "Usage" })).toBeDefined();
     expect(requests.length).toBeGreaterThan(0);
     for (const request of requests) {
-      expect(request.owner).toEqual({
-        kind: "environment",
-        environmentId: TEAM_ID,
-      });
-    }
-  });
-
-  it("shows no picker for a fixed owner and reads with it", async () => {
-    const { requests } = renderPanel({
-      kind: "fixed",
-      owner: { kind: "none" },
-    });
-
-    await screen.findByTestId("usage-cost-figure");
-    expect(screen.queryByTestId("usage-owner-picker")).toBeNull();
-    expect(requests.length).toBeGreaterThan(0);
-    for (const request of requests) {
-      expect(request.owner).toEqual({ kind: "none" });
-    }
-  });
-
-  it("reads No environment when the default names an environment the picker does not list", async () => {
-    const { requests } = renderPanel({
-      kind: "picker",
-      options: OPTIONS,
-      defaultOwner: { kind: "environment", environmentId: STRANGER_ID },
-    });
-
-    await screen.findByTestId("usage-cost-figure");
-    expect(screen.getByTestId("usage-owner-picker").textContent).toContain(
-      "No environment",
-    );
-    expect(requests.length).toBeGreaterThan(0);
-    for (const request of requests) {
-      expect(request.owner).toEqual({ kind: "none" });
+      expect(request.owner).toEqual(TEAM_ACCOUNT.owner);
     }
   });
 });

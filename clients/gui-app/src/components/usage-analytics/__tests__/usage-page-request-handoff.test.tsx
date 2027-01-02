@@ -1,7 +1,11 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ENVIRONMENTS, TEAM_ID } from "./usage-summary-fixtures";
+import {
+  PERSONAL_ACCOUNT,
+  TEAM_ACCOUNT,
+  TEAM_ID,
+} from "./usage-summary-fixtures";
 import {
   accountAnswer,
   cleanUpSandboxPanel,
@@ -13,7 +17,6 @@ import {
 } from "./usage-summary-panel-sandbox-harness";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { setMobileApp } from "@/lib/mobile-app";
-import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
 import {
   clearUsagePageRequest,
   requestUsageSandboxesPage,
@@ -41,12 +44,7 @@ beforeEach(() => {
   fixture.accountSandboxRows = [
     sandboxSummaryFixture({ id: "sbx-1", displayName: "Alpha" }),
   ];
-  // The default owner is the team, so "mine" can only come from the request.
-  fixture.ownerControl = {
-    kind: "picker",
-    options: buildUsageOwnerOptions(ENVIRONMENTS, true),
-    defaultOwner: { kind: "environment", environmentId: TEAM_ID },
-  };
+  fixture.account = { ...PERSONAL_ACCOUNT, owner: { kind: "mine" } };
   fixture.initialSandboxReply = accountAnswer({
     coverage: "complete",
     sandboxes: [
@@ -183,7 +181,36 @@ describe("opening Settings › Usage on a requested sandbox", () => {
     await waitFor(() => expect(markedRows()).toEqual([]));
   });
 
-  it("mounts on the Sandboxes pane with the owner, period and sandbox, then clears the request", async () => {
+  it("opens a request for another account on its period, selects no sandbox and keeps the picked account", async () => {
+    fixture.account = TEAM_ACCOUNT;
+    requestUsageSandboxesPage(REQUEST);
+
+    const { sandboxRequests } = renderPanel(null);
+
+    expect(await screen.findByRole("button", { name: "Alpha" })).toBeDefined();
+    expect(
+      screen.getByRole("tab", { name: "Sandboxes" }).getAttribute("data-state"),
+    ).toBe("active");
+    expect(
+      screen.getByRole("tab", { name: "7 days" }).getAttribute("data-state"),
+    ).toBe("active");
+    expect(markedRows()).toEqual([]);
+    expect(
+      screen
+        .getByRole("button", { name: "Alpha" })
+        .getAttribute("aria-current"),
+    ).not.toBe("true");
+    for (const request of sandboxRequests) {
+      expect(request.owner).toEqual({
+        kind: "environment",
+        environmentId: TEAM_ID,
+      });
+      expect(request.sandboxId).toBeNull();
+    }
+    expect(useUsagePageRequestStore.getState().request).toBeNull();
+  });
+
+  it("mounts on the Sandboxes pane with the period and sandbox, then clears the request", async () => {
     requestUsageSandboxesPage(REQUEST);
 
     const { sandboxRequests } = renderPanel(null);

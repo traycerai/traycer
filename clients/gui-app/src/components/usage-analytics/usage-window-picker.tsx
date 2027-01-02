@@ -1,15 +1,7 @@
 import type { ReactNode } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
-
-const WINDOW_OPTIONS: ReadonlyArray<{
-  readonly value: UsageSummaryWindowDays;
-  readonly label: string;
-}> = [
-  { value: 7, label: "7 days" },
-  { value: 30, label: "30 days" },
-  { value: 90, label: "90 days" },
-];
+import { USAGE_WINDOW_OPTIONS } from "@/lib/usage-analytics/usage-window-options";
 
 export interface UsageWindowPickerProps {
   readonly windowDays: UsageSummaryWindowDays;
@@ -35,7 +27,7 @@ export function UsageWindowPicker(props: UsageWindowPickerProps): ReactNode {
       }}
     >
       <TabsList aria-label="Window" className="max-w-full flex-wrap">
-        {WINDOW_OPTIONS.map((option) => (
+        {USAGE_WINDOW_OPTIONS.map((option) => (
           <TabsTrigger
             key={option.value}
             value={String(option.value)}

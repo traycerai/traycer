@@ -8,6 +8,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
+import type { UsageAccount } from "@/components/settings/panels/use-usage-account";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
@@ -116,7 +117,9 @@ export function response(input: {
  * that should report sandbox charges passes `sandboxSummary`, else `null`.
  */
 export function createUsageHostClient(
-  respond: (request: UsageSummaryRequest) => UsageSummaryResponse,
+  respond: (
+    request: UsageSummaryRequest,
+  ) => UsageSummaryResponse | Promise<UsageSummaryResponse>,
   environmentStatus: (() => EnvironmentStatusResult) | null,
   sandboxSummary:
     | ((request: HostSandboxUsageSummaryRequest) => SandboxSummaryResult)
@@ -174,3 +177,27 @@ export const ENVIRONMENTS: readonly EnvironmentDescriptor[] = [
     label: "acme",
   },
 ];
+
+/** The Personal environment's account, as the panel is handed it. */
+export const PERSONAL_ACCOUNT: UsageAccount = {
+  kind: "personal",
+  owner: { kind: "environment", environmentId: PERSONAL_ID },
+  host: null,
+  exportName: "Personal",
+  note: null,
+  problem: null,
+};
+
+export const TEAM_ACCOUNT: UsageAccount = {
+  ...PERSONAL_ACCOUNT,
+  kind: "team",
+  owner: { kind: "environment", environmentId: TEAM_ID },
+  exportName: "Team",
+};
+
+/** Only what is under no environment, which has no name to export. */
+export const NO_ENVIRONMENT_ACCOUNT: UsageAccount = {
+  ...PERSONAL_ACCOUNT,
+  owner: { kind: "none" },
+  exportName: null,
+};

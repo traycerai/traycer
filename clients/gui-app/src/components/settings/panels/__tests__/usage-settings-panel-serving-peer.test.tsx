@@ -1,5 +1,4 @@
-// Real panel, owner control and dispatch with test host and environment lists.
-import userEvent from "@testing-library/user-event";
+// Real panel, account and dispatch with test host and environment lists.
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import {
@@ -43,6 +42,7 @@ import {
   resetAccountWidePeerFixture,
   type AccountWidePeers,
 } from "./account-wide-peer-fixture";
+import { pickTeam, resetEnvironmentPick } from "./credits-environment-fixture";
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
@@ -77,7 +77,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
   });
   return { useAccountHostScope: useHostScope };
 });
-// The owner default is read from the person's environments.
+// The account's environment is read from the person's environments.
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { ENVIRONMENTS: environments } =
     await import("@/components/usage-analytics/__tests__/usage-summary-fixtures");
@@ -90,17 +90,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
     }),
   };
 });
-vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
-  useEnvironmentHostLists: () => ({
-    hostsByEnvironmentId: new Map(),
-    failedEnvironmentIds: new Set(),
-    retryFailed: () => undefined,
-  }),
-}));
-vi.mock("@/hooks/environment/use-environment-cloud", () => ({
-  useEnvironmentCloud: () => () => undefined,
-}));
-
 const TEAM_COMPUTER = {
   ...remoteEntry("team-computer", null),
   owner: { kind: "team" as const, id: "team-1", name: "Team" },
@@ -118,6 +107,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  resetEnvironmentPick();
   useAuthStore
     .getState()
     .setSignedIn(
@@ -206,9 +196,6 @@ describe("<UsageSettingsPanel /> serving peer", () => {
         teamPeer,
       });
       await screen.findByTestId("usage-cost-figure");
-      expect(
-        screen.getByRole("combobox", { name: "Usage for" }).textContent,
-      ).toBe("My usage");
       await openPane("Sandboxes");
       await findChargesTotal("$2.50");
       expect(peers.sentTo("host.usage.summary")).toEqual([
@@ -241,8 +228,7 @@ describe("<UsageSettingsPanel /> serving peer", () => {
     expect(peers.askedFor("host.usage.summary")).toBe(0);
   });
 
-  it("keeps the selected team environment on the cloud usage request", async () => {
-    const user = userEvent.setup();
+  it("keeps the picked team's environment on the cloud usage request", async () => {
     const peers = renderPanel({
       computerServes: false,
       computerManifest: null,
@@ -250,9 +236,8 @@ describe("<UsageSettingsPanel /> serving peer", () => {
       teamPeer: TEAM_COMPUTER,
     });
     await screen.findByTestId("usage-cost-figure");
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
+    act(() =>
+      pickTeam({ teamId: "team-1", environmentId: TEAM_ID, label: "acme" }),
     );
     await waitFor(() =>
       expect(peers.requests.at(-1)?.owner).toEqual({
@@ -363,7 +348,7 @@ describe("<UsageSettingsPanel /> serving peer", () => {
     expect(peers.sentMethods()).toEqual([]);
   });
 
-  it("sends no environment.status and opens on the person's own environment when the cloud serves", async () => {
+  it("sends no environment.status and reads the person's own environment when the cloud serves", async () => {
     const peers = renderPanel({
       computerServes: false,
       computerManifest: null,
@@ -375,9 +360,6 @@ describe("<UsageSettingsPanel /> serving peer", () => {
 
     expect(await screen.findByTestId("usage-cost-figure")).toBeTruthy();
     expect(peers.askedFor("environment.status")).toBe(0);
-    expect(
-      screen.getByRole("combobox", { name: "Usage for" }).textContent,
-    ).toBe("Personal");
     expect(peers.requests.length).toBeGreaterThan(0);
     for (const request of peers.requests) {
       expect(request.owner).toEqual({

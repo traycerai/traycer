@@ -68,5 +68,6 @@ describeSweep(
     "storage",
     "members",
     "credits",
+    "usage",
   ],
 );

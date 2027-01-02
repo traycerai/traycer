@@ -1077,7 +1077,7 @@ Account; the rest is the app itself.
 - **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
-- **Account** - Sessions, Link mobile app, Usage, and Delete
+- **Account** - Sessions, Link mobile app, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
@@ -1107,8 +1107,8 @@ Account; the rest is the app itself.
   available and uses the same fallback as **Open settings** otherwise; the
   return link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
-  and moves. On a phone the card opens that directory directly. Billing comes
-  first under the card, followed by Hosts, Worktrees, Providers, Connectors (id `mcp-servers`),
+  and moves. On a phone the card opens that directory directly. Billing and
+  Usage come first under the card, followed by Hosts, Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
@@ -1159,8 +1159,12 @@ Account; the rest is the app itself.
   opens nothing. A server without the read
   gives no card. The installed mobile app shows the plan's name, its dates and a
   failed payment: no amount and no link.
+- **Usage** (section id `usage`, route `/settings/usage`) sits directly after
+  Billing and shows the usage of the account behind the pick. Like Billing it
+  mounts outside `PersonalPageFrame`'s boundaries, so a team that is gone stays
+  picked and the page says so. See its own entry below.
 - **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
-  sits in the Environment group, after Billing. The sidebar label is
+  sits in the Environment group, after Usage. The sidebar label is
   **Hosts**, or **Host** on a Local row. The page is the collection and the
   detail: a Local row, or a configuration with one host and no still-local
   computers, opens that host full width; otherwise a virtualized list sits
@@ -1986,15 +1990,14 @@ and that route opens Hosts on the Diagnostics tab. The command palette's
 settings sub-page is a flat list, so `navigation.source.ts` gives every
 section row its group label as a `statusBadge`.
 
-Usage sits in **Account**, not Host (ticket 13). What it reports is the
-ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
-that defaults to all of them - so it does not vary by host, which is the rule
-the groups encode. Under the sidebar's picker it would have put two competing
-host scopes on one screen, with the outer one unable to describe the number
-the inner one produced. For a signed-in member using a team computer or team
-sandbox, Settings asks Traycer cloud for account usage under the member's
-own sign-in. A personal computer can serve the account directly. Local-only
-usage stays on the computer. The sidebar picker has no effect on those reads.
+Usage sits under the Environment picker beside Billing: the picker names whose
+usage it is, and the page has no account choice of its own. Computers stay one
+filter INSIDE the page, all of them by default, so its host scope never
+competes with the Hosts page's. The reads go through the host that serves the
+window whatever the picker names. For a signed-in member using a team computer
+or team sandbox, Settings asks Traycer cloud for account usage under the
+member's own sign-in. A personal computer can serve the account directly.
+Local-only usage stays on the computer.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
@@ -7608,13 +7611,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     instead, or renders no card when the logs region is already stating it. A
     zero-log response is
     likewise explicit ("No log files on &lt;host&gt;.") rather than an empty card.
-- `Usage` (`usage-settings-panel.tsx`, in the **Account** group beside
-  Sessions - see "Scope: the organising idea" above for why it is not under
-  the host picker. Groups stay contiguous in `settings-sections.ts`, and only
-  Getting started, the Application entries and Sessions carry a leader digit;
-  Usage is in the digit-less tail. See that file's own note). All reading
-  `host.usage.summary` through `UsageSummaryPanel`
-  (`components/usage-analytics/`), placement-agnostic. `host.usage.summary`
+- `Usage` (`usage-settings-panel.tsx`, in the **Environment** group after
+  Billing - see "Scope: the organising idea" above). Models and Sandboxes read
+  through `UsageSummaryPanel` (`components/usage-analytics/`). `host.usage.summary`
   is an OPTIONAL RPC (`degrade: { kind: "unsupported" }` in the protocol
   registry), so this section stays in the static list either way and instead
   swaps its BODY for a capability notice (same anatomy as `HostScopeGate`'s
@@ -7634,17 +7633,28 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).
-  - **Two panes under one top bar: Models and Sandboxes.** Model cost is an
+  - **Three panes: Models, Sandboxes and Transactions.** Model cost is an
     estimate at list prices and a sandbox charge is billed, so no figure on
-    the page adds the two. The top bar holds what both panes obey: the
-    "Usage for" picker, the window picker and the date-range label, which
-    names the days the open pane's own read covers. The host filter and the
-    image actions are drawn on Models only; a picked host is kept while
-    Sandboxes is open, which ignores it, because charges are per account and
-    not per host. Models opens first and the choice is not saved. The tabs
-    are drawn only while Sandboxes can be read, that is with a resolved owner
-    and off the `local-only` plane; otherwise the page is the Models content
-    alone.
+    the page adds the two. The tabs come first. Under them, Models and
+    Sandboxes share the window picker and the date-range label, which names the
+    days the open pane's own read covers. The host filter and the image actions
+    are drawn on Models only; a picked host is kept while another pane is open,
+    because charges are per account and not per host. Models opens first and
+    the choice is not saved. Personal has all three panes whenever the person is
+    signed in, a team has Models and Sandboxes, and a local computer has Models
+    alone, with no tabs. What a host can't serve is said in place of the first
+    two panes.
+    - **Transactions** (`usage-transactions.tsx`) lists what was taken from the
+      person's own credit, newest first: date, what it was used for, what paid,
+      and the amount. It reads `api/user/usage-logs` straight from the account
+      server (`useAuthListCreditTransactions`), only while it is open, so it
+      needs no computer and no Traycer cloud. The server sends the name and the
+      sources in its own words. A request in progress or failed has no amount.
+      It opens on the other panes' window and takes custom dates, up to 90
+      days; **Show more** adds 50, and a failed next page keeps the rows. The
+      person and the dates are in the query key and nothing is kept after the
+      pane closes. The installed mobile app names amounts in credits and never
+      a price.
     - **Models** is everything the bullets below describe.
     - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) shows four
       top figures (**Charged**, **Sandboxes charged**, and when the live
@@ -7732,22 +7742,25 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     rule, not this one, so the rule can't fragment across two descriptions.
   - **Usage belongs to an environment** (`host.usage.summary@3.0`'s `owner`).
     Every member of an environment reads its usage; usage from a computer in
-    no environment is the person's alone. The dashboard's read is
-    account-wide, which must name one owner, so it carries a **"Usage for"
-    picker** (`usage-owner-picker.tsx`) beside the window and host controls:
-    each environment from the app's `environment.list` read (Personal, then
-    teams by name), then "No environment". There is no "all" entry. It opens
-    on the environment the active host is in now, read the way
-    `useHostOwnEnvironment` reads it (`use-usage-owner-control.ts`). The
-    reads wait only while one of those reads is in flight. A host in no
-    environment, or a read that failed, was refused or cannot run, opens it
-    on "No environment" rather than holding the dashboard on an answer that
-    is not coming. Against a host below `@3.0` the picker
-    is hidden and the reads send `{ kind: "none" }`, because the downgrade
-    refuses an environment owner. The epic and chat dialogs send a `null`
-    owner: every owner the viewer can read in that task or chat. An exported
-    image names the owner's kind in its subheading ("Personal", "Team" or
-    "No environment"), never a team's own name; a hidden picker names none.
+    no environment is the person's alone. The dashboard's read is account-wide,
+    which must name one owner, and `useUsageAccount` takes it from the picker:
+    - **Personal** is `{ kind: "mine" }`, the person's usage in Personal and
+      outside any environment. A `@3` host can't add the two, so it reads
+      Personal's environment, and an older one only what is outside any. A line
+      over the figures says which, and to update that computer.
+    - **A team** is its environment, only while the environment list holds it
+      (`useNamedTeam`, which Billing uses too). Until then the page waits, or
+      names the team and what is wrong. A host below `@3` can't tell owners
+      apart, so it shows no team's usage and says to update it.
+    - **A local computer** is `{ kind: "none" }` narrowed to that computer, which
+      a line says.
+
+    Without a confirmed sign-in only the computer's own records answer, for
+    Personal and for that computer. No other account's figures ever stand in.
+    The epic and chat dialogs send a `null` owner: every owner the viewer can
+    read in that task or chat. An exported image names the account's kind in its
+    subheading ("Personal", "Team" or "No environment"), never a team's or a
+    computer's own name.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile

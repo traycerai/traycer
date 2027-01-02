@@ -119,8 +119,8 @@ function teamNameOf(state: PersonalHostState): string | null {
  * (`hostRunsPersonal`, the dropdown's own rule), when that host's pages stay;
  * Providers, Model routing and MCP servers read the cloud on Personal always.
  *
- * Billing reads an account and no configuration, so it says for itself what it
- * can't show: a team that is gone stays the one picked there.
+ * Billing and Usage read an account and no configuration, so each says for
+ * itself what it can't show: a team that is gone stays the one picked there.
  *
  * Mounted once per page by `SettingsPanelForSection`, which both settings
  * surfaces render through, so neither can show a Personal page without it.
@@ -130,7 +130,8 @@ export function PersonalPageFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  if (props.section === "credits") return props.children;
+  if (props.section === "credits" || props.section === "usage")
+    return props.children;
   const environmentPage =
     props.section !== "environments" &&
     SETTINGS_SECTIONS.some(
