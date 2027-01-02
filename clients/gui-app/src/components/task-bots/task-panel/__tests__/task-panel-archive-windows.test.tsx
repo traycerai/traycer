@@ -13,6 +13,7 @@ import type {
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { BotListStatusContext } from "../task-rail-context";
+import { teammateTaskBots } from "../teammate-task-chats";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   archived,
@@ -25,6 +26,7 @@ import {
   OWNER,
   resetBotsListBeforeEach,
   setShowArchived,
+  TEAMMATE,
   thread,
   worker,
 } from "./task-panel-bots-list-test-fixture";
@@ -317,6 +319,33 @@ describe("archived threads from the addressed sidebar reader", () => {
         .getAllByTestId("task-panel-archived-thread-row")[0]
         .getAttribute("data-chat-id"),
     ).toBe("newer");
+  });
+
+  it("keeps an archived thread's rename draft when a teammate bot has the same chat ID", async () => {
+    const { view, panelTree, user, panel } = await openArchivedThreadActions(
+      "Rename",
+      ["older", "newer"],
+    );
+    const input = await screen.findByTestId<HTMLInputElement>(
+      "task-panel-thread-rename-input-older",
+    );
+    await user.clear(input);
+    await user.type(input, "My archived thread draft");
+
+    botsListState.teammates = teammateTaskBots(
+      [{ ...TEAMMATE, identity: { ...TEAMMATE.identity, chatId: "older" } }],
+      new Set(),
+    );
+    view.rerender(panelTree("visible"));
+
+    const teammate = await panel.findByTestId("task-panel-teammate-bot-row");
+    expect(within(teammate).getByText("Teammate bot")).toBeTruthy();
+    expect(archiveRowOrder()).toEqual(["older", "newer"]);
+    expect(panel.getByTestId("task-panel-thread-rename-input-older")).toBe(
+      input,
+    );
+    expect(input.value).toBe("My archived thread draft");
+    expect(mocks.rename).not.toHaveBeenCalled();
   });
 
   function archiveRowOrder() {

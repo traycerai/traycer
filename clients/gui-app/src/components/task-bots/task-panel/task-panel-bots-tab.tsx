@@ -746,7 +746,6 @@ function TaskBotsList(
             {
               key: `teammate:${bot.key}`,
               nodeId: null,
-              chatId: bot.chat.identity.chatId,
               estimate: 48,
               content: (
                 <TeammateBotRow
@@ -1012,7 +1011,6 @@ function teammateThreadPanelRows(input: {
     return {
       key: `teammate-thread:${input.botKey}:${row.thread.identity.chatId}`,
       nodeId: null,
-      chatId: row.thread.identity.chatId,
       estimate: 29,
       content: (
         <ThreadRowPlace
@@ -1922,7 +1920,6 @@ function appendOutline(block: OutlineBlock) {
         rows.push({
           key: `teammate-thread:${bot.id}:${thread.chat.identity.chatId}`,
           nodeId: null,
-          chatId: thread.chat.identity.chatId,
           estimate: 29,
           content: wrap(
             <TeammateBotThreadRow
