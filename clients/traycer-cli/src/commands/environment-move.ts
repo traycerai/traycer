@@ -1,3 +1,4 @@
+import type { Environment } from "../runner/environment";
 import { environmentKeySchema } from "@traycer/protocol/environment/directory";
 import {
   reclaimSchema,
@@ -111,6 +112,7 @@ function same(left: unknown, right: unknown) {
 export async function move(
   session: EnvironmentSession,
   input: Extract<EnvironmentCommand, { kind: "move" }>,
+  freshInstall: Environment | null,
 ): Promise<CommandResult> {
   if (
     ![input.from, input.to].every(
@@ -136,7 +138,7 @@ export async function move(
       session,
       pair,
       input.id,
-      null,
+      freshInstall === null ? null : { install: freshInstall, reviewed: null },
     );
   return reviewTask(session, pair, input);
 }
@@ -413,7 +415,7 @@ export async function confirmMove(
       to: to.environmentId,
     });
     if (!same(pair.from, from) || !same(pair.to, to)) throw stalePreview();
-    return computerMove(session, pair, hostId, { identity, saved: saved.data });
+    return computerMove(session, pair, hostId, { identity });
   }
   const personal = personalMoveSchema.safeParse(continuation);
   if (personal.success) {

@@ -58,7 +58,7 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
     if (input.kind === "move" || input.kind === "confirmMove") {
       const { move, confirmMove } = await import("./environment-move");
       return input.kind === "move"
-        ? move(session, input)
+        ? move(session, input, null)
         : confirmMove(session, input.resource, input.operationId);
     }
     if (input.kind === "spend" || input.kind === "limit") {
