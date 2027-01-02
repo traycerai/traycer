@@ -4,7 +4,7 @@ import {
   parseKnownHostNotificationPayloadForKind,
   parseHostNotificationChatSender,
   parseHostOperationCommonPayload,
-  type HostNotificationCloudEntryV217,
+  type HostNotificationCloudEntryV218,
   type HostNotificationKnownPayload,
 } from "@traycer/protocol/host/notifications/contracts";
 
@@ -12,8 +12,8 @@ import {
 // A payload can only be used under the kind it was validated against.
 const validate = weakMapMemoize(
   (
-    payload: HostNotificationCloudEntryV217["payload"],
-    kind: HostNotificationCloudEntryV217["kind"],
+    payload: HostNotificationCloudEntryV218["payload"],
+    kind: HostNotificationCloudEntryV218["kind"],
   ) => {
     const parsed = parseKnownHostNotificationPayloadForKind(kind, payload);
     // Host and cloud rows are routed directly from this validated payload.
@@ -41,7 +41,7 @@ const validate = weakMapMemoize(
   },
 );
 
-export function validatedFeedPayload(entry: HostNotificationCloudEntryV217) {
+export function validatedFeedPayload(entry: HostNotificationCloudEntryV218) {
   return validate(entry.payload, entry.kind);
 }
 
@@ -53,7 +53,7 @@ export function isSkippableReply(
 }
 
 export function knownFeedPayload(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): HostNotificationKnownPayload | null {
   return validatedFeedPayload(entry).known;
 }
