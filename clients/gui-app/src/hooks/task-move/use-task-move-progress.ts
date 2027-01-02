@@ -181,12 +181,14 @@ export function useTaskMove(taskId: string): TaskMove | null {
     null,
   );
   const editable = isEditableRole(contextRole ?? peekedRole);
-  const asked = useMergedNotificationSelector((rows) =>
-    rows.some(
-      (row) =>
-        row.payload?.kind === "taskMoveRequest" &&
-        row.payload.epicId === taskId,
-    ),
+  const invitations = useMergedNotificationSelector((rows) =>
+    rows
+      .flatMap(({ payload }) =>
+        payload?.kind === "taskMoveRequest" && payload.epicId === taskId
+          ? [payload.moveId]
+          : [],
+      )
+      .join(","),
   );
   const viewerId = useCloudChatViewerId();
   const watching = useTaskMoveDialogStore(
@@ -200,10 +202,10 @@ export function useTaskMove(taskId: string): TaskMove | null {
       state.requests.has(taskId),
   );
   const query = useTaskMoveQuery(
-    editable || asked || watching || rememberedMove(viewerId, taskId)
+    editable || invitations || watching || rememberedMove(viewerId, taskId)
       ? taskId
       : null,
-    "while-moving",
+    invitations ? { invitations } : "while-moving",
   );
   return query.data?.kind === "move" ? query.data.move : null;
 }

@@ -46,7 +46,6 @@ import {
   useTaskMoveDialogStore,
   type CompletedTaskMove,
   type FrozenTaskMove,
-  type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
 import {
   latestLandedSetupRecord,
@@ -375,27 +374,37 @@ interface SetupCandidate {
   readonly completed: CompletedTaskMove | null;
 }
 
-function resolveSetupCandidate(input: {
+interface SetupInput {
   readonly epicId: string;
   readonly viewerId: string;
   readonly frozen: FrozenTaskMove | null;
-  readonly request: WaitingTaskMoveRequest | null;
+  readonly waiting: boolean;
+  readonly closedSource: string | null | undefined;
   readonly completed: CompletedTaskMove | null;
   readonly records: ReadonlyMap<string, TaskMoveSetupRecord>;
   readonly dismissedKeys: ReadonlySet<string>;
-}): SetupCandidate | null {
-  if (input.frozen !== null || input.request !== null) return null;
+}
+function matchingFallback(input: SetupInput): TaskMoveSetupRecord | null {
+  const record = latestLandedSetupRecord(
+    input.records,
+    input.dismissedKeys,
+    input.viewerId,
+    input.epicId,
+  );
+  if (
+    input.closedSource !== undefined &&
+    record?.destinationEnvironmentId !== input.closedSource
+  )
+    return null;
+  return record;
+}
+
+function resolveSetupCandidate(input: SetupInput): SetupCandidate | null {
+  if (input.frozen !== null || input.waiting) return null;
   const landedCompleted =
     input.completed?.endReason === "moved" ? input.completed : null;
   const fallbackRecord =
-    landedCompleted === null
-      ? latestLandedSetupRecord(
-          input.records,
-          input.dismissedKeys,
-          input.viewerId,
-          input.epicId,
-        )
-      : null;
+    landedCompleted === null ? matchingFallback(input) : null;
   const moveId = landedCompleted?.moveId ?? fallbackRecord?.moveId ?? null;
   if (moveId === null) return null;
   if (input.viewerId.length === 0) {
@@ -433,7 +442,10 @@ function buildActiveSetupSource(
   personalEnvId: string | null,
 ): ActiveSetupSource {
   const { moveId, record, completed } = candidate;
-  if (record !== null) {
+  if (
+    record !== null &&
+    (!completed || record.targetHostId === completed.targetHostId)
+  ) {
     return {
       moveId,
       record,
@@ -469,9 +481,7 @@ function useSetupCandidate(
   forMove: string | undefined,
 ): SetupCandidate | null {
   const frozen = useTaskMoveFreeze(epicId);
-  const request = useTaskMoveDialogStore(
-    (state) => state.requests.get(epicId) ?? null,
-  );
+  const request = useTaskMoveDialogStore((state) => state.requests.get(epicId));
   const completed = useTaskMoveDialogStore(
     (state) => state.completedMoves.get(epicId) ?? null,
   );
@@ -493,7 +503,8 @@ function useSetupCandidate(
     epicId,
     viewerId,
     frozen,
-    request,
+    waiting: request !== undefined && request.action !== "closed",
+    closedSource: request?.sourceEnvironmentId,
     completed,
     records,
     dismissedKeys,
