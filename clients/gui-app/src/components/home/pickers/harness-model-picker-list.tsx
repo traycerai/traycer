@@ -2,7 +2,6 @@ import {
   Virtuoso,
   type FlatIndexLocationWithAlign,
   type VirtuosoHandle,
-  type ListProps,
 } from "react-virtuoso";
 import type { HarnessModelRow } from "@/components/home/data/harness-model-search";
 import type { MaxModeContext } from "@/components/home/data/model-max-mode";
@@ -11,8 +10,7 @@ import { HarnessModelPickerItem } from "@/components/home/pickers/harness-model-
 import { ModelRowsState } from "@/components/home/pickers/harness-model-picker-empty";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
-import { mergeRefs } from "@/lib/merge-refs";
+import type { ReactNode, RefObject } from "react";
 import { Badge } from "@/components/ui/badge";
 
 interface HarnessModelPickerListProps {
@@ -120,24 +118,34 @@ export function HarnessModelPickerList(
     );
   }
 
-  // Keep the first row visible immediately. For a centered opening let
-  // Virtuoso measure the selected row before it calculates the first scroll.
-  const openAtTop = initialTopMostItemIndex.index === 0;
+  // A late size report can leave the initial scroll at its estimate. Let
+  // Virtuoso measure a plain row. In grouped lists a single row can't predict
+  // where the 26 px headings add to the 36 px model rows.
+  const heightEstimates = rows.some((row) => row.providerGroupId !== null)
+    ? rows.map((row, index) => {
+        const previous = index > 0 ? rows.at(index - 1) : null;
+        return providerGroupHeader(row, previous ?? null) === null
+          ? 36
+          : 36 + 26;
+      })
+    : undefined;
+
   return (
     <Virtuoso<undefined>
       key={listKey}
-      components={modelListComponents}
-      itemSize={modelItemHeight}
       ref={listRef}
       id={listboxId}
       role="listbox"
       aria-label={modelListboxLabel(hasQuery)}
       className="h-full overscroll-contain"
       computeItemKey={(index) => rows.at(index)?.id ?? index}
-      defaultItemHeight={openAtTop ? 44 : undefined}
+      heightEstimates={heightEstimates}
       increaseViewportBy={120}
-      initialItemCount={openAtTop ? Math.min(rows.length, 12) : 0}
-      initialTopMostItemIndex={openAtTop ? 0 : initialTopMostItemIndex}
+      initialItemCount={Math.min(rows.length, 12)}
+      // A centering request hides the list until scrolling settles, even at the top.
+      initialTopMostItemIndex={
+        initialTopMostItemIndex.index === 0 ? 0 : initialTopMostItemIndex
+      }
       totalCount={rows.length}
       // eslint-disable-next-line react/no-unstable-nested-components
       itemContent={(index) => {
@@ -171,52 +179,6 @@ export function HarnessModelPickerList(
         );
       }}
     />
-  );
-}
-
-// Virtuoso uses its first measurement as the estimate for every row.
-// Exclude the provider heading from that probe alone, and ignore the
-// popover's entry transform when reading layout heights.
-function modelItemHeight(item: HTMLElement): number {
-  const header =
-    item.dataset.knownSize === "0"
-      ? item.querySelector<HTMLElement>('[role="presentation"]')
-      : null;
-  return item.offsetHeight - (header?.offsetHeight ?? 0);
-}
-
-const modelListComponents = { List: ModelList };
-
-// Virtuoso hides the rows during the initial scroll. On a busy frame it can
-// reveal them before its size observer has replaced the estimated heights.
-// Center the actual button (excluding any provider heading) once, before
-// that first visible paint. Top openings and later selections never hide.
-function ModelList({ ref, style, children, "data-testid": testId }: ListProps) {
-  const list = useRef<HTMLDivElement>(null);
-  const wasHidden = useRef(false);
-  const hidden = style?.visibility === "hidden";
-  useLayoutEffect(() => {
-    const revealing = wasHidden.current && !hidden;
-    wasHidden.current = hidden;
-    if (!revealing) return;
-
-    const viewport = list.current?.closest<HTMLElement>('[role="listbox"]');
-    const selected = list.current?.querySelector(
-      '[role="option"][aria-selected="true"]',
-    );
-    if (!viewport || !selected) return;
-    const box = viewport.getBoundingClientRect();
-    const row = selected.getBoundingClientRect();
-    if (box.height > 0) {
-      const delta = row.top + row.height / 2 - box.top - box.height / 2;
-      viewport.scrollTop += delta * (viewport.clientHeight / box.height);
-    }
-  }, [hidden]);
-
-  return (
-    <div data-testid={testId} ref={mergeRefs(ref, list)} style={style}>
-      {children}
-    </div>
   );
 }
 

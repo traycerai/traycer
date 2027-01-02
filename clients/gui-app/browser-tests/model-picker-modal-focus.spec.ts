@@ -144,15 +144,42 @@ for (const count of [4, 100]) {
   });
 }
 
-for (const [count, index] of [
-  [12, 7],
-  [100, 84],
+// Deliver the rendered rows' sizes after Virtuoso's 150 ms correction window.
+// Let the viewport and any single-row probe measure as usual.
+function delayRowMeasurements(): void {
+  const Native = window.ResizeObserver;
+  window.ResizeObserver = class extends Native {
+    constructor(callback: ResizeObserverCallback) {
+      super((entries, observer) => {
+        const rows = entries.some(
+          ({ target }) =>
+            target instanceof HTMLElement &&
+            target.dataset.testid === "virtuoso-item-list" &&
+            target.children.length > 1,
+        );
+        if (rows) window.setTimeout(() => callback(entries, observer), 260);
+        else callback(entries, observer);
+      });
+    }
+  };
+}
+
+for (const [count, index, scenario] of [
+  [12, 7, "normal"],
+  [100, 84, "normal"],
+  [12, 7, "late"],
+  [100, 84, "late"],
+  [100, 84, "grouped"],
 ] as const) {
-  test(`an overflowing list of ${String(count)} models opens centered on the selected row`, async ({
+  const delay = scenario === "normal" ? "" : " with late measurements";
+  const headings = scenario === "grouped" ? " and provider headings" : "";
+  test(`an overflowing list of ${String(count)} models opens centered on the selected row${delay}${headings}`, async ({
     page,
   }) => {
+    if (scenario !== "normal") await page.addInitScript(delayRowMeasurements);
+    const groups = scenario === "grouped" ? "&grouped" : "";
     await page.goto(
-      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=${String(index)}`,
+      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=${String(index)}${groups}`,
     );
     await page.getByRole("button", { name: /Test Model/ }).click();
     const selected = page.getByRole("option", { selected: true });
@@ -165,6 +192,11 @@ for (const [count, index] of [
       return Math.abs(item.top + item.height / 2 - box.top - box.height / 2);
     });
     expect(distance).toBeLessThan(10);
+    if (scenario === "grouped") {
+      await expect(
+        page.getByText("Provider 28", { exact: true }),
+      ).toBeVisible();
+    }
   });
 }
 

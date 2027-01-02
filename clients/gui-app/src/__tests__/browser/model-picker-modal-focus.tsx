@@ -67,7 +67,17 @@ const HARNESS = {
   modelsLoading: false,
   modelsError: null,
 };
-const ROWS = buildAllHarnessModelRows([{ harness: HARNESS, models: MODELS }]);
+const ROWS = buildAllHarnessModelRows([
+  { harness: HARNESS, models: MODELS },
+]).map((row, index) => {
+  if (!params.has("grouped")) return row;
+  const group = String(Math.floor(index / 3));
+  return {
+    ...row,
+    providerGroupId: group,
+    providerGroupLabel: `Provider ${group}`,
+  };
+});
 const NO_HIDDEN_MODEL_PROVIDERS: ReadonlySet<string> = new Set();
 
 export function FixtureEditor(props: { readonly placeholder: string }) {
