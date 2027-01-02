@@ -131,6 +131,7 @@ export const archivedChatPagesResponseSchema = lazySchema(() =>
           : answer.group.kind === "threads"
             ? "thread"
             : "worker";
+      // Each task chat ID contributes only its winning admitted copy.
       if (
         answer.rows.some((row) => row.kind !== expected) ||
         new Set(answer.rows.map((row) => row.chatId)).size !==
