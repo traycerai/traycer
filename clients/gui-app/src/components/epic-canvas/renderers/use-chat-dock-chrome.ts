@@ -408,6 +408,9 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     if (storedOpenSection === null || waitingForPrs) return;
     if (!input.snapshotLoaded && !activeAgentsHiddenInBotChat) return;
     if (openSectionPillPresent) return;
+    // A message sent in the same commit has already put the queue in its place.
+    const stored = useChatDockOpenStore.getState().openByChat.get(chatKey);
+    if (stored !== storedOpenSection) return;
     closeOpenSection(chatKey);
   }, [
     storedOpenSection,
