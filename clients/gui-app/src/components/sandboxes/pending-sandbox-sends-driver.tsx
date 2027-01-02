@@ -514,18 +514,26 @@ function useStagedTeamAttach(
       ? stage.target.configuration.teamId
       : null;
   const teamId = sandboxTeamId === taskTeamId ? null : sandboxTeamId;
-  const { epicId } = send;
+  const { epicId, id } = send;
   return useMemo(
     () =>
       teamId === null || taskAttachedThisRun(epicId, teamId)
         ? null
-        : () =>
-            attachEnvironment({
+        : () => {
+            const readStage = () =>
+              readStagedSandbox(pendingSendSurfaceKey(id));
+            const asked = readStage();
+            return attachEnvironment({
               epicId,
               teamId,
               operation: takeOperation === null ? null : takeOperation(),
-            }),
-    [attachEnvironment, epicId, takeOperation, teamId],
+              // The send can go back, and its stage with it, before this ends.
+              ownerKept: () =>
+                readPendingSandboxSend(id) !== null &&
+                !stagedSandboxOwnerChanged(readStage() ?? asked),
+            });
+          },
+    [attachEnvironment, epicId, id, takeOperation, teamId],
   );
 }
 
@@ -587,6 +595,11 @@ function AttachedMarkedSendDriver(props: {
       },
       (error: unknown) => {
         if (!isCurrent()) return;
+        // Its own driver gives it back, and says why.
+        if (sendOwnerChanged(send.id)) {
+          setChecked(true);
+          return;
+        }
         if (!stagedAttachRefused(error)) {
           retryIn(ATTACH_RECHECK_MS);
           return;
@@ -737,7 +750,7 @@ function settleLeftMarkedSend(input: {
   // A draft main proves another send took is not given back as a second copy.
   const giveBack = (
     reason: string,
-    notice: MarkedReturnNotice | null,
+    notice: MarkedReturnNotice | "new-owner" | null,
   ): void => {
     logLandingSendStop("left-send", {
       pendingId: send.id,
@@ -746,7 +759,14 @@ function settleLeftMarkedSend(input: {
     });
     void dropTakenSourceMarkedSend(send.id, sameAccount).then(
       async (dropped) => {
-        if (dropped || (await returnMarkedSendToDrafts(send, stage, notice)))
+        const destination =
+          notice === "new-owner" && stage !== null
+            ? stageUnderNewOwner(stage)
+            : stage;
+        if (
+          dropped ||
+          (await returnMarkedSendToDrafts(send, destination, notice))
+        )
           return;
         retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
       },
@@ -808,7 +828,8 @@ function settleLeftMarkedSend(input: {
           current: isCurrent(),
         });
         if (!isCurrent()) return;
-        if (stagedAttachRefused(error))
+        if (sendOwnerChanged(send.id)) giveBack("new-owner", "new-owner");
+        else if (stagedAttachRefused(error))
           giveBack("attach-refused", {
             error,
             line: stagedAttachRefusalLine(error),

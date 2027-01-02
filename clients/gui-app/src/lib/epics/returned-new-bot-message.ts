@@ -2,6 +2,7 @@ import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-op
 import {
   consumeMainDraftHandBack,
   desktopLandingSends,
+  readDesktopChatDraftTakes,
   readDesktopDraftReturn,
   returnDesktopDraftTake,
 } from "@/lib/persist/landing-sends-port";
@@ -59,7 +60,8 @@ function sessionGoesOn(lifetime: AccountWriteLifetime): boolean {
 
 /**
  * Main forgets a send once its message is in a box or in Drafts. It also does
- * after a clear or a sign-out, which `sessionGoesOn` tells apart.
+ * after a clear or a sign-out, which `sessionGoesOn` tells apart, and once the
+ * message arrived, which one with an `onBack` never does.
  */
 function messageIsBack(
   scope: ChatDraftSendScope,
@@ -73,8 +75,9 @@ function messageIsBack(
 /**
  * Gives a refused message back to its task's New bot box. When the box holds
  * another draft by now, main hands it to `startHeldChatDraftTakes` for Drafts.
- * `onBack` runs once it is back, unless the session of its press has ended. A
- * browser's box never let it go.
+ * `onBack` is for a create known never to have left. It runs once the message
+ * is back, unless the session of its press has ended. Another window can have
+ * saved it before the refusal. A browser's box never let it go.
  */
 export function returnRefusedNewBotMessage(
   scope: ChatDraftSendScope,
@@ -89,14 +92,16 @@ export function returnRefusedNewBotMessage(
   const { epicId, userId, messageId, clientActionId } = message;
   recordNewChatEditsSinceSend(epicId, userId, sentDraftId);
   const returned = returnDesktopDraftTake(scope, messageId, { clientActionId });
-  const mainHasIt = returned === "displaced" || returned === "held";
   refusedCreates.set(clientActionId, {
     onBack,
     lifetime,
-    isBack: () => mainHasIt && messageIsBack(scope, messageId, clientActionId),
+    isBack: () => messageIsBack(scope, messageId, clientActionId),
   });
   if (returned !== "slot") {
     if (!desktopLandingSends()) newBotMessageBack(clientActionId);
+    // Main cannot say where a message is while it cannot read its takes.
+    else if (readDesktopChatDraftTakes(scope.accountId) !== null)
+      noteNewBotMessagesBack();
     return;
   }
   const handBack = consumeMainDraftHandBack(messageId, clientActionId);

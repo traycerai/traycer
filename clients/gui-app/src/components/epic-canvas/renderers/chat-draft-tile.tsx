@@ -3040,7 +3040,7 @@ function DraftEditor(props: {
           !hostOwnerChanged(hostOwner, submitHostId) &&
           team?.kind === "team" &&
           readHostOwner(submitHostId)?.id === team.id;
-        const attached = await attach(stillSelected);
+        const attached = await attach(stillSelected, hostOwner);
         if (!stillSelected()) {
           if (!writePressEnded(press))
             setProblem(

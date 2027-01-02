@@ -321,16 +321,24 @@ it("tells nothing once main has taken a clear that this window has not heard of"
   expect(o.backs()).toBe(0);
 });
 
-it("tells nothing of a message that turned out to have arrived", async () => {
+it("tells the window that was refused when the account's other window saved the message first", async () => {
   const o = await sentNewBot(PICKED_AT_SEND);
-  const driver = await o.saveDisplaced();
-  o.arrived();
+  const sibling = await o.openSibling();
+  o.typeInBox(OTHER);
   await o.main.flush();
-  o.refuse();
-  driver.start();
+  expect(sibling.returns()).toBe("displaced");
+  sibling.start();
+  await vi.waitFor(() => expect(sibling.drafts()).toHaveLength(1));
   await o.main.flush();
-  await new Promise((done) => setImmediate(done));
-
-  expect(o.mainForgotIt()).toBe(true);
   expect(o.backs()).toBe(0);
+
+  o.refuse();
+
+  expect(o.backs()).toBe(1);
+  expect(o.box()?.content).toEqual(composerDoc(OTHER));
+  await o.main.flush();
+  expect(o.backs()).toBe(1);
+  expect(o.drafts()).toEqual([]);
+  expect(sibling.drafts()).toHaveLength(1);
+  expect(JSON.stringify(sibling.drafts())).toContain("fix the login bug");
 });

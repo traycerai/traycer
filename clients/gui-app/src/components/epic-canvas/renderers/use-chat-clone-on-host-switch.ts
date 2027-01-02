@@ -321,7 +321,7 @@ export function useChatCloneOnHostSwitch(
     const current = () => !cancel.signal.aborted && signInUnchanged();
     const run = async (held: boolean) => {
       if (!held || !current()) return;
-      if (attachTarget !== null && !(await attachTarget(current))) return;
+      if (attachTarget !== null && !(await attachTarget(current, null))) return;
       if (!current()) return;
       // Closing the dialog cancels projection and further attempts. A create
       // already sent can still land, so its promise owns the lock until answered.

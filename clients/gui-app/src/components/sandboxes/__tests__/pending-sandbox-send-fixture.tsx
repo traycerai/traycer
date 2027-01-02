@@ -688,7 +688,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       hostId,
       getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
-        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
         mocks.taskLookups.push(hostId);
@@ -718,6 +717,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       ) => {
         if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
           return Promise.reject(new Error("not sent"));
+        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (!("sha256" in params)) {
           mocks.wire.push(method);
           return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });

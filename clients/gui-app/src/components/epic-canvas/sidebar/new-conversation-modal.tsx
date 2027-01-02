@@ -8,6 +8,7 @@ import {
 } from "@/lib/host/host-owner";
 import {
   heldBackForNewOwner,
+  stoppedForNewOwner,
   tellHostOwnerChanged,
 } from "@/lib/host/host-owner-notice";
 import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
@@ -25,7 +26,11 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { stagedSandboxOwnerChanged } from "@/lib/sandboxes/sandbox-owner-change";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import {
   newChatDraftTakeSource,
@@ -2988,15 +2993,21 @@ function ComputerNewConversationModalBody(
         attach: NonNullable<typeof attachTarget>,
       ) => {
         if (placedHostOrTold() !== resolvedHostId) return false;
+        const hostOwner =
+          resolvedHostId === null
+            ? null
+            : pressedHostOwner(pressed, resolvedHostId);
         draftImagePrepFlight.current = true;
         setPreparingSend(true);
         const current = () =>
           !writePressEnded(press) && accountWriteLifetimeCurrent(lifetime);
-        const attached = await attach(current).finally(() => {
+        const attached = await attach(current, hostOwner).finally(() => {
           draftImagePrepFlight.current = false;
           setPreparingSend(false);
         });
-        if (!attached || !current()) return false;
+        if (!current() || stoppedForNewOwner(hostOwner, resolvedHostId))
+          return false;
+        if (!attached) return false;
         if (
           placedHostOrTold() !== resolvedHostId ||
           readDraftId() !== pressedDraftId ||
@@ -3498,18 +3509,24 @@ function useStagedTaskAttachment(input: {
             stageCurrent: stageCurrent(),
           },
         ).effects.includes("handoff");
+      // A terminal, which has no `stale`, sends no message.
+      const ownerKept = () =>
+        stale === null || !stagedSandboxOwnerChanged(staged);
       stageAttachmentRef.current = staged;
       await attachEnvironmentAsync({
         epicId,
         teamId: configuration.teamId,
         operation,
+        ownerKept,
       })
         .then(() => {
           if (stillCurrent()) hand();
           else stale?.();
         })
         .catch((error: unknown) => {
-          if (isAttachEnvironmentUnsupported(error)) {
+          if (error instanceof HostRequestAbortedError && !ownerKept())
+            tellHostOwnerChanged();
+          else if (isAttachEnvironmentUnsupported(error)) {
             if (stillCurrent()) hand();
             else stale?.();
           }

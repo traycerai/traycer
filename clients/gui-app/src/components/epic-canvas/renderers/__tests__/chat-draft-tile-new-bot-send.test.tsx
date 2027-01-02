@@ -565,50 +565,71 @@ describe("ChatDraftTile New bot draft", () => {
     ).toBe(false);
   });
 
-  it("attaches nothing for a computer that changed owner after Send, and says why", async () => {
-    installTeamDirectory();
-    const { draft, messenger, replaceRemoteHosts } = await mountDraftTileRig({
-      thread: null,
-      remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
-      rows: [],
-      prepareDraft: async (created) => {
-        await editChatDraft(created, { content: doc("build it") });
-        useComposerRunSettingsStore
-          .getState()
-          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
-        useComposerRunSettingsStore
-          .getState()
-          .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
-      },
-      handlers: {
-        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
-        "epic.attachEnvironment": () => Promise.resolve({ prepared: true }),
-        "epic.createChat": (request) => ({
-          chatId: request.chatId,
-          resolution: "created",
-        }),
-      },
-    });
+  it.each([
+    { at: "the press still waits for its draft to be saved", prepares: 0 },
+    { at: "the computer prepares the task", prepares: 1 },
+  ])(
+    "attaches nothing for a computer that changes owner while $at, and says why",
+    async ({ prepares }) => {
+      const { cloudCalls } = installTeamDirectory();
+      const preparing = Promise.withResolvers<void>();
+      const prepared = Promise.withResolvers<{ prepared: true }>();
+      const { draft, messenger, replaceRemoteHosts } = await mountDraftTileRig({
+        thread: null,
+        remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+        rows: [],
+        prepareDraft: async (created) => {
+          await editChatDraft(created, { content: doc("build it") });
+          useComposerRunSettingsStore
+            .getState()
+            .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+          useComposerRunSettingsStore
+            .getState()
+            .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+        },
+        handlers: {
+          ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+          "epic.attachEnvironment": () => {
+            preparing.resolve();
+            return prepared.promise;
+          },
+          "epic.createChat": (request) => ({
+            chatId: request.chatId,
+            resolution: "created",
+          }),
+        },
+      });
 
-    await untilClockless(() => composerBody().canSubmit);
-    switchComputer(HOST_B);
-    await untilClockless(() => composerBody().canSubmit);
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    // The press still waits for its draft to be saved.
-    await replaceRemoteHosts([remoteEntry(HOST_B, sandboxFacts("team-next"))]);
-    const alert = await screen.findByRole("alert");
-    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      await untilClockless(() => composerBody().canSubmit);
+      switchComputer(HOST_B);
+      await untilClockless(() => composerBody().canSubmit);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      if (prepares === 1) await preparing.promise;
+      await replaceRemoteHosts([
+        remoteEntry(HOST_B, sandboxFacts("team-next")),
+      ]);
+      prepared.resolve({ prepared: true });
+      const alert = await screen.findByRole("alert");
+      await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
 
-    expect(alert.textContent).toContain(HOST_OWNER_CHANGED_MESSAGE);
-    expect(
-      messenger.calls.filter(
-        ({ method }) =>
-          method === "epic.attachEnvironment" || method === "epic.createChat",
-      ),
-    ).toEqual([]);
-    const kept = await readChatDraft(USER, draft.id);
-    expect(kept).toMatchObject({ content: doc("build it"), submission: null });
-  });
+      expect(alert.textContent).toContain(HOST_OWNER_CHANGED_MESSAGE);
+      expect(
+        messenger.calls
+          .map(({ method }) => method)
+          .filter((method) =>
+            ["epic.attachEnvironment", "epic.createChat"].includes(method),
+          ),
+      ).toEqual(prepares === 1 ? ["epic.attachEnvironment"] : []);
+      expect(
+        cloudCalls.filter((call) => call.startsWith("attachTaskEnvironment")),
+      ).toEqual([]);
+      const kept = await readChatDraft(USER, draft.id);
+      expect(kept).toMatchObject({
+        content: doc("build it"),
+        submission: null,
+      });
+    },
+  );
 
   it("keeps a message the person changes while Send is held, and Send then sends the changed one", async () => {
     bodySeam.realBody = true;

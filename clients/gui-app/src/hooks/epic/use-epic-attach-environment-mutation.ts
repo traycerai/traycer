@@ -9,6 +9,7 @@ import {
   HostRequestAbortedError,
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { AttachEnvironmentResponseV20 } from "@traycer/protocol/host/epic/environment-attachment";
 import { epicShareRefusalFromErrorCode } from "@traycer/protocol/host/epic/share-refusal";
@@ -168,6 +169,8 @@ export interface EpicAttachment {
   readonly epicId: string;
   readonly teamId: string;
   readonly operation: EnvironmentCloud | null;
+  /** Whether the team still owns the computer or sandbox as at the press. Asked as each request leaves. */
+  readonly ownerKept?: () => boolean;
 }
 
 type AttachmentFailureKind =
@@ -228,6 +231,16 @@ function assertOriginSignIn(
   });
 }
 
+function assertOwnerKept({ ownerKept }: EpicAttachment): void {
+  if (ownerKept?.() === false)
+    throw new HostRequestAbortedError({
+      message: "The owner changed before the attachment was sent",
+      requestId: crypto.randomUUID(),
+      method: METHOD,
+      mayHaveDispatched: false,
+    });
+}
+
 // Each send only while the pressed sign-in is current, checked before the bearer is
 // read; each answer is checked again after its wait.
 async function attachOnSignIn(
@@ -249,6 +262,7 @@ async function attachOnSignIn(
       candidate.ownerId === attachment.teamId,
   );
   if (environment === undefined) throw attachmentFailure("refused");
+  assertOwnerKept(attachment);
   const result = await binding.auth.attachTaskEnvironment({
     taskId: attachment.epicId,
     environmentId: environment.environmentId,
@@ -347,9 +361,21 @@ export function useEpicAttachEnvironment(
         if (client === null) throw hostClientUnavailableError(METHOD);
         // A caller may have waited on a create since the press.
         assertOriginSignIn(operation, false);
-        const prepared = await client.request(METHOD, {
-          epicId: attachment.epicId,
-        });
+        assertOwnerKept(attachment);
+        const prepared = await client.requestWithOptions(
+          METHOD,
+          { epicId: attachment.epicId },
+          {
+            idempotencyKey: null,
+            responseTimeoutMs: null,
+            requiredHostMethodVersion: null,
+            signal: undefined,
+            dispatchSignal: guardHostDispatch(
+              AbortSignal.any([]),
+              () => attachment.ownerKept?.() ?? true,
+            ),
+          },
+        );
         await attachOnSignIn(binding, attachment, operation);
         return prepared;
       }),

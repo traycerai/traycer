@@ -40,13 +40,29 @@ const LINE = "This computer has a new owner, so your message wasn't sent.";
 
 /** `answer`: what the desktop says of the draft in place of giving it back. */
 it.each([
-  { how: "is back in the New bot box", answer: null, text: "send this once" },
-  { how: "is still held by the desktop", answer: "held", text: null },
-  { how: "is still on its way to Drafts", answer: "displaced", text: null },
-  { how: "was cleared meanwhile", answer: "cleared", text: null },
+  {
+    how: "is back in the New bot box",
+    answer: null,
+    text: "send this once",
+    left: false,
+  },
+  {
+    how: "is still held by the desktop",
+    answer: "held",
+    text: null,
+    left: false,
+  },
+  {
+    how: "is still on its way to Drafts",
+    answer: "displaced",
+    text: null,
+    left: false,
+  },
+  { how: "was cleared meanwhile", answer: "cleared", text: null, left: false },
+  { how: "may have arrived", answer: null, text: null, left: true },
 ] as const)(
   "says a new owner stopped the message only when it is back: it $how",
-  async ({ answer, text }) => {
+  async ({ answer, text, left }) => {
     window.localStorage.clear();
     shown.lines.length = 0;
     testState.createChat.mockClear();
@@ -107,7 +123,7 @@ it.each([
           method: "epic.createChat",
           message: "Withdrawn before dispatch",
           requestId: "held-back",
-          mayHaveDispatched: false,
+          mayHaveDispatched: left,
         }),
       );
       await created.promise.catch(() => undefined);
