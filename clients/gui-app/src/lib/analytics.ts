@@ -152,6 +152,7 @@ export type AnalyticsSettingsSection =
   | "message-review"
   | "providers"
   | "sandboxes"
+  | "spend"
   | "secrets"
   | "shell"
   | "storage"
@@ -1568,6 +1569,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     sandboxes: true,
     members: true,
     secrets: true,
+    spend: true,
     shell: true,
     storage: true,
     usage: true,

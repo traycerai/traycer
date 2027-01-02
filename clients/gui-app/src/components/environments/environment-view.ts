@@ -1,7 +1,7 @@
 import type { Capabilities } from "@traycer/protocol/environment/multi-environment";
 
 /** Only a complete owner count can establish that the Default suffix is redundant. */
-interface EnvironmentName {
+export interface EnvironmentName {
   readonly id: string;
   readonly owner: string;
   readonly name: string;

@@ -754,6 +754,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["browser-agent-access", "personal"],
   ["secrets", "personal"],
   ["sandboxes", "personal"],
+  ["spend", "personal"],
   ["storage", "personal"],
   ["members", "personal"],
   ["agent-definitions", "personal"],
@@ -906,6 +907,7 @@ describe("<SettingsSidebar /> scope groups", () => {
       // Browser agent access and Notifications are retired from navigation;
       // Members and Message review are team pages. The default pick is Personal.
       const omittedIds = new Set<string>([
+        "spend", // No scoped credit methods in this fixture.
         "delete-account",
         "environments",
         "machine-setup",
