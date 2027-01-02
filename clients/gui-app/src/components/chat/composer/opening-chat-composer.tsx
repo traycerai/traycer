@@ -29,11 +29,13 @@ import {
   type TombstonedProfileResolver,
 } from "@/components/chat/use-tombstoned-profile-label";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { CHAT_LOAD_DEADLINE_MS } from "@/components/epic-canvas/renderers/chat-pre-content";
 import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
 import {
   TabHostContext,
   useTabHostId,
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useMobileQuestionEditingForTile } from "@/hooks/ui/use-mobile-question-editing";
 import {
   PaneActivationFocusIntentContext,
@@ -61,6 +63,7 @@ import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer
 import { SurfaceActivityContext } from "@/components/home/composer/surface-activity-context-internal";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { OpeningBinding } from "./opening-chat-composer-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
@@ -534,36 +537,52 @@ export function ChatLowerDock(props: {
       </OpeningLowerRows>
     );
   }
-  return (
-    <OwnLowerRows owner={matchesOpeningTile(owner, tile) ? owner : null}>
-      <div
-        ref={onElement}
-        // Reserve the transcript's scrollbar gutter in both dock layouts so
-        // the message box shares its column. Overflow enables the gutter. The
-        // group is where the dock's pill reads the box's focus from: the one
-        // element holding both, live or restored.
-        className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
-        data-chat-lower-surfaces-overlay=""
-      >
-        <OpeningComposerContext value={null}>{children}</OpeningComposerContext>
-      </div>
-    </OwnLowerRows>
+  const dock = (
+    <div
+      ref={onElement}
+      // Reserve the transcript's scrollbar gutter in both dock layouts so
+      // the message box shares its column. Overflow enables the gutter. The
+      // group is where the dock's pill reads the box's focus from: the one
+      // element holding both, live or restored.
+      className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
+      data-chat-lower-surfaces-overlay=""
+    >
+      <OpeningComposerContext value={null}>{children}</OpeningComposerContext>
+    </div>
+  );
+  return matchesOpeningTile(owner, tile) ? (
+    <LowerRowsUnderBox owner={owner}>{dock}</LowerRowsUnderBox>
+  ) : (
+    dock
   );
 }
 
 /**
- * Lower rows the live chat draws in a dock of its own: a cloud copy of a chat
- * whose computer is away does. They stand where the early box does.
+ * Lower rows the chat draws in a dock of its own, where the early box stands:
+ * a copy from the cloud does. While the chat's computer can still come, the box
+ * is kept for it with what is typed there, and covers the copy's rows.
  */
-function OwnLowerRows(props: {
-  readonly owner: OpeningComposerOwner | null;
+function LowerRowsUnderBox(props: {
+  readonly owner: OpeningComposerOwner;
   readonly children: ReactNode;
 }): ReactNode {
   const { owner, children } = props;
+  const { hostId, tile } = owner.binding;
+  const computer = useChatOwnerPoolState(hostId);
+  const comes = computer !== "offline" && computer !== "legacy";
+  const late = useLoadDeadline(
+    comes ? JSON.stringify([hostId, tile]) : null,
+    CHAT_LOAD_DEADLINE_MS,
+  );
+  const waits = comes && !late;
   useLayoutEffect(() => {
-    owner?.lowerRowsDrawn();
-  }, [owner]);
-  return children;
+    if (!waits) owner.lowerRowsDrawn();
+  }, [owner, waits]);
+  return (
+    <div className={cn("contents", waits && "invisible")} inert={waits}>
+      {children}
+    </div>
+  );
 }
 
 function OpeningLowerRows(props: {
