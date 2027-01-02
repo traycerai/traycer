@@ -1,10 +1,5 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import {
-  hashKey,
-  type QueryCache,
-  type QueryClient,
-  type QueryKey,
-} from "@tanstack/react-query";
+import type { QueryCache, QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
@@ -147,38 +142,12 @@ function placeOf(
   ]);
 }
 
-const reviewNoticeFacts = new WeakMap<QueryKey, Map<string, string>>();
-const MAX_REVIEW_NOTICE_FACTS = 1_000;
-
-function reviewNoticeChanged(
-  queryKey: QueryKey,
-  delta: ChatRecordDelta,
-): boolean {
-  const row = delta.kind === "upsert" ? delta.record : delta;
-  const key = hashKey([row.ownerUserId, row.originHostId, row.chatId]);
-  const held = reviewNoticeFacts.get(queryKey) ?? new Map<string, string>();
-  if (delta.kind === "remove") {
-    held.delete(key);
-    return true;
-  }
-  // Compare stream facts across notices, since the dialog cannot say what a
-  // read on its way already saw.
-  const value = hashKey([
-    { ...delta.record, head: undefined, revision: undefined },
-  ]);
-  if (held.get(key) === value) return false;
-  if (held.size >= MAX_REVIEW_NOTICE_FACTS) held.clear();
-  held.set(key, value);
-  reviewNoticeFacts.set(queryKey, held);
-  return true;
-}
-
 /**
  * Reads the viewer's list again when a record delta shows a collaborator's
  * chat other than the cached list holds it: removed, gone private, shared and
  * not yet listed, or once for each difference in place. Only a mismatch reads
- * it again, or a place that a read on its way can be behind, and a read never
- * sends a record delta, so a refetch settles it rather than repeating.
+ * it again when idle. A pending Move review queues one follow-up for any
+ * notice, since the displayed list cannot tell what the pending read saw.
  */
 export function invalidateCloudChatListOnRecordDelta(
   queryClient: QueryClient,
@@ -203,12 +172,12 @@ export function invalidateCloudChatListOnRecordDelta(
       privateReview
         ? invalidateAfterRead(queryClient, queryKey)
         : queryClient.invalidateQueries({ queryKey, exact: true });
-    if (privateReview) {
-      const changed = reviewNoticeChanged(queryKey, delta);
-      if (queryClient.isFetching({ queryKey, exact: true }) > 0) {
-        if (changed) void refresh();
-        continue;
-      }
+    if (
+      privateReview &&
+      queryClient.isFetching({ queryKey, exact: true }) > 0
+    ) {
+      void refresh();
+      continue;
     }
     if (ownerUserId === args.viewerUserId) continue;
     if (list !== undefined) {

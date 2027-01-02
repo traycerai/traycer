@@ -667,7 +667,46 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     },
   );
 
-  it("settles the Move inventory through repeated matching updates during a two-second read", async () => {
+  it("reads a chat shared again after a stream gap overtakes Move's pending answer", async () => {
+    const firstChat = row("first", false, LOCAL_HOST);
+    const secondChat = row("second", false, LOCAL_HOST);
+    const held = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    let read = 0;
+    const harness = createHarness(() => {
+      switch (++read) {
+        case 2:
+          return [secondChat];
+        case 3:
+          return held.promise;
+        default:
+          return [firstChat];
+      }
+    });
+    const dialog = mountReview(harness);
+    await waitFor(() => expect(dialog.result.current).toEqual([firstChat]));
+    const shareFirst = upsert("first", "someone-else", "task");
+    expect(apply(harness, shareFirst)).toBe(false);
+
+    // The first chat went private during a gap in the stream. The next list
+    // answer sees that withdrawal, even though its notice never arrived.
+    apply(harness, upsert("second", "someone-else", "task"));
+    await waitFor(() => expect(dialog.result.current).toEqual([secondChat]));
+    apply(harness, remove("second", "someone-else"));
+    await waitFor(() => expect(harness.listReads()).toBe(3));
+
+    apply(harness, shareFirst);
+    expect(harness.listReads()).toBe(3);
+    await act(async () => {
+      held.resolve([]);
+      await held.promise;
+    });
+    await waitFor(() => {
+      expect(harness.listReads()).toBe(4);
+      expect(dialog.result.current).toEqual([firstChat]);
+    });
+  });
+
+  it("settles the Move inventory through steady notices and queues one follow-up per pending read", async () => {
     const theirs = row("theirs", false, LOCAL_HOST);
     const initial = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
     const followUp = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
@@ -678,8 +717,10 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
           return [theirs];
         case 2:
           return initial.promise;
-        default:
+        case 3:
           return followUp.promise;
+        default:
+          return [theirs];
       }
     });
     await mountList(harness);
@@ -705,14 +746,19 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       expect(harness.listReads()).toBe(3);
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1_000);
-        update(4);
+        for (const revision of [4, 5]) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          update(revision);
+        }
+        expect(harness.listReads()).toBe(3);
         followUp.resolve([theirs]);
         await followUp.promise;
         await vi.advanceTimersByTimeAsync(1);
       });
       expect(dialog.result.current).toEqual([theirs]);
-      expect(harness.listReads()).toBe(3);
+      expect(harness.listReads()).toBe(4);
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(harness.listReads()).toBe(4);
     } finally {
       vi.useRealTimers();
     }
