@@ -13,8 +13,8 @@
  * redactor on its own, and breadcrumbs are persisted (desktop: `scope_v3.json`)
  * and re-attached to a later, unrelated crash.
  *
- * Detection comes from `@traycer/protocol/utils/text/redaction` and nothing
- * else, and the deep walk with its depth/array/key bounds from
+ * Credential detection comes from `@traycer/protocol/utils/text/redaction`,
+ * and the deep walk with its depth/array/key bounds from
  * `@traycer/protocol/utils/text/sentry-scrub`. What lives here is the client
  * Sentry policy: which fields to walk and what to drop outright.
  *
@@ -40,6 +40,19 @@ import {
   type SentryStacktraceHolder,
 } from "@traycer/protocol/utils/text/sentry-scrub";
 
+// The data root can move. Everything under worktrees can name a repository,
+// branch or file. The CLI resume hint ends in the raw cursor, including its
+// root. Neither spaces nor quotes reliably delimit these paths in free text.
+// Stop at each line break so Git diagnostics and nested causes survive.
+function scrubClientPaths(value: string): string {
+  return redactHomeDirectoryNames(
+    value.replace(
+      /(resume with --cursor |(?:^|[\\/]|%2f|%5c)worktrees(?:[\\/]|%2f|%5c)).+/gimu,
+      "$1<redacted>",
+    ),
+  );
+}
+
 /**
  * For free text, redact credentials before home-folder names. SDK worker and
  * child-process breadcrumbs can include absolute installation paths. The phone
@@ -47,7 +60,7 @@ import {
  * bypass the hooks.
  */
 export function scrubClientText(value: string): string {
-  return redactHomeDirectoryNames(redactSensitiveText(value));
+  return scrubClientPaths(redactSensitiveText(value));
 }
 
 /** The slice of a Sentry event these hooks read and rewrite. */
@@ -123,9 +136,7 @@ export function scrubSentryEventInPlace(event: ClientSentryEvent): void {
       exception.value = scrubClientText(exception.value);
     }
   }
-  // Only the home-folder name leaves a frame's or a debug image's path, and no
-  // length cap: the path is what Sentry shows, groups on and matches an image
-  // to its frames by, so it keeps one form per install path.
+  // Preserve distinct bundle paths so each frame matches its debug image.
   scrubStackPathsInPlace(event, redactHomeDirectoryNames);
   // Tags are indexed and searchable in the Sentry UI, which is exactly why a
   // caller reaches for one - and `setTag("url", …)` / a tag built from an
@@ -154,14 +165,12 @@ function scrubRequestInPlace(request: ClientSentryRequest): void {
   delete request.cookies;
   delete request.headers;
   if (request.url !== undefined) {
-    request.url = redactHomeDirectoryNames(
-      reduceUrlToOriginAndPath(request.url),
-    );
+    request.url = scrubClientPaths(reduceUrlToOriginAndPath(request.url));
   }
   if (request.query_string !== undefined) {
     request.query_string =
       typeof request.query_string === "string"
-        ? redactQueryString(request.query_string)
+        ? scrubClientPaths(redactQueryString(request.query_string))
         : deepScrubSentryValue(request.query_string, scrubClientText);
   }
   if (request.data !== undefined) {
@@ -273,7 +282,7 @@ function reduceSpanAttributesInPlace(data: unknown): void {
   for (const key of URL_BEARING_SPAN_ATTRIBUTES) {
     const value = data[key];
     if (typeof value === "string") {
-      data[key] = redactHomeDirectoryNames(reduceRequestTargetToPath(value));
+      data[key] = scrubClientPaths(reduceRequestTargetToPath(value));
     }
   }
 }
