@@ -1099,11 +1099,114 @@ describe("<SandboxesSettingsPanel />", () => {
     );
 
     openTab("Defaults");
-    openTab(/^Network$/);
+    openTab(/^Network/);
 
     expect(
       screen.getByRole("textbox", { name: "Allowed hosts" }),
     ).toHaveProperty("value", "typed.example.com");
+  });
+
+  describe("the Network tab's Unsaved mark", () => {
+    const TEAM = {
+      kind: "team",
+      teamId: "team-1",
+      teamName: "Acme",
+      environmentId: TEAM_ENV,
+    } as const;
+    const LIST = /^Acme's sandboxes/;
+    const NETWORK = /^Network/;
+
+    function teamRoleIs(role: "editor" | "viewer"): void {
+      host.environments = [
+        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
+        descriptor(TEAM_ENV, "organization", "team-1", role),
+      ];
+    }
+
+    /** A team's Editor, over rules the service takes a save of. */
+    function openAsEditor(): { readonly unmount: () => void } {
+      mocks.catalogue = CATALOGUE;
+      mocks.configurations = [{ kind: "personal" }, TEAM];
+      teamRoleIs("editor");
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: TEAM_ENV },
+      });
+      let allow: readonly string[] = [];
+      let revision = 1;
+      const answer = () => ({
+        status: 200,
+        text: JSON.stringify({
+          policy: { mode: "warn", allow },
+          policyRevision: revision,
+        }),
+      });
+      const path = `/api/v3/environments/${TEAM_ENV}/egress-policy`;
+      const page = hostPage();
+      page.cloudResponses.set(`GET ${path}`, answer);
+      page.cloudResponses.set(`PUT ${path}`, () => {
+        allow = ["typed.example.com"];
+        revision += 1;
+        return answer();
+      });
+      return renderUi(<SandboxesSettingsPanel />);
+    }
+
+    async function typeRules(): Promise<void> {
+      openTab(NETWORK);
+      fireEvent.change(
+        await screen.findByRole("textbox", { name: "Allowed hosts" }),
+        { target: { value: "typed.example.com" } },
+      );
+    }
+
+    const markOn = (name: string | RegExp): HTMLElement | null =>
+      within(tab(name)).queryByRole("img", { name: "Unsaved" });
+
+    it("marks Network alone for typed rules, also from another tab and after the page is left", async () => {
+      const view = openAsEditor();
+      openTab(NETWORK);
+      await screen.findByRole("textbox", { name: "Allowed hosts" });
+      expect(markOn(NETWORK)).toBeNull();
+
+      await typeRules();
+
+      expect(markOn(NETWORK)).toBeTruthy();
+      expect(screen.getAllByRole("img", { name: "Unsaved" })).toHaveLength(1);
+      openTab(LIST);
+      expect(markOn(NETWORK)).toBeTruthy();
+
+      view.unmount();
+      renderUi(<SandboxesSettingsPanel />);
+
+      expect(tab(LIST).getAttribute("aria-selected")).toBe("true");
+      await waitFor(() => expect(markOn(NETWORK)).toBeTruthy());
+    });
+
+    it.each(["Discard", "Save rules"])(
+      "clears the mark after %s",
+      async (action) => {
+        openAsEditor();
+        await typeRules();
+        expect(markOn(NETWORK)).toBeTruthy();
+
+        fireEvent.click(screen.getByRole("button", { name: action }));
+
+        await waitFor(() => expect(markOn(NETWORK)).toBeNull());
+      },
+    );
+
+    it("does not mark rules typed by someone who is now only a Viewer", async () => {
+      const view = openAsEditor();
+      await typeRules();
+      expect(markOn(NETWORK)).toBeTruthy();
+
+      view.unmount();
+      teamRoleIs("viewer");
+      renderUi(<SandboxesSettingsPanel />);
+
+      expect(await screen.findByText(/can change these rules\./)).toBeTruthy();
+      expect(markOn(NETWORK)).toBeNull();
+    });
   });
 
   describe("the defaults card", () => {

@@ -427,21 +427,33 @@ function NetworkRulesForm(props: {
               </p>
             )}
           </div>
-          <Button
-            type="submit"
-            disabled={!edited || saving}
-            data-testid="sandboxes-network-save"
-          >
-            Save rules
-            {saving ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId="sandboxes-network-saving"
-                variant={undefined}
-                tone="muted"
-              />
+          <div className="flex flex-wrap items-center gap-2">
+            {edited && !changedMeanwhile ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={saving}
+                onClick={() => onDraft(null)}
+              >
+                Discard
+              </Button>
             ) : null}
-          </Button>
+            <Button
+              type="submit"
+              disabled={!edited || saving}
+              data-testid="sandboxes-network-save"
+            >
+              Save rules
+              {saving ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId="sandboxes-network-saving"
+                  variant={undefined}
+                  tone="muted"
+                />
+              ) : null}
+            </Button>
+          </div>
         </div>
       </form>
       <ConfirmDestructiveDialog

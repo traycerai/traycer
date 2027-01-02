@@ -53,6 +53,17 @@ export function useNetworkRulesDraft(
   );
 }
 
+/** Whether something typed is unsaved, over the rules as last read, if they were. */
+export function useNetworkRulesDraftUnsaved(
+  key: NetworkRulesDraftKey,
+  read: NetworkRulesRead | undefined,
+): boolean {
+  return useNetworkRulesDraftStore((state) => {
+    const draft = state.drafts.get(keyOf(key));
+    return draft !== undefined && isUnsaved(draft, read);
+  });
+}
+
 /** Keeps `draft` in place of the one held; `null` drops it. */
 export function keepNetworkRulesDraft(
   key: NetworkRulesDraftKey,
@@ -91,4 +102,15 @@ export function draftOverRead(
     (rules) => rules !== null && sameNetworkRules(rules, read.policy),
   );
   return shown ? { ...draft, base: read } : draft;
+}
+
+function isUnsaved(
+  draft: NetworkRulesDraft,
+  read: NetworkRulesRead | undefined,
+): boolean {
+  const { base } = read === undefined ? draft : draftOverRead(draft, read);
+  const rules = typedRulesOf(draft);
+  return [base, read ?? base].every(
+    ({ policy }) => !sameNetworkRules(rules, policy),
+  );
 }

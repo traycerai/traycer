@@ -1230,16 +1230,17 @@ running** can therefore reopen on page 1, since its rows match only once their
 hosts have answered; until then the open row and the ticks wait. A row left open
 takes the person to the page it is on now, or is folded in where it no longer
 matches. A host picker's **Manage sandboxes in Settings** opens the list
-whichever tab was last used, with the rest kept. A dot on **Setup** says a
-script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
-when idle for** and **Destroy when asleep for** rows with **Save defaults**;
-viewers see the same rows read-only. Viewers see the named editors and admins,
-with loading, failure and retry states, plus **Members**.
+whichever tab was last used, with the rest kept. A dot on **Setup** or
+**Network** says that something typed there is unsaved. On **Defaults**, editors
+see the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
+with **Save defaults**; viewers see the same rows read-only. Viewers see the named
+editors and admins, with loading, failure and retry states, plus **Members**.
 
 **Network** says which hosts the configuration's sandboxes may connect to
 (`panels/sandbox-network-section.tsx`), and is read only while its tab is shown.
 **Hosts not on the list** is **Allow connections** or **Refuse connections**, over
-the **Allowed hosts**, one per line. Editors change both with **Save rules**;
+the **Allowed hosts**, one per line. Editors change both with **Save rules**, and
+**Discard** drops what is typed, unless **Use the newer rules** is there for it;
 viewers read them under who can. Refusing with an empty list asks first. The app
 does not know what a line may be: the service names the wrong ones, which the
 form shows under the list, and the text stays. Rules that could not be read are

@@ -106,6 +106,7 @@ import {
   useSandboxConfigurations,
   type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
+import { useNetworkRulesUnsaved } from "@/hooks/sandboxes/use-network-rules";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import {
   useSandboxList,
@@ -240,6 +241,7 @@ function ConfigurationSandboxesTabs(props: {
   const listed = useConfigurationSandboxes(configuration, configurations);
   const configurationKey = configurationKeyOf(configuration);
   const { tab, selectTab } = useSandboxesTab(configurationKey);
+  const networkUnsaved = useNetworkRulesUnsaved(configuration);
   return (
     <SandboxesTabs
       // A list's order and held rows, an unsaved script, and a defaults form
@@ -274,6 +276,17 @@ function ConfigurationSandboxesTabs(props: {
           shown={tab === "network"}
         />
       }
+      networkUnsaved={networkUnsaved}
+    />
+  );
+}
+
+function UnsavedDot(): ReactNode {
+  return (
+    <span
+      role="img"
+      aria-label="Unsaved"
+      className="size-1.5 shrink-0 rounded-full bg-warning"
     />
   );
 }
@@ -294,6 +307,7 @@ function SandboxesTabs(props: {
   readonly setupEnvironmentId: string | null;
   readonly defaults: ReactNode;
   readonly network: ReactNode;
+  readonly networkUnsaved: boolean;
 }): ReactNode {
   const { listCount, setupEnvironmentId } = props;
   const setup = useSandboxSetupTab(setupEnvironmentId);
@@ -317,13 +331,7 @@ function SandboxesTabs(props: {
           data-settings-anchor={SANDBOXES_TAB_GROUPS.setup.anchor}
         >
           {SANDBOXES_TAB_GROUPS.setup.label}
-          {setup.unsaved ? (
-            <span
-              role="img"
-              aria-label="Unsaved"
-              className="size-1.5 shrink-0 rounded-full bg-warning"
-            />
-          ) : null}
+          {setup.unsaved ? <UnsavedDot /> : null}
         </TabsTrigger>
         <TabsTrigger
           value="defaults"
@@ -336,6 +344,7 @@ function SandboxesTabs(props: {
           data-settings-anchor={SANDBOXES_TAB_GROUPS.network.anchor}
         >
           {SANDBOXES_TAB_GROUPS.network.label}
+          {props.networkUnsaved ? <UnsavedDot /> : null}
         </TabsTrigger>
       </TabsList>
       {/* Every tab is mounted while hidden, so a row's result and an unsaved

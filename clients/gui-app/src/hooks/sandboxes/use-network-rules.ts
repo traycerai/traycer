@@ -14,6 +14,7 @@ import {
   type NetworkRulesWriteAnswer,
 } from "@traycer-clients/shared/environment/configuration-network-rules";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
+import { mayChangeConfiguration } from "@/components/settings/environment/configuration-source";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   onPressedSignIn,
@@ -22,6 +23,7 @@ import {
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { useCloudReadAllowed } from "@/hooks/environment/use-gitlab-projects";
+import { useSandboxDefaultsEnvironments } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -29,7 +31,14 @@ import {
   environmentMutationKeys,
   environmentQueryKeys,
 } from "@/lib/query-keys";
-import { keepNetworkRulesDraft } from "@/stores/sandboxes/network-rules-draft-store";
+import {
+  configurationEnvironmentKey,
+  type SandboxPageConfiguration,
+} from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  keepNetworkRulesDraft,
+  useNetworkRulesDraftUnsaved,
+} from "@/stores/sandboxes/network-rules-draft-store";
 
 export const NETWORK_RULES_SAVE_FAILED =
   "Couldn't save these rules. Try again.";
@@ -80,6 +89,26 @@ export function useNetworkRulesQuery(
       },
     }),
   );
+}
+
+/**
+ * Whether the configuration has typed rules its reader can still save. Reads no
+ * rules itself: it goes by the ones at hand.
+ */
+export function useNetworkRulesUnsaved(
+  configuration: SandboxPageConfiguration,
+): boolean {
+  const viewerId = useCloudChatViewerId();
+  const environment = useSandboxDefaultsEnvironments(true).get(
+    configurationEnvironmentKey(configuration),
+  );
+  const environmentId = environment?.environmentId ?? "";
+  const { data } = useNetworkRulesQuery(environmentId, false);
+  const unsaved = useNetworkRulesDraftUnsaved(
+    { viewerId, environmentId },
+    data,
+  );
+  return unsaved && mayChangeConfiguration(environment?.role ?? null);
 }
 
 export interface NetworkRulesSave {

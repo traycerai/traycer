@@ -995,4 +995,59 @@ describe("<SandboxNetworkSection />", () => {
     expect(screen.queryByText(CHANGED_MEANWHILE)).toBeNull();
     expect(saveButton()).toHaveProperty("disabled", true);
   });
+
+  it("offers Discard once something is typed, and puts the saved rules back", async () => {
+    const mounted = await openForm(new RulesServer());
+    const discard = (): HTMLElement | null =>
+      screen.queryByRole("button", { name: "Discard" });
+    expect(discard()).toBeNull();
+
+    fireEvent.click(choice("Refuse connections"));
+    typeHosts("typed.example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+
+    expect(hosts()).toHaveProperty("value", "api.example.com");
+    expect(choice("Allow connections").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(saveButton()).toHaveProperty("disabled", true);
+    expect(discard()).toBeNull();
+
+    await comeBack(mounted);
+
+    expect(hosts()).toHaveProperty("value", "api.example.com");
+    expect(discard()).toBeNull();
+    expect(mounted.server.writes).toEqual([]);
+  });
+
+  it("offers only the newer rules, not Discard, once they change under what is typed", async () => {
+    const { server } = await openForm(new RulesServer());
+    typeHosts("mine.example.com");
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+
+    server.changedByAnother({ mode: "warn", allow: ["theirs.example.com"] });
+    lookAgain();
+
+    expect(
+      await screen.findByRole("button", { name: "Use the newer rules" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  });
+
+  it("turns Discard off while a save is under way", async () => {
+    const server = new RulesServer();
+    const release = server.holdWrites();
+    await openForm(server);
+    typeHosts("mine.example.com");
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(server.writes).toHaveLength(1));
+
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    release();
+    expect(await screen.findByText("Saved")).toBeTruthy();
+  });
 });
