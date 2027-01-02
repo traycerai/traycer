@@ -11,8 +11,11 @@ export function onReadAfterNow(input: {
   readonly queryClient: QueryClient;
   readonly queryHash: string;
   readonly onAnswer: () => void;
+  /** For entries without a poll, request one replacement if the read ends unanswered. */
+  readonly retryOnce?: () => void;
 }): () => void {
   const { queryClient, queryHash, onAnswer } = input;
+  let retry = input.retryOnce;
   let begun = false;
   let stopped = false;
   const stop = (): void => {
@@ -30,8 +33,26 @@ export function onReadAfterNow(input: {
     if (event.type !== "updated" || event.query.queryHash !== queryHash) return;
     const { action } = event;
     if (action.type === "fetch") begun = true;
-    else if (action.type === "success" && action.manual !== true && begun)
+    else if (!begun) return;
+    else if (action.type === "success" && action.manual !== true) {
+      retry = undefined;
       answered();
+    } else if (
+      retry &&
+      (action.type === "error" ||
+        (action.type === "setState" && action.state.fetchStatus === "idle"))
+    ) {
+      // A cancellation with revert restores the cached status, even "success".
+      // Give the cancelling caller a turn to start its own replacement.
+      begun = false;
+      notifyManager.schedule(() => {
+        if (stopped || begun || !retry) return;
+        if (queryClient.getQueryCache().get(queryHash) !== event.query) return;
+        const refetch = retry;
+        retry = undefined;
+        refetch();
+      });
+    }
   });
   return stop;
 }

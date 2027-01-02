@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { onReadAfterNow, readNow } from "@/lib/query/read-after-now";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
@@ -58,10 +59,11 @@ function verify(queryClient: QueryClient, reads: Read[], done: () => void) {
     if (event.type === "updated" && event.action.type === "fetch")
       unstarted.delete(event.query.queryHash);
   });
-  const stops = reads.map(({ entryHash: queryHash }) =>
+  const stops = reads.map(({ entryHash: queryHash, refetch }) =>
     onReadAfterNow({
       queryClient,
       queryHash,
+      retryOnce: () => void refetch({ cancelRefetch: false }),
       onAnswer: () => {
         waiting.delete(queryHash);
         if (!waiting.size) done();
@@ -115,6 +117,10 @@ export function useNewBotVerification(input: {
   const current = useRef<string | null>(null);
   const owed = useRef<Check>(null);
   const checking = useStore(store, (state) => state.checkingNewBot === true);
+  const modelSlug = useStore(
+    store,
+    (state) => state.values.selection.modelSlug,
+  );
   const { cached, strict, version, matches } = input;
   const history = useRef<CatalogHistory>(new Map());
   const [needsMatch, setNeedsMatch] = useState(false);
@@ -160,12 +166,13 @@ export function useNewBotVerification(input: {
     // An off-screen composer must remember a reconnect without starting
     // reads or drawing the hidden box. Its model cache can be infinite-fresh.
     let refresh: (() => void) | undefined;
+    const account = readHostReadiness(client).requestContextUserId;
     const stop = client.onChange((event) => {
-      if (
-        event.reason !== "availability-recovered" ||
-        event.currentHostId !== hostId
-      )
+      if (event.reason === "auth-changed") {
+        if (readHostReadiness(client).requestContextUserId !== account) leave();
         return;
+      }
+      if (event.currentHostId !== hostId) return;
       owed.current = afterRecovery(owed.current);
       refresh?.();
     });
@@ -209,6 +216,7 @@ export function useNewBotVerification(input: {
     providerKey,
     harnessKey,
     modelKey,
+    modelSlug,
     readProviders,
     readHarnesses,
     readModels,

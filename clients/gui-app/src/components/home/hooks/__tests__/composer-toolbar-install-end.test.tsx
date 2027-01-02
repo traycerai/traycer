@@ -37,7 +37,8 @@ const providerList: {
   cached?: boolean;
   blocked?: Promise<void> | null;
   value: Pick<ProvidersListResponse, "providers"> | undefined;
-} = { value: { providers: [] } };
+  reads: number;
+} = { value: { providers: [] }, reads: 0 };
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: (client: HostClient<HostRpcRegistry>) => {
@@ -49,6 +50,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
         queryKey,
         enabled: false,
         queryFn: async () => {
+          providerList.reads += 1;
           await providerList.blocked;
           return providerList.value ?? null;
         },
@@ -99,7 +101,7 @@ interface HarnessRead {
 }
 
 const reads: HarnessRead[] = [];
-const models: Array<(available: boolean) => void> = [];
+const models: Array<(available: boolean | Error) => void> = [];
 const saved = guiAgentModelOptionSchema.parse({
   harnessId: "pi",
   slug: "saved-model",
@@ -142,9 +144,11 @@ function buildHostClient(
         "agent.gui.listModels": ({ harnessId }) =>
           harnessId !== "pi"
             ? { harnessId, models: [] }
-            : new Promise((resolve) => {
+            : new Promise((resolve, reject) => {
                 models.push((available) =>
-                  resolve({ harnessId, models: available ? [saved] : [] }),
+                  available instanceof Error
+                    ? reject(available)
+                    : resolve({ harnessId, models: available ? [saved] : [] }),
                 );
               }),
         "agent.gui.listHarnesses": () =>
@@ -200,6 +204,44 @@ function queriesNotified(): Promise<void> {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => notifyManager.schedule(resolve));
   });
+}
+
+async function warmNewBotAndReconnect(blockProviderRead: boolean) {
+  providerList.value = {
+    providers: [providerRow("pi", { status: "installed" })],
+  };
+  const providerAnswer = Promise.withResolvers<void>();
+  providerList.blocked = blockProviderRead ? providerAnswer.promise : null;
+  const bot = mountHeldPick(true);
+  await waitFor(() => expect(models).toHaveLength(1));
+  act(() => {
+    reads[0].answer([]);
+    models[0](true);
+  });
+  await waitFor(() =>
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+  );
+  act(() =>
+    bot.clients["host-a"].notifyHostAvailabilityRecovered(
+      "host-a",
+      "reconnect",
+    ),
+  );
+  await waitFor(() => {
+    expect(reads).toHaveLength(2);
+    expect(models).toHaveLength(2);
+    if (blockProviderRead) expect(providerList.reads).toBe(1);
+  });
+  return { bot, providerAnswer };
+}
+
+function queryForMethod(queryClient: QueryClient, method: string) {
+  const entry = queryClient
+    .getQueryCache()
+    .findAll({ fetchStatus: "fetching" })
+    .find((query) => query.queryKey.includes(method));
+  if (!entry) throw new Error("Missing in-flight " + method);
+  return entry;
 }
 
 /** Sets one agent's install, leaving the other agents' as they are. */
@@ -326,6 +368,7 @@ describe("the composer's hold on a pick after its install ends", () => {
   beforeEach(() => {
     reads.length = 0;
     providerList.value = { providers: [] };
+    providerList.reads = 0;
     useComposerHarnessMemoryStore.getState().resetForTests();
     useSettingsStore.setState({
       defaultSelection: {
@@ -788,6 +831,7 @@ describe("New bot with a remembered Pi model", () => {
     providerList.blocked = null;
     providerList.cached = false;
     providerList.value = undefined;
+    providerList.reads = 0;
   });
   afterEach(cleanup);
   it("keeps the pick if the harness and empty models answer before providers, including failure", async () => {
@@ -1159,4 +1203,113 @@ describe("New bot with a remembered Pi model", () => {
     expect(earlyStartSettings(bot.toolbar())).toBeNull();
     expect(bot.toolbar().selection.modelSlug).toBe("saved-model");
   });
+
+  it.each([
+    "providers.list",
+    "agent.gui.listHarnesses",
+    "agent.gui.listModels",
+  ] as const)("recovers a cancelled %s read once", async (method) => {
+    const { bot, providerAnswer } = await warmNewBotAndReconnect(
+      method === "providers.list",
+    );
+    const entry = queryForMethod(bot.queryClient, method);
+    await entry.cancel({ revert: true });
+    act(() => {
+      reads[1].answer([]);
+      models[1](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    expect(bot.toolbar().checkingNewBot).toBe(true);
+    await waitFor(() => {
+      expect(reads).toHaveLength(method === "agent.gui.listHarnesses" ? 3 : 2);
+      expect(models).toHaveLength(method === "agent.gui.listModels" ? 3 : 2);
+      expect(providerList.reads).toBe(method === "providers.list" ? 2 : 1);
+    });
+    act(() => {
+      if (method === "agent.gui.listHarnesses") reads[2].answer([]);
+      else if (method === "agent.gui.listModels") models[2](true);
+      else providerAnswer.resolve();
+    });
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+
+  it("recovers a failed model read without a catalog poll", async () => {
+    const { bot } = await warmNewBotAndReconnect(false);
+    act(() => {
+      reads[1].answer([]);
+      models[1](new Error("model read failed"));
+    });
+    await waitFor(() => expect(models).toHaveLength(3));
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => models[2](true));
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+
+  it("waits for a replacement already in flight and ignores manual writes", async () => {
+    const { bot } = await warmNewBotAndReconnect(false);
+    const entry = queryForMethod(bot.queryClient, "agent.gui.listModels");
+    await entry.cancel({ revert: true });
+    const replacement = entry.fetch();
+    act(() => {
+      reads[1].answer([]);
+      bot.queryClient.setQueryData(entry.queryKey, {
+        harnessId: "pi",
+        models: [saved],
+      });
+    });
+    await queriesNotified();
+    expect(models).toHaveLength(3);
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => models[2](true));
+    await replacement;
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+
+  it("does not request a third model read when the replacement is cancelled", async () => {
+    const { bot } = await warmNewBotAndReconnect(false);
+    const entry = queryForMethod(bot.queryClient, "agent.gui.listModels");
+    await entry.cancel({ revert: true });
+    await waitFor(() => expect(models).toHaveLength(3));
+    await entry.cancel({ revert: true });
+    await queriesNotified();
+    expect(models).toHaveLength(3);
+    expect(bot.toolbar().checkingNewBot).toBe(true);
+  });
+
+  it.each(["hide", "computer", "sign out"] as const)(
+    "drops a queued model read on %s",
+    async (change) => {
+      const { bot } = await warmNewBotAndReconnect(false);
+      const entry = queryForMethod(bot.queryClient, "agent.gui.listModels");
+      await entry.cancel({ revert: true });
+      if (change === "sign out")
+        act(() => bot.clients["host-a"].setRequestContext(null));
+      else {
+        if (change === "hide") bot.surface.active = false;
+        else bot.surface.hostId = "host-b";
+        bot.rerender();
+      }
+      await queriesNotified();
+      expect(entry.state.fetchStatus).toBe("idle");
+      if (change !== "computer") expect(models).toHaveLength(2);
+      else {
+        await waitFor(() => expect(reads[2]?.hostId).toBe("host-b"));
+        expect(models).toHaveLength(3);
+        act(() => {
+          reads[2].answer([]);
+          models[2](true);
+        });
+        await waitFor(() =>
+          expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+        );
+      }
+    },
+  );
 });
