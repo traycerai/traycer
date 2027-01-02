@@ -159,6 +159,35 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
   });
 
+  it("keeps a neutral code from a released host under Details", () => {
+    const message =
+      "Production has reached its spending limit for this month. Ravi can raise it.";
+    renderFailure("-", true, message);
+    expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText(message)).toBeDefined();
+  });
+
+  it.each([true, false])(
+    "shows a spending limit as a refusal (focused=%s)",
+    (focused) => {
+      const message = "Default has reached its spending limit for this month.";
+      const { container } = renderFailure(
+        "ENVIRONMENT_SPEND_LIMIT",
+        focused,
+        message,
+      );
+      expect(screen.getByText(message)).toBeDefined();
+      expect(
+        container.querySelector('[data-failure-presentation="interrupted"]'),
+      ).not.toBeNull();
+      expect(container.textContent).not.toMatch(
+        /couldn't reply|Details|ENVIRONMENT_SPEND_LIMIT/,
+      );
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+    },
+  );
+
   describe("a message mentioning a document", () => {
     const message =
       "Open the task of the document you mentioned first, then send the message again.";

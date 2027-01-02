@@ -1,3 +1,4 @@
+import { ENVIRONMENT_SPEND_LIMIT_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { segmentSources } from "@/stores/chats/segment-block-ids";
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { createContext } from "react";
@@ -277,8 +278,14 @@ export interface FailureRunWords {
 export function failureRunWords(
   failures: ReadonlyArray<CourierFailure>,
 ): FailureRunWords {
+  let spendingLimit: string | null = null;
   const counts = new Map<string, { count: number; broke: boolean }>();
   for (const { error } of failures) {
+    if (error.code === ENVIRONMENT_SPEND_LIMIT_CODE) {
+      // Use the latest contacts once. A count here would qualify what the Admins can do.
+      spendingLimit = error.message;
+      continue;
+    }
     const { title: sentence, broke } = failureWords(error);
     const title = sentence.replace(/\.$/, "");
     const counted = counts.get(title);
@@ -289,6 +296,8 @@ export function failureRunWords(
     text: count === 1 ? title : `${title} ${String(count)} times`,
     broke,
   }));
+  if (spendingLimit !== null)
+    reasons.push({ text: spendingLimit, broke: false });
   const broke = reasons.some((reason) => reason.broke);
   if (reasons.length === 1)
     return { title: reasons[0].text, reasons: [], broke };

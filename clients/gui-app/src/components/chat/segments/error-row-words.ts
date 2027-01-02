@@ -1,3 +1,4 @@
+import { ENVIRONMENT_SPEND_LIMIT_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
 import type { AgentFailureReason } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -102,6 +103,8 @@ export function turnRefusalCopyFor(
   code: string | null,
   message: string,
 ): SandboxRefusalCopy | null {
+  if (code === ENVIRONMENT_SPEND_LIMIT_CODE)
+    return { code, headline: message, description: "", hostDetail: null };
   if (code !== MENTION_FAILURE) return sandboxRefusalCopyFor(code, message);
   return {
     code,
@@ -115,7 +118,11 @@ export function turnRefusalCopyFor(
 }
 
 export function isSandboxRefusal(copy: SandboxRefusalCopy | null): boolean {
-  return copy !== null && copy.code !== MENTION_FAILURE;
+  return (
+    copy !== null &&
+    copy.code !== MENTION_FAILURE &&
+    copy.code !== ENVIRONMENT_SPEND_LIMIT_CODE
+  );
 }
 
 /** The same words for Find in both chat views. */

@@ -2189,6 +2189,9 @@ export const AUTH_ERROR_CODE = "auth";
  */
 export const ENV_CREDENTIAL_AUTH_ERROR_CODE = "auth_env_credential";
 
+/** A refused turn whose message is shown directly on the chat row. */
+export const ENVIRONMENT_SPEND_LIMIT_CODE = "ENVIRONMENT_SPEND_LIMIT";
+
 /**
  * Stable `ErrorEvent.code` for a turn the provider refused because its
  * command-line tool is too old for the provider's service, on a host that can

@@ -91,7 +91,10 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import { markdownArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { presentationForUntypedCode } from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
-import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import {
+  ENV_CREDENTIAL_AUTH_ERROR_CODE,
+  ENVIRONMENT_SPEND_LIMIT_CODE,
+} from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
 import { sandboxRefusalCopyFor } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
@@ -1712,9 +1715,9 @@ const NEUTRAL_ERROR_CODE = "-";
  * card's own rules. A sandbox refusal (`sandboxRefusalCopyFor`) is shown as
  * its own copy, with the host's message only where the card shows it, so
  * the copy carries the refusal's code and that detail alone. Otherwise the
- * message is shown (behind the card's details), and the code only steers
+ * message is shown on the card or under Details, and the code only steers
  * the card: one it vouches for (`presentationForUntypedCode`, the credential
- * settings action) is kept, and any other becomes a neutral code, so the
+ * settings action, a spending refusal) is kept. Other codes become neutral so the
  * card still reads the row by its code and never by a message prefix.
  */
 function errorCardText(
@@ -1734,6 +1737,7 @@ function errorCardText(
   if (code === null || code.length === 0) return { code: null, message };
   const vouched =
     presentationForUntypedCode(code) !== null ||
+    code === ENVIRONMENT_SPEND_LIMIT_CODE ||
     code === ENV_CREDENTIAL_AUTH_ERROR_CODE;
   return { code: vouched ? code : NEUTRAL_ERROR_CODE, message };
 }

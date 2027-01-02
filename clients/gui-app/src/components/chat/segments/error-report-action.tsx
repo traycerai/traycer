@@ -1,3 +1,4 @@
+import { ENVIRONMENT_SPEND_LIMIT_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { useCallback, type ReactNode } from "react";
 import type { RoutingSettledNotice } from "@/components/chat/fallback/routing-settled-card";
 import { routingSettledReportText } from "@/components/chat/fallback/routing-receipt";
@@ -70,6 +71,7 @@ export function ErrorReportAction(props: {
       ),
     [code, hostTimestamp, message, recoverable, turnId, settledNotice],
   );
+  if (code === ENVIRONMENT_SPEND_LIMIT_CODE) return null;
   return (
     <ReportIssueAction
       context={buildReportContext}

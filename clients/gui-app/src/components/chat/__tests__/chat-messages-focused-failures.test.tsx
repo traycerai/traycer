@@ -271,6 +271,67 @@ describe("failed turns in a row, in a bot's focused view", () => {
     );
   });
 
+  it.each([
+    "Production has reached its spending limit for this month. Meera, Ravi can raise it.",
+    "Default has reached its spending limit for this month.",
+  ])("keeps one Retry and the projected refusal: %s", async (message) => {
+    offerRecovery(false);
+    const attempts = [7, 8].map((index) => {
+      const error = brokenTurn(index);
+      const copy = anchorErrorCopy(
+        errorBlockSchema.parse({
+          type: "error",
+          blockId: error.id,
+          status: "errored",
+          timestamp: FAILED_AT + index * SECOND,
+          recoverable: true,
+          failure: null,
+          code: "ENVIRONMENT_SPEND_LIMIT",
+          message,
+        }),
+        false,
+      );
+      return failedRowAt(index, index, {
+        ...error,
+        code: copy.code,
+        message: copy.message,
+      });
+    });
+    mount(scene(null, [ROWS[0], ...attempts]));
+    await settle();
+    const row = screen.getByTestId("failure-card");
+    expect(within(row).getByText(message)).toBeDefined();
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(row.textContent).not.toMatch(
+      /The bot stopped|couldn't reply|2 times/,
+    );
+  });
+
+  it("counts all four failures without attaching a retry count to the Admin's action", async () => {
+    offerRecovery(false);
+    const message =
+      "Production has reached its spending limit for this month. Ravi can raise it.";
+    const attempts = [1, 2, 3].map((index) =>
+      failedRowAt(index, index, {
+        ...brokenTurn(index),
+        code: "ENVIRONMENT_SPEND_LIMIT",
+        message,
+      }),
+    );
+    const signIn = failedRowAt(4, 4, {
+      ...brokenTurn(4),
+      failure: { reason: "auth" },
+      code: "-",
+      message: providerSignedOutMessage("codex"),
+    });
+    mount(scene(null, [ROWS[0], ...attempts, signIn]));
+    await settle();
+    const card = within(screen.getByTestId("failure-card"));
+    expect(card.getByText("4 replies failed")).toBeDefined();
+    expect(card.getByText(message)).toBeDefined();
+    expect(card.getByText("Codex couldn’t reply")).toBeDefined();
+  });
+
   it("are one card with one set of buttons while the bot is stopped on them", async () => {
     offerRecovery(false);
     mount(scene(null, ROWS));
