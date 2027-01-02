@@ -51,18 +51,28 @@ function disconnectActions({
   };
 }
 
+export function ConnectorAudience({ every }: { every: boolean }) {
+  return (
+    <div className="grid min-w-0 gap-1 text-ui-xs">
+      {every ? <strong>Available to every bot</strong> : null}
+      <span className="text-muted-foreground">
+        Bots listen only where you set them up.
+      </span>
+    </div>
+  );
+}
+
 export function ConnectorDisconnectActions(
   props: SharedActions<AffectedHome> & {
+    readonly busy: boolean;
     readonly hereEffect: string;
     readonly allEffect: string;
   },
 ) {
   const { here, everywhere } = disconnectActions(props);
+  if (!here && !everywhere) return null;
   return (
     <ConnectorRowPanel>
-      <span className="text-ui-xs text-muted-foreground">
-        Bots listen only where you set them up.
-      </span>
       <Separator />
       <div className="grid gap-2 text-ui-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -75,7 +85,7 @@ export function ConnectorDisconnectActions(
           <Button
             variant="outline"
             size="sm"
-            disabled={!here}
+            disabled={props.busy || !here}
             onClick={here ?? undefined}
           >
             Remove here
@@ -93,7 +103,7 @@ export function ConnectorDisconnectActions(
           <Button
             variant="destructive"
             size="sm"
-            disabled={!everywhere}
+            disabled={props.busy || !everywhere}
             onClick={everywhere ?? undefined}
           >
             Disconnect everywhere

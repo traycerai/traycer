@@ -17,7 +17,7 @@ interface Props {
   onCancel: () => void;
   onOpen?: () => void;
   review: ReactNode;
-  detail: ReactNode;
+  detail: { every: ReactNode; limited: ReactNode } | null;
   button: string;
 }
 
@@ -39,24 +39,31 @@ export function SharingPicker(props: Props) {
       props.onSubmit({ kind, environmentId: ctx.home.id });
     else props.onSubmit({ kind });
   };
+  const detail =
+    (open ? kind : initial.kind) === "includingFuture"
+      ? props.detail?.every
+      : props.detail?.limited;
   if (!open)
     return (
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={props.busy}
-        onClick={() => {
-          props.onOpen?.();
-          setOpen(true);
-        }}
-      >
-        Who gets it
-        {initial.kind === "includingFuture" ? (
-          <span className="text-muted-foreground">
-            Every {ctx.home.owner} environment
-          </span>
-        ) : null}
-      </Button>
+      <>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={props.busy}
+          onClick={() => {
+            props.onOpen?.();
+            setOpen(true);
+          }}
+        >
+          Who gets it
+          {initial.kind === "includingFuture" ? (
+            <span className="text-muted-foreground">
+              Every {ctx.home.owner} environment
+            </span>
+          ) : null}
+        </Button>
+        {detail}
+      </>
     );
   const disabled = props.busy || Boolean(props.review);
   const available = canApply(props, kind, chosen);
@@ -122,7 +129,7 @@ export function SharingPicker(props: Props) {
           Includes future ones.
         </p>
       </RadioGroup>
-      {props.detail}
+      {detail}
       {props.review}
       <div className="flex flex-wrap justify-end gap-2">
         <Button

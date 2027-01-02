@@ -367,8 +367,17 @@ describe("scoped connector setup access", () => {
     );
     mount(ctx, { ...inventory, capabilities: ["shareWithFuture"] });
     await user.click(screen.getByRole("button", { name: "Who gets it" }));
+    expect(screen.queryByText("Available to every bot")).toBeNull();
     await user.click(screen.getByRole("radio", { name: /Every environment/ }));
+    expect(screen.getByText("Available to every bot")).toBeDefined();
+    expect(
+      screen.getByText("Bots listen only where you set them up."),
+    ).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByText("Available to every bot")).toBeDefined();
+    expect(
+      screen.getByText("Bots listen only where you set them up."),
+    ).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Add custom" }));
     await waitFor(() => expect(requests).toHaveLength(1));
     await user.click(screen.getByRole("button", { name: "Notion" }));

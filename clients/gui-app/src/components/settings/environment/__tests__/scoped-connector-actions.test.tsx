@@ -42,6 +42,8 @@ afterEach(() => {
 
 function show(
   state:
+    | "viewer"
+    | "localEditor"
     | "shared"
     | "excluded"
     | "locked"
@@ -53,16 +55,19 @@ function show(
 ) {
   let first = true;
   const { ctx, requests } = scopedSession(
-    [
-      "read",
-      "readSettings",
-      "changeSettings",
-      "shareFrom",
-      "shareInto",
-      "shareWithFuture",
-      "disconnectHere",
-      "retireEverywhere",
-    ],
+    state === "viewer"
+      ? ["read", "readSettings"]
+      : [
+          "read",
+          "readSettings",
+          "changeSettings",
+          "shareFrom",
+          "shareInto",
+          ...(state === "localEditor"
+            ? []
+            : ["shareWithFuture", "retireEverywhere"]),
+          "disconnectHere",
+        ],
     [
       "scoped.connector.changeScope",
       "scoped.connector.retire",
@@ -86,6 +91,7 @@ function show(
       return { ...inventory, environmentId: null, installations: [] };
     },
   );
+  if (state === "viewer") ctx.home = { ...ctx.home, role: "Viewer" };
   const home = {
     environmentId: HOME_ID,
     name: ctx.home.name,
@@ -371,4 +377,47 @@ it("can retire a team-wide connection and narrow it to editable places without l
     add: [],
     remove: ["env_00000000000000000000000002"],
   });
+});
+
+it("keeps both destructive actions out of the Viewer row", () => {
+  show("viewer", undefined);
+  expect(
+    screen.getByText("Bots listen only where you set them up."),
+  ).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Remove here" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Disconnect everywhere" }),
+  ).toBeNull();
+});
+
+it.each(["localEditor", "shared"] as const)(
+  "shows saved sharing and listening scope before any picker opens for %s",
+  (state) => {
+    show(state, undefined);
+    expect(screen.getByText("Available to every bot")).toBeDefined();
+    expect(
+      screen.getByText("Bots listen only where you set them up."),
+    ).toBeDefined();
+    if (state === "localEditor")
+      expect(screen.queryByRole("button", { name: /Who gets it/ })).toBeNull();
+  },
+);
+
+it("keeps the released catalogue when a directory omits connector inventory", () => {
+  const { ctx, requests } = scopedSession(
+    ["read", "readSettings", "shareInto", "shareFrom"],
+    ["scoped.directory.list"],
+    () => {
+      throw new Error("Unexpected inventory read");
+    },
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ScopedConnectors ctx={ctx}>
+        <div>Released catalogue</div>
+      </ScopedConnectors>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("Released catalogue")).toBeDefined();
+  expect(requests).toHaveLength(0);
 });

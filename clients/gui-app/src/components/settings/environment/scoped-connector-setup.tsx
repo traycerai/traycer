@@ -42,6 +42,7 @@ import {
   setupHeaders,
 } from "./scoped-connector-intent";
 import { ItemFailure } from "./item-sharing";
+import { ConnectorAudience } from "./shared-item-actions";
 import { SharingPicker } from "./sharing-picker";
 import { canShare, itemsKey, supports, type ItemContext } from "./scoped-items";
 
@@ -269,7 +270,7 @@ export function ConnectorSetupPanel(
           canShare(ctx, { kind: "here", environmentId: id })
         }
         futureAllowed={maySetUp(props, { kind: "includingFuture" })}
-        detail={null}
+        detail={{ every: <ConnectorAudience every />, limited: null }}
         review={null}
         button="Apply"
         onOpen={() => setChoosing(true)}

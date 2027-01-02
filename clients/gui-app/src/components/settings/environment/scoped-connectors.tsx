@@ -51,7 +51,10 @@ import {
   ConnectorRowHead,
   ConnectorStatus,
 } from "./connector-list-row";
-import { ConnectorDisconnectActions } from "./shared-item-actions";
+import {
+  ConnectorAudience,
+  ConnectorDisconnectActions,
+} from "./shared-item-actions";
 import { ItemFailure, ItemRead } from "./item-sharing";
 import { ConnectorSetupPanel } from "./scoped-connector-setup";
 import {
@@ -211,7 +214,6 @@ function ConnectorSharing({
   const { ctx, inventory, row } = props;
   const [pickerVersion, closePicker] = useState(0);
   const ids = row.usedIn.map((entry) => entry.environmentId);
-  if (singleEnvironment(inventory, row.provider)) return null;
   const future =
     ctx.owner.capabilities.includes("shareWithFuture") &&
     inventory.capabilities.includes("shareWithFuture");
@@ -219,7 +221,8 @@ function ConnectorSharing({
   const initial: ShareScope = broad
     ? { kind: "includingFuture" }
     : { kind: "fixed", environmentIds: ids };
-  if (broad && !future) return null;
+  if (singleEnvironment(inventory, row.provider) || (broad && !future))
+    return <ConnectorAudience every={broad} />;
 
   // Narrowing an all-environments policy requires rights on the places
   // kept. Editing a fixed list requires rights on the places removed too.
@@ -229,7 +232,7 @@ function ConnectorSharing({
     (row.capabilities.includes("shareFrom") &&
       ctx.home.capabilities.includes("shareFrom") &&
       editable.length === ids.length);
-  if (!canSelect && !future) return null;
+  if (!canSelect && !future) return <ConnectorAudience every={broad} />;
   return (
     <SharingPicker
       key={pickerVersion}
@@ -251,14 +254,10 @@ function ConnectorSharing({
         save(scope);
       }}
       onCancel={() => undefined}
-      detail={
-        <div className="grid gap-1 border-t border-border pt-3 text-ui-xs">
-          <strong>Available to every bot</strong>
-          <span className="text-muted-foreground">
-            Bots listen only where you set them up.
-          </span>
-        </div>
-      }
+      detail={{
+        every: <ConnectorAudience every />,
+        limited: <ConnectorAudience every={false} />,
+      }}
       review={null}
       button="Apply"
     />
@@ -434,16 +433,19 @@ export function Connector(
           }
         />
       ) : null}
-      {canChange ? (
-        <ConnectorRowPanel>
+      <ConnectorRowPanel>
+        {canChange ? (
           <ConnectorSharing
             props={props}
             busy={change.busy}
             save={(scope) => change.write(scopeChange(props, scope))}
           />
-        </ConnectorRowPanel>
-      ) : null}
+        ) : (
+          <ConnectorAudience every={row.scope === "includingFuture"} />
+        )}
+      </ConnectorRowPanel>
       <ConnectorDisconnectActions
+        busy={change.busy}
         home={ctx.home}
         affected={affected}
         hereEffect={
@@ -456,10 +458,8 @@ export function Connector(
         }
         allEffect={names}
         ownerRetire={retire}
-        disconnectHere={here && !change.busy ? remove : null}
-        disconnectEverywhere={
-          retire && !change.busy ? () => change.setConfirm(true) : null
-        }
+        disconnectHere={here ? remove : null}
+        disconnectEverywhere={retire ? () => change.setConfirm(true) : null}
       />
       {change.error ? <ItemFailure retry={null} /> : null}
       <Dialog open={change.confirm} onOpenChange={change.setConfirm}>
@@ -498,8 +498,10 @@ export function ScopedConnectors({
   children: ReactNode;
 }) {
   const source = useEnvironmentCloud();
-  const enabled =
-    source !== null && supports(ctx, "scoped.connector.inventory");
+  const released =
+    !supports(ctx, "scoped.connector.inventory") ||
+    (ctx.home.personal && ctx.home.isDefault && ctx.owner.total === 1);
+  const enabled = source !== null && !released;
   const queryFn = async () =>
     verifyInventory(
       await scopedAuthn(openCloud(source), ctx.identity, {
@@ -526,6 +528,7 @@ export function ScopedConnectors({
       meta: signInReadMeta(ctx.identity.userId, null),
     }),
   );
+  if (released) return children;
   const inventory = query.data;
   return (
     <ItemRead
