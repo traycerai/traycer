@@ -367,8 +367,16 @@ describe("useTaskMoveQuery polling", () => {
     });
     await vi.advanceTimersByTimeAsync(59_999);
     expect(getCalls()).toHaveLength(1);
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "refused",
+      code: "UNKNOWN",
+    });
     await vi.advanceTimersByTimeAsync(1);
     expect(getCalls()).toHaveLength(2);
+    view.rerender();
+    expect(view.result.current.data).toMatchObject({
+      move: { state: "requested" },
+    });
     harness.taskMove.mockResolvedValue(
       answered(baseMove({ state: "cancelled", endReason: "declined" }), true),
     );

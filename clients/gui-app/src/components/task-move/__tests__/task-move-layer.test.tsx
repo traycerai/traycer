@@ -347,7 +347,7 @@ describe("task move progress layer", () => {
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
-  it.each(["preparing", "requested", "unavailable"] as const)(
+  it.each(["preparing", "requested", "unavailable", "interrupted"] as const)(
     "only cancels the same unanswered request after reading %s",
     async (state) => {
       useTaskMoveDialogStore.getState().reset();
@@ -365,6 +365,9 @@ describe("task move progress layer", () => {
       });
       if (state === "unavailable")
         harness.taskMove.mockResolvedValue({ kind: "unavailable" });
+      const read = Promise.withResolvers<unknown>();
+      if (state === "interrupted")
+        harness.taskMove.mockReturnValueOnce(read.promise);
       const client = new QueryClient();
       client.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
         kind: "move",
@@ -378,6 +381,18 @@ describe("task move progress layer", () => {
         button.click();
         if (state === "requested") button.click();
       });
+      if (state === "interrupted") {
+        await act(() =>
+          client.cancelQueries({
+            queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+          }),
+        );
+        read.resolve({
+          kind: "move",
+          move: { ...harness.move, state: "preparing" },
+          startsAllowed: true,
+        });
+      }
       await waitFor(() =>
         expect(client.isFetching() + client.isMutating()).toBe(0),
       );

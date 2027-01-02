@@ -318,11 +318,44 @@ const CLEAN_INPUTS: MoveInputs = {
   },
 };
 
+const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
+  {
+    userId: "user-me",
+    label: "You",
+    sub: "Admin · no request needed",
+    isSelf: true,
+  },
+  { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
+  { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
+];
+
 const PERSON_INPUTS: MoveInputs = {
   ...INPUTS,
   direction: "team-to-person",
   sourceEnvironmentId: "env-acme",
-  collaborators: undefined,
+  collaborators: {
+    directUsers: [],
+    teams: [],
+    flatRows: [],
+    ownerTeam: {
+      key: "team-acme",
+      teamId: "team-acme",
+      teamName: "Acme Platform",
+      role: "owner",
+      members: MEMBERS.map(({ userId, label, isSelf }) => ({
+        key: userId,
+        userId,
+        displayName: isSelf ? "Jordan Lee" : label,
+        email: "",
+        handle: "",
+        avatarUrl: null,
+        role: "editor",
+        accessSource: "team",
+        teamId: "team-acme",
+        teamName: "Acme Platform",
+      })),
+    },
+  },
   teamName: "Personal",
   environmentId: "env-me",
   chats: INPUTS.chats
@@ -526,17 +559,6 @@ const PERSON_LOCAL_INPUTS: MoveInputs = {
   targets: [],
   notInPersonal: ["Personal MacBook Pro"],
 };
-
-const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
-  {
-    userId: "user-me",
-    label: "You",
-    sub: "Admin · no request needed",
-    isSelf: true,
-  },
-  { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
-  { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
-];
 
 const NO_OP = () => undefined;
 

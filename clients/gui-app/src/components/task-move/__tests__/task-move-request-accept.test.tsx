@@ -29,7 +29,10 @@ import {
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
-import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
+import {
+  useSendTaskMoveRequest,
+  useTaskMoveQuery,
+} from "@/hooks/task-move/use-task-move-calls";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   moveDraftKey,
@@ -40,6 +43,7 @@ import { TaskMoveSubmenu } from "../task-move-submenu";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  generation: 1,
   loading: false,
   personalAvailable: true,
   current: undefined as TaskMove | null | undefined,
@@ -67,12 +71,13 @@ const harness = vi.hoisted(() => ({
       ) => void
     >(),
 }));
+const signInSource = signalSource("user-me");
 const auth = {
-  ...signalSource("user-me").auth,
+  ...signInSource.auth,
   taskMove: harness.taskMove,
   chosenSignIn: () => ({
     userId: "user-me",
-    identityGeneration: 1,
+    identityGeneration: harness.generation,
     accountGeneration: 1,
     sessionFamily: "fixture-session",
   }),
@@ -211,6 +216,7 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
       preview: null,
     },
     loading: harness.loading,
+    source: { kind: "team", name: "Acme Platform" },
     recheckingSources: false,
     refreshSources: harness.checkAgain,
     failed: harness.warning === "missing",
@@ -255,6 +261,7 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 }
 beforeEach(() => {
   queryClient = new QueryClient();
+  harness.generation = 1;
   harness.loading = false;
   harness.personalAvailable = true;
   harness.requesterId = "user-dana";
@@ -574,21 +581,302 @@ describe("task move request acceptance", () => {
         <TaskMoveDialogHost />
       </QueryClientProvider>,
     );
-    useTaskMoveDialogStore.getState().openRequest({
-      taskId: "task-1",
-      taskTitle: "Checkout latency",
-      environmentId: "env-acme",
-      teamName: "Acme Platform",
-    });
+    useTaskMoveDialogStore.getState().openRequest(pickerTarget);
   }
 
-  it("shows a waiting request before choosing and reopens the picker after cancelling", async () => {
-    harness.current = {
+  const pickerTarget = {
+    taskId: "task-1",
+    taskTitle: "Checkout latency",
+    environmentId: "env-acme",
+    teamName: "Acme Platform",
+  };
+  function outgoing(): TaskMove {
+    return {
       ...request(),
       requestedByUserId: "user-me",
       to: { kind: "personal", userId: "user-dana" },
       expiresAt: Date.now() + 86400000,
     };
+  }
+
+  async function enabled(name: string) {
+    await screen.findByRole("button", { name });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    return screen.getByRole("button", { name });
+  }
+
+  function openRequestState(state: string) {
+    if (state === "personal") harness.requesterId = "user-me";
+    if (state === "unknown" || state === "personal" || state === "mine") {
+      mountAccept();
+      return;
+    }
+    if (state === "direct" || state === "waiting") harness.current = outgoing();
+    if (state === "answered")
+      harness.current = {
+        ...outgoing(),
+        state: "cancelled",
+        endReason: "declined",
+      };
+    if (state === "direct") {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TaskMoveDialogHost />
+        </QueryClientProvider>,
+      );
+      useTaskMoveDialogStore.getState().openOverview(pickerTarget);
+    } else mountPicker();
+  }
+
+  async function reopenReview(personal: boolean) {
+    const label = personal ? "Move to Personal" : "Accept and move";
+    await enabled(label);
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const store = useTaskMoveDialogStore.getState();
+    if (personal) store.openRequest(pickerTarget);
+    else {
+      const server = harness.taskMove.getMockImplementation();
+      if (!server) throw new Error("Missing task move transport");
+      harness.taskMove.mockImplementation((call) => {
+        if (call.op !== "get") return server(call);
+        harness.taskMove.mockImplementation(server);
+        return Promise.resolve({ kind: "refused", code: "UNKNOWN" });
+      });
+      store.openAccept({ ...pickerTarget, moveId: MOVE_ID });
+    }
+    if (!personal)
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryState(taskMoveQueryKeys.move("user-me", "task-1"))
+            ?.errorUpdateCount,
+        ).toBeGreaterThan(0),
+      );
+    await enabled(label);
+    expect(screen.queryByText("A request is waiting")).toBeNull();
+    expect(calls("request")).toHaveLength(0);
+    expect(calls("start")).toHaveLength(0);
+    await userEvent.click(await enabled(personal ? "Cancel" : "Decline"));
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+  }
+
+  function receiveNotification() {
+    renderHook(() => useTaskMoveQuery("task-1", { invitations: "older" }), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+  }
+
+  const actions = {
+    "Send request": "request",
+    "Cancel request": "cancel",
+    "Accept and move": "start",
+    Decline: "decline",
+    Cancel: "decline",
+  } as const;
+  type Action = keyof typeof actions;
+  type Reply = "ok" | "lost" | "refused" | "notification" | "new sign-in";
+
+  async function checkAfterPress(press: Action, outcome: Reply) {
+    if (outcome === "new sign-in") {
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+        }),
+      );
+      expect(useTaskMoveDialogStore.getState().attempts.size).toBe(0);
+      expect(harness.toastError).not.toHaveBeenCalled();
+      await enabled(press);
+      if (press === "Decline" || press === "Accept and move") {
+        await enabled("Accept and move");
+        await userEvent.click(await enabled("Decline"));
+        await waitFor(() =>
+          expect(calls("decline")).toHaveLength(press === "Decline" ? 2 : 1),
+        );
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      }
+      return;
+    }
+    if (press === "Cancel request" && outcome === "ok") {
+      harness.refuse = true;
+      await userEvent.click(
+        await screen.findByRole("radio", { name: /Dana Reed/ }),
+      );
+      await userEvent.click(await enabled("Send request"));
+      await screen.findByText("The task isn’t in the cloud yet");
+      await enabled("Check again");
+      return;
+    }
+    if (outcome === "ok" || outcome === "notification") {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      return;
+    }
+    if (
+      outcome === "refused" &&
+      (press === "Send request" || press === "Accept and move")
+    ) {
+      await screen.findByText("The task isn’t in the cloud yet");
+      await userEvent.click(await enabled("Check again"));
+    } else {
+      const lost = {
+        "Cancel request": "Couldn't cancel. Try again.",
+        "Send request": "Couldn't send the request. Try again.",
+        "Accept and move": "Couldn't start the move. Try again.",
+        Decline: "Couldn't decline. Try again.",
+        Cancel: "Couldn't cancel the move",
+      };
+      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+        outcome === "lost" ? lost[press] : "This move can't be cancelled now.",
+      );
+    }
+    await enabled(press);
+  }
+
+  // Exercise only actions that are available in the given state. The next
+  // press stays on the same mounted dialog to detect stale answers and locks.
+  const replies = [
+    "ok",
+    "refused",
+    "lost",
+    "notification",
+    "new sign-in",
+  ] as const;
+  const cases = replies.flatMap(
+    (reply) =>
+      [
+        [reply === "lost" ? "answered" : "none", "Send request", reply],
+        ["waiting", "Cancel request", reply],
+        ["mine", "Accept and move", reply],
+        ["mine", "Decline", reply],
+        ["personal", "Cancel", reply],
+      ] as const,
+  );
+  it.each([
+    ...cases,
+    ["direct", "Cancel request", "notification"],
+    ["personal", "close and reopen", "ok"],
+    ["unknown", "close and reopen", "ok"],
+  ] as const)("%s / %s / %s", async (state, press, outcome) => {
+    openRequestState(state);
+    if (press === "close and reopen") return reopenReview(state === "personal");
+    if (press === "Send request")
+      await userEvent.click(
+        await screen.findByRole("radio", { name: /Dana Reed/ }),
+      );
+    const button = await enabled(press);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const server = harness.taskMove.getMockImplementation();
+    if (!server) throw new Error("Missing task move transport");
+    const gate = Promise.withResolvers<void>();
+    const preflight = outcome === "notification" && press === "Cancel request";
+    const intercepted = preflight ? "get" : actions[press];
+    harness.taskMove.mockClear().mockImplementation(async (call) => {
+      if (call.op !== intercepted) return server(call);
+      await gate.promise;
+      if (outcome === "refused")
+        return {
+          kind: "refused",
+          code:
+            call.op === "cancel" || call.op === "decline"
+              ? "CANCEL_NOT_ALLOWED"
+              : "TASK_LOCAL_ONLY",
+        };
+      if (outcome === "lost" || outcome === "new sign-in")
+        throw new Error("Lost reply");
+      if (call.op === "request") {
+        harness.current = outgoing();
+        return { kind: "move", move: harness.current, startsAllowed: true };
+      }
+      return server(call);
+    });
+    fireEvent.click(button);
+    await waitFor(() => expect(harness.taskMove).toHaveBeenCalled());
+    if (press === "Cancel request")
+      expect(harness.taskMove.mock.calls[0][0].op).toBe("get");
+    await waitFor(() => expect(calls(intercepted)).toHaveLength(1));
+    if (outcome === "notification") {
+      receiveNotification();
+      await waitFor(() =>
+        expect(calls("get").length).toBeGreaterThanOrEqual(preflight ? 2 : 1),
+      );
+      if (preflight)
+        harness.current = {
+          ...outgoing(),
+          state: "preparing",
+          targetHostId: "host-second",
+        };
+    }
+    if (outcome === "new sign-in")
+      act(() => {
+        harness.generation++;
+        signInSource.move("change");
+      });
+    gate.resolve();
+    await waitFor(() =>
+      expect(queryClient.isMutating() + queryClient.isFetching()).toBe(0),
+    );
+    harness.taskMove.mockImplementation(server);
+    expect(calls(actions[press])).toHaveLength(preflight ? 0 : 1);
+    if (preflight) {
+      await screen.findByText("It’s already moving");
+      expect(screen.queryByRole("button", { name: press })).toBeNull();
+      return;
+    }
+    if (outcome === "lost" && press === "Accept and move") {
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
+      try {
+        await act(() =>
+          queryClient.refetchQueries({
+            queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+          }),
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    }
+    await checkAfterPress(press, outcome);
+  });
+
+  it("retires a competing Send refusal when the winning request closes", async () => {
+    const server = harness.taskMove.getMockImplementation();
+    if (!server) throw new Error("Missing task move transport");
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op !== "request") return server(call);
+      harness.current = outgoing();
+      return Promise.resolve({ kind: "refused", code: "TASK_MOVING" });
+    });
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /Dana Reed/ }),
+    );
+    await userEvent.click(await enabled("Send request"));
+    await screen.findByText("A request is waiting");
+    harness.current = {
+      ...outgoing(),
+      state: "cancelled",
+      endReason: "declined",
+    };
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+      }),
+    );
+    await enabled("Send request");
+    expect(calls("request")).toHaveLength(1);
+  });
+
+  it("shows a waiting request before choosing and reopens the picker after cancelling", async () => {
+    harness.current = outgoing();
     mountPicker();
     await screen.findByText("A request is waiting");
     expect(screen.queryByRole("radio")).toBeNull();

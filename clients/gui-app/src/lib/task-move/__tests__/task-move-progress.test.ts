@@ -450,7 +450,7 @@ describe("task move progress", () => {
         defaultSurroundings,
         "Checkout",
       )?.line,
-    ).toBe("The move was cancelled.");
+    ).toBe("The move was cancelled. “Checkout” stays with Acme Platform.");
   });
 
   it("keeps names private if the sender's name is an address", () => {

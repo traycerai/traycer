@@ -568,6 +568,7 @@ test("recipient screen enables Decline immediately and guards physical host secr
   page,
 }) => {
   const dialog = await open(page, "accept");
+  await expect(dialog).toContainText("Everyone in Acme Platform (3)");
   await expect(dialog).toContainText("Move “Checkout Flow Redesign”");
   await expect(dialog.getByTestId("task-move-decline")).toBeEnabled();
   await expect(dialog.getByTestId("task-move-start")).toHaveText(
@@ -584,6 +585,7 @@ test("a waiting request offers cancellation and Close before the picker", async 
   page,
 }) => {
   const dialog = await open(page, "blocked-request");
+  await expect(dialog).toContainText("Everyone in Acme Platform (3)");
   await expect(dialog.getByText("A request is waiting")).toBeVisible();
   await expect(dialog).toContainText("Alex Rivera has until");
   await expect(

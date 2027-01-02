@@ -1,4 +1,5 @@
-import { useRef } from "react";
+import { useQueryClient, type Query } from "@tanstack/react-query";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { toast } from "sonner";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
@@ -8,6 +9,7 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import {
   useTaskMoveQuery,
+  useMoveWriter,
   isOpenMoveRequest,
   useTaskMoveSendMutation,
   type TaskMoveRead,
@@ -22,6 +24,9 @@ import {
 import type { TaskMoveAcceptTarget } from "@/stores/task-move/task-move-dialog-store";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 
+// The task bar and both dialogs can all target the same request.
+const cancelling = new WeakSet<Query<TaskMoveRead>>();
+
 /** A recipient can accept between showing Cancel and pressing it. */
 export function useCancelMoveRequest(
   taskId: string,
@@ -30,11 +35,20 @@ export function useCancelMoveRequest(
   onAnswer: ((answer: TaskMoveRead) => void) | null,
 ) {
   const send = useTaskMoveSendMutation(onAnswer);
-  const checking = useRef(false);
-  async function cancelIfOpen(moveId: string) {
+  const client = useQueryClient();
+  const { viewerId, current } = useMoveWriter();
+  async function cancelIfOpen(moveId: string, query: Query<TaskMoveRead>) {
+    const before = query.state.dataUpdateCount;
     const { data, isError } = await refetch();
-    if (!stillCurrent()) return;
-    if (isError || data?.kind !== "move") {
+    if (!current() || !stillCurrent()) return;
+    // A cancelled refetch can resolve to the cached success. Only a new
+    // answer for this task can authorize cancellation.
+    if (
+      isError ||
+      data?.kind !== "move" ||
+      query.state.dataUpdateCount === before ||
+      query.state.data !== data
+    ) {
       toast("Couldn't check the request. Try again.");
       return;
     }
@@ -46,10 +60,14 @@ export function useCancelMoveRequest(
         });
   }
   function cancelRequest(moveId: string) {
-    if (checking.current || send.isPending) return;
-    checking.current = true;
-    return cancelIfOpen(moveId).finally(() => {
-      checking.current = false;
+    const query = client.getQueryCache().find<TaskMoveRead>({
+      queryKey: taskMoveQueryKeys.move(viewerId, taskId),
+      exact: true,
+    });
+    if (!query || cancelling.has(query) || send.isPending) return;
+    cancelling.add(query);
+    return cancelIfOpen(moveId, query).finally(() => {
+      cancelling.delete(query);
     });
   }
   return { send, cancelRequest };

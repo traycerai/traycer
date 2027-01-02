@@ -27,10 +27,12 @@ import {
 import { Dialog } from "@/components/ui/dialog";
 import type { TeamRole } from "@/components/settings/members/types";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
+import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import {
   useSendTaskMoveRequest,
+  ownReview,
   useTaskMoveDeclining,
   useTaskMovePreviewQuery,
   useTaskMoveQuery,
@@ -318,14 +320,15 @@ function TaskMoveAcceptDialog(props: {
     return true;
   };
 
-  const answering = useRef(false);
+  const signIn = useSignInLifetime();
+  const answering = useRef<string | null>(null);
   function beginAnswer() {
-    if (answering.current) return false;
-    answering.current = true;
+    if (!signIn || answering.current === signIn) return false;
+    answering.current = signIn;
     return true;
   }
   function finishAnswer() {
-    answering.current = false;
+    if (answering.current === signIn) answering.current = null;
   }
   const decline = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "decline") return;
@@ -600,12 +603,15 @@ function useChangedMoveNotice(
   }, [changedLine, reset, previewCode, onRequestRefused, client]);
 }
 
-// Each start triggers a get. A chat refusal also triggers a preview for
+// Sending or starting triggers a get. A chat refusal can also trigger a preview for
 // the current answers, which may point at an editable private selection.
-function currentStartResult(
-  send: UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall>,
+function currentWriteResult(
+  send: Pick<
+    UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall>,
+    "data" | "submittedAt"
+  >,
   current: UseQueryResult<TaskMoveRead>,
-  preview: UseQueryResult<TaskMovePreviewRead>,
+  preview: UseQueryResult<TaskMovePreviewRead> | null,
 ) {
   const sent = send.data;
   if (sent?.kind !== "refused") return sent;
@@ -613,6 +619,7 @@ function currentStartResult(
     return undefined;
   if (
     sent.code === "CHAT_NOT_MOVABLE" &&
+    preview &&
     preview.dataUpdatedAt >= send.submittedAt &&
     !preview.isPlaceholderData
   )
@@ -658,7 +665,7 @@ function useReviewedMove(
     onRequestRefused: accept?.onRequestRefused ?? null,
   });
   const move = current.data?.kind === "move" ? current.data.move : null;
-  const sent = currentStartResult(send, current, previewQuery);
+  const sent = currentWriteResult(send, current, previewQuery);
   const failed = [
     refreshFailed,
     current.isError,
@@ -707,6 +714,7 @@ function useReviewedMove(
     reason,
     plan,
     polling: current.isRefetching,
+    refetchMove: current.refetch,
     move,
     send,
     facts,
@@ -780,6 +788,7 @@ function TaskMoveOverviewDialog(props: {
     reason,
     plan,
     polling,
+    refetchMove,
     move,
     checking,
     facts,
@@ -875,11 +884,24 @@ function TaskMoveOverviewDialog(props: {
       onError: () => setRefreshFailed(true),
     });
   }, [mutate, reason, isPending, reset]);
-  const cancel = useTaskMoveSendMutation((answer) => {
-    if (answer.kind === "refused")
-      toast.error(taskMoveRefusalSentence(answer.code, reads.inputs.teamName));
-    else checkAgain();
-  });
+  const { send: cancel, cancelRequest } = useCancelMoveRequest(
+    target.taskId,
+    refetchMove,
+    () => {
+      const dialogs = useTaskMoveDialogStore.getState();
+      return (
+        dialogs.target === target ||
+        dialogs.acceptTarget === acceptContext?.acceptTarget
+      );
+    },
+    (answer) => {
+      if (answer.kind === "refused")
+        toast.error(
+          taskMoveRefusalSentence(answer.code, reads.inputs.teamName),
+        );
+      else checkAgain();
+    },
+  );
   // Refresh live destination connectors and preview on return from Settings or browser OAuth.
   useEffect(() => {
     if (!resumeOnDetails || pendingPersonal) return;
@@ -1006,12 +1028,7 @@ function TaskMoveOverviewDialog(props: {
               .getState()
               .setMoveHidden(target.taskId, move.moveId, false);
         }}
-        onCancelRequest={(id) =>
-          cancel.mutate({
-            op: "cancel",
-            body: { taskId: target.taskId, moveId: id },
-          })
-        }
+        onCancelRequest={(id) => void cancelRequest(id)}
         onTakeBack={(chatId) => {
           const key = moveChatKey(chatId);
           if (
@@ -1280,15 +1297,25 @@ function TaskMoveRequestDialog(props: {
     target.taskId,
     current.refetch,
     () => useTaskMoveDialogStore.getState().requestTarget === target,
-    null,
+    (answer) => {
+      if (answer.kind === "refused")
+        toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
+    },
   );
   const move = current.data?.kind === "move" ? current.data.move : null;
   const late = useRequestDeadline(move);
+  const resume = !late && ownReview(move, send.viewerId) ? move?.moveId : null;
+  useEffect(() => {
+    const dialogs = useTaskMoveDialogStore.getState();
+    if (!resume || dialogs.requestTarget !== target) return;
+    dialogs.closeRequest();
+    dialogs.openAccept({ taskId: target.taskId, moveId: resume, taskTitle });
+  }, [resume, target, taskTitle]);
   const facts = buildMoveFacts(reads.inputs, INITIAL_MOVE_CHOICES);
   const context = useRemedyContext(reads);
   const names = new Map(context.names);
   for (const member of members ?? []) names.set(member.userId, member.label);
-  const refusal = cancel.data ?? send.answer;
+  const refusal = currentWriteResult(send, current, null);
   const reason = taskMoveReason(facts, {
     ...context,
     names,
@@ -1310,7 +1337,7 @@ function TaskMoveRequestDialog(props: {
     />
   );
   if (late) return status("The deadline has passed.");
-  if (current.isLoading) return status(null);
+  if (current.isLoading || resume) return status(null);
   // Only the recipient can choose the destination computer.
   if (!reason || (reason.kind === "blocked" && reason.code === "no-target"))
     return picker;
@@ -1344,7 +1371,10 @@ function TaskMoveRequestDialog(props: {
             .getState()
             .setMoveHidden(target.taskId, move.moveId, false);
       }}
-      onCancelRequest={(moveId) => void cancelRequest(moveId)}
+      onCancelRequest={(moveId) => {
+        send.reset();
+        void cancelRequest(moveId);
+      }}
       onTakeBack={checkAgain}
     />
   );

@@ -395,14 +395,14 @@ export function requestOutcome(
 ): string | null {
   if (move.endReason !== "declined" && move.endReason !== "expired")
     return null;
-  if (move.endReason === "declined" && move.requestedByUserId === null)
-    return "The move was cancelled.";
   if (move.to.kind === "personal" && move.to.userId === move.requestedByUserId)
     return null;
-  const end =
-    move.endReason === "declined"
-      ? `${who ?? "The member"} declined.`
-      : "The request expired.";
+  let end = "The request expired.";
+  if (move.endReason === "declined")
+    end =
+      move.requestedByUserId === null
+        ? "The move was cancelled."
+        : `${who ?? "The member"} declined.`;
   return `${end} ${task ? `“${shortLabel(task)}”` : "This task"} stays with ${shortLabel(team)}.`;
 }
 
