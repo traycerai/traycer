@@ -2,7 +2,8 @@
  * The App Store country of the person's account. The native plugin and the
  * foreground edge are fakes.
  */
-import { describe, expect, it, vi } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { SystemResumeEvent } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
@@ -11,9 +12,30 @@ import {
   type AppStorefrontForegroundSource,
   type AppStorefrontPluginSlice,
 } from "../src/app-storefront";
+import { createFakeRunnerHost } from "../../gui-app/__tests__/create-fake-runner-host";
+import {
+  act,
+  cleanup,
+  renderHook,
+} from "@/components/task-bots/bot-channels/__tests__/telegram-test-mount";
+import { useOpenBillingPage } from "@/hooks/buying/use-buying-offer";
+import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+
+const BILLING_URL = "https://example.test/billing";
+
+const opened = vi.hoisted<string[]>(() => []);
 
 vi.mock("@capacitor/core", () => ({
   registerPlugin: () => ({}),
+}));
+
+// The handoff to the phone's browser.
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => (url: string) => {
+    opened.push(url);
+    return Promise.resolve();
+  },
 }));
 
 interface Answer {
@@ -116,17 +138,18 @@ describe("MobileAppStorefront", () => {
     expect(told).toEqual(["USA"]);
   });
 
-  it("reads again at the front, keeping the old country until the answer", async () => {
+  it("forgets the country at the front until the new answer", async () => {
     const { plugin, foreground, storefront, told } = start(false);
     await plugin.answer(0, "USA");
 
     foreground.resume();
     expect(plugin.reads).toHaveLength(2);
-    expect(storefront.country()).toBe("USA");
+    expect(storefront.country()).toBeNull();
+    expect(told).toEqual(["USA", null]);
     await plugin.answer(1, "DEU");
 
     expect(storefront.country()).toBe("DEU");
-    expect(told).toEqual(["USA", "DEU"]);
+    expect(told).toEqual(["USA", null, "DEU"]);
   });
 
   it("follows an update, and drops the read that started before it", async () => {
@@ -150,35 +173,35 @@ describe("MobileAppStorefront", () => {
     expect(storefront.country()).toBe("DEU");
   });
 
-  it.each([
-    {
-      answer: "a failed read",
-      settle: (plugin: FakePlugin) => plugin.fail(1),
-    },
-    {
-      answer: "no country",
-      settle: (plugin: FakePlugin) => plugin.answer(1, null),
-    },
-  ])("no longer knows the country after $answer", async ({ settle }) => {
-    const { plugin, foreground, storefront, told } = start(false);
-    await plugin.answer(0, "USA");
+  it("leaves the country unknown after a read that fails", async () => {
+    const { plugin, storefront, told } = start(false);
 
-    foreground.resume();
-    await settle(plugin);
+    await plugin.fail(0);
 
     expect(storefront.country()).toBeNull();
-    expect(told).toEqual(["USA", null]);
+    expect(told).toEqual([]);
   });
 
-  it("tells nobody when the country is the same", async () => {
+  it("stays unknown while a read is unanswered, whatever an earlier one says late", async () => {
+    const { plugin, foreground, storefront, told } = start(false);
+
+    foreground.resume();
+    await plugin.answer(0, "USA");
+
+    expect(storefront.country()).toBeNull();
+    expect(told).toEqual([]);
+  });
+
+  it("tells nobody of an update to the same country, and says it again after a resume", async () => {
     const { plugin, foreground, told } = start(false);
     await plugin.answer(0, "USA");
 
+    plugin.update("USA");
+    expect(told).toEqual(["USA"]);
     foreground.resume();
     await plugin.answer(1, "USA");
-    plugin.update("USA");
 
-    expect(told).toEqual(["USA"]);
+    expect(told).toEqual(["USA", null, "USA"]);
   });
 
   it("stops telling a handler that was disposed", async () => {
@@ -199,5 +222,34 @@ describe("MobileAppStorefront", () => {
     await plugin.answer(1, "DEU");
 
     expect(storefront.country()).toBe("DEU");
+  });
+});
+
+describe("a press on a billing button after the app returns to the front", () => {
+  afterEach(() => {
+    cleanup();
+    setMobileApp(false);
+    setMobileAppPlatform(null);
+    opened.length = 0;
+  });
+
+  it("opens nothing until the new read answers", async () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const { plugin, foreground, storefront } = start(false);
+    await plugin.answer(0, "USA");
+    const runnerHost = createFakeRunnerHost({ appStorefront: storefront });
+    const { result } = renderHook(() => useOpenBillingPage(), {
+      wrapper: (props: { readonly children: ReactNode }) =>
+        createElement(RunnerHostContext, { value: runnerHost }, props.children),
+    });
+
+    act(() => foreground.resume());
+    result.current(BILLING_URL, null);
+    expect(opened).toEqual([]);
+    await act(() => plugin.answer(1, "USA"));
+    result.current(BILLING_URL, null);
+
+    expect(opened).toEqual([BILLING_URL]);
   });
 });

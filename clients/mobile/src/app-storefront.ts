@@ -2,7 +2,8 @@
  * The App Store country of the person's Apple account, which decides what the
  * app may say about buying. It can change while the app runs, so the app reads
  * it at its start and each time it comes back to the front, and follows
- * StoreKit's own updates. A phone that can't say answers `null`.
+ * StoreKit's own updates. It is `null` while a read runs and on a phone that
+ * can't say: an old country must not outlive a move to another store.
  *
  * iOS only: `ios/App/App/AppStorefrontPlugin.swift`.
  */
@@ -52,7 +53,10 @@ export class MobileAppStorefront implements IAppStorefrontHost {
       })
       // Without updates the reads still follow the store.
       .catch(() => undefined);
-    foreground.subscribe(() => void this.read());
+    foreground.subscribe(() => {
+      this.take(null);
+      void this.read();
+    });
     void this.read();
   }
 
