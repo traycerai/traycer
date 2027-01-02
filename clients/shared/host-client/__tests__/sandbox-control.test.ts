@@ -4409,6 +4409,128 @@ describe("fetchSandboxBookingReceiptViaHttp", () => {
       ),
     ).toMatchObject({ kind: "network-error" });
   });
+
+  const { booking, createdAt } = BOOKED_MAC_ROW;
+  const restored = {
+    kind: "restored",
+    amountMc: 25,
+    receiptId: "restore-1",
+    paidAtMs: booking.paidUntil,
+    destination: "original",
+    expiry: { kind: "none" },
+  };
+  const source = { source: "bonus", capturedMc: 100, effects: [restored] };
+  const captured = {
+    termId: "term-1",
+    ordinal: 1,
+    model: booking.model,
+    region: booking.region,
+    termDays: booking.termDays,
+    wallet: { kind: "personal" },
+    paidFromMs: createdAt,
+    paidUntilMs: booking.paidUntil,
+    returnReason: "mac_loss",
+    state: "captured",
+    capturedAtMs: createdAt,
+    capturedMc: 100,
+    returns: {
+      targetMc: 25,
+      restoredMc: 25,
+      grantedMc: 0,
+      voidedMc: 0,
+      outstandingMc: 0,
+      pending: false,
+    },
+    sources: [source],
+  };
+  const otherTerm = {
+    ...captured,
+    termId: "term-2",
+    ordinal: 2,
+    returns: null,
+    sources: [{ ...source, effects: [] }],
+  };
+  const statement = { ...receipt, coverage: "complete", status: "ended" };
+
+  function readCapture(term: object) {
+    stubFetch(async () =>
+      jsonResponse(200, { ...statement, terms: [term, otherTerm] }),
+    );
+    return fetchSandboxBookingReceiptViaHttp(
+      BASE,
+      BEARER,
+      null,
+      "env_personal",
+      receipt.bookingId,
+    );
+  }
+
+  it("preserves a receipt with a future wallet kind", async () => {
+    const result = await readCapture({
+      ...captured,
+      wallet: { kind: "future" },
+    });
+
+    expect(result).toStrictEqual({
+      kind: "ok",
+      ...statement,
+      terms: [{ ...captured, wallet: { kind: "unknown" } }, otherTerm],
+    });
+  });
+
+  it("keeps the amount of a future effect without classifying it as a payment", async () => {
+    const result = await readCapture({
+      ...captured,
+      sources: [{ ...source, effects: [{ ...restored, kind: "future" }] }],
+    });
+
+    expect(result).toStrictEqual({
+      kind: "ok",
+      ...statement,
+      terms: [
+        {
+          ...captured,
+          sources: [
+            { ...source, effects: [{ kind: "unknown", amountMc: 25 }] },
+          ],
+        },
+        otherTerm,
+      ],
+    });
+  });
+
+  it("preserves a known effect with a future expiry kind", async () => {
+    function withExpiry(kind: string) {
+      return {
+        ...captured,
+        sources: [{ ...source, effects: [{ ...restored, expiry: { kind } }] }],
+      };
+    }
+
+    expect(await readCapture(withExpiry("future"))).toStrictEqual({
+      kind: "ok",
+      ...statement,
+      terms: [withExpiry("unknown"), otherTerm],
+    });
+  });
+
+  it("rejects a future effect whose amount breaks the return sum", async () => {
+    expect(
+      await readCapture({
+        ...captured,
+        sources: [{ ...source, effects: [{ kind: "future", amountMc: 24 }] }],
+      }),
+    ).toMatchObject({ kind: "network-error" });
+  });
+
+  it("rejects a malformed effect of a known kind", async () => {
+    expect(
+      await readCapture({
+        ...captured,
+        sources: [{ ...source, effects: [{ ...restored, receiptId: "" }] }],
+      }),
+    ).toMatchObject({ kind: "network-error" });
+  });
 });
 
 describe("booking shapes", () => {

@@ -487,6 +487,15 @@ export const sandboxMacCostSchema = lazySchema(() =>
 );
 export type SandboxMacCost = z.infer<typeof sandboxMacCostSchema>;
 
+// Only unfamiliar tags may discard unfamiliar fields. A malformed known
+// variant must fail its own decoder instead of falling back to unknown.
+function futureKind(...known: string[]) {
+  return z
+    .string()
+    .refine((kind) => !known.includes(kind))
+    .transform(() => "unknown" as const);
+}
+
 const receiptSource = lazySchema(() => {
   const amountMc = z.int().positive();
   return z
@@ -511,6 +520,7 @@ const receiptSource = lazySchema(() => {
             expiry: z.union([
               z.strictObject({ kind: z.literal("at"), atMs: timestamp }),
               z.strictObject({ kind: z.enum(["none", "unknown"]) }),
+              z.object({ kind: futureKind("at", "none", "unknown") }),
             ]),
           }),
           z.strictObject({
@@ -520,6 +530,10 @@ const receiptSource = lazySchema(() => {
             reason: description(["promo_expired_or_revoked", "seat_ended"]),
           }),
           z.strictObject({ kind: z.literal("outstanding"), amountMc }),
+          z.object({
+            kind: futureKind("restored", "granted", "outstanding", "void"),
+            amountMc,
+          }),
         ]),
       ),
     })
@@ -537,6 +551,7 @@ const receiptTerm = lazySchema(() => {
     termDays: term.shape.termDays,
     wallet: z.union([
       z.strictObject({ kind: z.literal("personal") }),
+      z.object({ kind: futureKind("personal", "team", "member") }),
       z.strictObject({
         kind: z.enum(["team", "member"]),
         teamName: z.string().nullable(),
@@ -585,19 +600,33 @@ const receiptTerm = lazySchema(() => {
         )
           return false;
         if (sources === null) return true;
-        const amounts = { restored: 0, granted: 0, void: 0, outstanding: 0 };
+        const amounts = {
+          restored: 0,
+          granted: 0,
+          void: 0,
+          outstanding: 0,
+          unknown: 0,
+        };
         let drawn = 0;
         for (const source of sources) {
           drawn += source.capturedMc;
           for (const effect of source.effects)
             amounts[effect.kind] += effect.amountMc;
         }
+        // The known amounts cannot exceed their categories. Requiring all
+        // effects to exhaust the target also forces equality when none are unknown.
         return (
           drawn === capturedMc &&
-          amounts.restored === (r?.restoredMc ?? 0) &&
-          amounts.granted === (r?.grantedMc ?? 0) &&
-          amounts.void === (r?.voidedMc ?? 0) &&
-          amounts.outstanding === (r?.outstandingMc ?? 0)
+          amounts.restored +
+            amounts.granted +
+            amounts.void +
+            amounts.outstanding +
+            amounts.unknown ===
+            (r?.targetMc ?? 0) &&
+          amounts.restored <= (r?.restoredMc ?? 0) &&
+          amounts.granted <= (r?.grantedMc ?? 0) &&
+          amounts.void <= (r?.voidedMc ?? 0) &&
+          amounts.outstanding <= (r?.outstandingMc ?? 0)
         );
       }),
   ]);
