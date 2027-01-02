@@ -2053,6 +2053,76 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     });
   });
 
+  it("shows named siblings on a fresh phone before its settings source resolves", () => {
+    installPhoneViewport(390);
+    const saved = useAuthStore.getState();
+    useSettingsEnvironmentPickStore.setState({
+      pick: null,
+      defaultPick: UNRESOLVED_PICK,
+    });
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { localRows: [], defaultPick: UNRESOLVED_PICK },
+    };
+    const owner = { kind: "personal", userId: "user-1" };
+    const first = directory.authorized[0];
+    const personal = { ...first, owner, role: "owner", audience: "personal" };
+    const page = directoryPageSchema.parse({
+      ...directory,
+      owners: [
+        { ...directory.owners[0], owner, seatId: null, total: 2 },
+        { ...directory.owners[0], total: 2 },
+      ],
+      authorized: [
+        { ...personal, environmentId: "env_00000000000000000000000007" },
+        {
+          ...personal,
+          environmentId: "env_00000000000000000000000008",
+          name: "Side project",
+          isDefault: false,
+        },
+        first,
+        {
+          ...first,
+          environmentId: "env_00000000000000000000000009",
+          name: "Production",
+          isDefault: false,
+        },
+      ],
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: "user-1",
+        username: "Meera",
+        directory: page,
+        scopedMethods: new Map([
+          ["scoped.directory.list", { major: 1, minor: 0 }],
+        ]),
+      },
+      shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+    });
+    try {
+      renderWithProviders(
+        <NamedSettingsProvider>
+          <EnvironmentsPage />
+        </NamedSettingsProvider>,
+      );
+      expect(
+        screen.getByRole("group", { name: "Side project" }),
+      ).not.toBeNull();
+      expect(screen.queryByLabelText("Current environment")).toBeNull();
+      fireEvent.click(screen.getByTestId(page.authorized[3].environmentId));
+      expect(
+        screen.getByTestId("environments-open-settings").textContent,
+      ).toContain("Acme / Production");
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    } finally {
+      cleanup();
+      useAuthStore.setState(saved, true);
+    }
+  });
+
   it("keeps invitation review and preview-only search with a complete named directory", () => {
     const saved = useAuthStore.getState();
     const owner = { kind: "personal", userId: "user-1" };
