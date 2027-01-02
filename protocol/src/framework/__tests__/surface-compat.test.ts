@@ -302,6 +302,42 @@ describe("per-slot JSON Schema documents", () => {
     ].schemas["1.0"];
   }
 
+  it("blocks a nested type change when request and response enter a cycle at different objects", () => {
+    const a = z.object({
+      x: z.string(),
+      get child(): z.ZodOptional<typeof b> {
+        return b.optional();
+      },
+    });
+    const b = z.object({
+      get a(): z.ZodOptional<typeof a> {
+        return a.optional();
+      },
+    });
+    const p = z.object({
+      x: z.number(),
+      get child(): z.ZodOptional<typeof q> {
+        return q.optional();
+      },
+    });
+    const q = z.object({
+      get a(): z.ZodOptional<typeof p> {
+        return p.optional();
+      },
+    });
+    const request = z.object({ data: a });
+    const released = z.object({ a: p.optional() });
+    const result = checkSurfaceCompatibility({
+      mine: surfaceOfUnary({ "host.echo": unaryV10(request, b) }),
+      theirs: surfaceOfUnary({ "host.echo": unaryV10(request, released) }),
+      theirsLabel: "released",
+      exceptions: [],
+    });
+    expect(result.blocking.map(({ payload, path }) => [payload, path])).toEqual(
+      [["response", "properties.a"]],
+    );
+  });
+
   it("keeps definitions local to each root and preserves standalone key order", () => {
     const recursive = z.json();
     const wrapper = z.object({ data: recursive, note: z.string().nullable() });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToJSONSchemaParams } from "zod/v4/core";
+import type { ToJSONSchemaContext, ToJSONSchemaParams } from "zod/v4/core";
 import type { UncheckedVersionedRpcRegistry } from "@traycer/protocol/framework/versioned-rpc-types";
 import type { UncheckedVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 
@@ -178,6 +178,35 @@ function sortKeysDeep(value: unknown, memo: Map<object, unknown>): unknown {
 }
 
 /**
+ * Zod visits each schema once and counts every incoming edge, even from
+ * wrappers that disappear when refs are flattened. Walk the definition on
+ * its own. An extra edge into any of its descendants could make another
+ * root enter the cycle there, changing which schema Zod extracts. Only the
+ * definition itself may have extra edges from outside.
+ */
+function hasSingleEntry(context: ToJSONSchemaContext): boolean {
+  for (const [definition, seen] of context.seen) {
+    if (seen.defId !== "__schema0") continue;
+    const isolated = z.core.initializeContext({
+      processors: context.processors,
+      io: context.io,
+      unrepresentable: context.unrepresentable,
+    });
+    z.core.processSchema(definition, isolated);
+    for (const [child, entry] of isolated.seen) {
+      if (
+        child !== definition &&
+        entry.count !== context.seen.get(child)?.count
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
  * Give Zod one graph to visit for all the roots of a method. The synthetic
  * object is only a container. Keep its properties in the override, before
  * Zod's final JSON round trip would expand every shared subtree into copies.
@@ -186,18 +215,19 @@ export function batchJsonSchemas(
   roots: readonly z.ZodType[],
   io: "input" | "output",
 ): Map<z.ZodType, Record<string, unknown>> | null {
-  const converter: unknown = z.toJSONSchema;
-  if (typeof converter !== "function" || roots.length < 2) return null;
+  if (roots.length < 2 || typeof z.core?.processSchema !== "function")
+    return null;
   const shape = Object.fromEntries(roots.map((schema, i) => [i, schema]));
   const container = z.object(shape);
   let properties: unknown;
   let standalone = false;
   try {
-    const converted = (
-      converter as (s: z.ZodType, opts: ToJSONSchemaParams) => unknown
-    )(
-      container,
-      withCanonicalJsonSchemaOverride({
+    // Keep Zod's traversal context until we have checked the cycle entries.
+    // Classic schemas supply their own processors. Older trees without the
+    // core API or a required processor use the standalone converter.
+    const traversal = z.core.initializeContext({
+      processors: {},
+      ...withCanonicalJsonSchemaOverride({
         io,
         unrepresentable: io === "input" ? "any" : "throw",
         override(context) {
@@ -214,9 +244,13 @@ export function batchJsonSchemas(
             context.zodSchema._zod.def.type === "catch" &&
             "default" in context.jsonSchema
           ) {
-            const encoded = JSON.stringify(context.jsonSchema.default);
-            if (encoded === undefined) delete context.jsonSchema.default;
-            else context.jsonSchema.default = JSON.parse(encoded);
+            const encoded = JSON.stringify({
+              default: context.jsonSchema.default,
+            });
+            const cloned: { default?: unknown } = JSON.parse(encoded);
+            if ("default" in cloned)
+              context.jsonSchema.default = cloned.default;
+            else delete context.jsonSchema.default;
           }
           if (context.zodSchema === container) {
             properties = context.jsonSchema.properties;
@@ -224,8 +258,10 @@ export function batchJsonSchemas(
           }
         },
       }),
-    );
-    const batch = asRecord(converted);
+    });
+    z.core.processSchema(container, traversal);
+    z.core.extractDefs(traversal, container);
+    const batch = asRecord(z.core.finalize(traversal, container));
     const members = asRecord(properties);
     if (standalone || !batch || !members || batch["definitions"] !== undefined)
       return null;
@@ -234,7 +270,12 @@ export function batchJsonSchemas(
     // shared recursive definition can keep its original number in every
     // document that references it. Otherwise render the roots separately.
     const defs = asRecord(batch["$defs"]);
-    if (defs && (Object.keys(defs).length !== 1 || !("__schema0" in defs)))
+    if (
+      defs &&
+      (Object.keys(defs).length !== 1 ||
+        !("__schema0" in defs) ||
+        !hasSingleEntry(traversal))
+    )
       return null;
     const references = new Map<object, boolean>();
     function usesDefinition(value: unknown): boolean {
