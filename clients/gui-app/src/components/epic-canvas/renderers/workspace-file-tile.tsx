@@ -10,6 +10,7 @@ import { useWorkspaceReadFile } from "@/hooks/workspace/use-read-file-query";
 import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import type { FileEditRuntime } from "@/lib/workspace/file-edit-runtime";
+import { getFiletypeFromFileName } from "@pierre/diffs";
 import { languageFromFilePath } from "@/lib/file-change-diff-hunks";
 import {
   createReportIssueContext,
@@ -1429,10 +1430,14 @@ function conflictResolutionErrorMessage(error: unknown): string {
 function languageForFileName(fileName: string): string {
   // Extension-less names (`Dockerfile`, `Makefile`) get an exact-name
   // mapping; everything else defers to the shared extension table.
-  return (
+  const known =
     ownValue(EXACT_LANGUAGE_BY_FILE_NAME, fileName.toLowerCase()) ??
-    languageFromFilePath(fileName)
-  );
+    languageFromFilePath(fileName);
+  if (known !== "text") return known;
+  // The table is short. Diffs reads an explicit "text" as final, so ask its
+  // own, longer list before settling on plain text.
+  const detected = getFiletypeFromFileName(fileName);
+  return PLAIN_DATA_LANGUAGES.has(detected) ? "text" : detected;
 }
 
 function isMarkdownFileName(fileName: string): boolean {
@@ -1449,3 +1454,11 @@ const EXACT_LANGUAGE_BY_FILE_NAME: Readonly<Partial<Record<string, string>>> = {
   dockerfile: "dockerfile",
   makefile: "make",
 };
+
+/** Data that often runs to many thousands of lines, where colour slows opening. */
+const PLAIN_DATA_LANGUAGES: ReadonlySet<string> = new Set([
+  "csv",
+  "tsv",
+  "log",
+  "jsonl",
+]);

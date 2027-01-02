@@ -101,9 +101,31 @@ describe("<WorkspaceFileTile /> language", () => {
     ["index.ts", "typescript"],
     ["README", "text"],
     ["constructor", "text"],
+    ["notes.unheard-of", "text"],
+    ["app.rb", "ruby"],
+    ["index.php", "php"],
+    ["App.swift", "swift"],
+    ["Main.kt", "kotlin"],
+    ["Program.cs", "csharp"],
+    ["styles.scss", "scss"],
+    ["App.vue", "vue"],
+    ["App.svelte", "svelte"],
+    ["init.lua", "lua"],
+    ["config.mts", "typescript"],
+    ["config.cts", "typescript"],
+    ["types.pyi", "python"],
   ])("opens %s as %s", (name, language) => {
     renderTile(nodeNamed(name));
 
     expect(rendererLanguage).toHaveBeenLastCalledWith(language);
   });
+
+  it.each(["rows.csv", "rows.tsv", "server.log", "events.jsonl"])(
+    "keeps the data file %s plain",
+    (name) => {
+      renderTile(nodeNamed(name));
+
+      expect(rendererLanguage).toHaveBeenLastCalledWith("text");
+    },
+  );
 });
