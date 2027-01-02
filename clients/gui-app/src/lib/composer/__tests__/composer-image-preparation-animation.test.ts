@@ -11,6 +11,7 @@ import {
   animatedWebpBytesOfSize,
   pngBytesOfSize,
   STATIC_MAX,
+  staticWebpBytesOfSize,
   structurallyAnimatedGifWithCorruptLzw,
   structurallyAnimatedWebpWithCorruptFrames,
   twoFrameGifBytesOfSize,
@@ -214,7 +215,24 @@ describe("composer image preparation: animation and readability validation", () 
       ).rejects.toThrow(/unsupported format/);
     });
 
-    it("rejects MIME vs magic-byte mismatches", async () => {
+    it("names a WebP saved as .png after what it is", async () => {
+      const { codec } = makeMockCodec(emptyMockCodecOptions());
+      const session = createImagePreparationSession({
+        policy: PREPARED_IMAGE_POLICY,
+        codec,
+      });
+      const bytes = staticWebpBytesOfSize(64);
+      const prepared = await session.prepare({
+        bytes,
+        fileName: "photo.png",
+        declaredMimeType: "image/png",
+      });
+      expect(prepared.fileName).toBe("photo.webp");
+      expect(prepared.mimeType).toBe("image/webp");
+      expect(prepared.bytes).toEqual(bytes);
+    });
+
+    it("rejects bytes of no supported format", async () => {
       const { codec } = makeMockCodec(emptyMockCodecOptions());
       const session = createImagePreparationSession({
         policy: PREPARED_IMAGE_POLICY,
@@ -222,7 +240,7 @@ describe("composer image preparation: animation and readability validation", () 
       });
       await expect(
         session.prepare({
-          bytes: pngBytesOfSize(32),
+          bytes: new Uint8Array(32),
           fileName: "lie.jpg",
           declaredMimeType: "image/jpeg",
         }),

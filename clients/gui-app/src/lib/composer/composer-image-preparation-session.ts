@@ -338,12 +338,15 @@ function validateSourceImage(
   if (!declaredMimeType.toLowerCase().startsWith("image/")) {
     throw new Error("A prompt attachment is not an image.");
   }
-  const declared = canonicalImageMimeType(declaredMimeType);
-  if (declared === null) {
+  if (canonicalImageMimeType(declaredMimeType) === null) {
     throw new Error("A prompt image uses an unsupported format.");
   }
+  // The bytes decide, not the declared type: a browser takes that from the file
+  // name, so a WebP saved as `.png` arrives declared as a PNG. The host refuses
+  // a picture whose name and bytes disagree, and the prepared name gets the
+  // extension of the type returned here.
   const actual = sniffImageMimeType(bytes);
-  if (actual === null || actual !== declared) {
+  if (actual === null) {
     throw new Error("A prompt image's bytes do not match its format.");
   }
   return actual;
