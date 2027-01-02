@@ -2286,3 +2286,175 @@ describe("traycer settings", () => {
     ).toEqual([ITEM_PATH + "/commit"]);
   });
 });
+
+describe("environment history", () => {
+  function historyIdentity(rights: string[]) {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce({
+      auth,
+      user: signedInUser({ productionCapabilities: rights }),
+      scopedMethods: new Map(METHODS).set("scoped.directory.history", {
+        major: 1,
+        minor: 0,
+      }),
+    });
+  }
+  it("prints History through the negotiated method for a qualified environment", async () => {
+    historyIdentity(["read", "readHistory"]);
+    respondWith([
+      {
+        eventId: "evt_14",
+        itemId: "secret_8",
+        operationId: "op_52",
+        actorRef: "user_meera",
+        action: "scope.changed",
+        atMs: Date.parse("2027-01-01T13:12:00Z"),
+        visibleChanges: [
+          {
+            environmentId: PRODUCTION_ID,
+            before: "7",
+            after: "8",
+          },
+        ],
+      },
+    ]);
+
+    const result = await buildEnvironmentCommand({
+      kind: "history",
+      environment: "Acme / Production",
+    })(makeCtx());
+
+    expect(result.data).toMatchObject({
+      environmentId: PRODUCTION_ID,
+      entries: [
+        {
+          id: "evt_14",
+          operationId: "op_52",
+          actorId: "user_meera",
+          action: "scope.changed",
+          itemId: "secret_8",
+          beforeRevision: 7,
+          afterRevision: 8,
+          at: "2027-01-01T13:12:00Z",
+        },
+      ],
+      nextCursor: null,
+    });
+    expect(mocks.transport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        url: `${AUTHN_BASE_URL}/api/v3/environments/${PRODUCTION_ID}/activity`,
+      }),
+    );
+  });
+
+  it("shows the recorded limit change separately from policy revisions", async () => {
+    historyIdentity(["read", "readHistory"]);
+    const event = {
+      eventId: "evt_13",
+      operationId: "op_13",
+      actorRef: null,
+      action: "setSpendLimit",
+      atMs: Date.parse("2027-01-01T13:12:00Z"),
+      visibleChanges: [
+        { environmentId: PRODUCTION_ID, before: "5", after: "6" },
+      ],
+    };
+    const title = "Monthly spending limit changed";
+    const detail = "50 credits → 20 credits";
+    respondWith([
+      { ...event, title, detail },
+      {
+        ...event,
+        eventId: "evt_12",
+        operationId: "op_12",
+        visibleChanges: [
+          { environmentId: PRODUCTION_ID, before: "4", after: "5" },
+        ],
+      },
+    ]);
+    const result = await buildEnvironmentCommand({
+      kind: "history",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toBe(
+      [
+        "2027-01-01T13:12:00Z   " + title + "   " + detail + "   op_13",
+        "2027-01-01T13:12:00Z   setSpendLimit   op_12",
+      ].join("\n"),
+    );
+    expect(result.data).toMatchObject({
+      entries: [
+        { title, detail, beforeRevision: 5, afterRevision: 6 },
+        { beforeRevision: 4, afterRevision: 5 },
+      ],
+    });
+  });
+
+  it("withholds actor and item details and private events without readHistory", async () => {
+    historyIdentity(["read"]);
+    const event = {
+      eventId: "evt_9",
+      operationId: "op_5",
+      actorRef: "user_meera",
+      itemId: "item_1",
+      action: "environment.rename",
+      atMs: Date.parse("2027-01-01T13:12:00Z"),
+      visibleChanges: [
+        { environmentId: PRODUCTION_ID, before: "7", after: "8" },
+      ],
+    };
+    respondWith([
+      event,
+      { ...event, action: "scope.changed", eventId: "evt_10" },
+      {
+        ...event,
+        action: "setSpendLimit",
+        eventId: "evt_11",
+        title: "Monthly spending limit changed",
+        detail: "0 credits → No limit",
+      },
+    ]);
+    const result = await buildEnvironmentCommand({
+      kind: "history",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toBe(
+      "2027-01-01T13:12:00Z   environment.rename   op_5",
+    );
+    expect(result.data).toEqual({
+      environmentId: PRODUCTION_ID,
+      entries: [
+        {
+          id: "evt_9",
+          operationId: "op_5",
+          actorId: null,
+          action: event.action,
+          beforeRevision: 7,
+          afterRevision: 8,
+          at: "2027-01-01T13:12:00Z",
+        },
+      ],
+      nextCursor: null,
+    });
+  });
+  it("rejects changes for a different environment", async () => {
+    historyIdentity(["read", "readHistory"]);
+    respondWith([
+      {
+        eventId: "evt_9",
+        operationId: "op_5",
+        actorRef: null,
+        action: "environment.rename",
+        atMs: 1,
+        visibleChanges: [
+          { environmentId: DEFAULT_ID, before: "7", after: "8" },
+        ],
+      },
+    ]);
+    await expect(
+      buildEnvironmentCommand({ kind: "history", environment: PRODUCTION_ID })(
+        makeCtx(),
+      ),
+    ).rejects.toMatchObject({ details: { kind: "unavailable" } });
+  });
+});
