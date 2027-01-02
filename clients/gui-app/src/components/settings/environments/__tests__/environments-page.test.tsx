@@ -297,6 +297,12 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   },
 }));
 
+const settingsAuth = { fetchAuthenticatedUser: () => Promise.resolve(null) };
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => settingsAuth,
+}));
+
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
   useRereadEnvironmentListOnFocus: () => {},
 }));

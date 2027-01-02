@@ -1,3 +1,4 @@
+import { SettingsDirectoryRefresh } from "./settings-directory-refresh";
 import { EnvironmentListRow } from "./environment-list-row";
 import { environmentLabel } from "@/components/environments/environment-view";
 import { configurationForHome } from "./configuration-for-home";
@@ -851,6 +852,7 @@ export function EnvironmentsPage(): ReactNode {
 
   return (
     <div data-settings-page="environments" className="h-full">
+      <SettingsDirectoryRefresh />
       <CreatedEnvironmentRefresh />
       <SettingsPanelShell
         title={ENVIRONMENTS.page.label}
