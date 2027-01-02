@@ -1,3 +1,4 @@
+import "@/components/usage-analytics/__tests__/preload-echarts";
 import {
   act,
   cleanup,

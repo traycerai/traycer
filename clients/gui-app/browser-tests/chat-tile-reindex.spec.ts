@@ -495,10 +495,25 @@ function registerLiveTests(view: View, mode: "reindex" | "suffix") {
     await interrupt(page, "providerKey");
     await expect(firstReply).toBeVisible();
     await expect(firstReply).toBeInViewport();
+    // A slow draw can batch several deltas. Let the recorder see each
+    // step of the split reply before the host sends the next one.
+    const waitForReply = (text: string) =>
+      page.waitForFunction(
+        ({ recording, text }) => {
+          const frame = recording.latest();
+          return (
+            frame?.epoch === 5 &&
+            frame.visible.some((row) => row.text.includes(text))
+          );
+        },
+        { recording: track, text },
+        { timeout: 9000 },
+      );
     await interrupt(page, "split");
+    await waitForReply("Running after steer");
     for (const part of [1, 2, 3]) {
       await page.evaluate((i) => window.__resetTile.delta(i), part);
-      await nextFrames(page, 3);
+      await waitForReply("Progress " + String(part));
     }
     await interrupt(page, "settle");
     await interrupt(page, "beginReply");
