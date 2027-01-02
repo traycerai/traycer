@@ -23,7 +23,10 @@ import {
 import { toast } from "sonner";
 import type { StepUpCredential } from "@/lib/auth/step-up-flow";
 import { StepUpRequiredError } from "@/lib/auth/step-up-flow";
-import type { StepUpPromptRequest } from "@/lib/auth/step-up-prompt";
+import {
+  StepUpCanceledError,
+  type StepUpPromptRequest,
+} from "@/lib/auth/step-up-prompt";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import { createEnvironmentCloud } from "@traycer-clients/shared/environment/__tests__/environment-cloud-test-support";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -600,6 +603,21 @@ describe("<DevicesSessionsPanel />", () => {
     });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText("Verification canceled.")).toBeNull();
+  });
+
+  it("ends the waiting sign-out when Sessions is left under the confirm", async () => {
+    const view = render(<DevicesSessionsPanel />);
+    fireEvent.click(sessionSignOutButton());
+    const request = await waitForPrompt();
+    const reject = vi.spyOn(request, "reject");
+
+    view.unmount();
+
+    expect(reject).toHaveBeenCalledExactlyOnceWith(
+      expect.any(StepUpCanceledError),
+    );
+    // The one send that asked for the confirm.
+    expect(revokeMutateAsync).toHaveBeenCalledTimes(1);
   });
 
   it("shows an alert banner when a real revoke failure occurs", async () => {

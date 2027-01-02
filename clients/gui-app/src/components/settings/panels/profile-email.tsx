@@ -7,7 +7,6 @@ import {
   type SyntheticEvent,
 } from "react";
 import { ExternalLink } from "lucide-react";
-import { toast } from "sonner";
 import type { UserEmailChange } from "@traycer-clients/shared/auth/update-user-email";
 import { StepUpChallengeDialog } from "@/components/auth/step-up-challenge-dialog";
 import { PROFILE } from "@/components/settings/panels/profile-settings.definitions";
@@ -17,10 +16,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useStepUpPrompt } from "@/hooks/auth/use-step-up-prompt";
+import { useAuthRereadUser } from "@/hooks/auth/use-auth-user-query";
 import {
   useAuthSendEmailCode,
   useAuthUpdateUserEmail,
 } from "@/hooks/auth/use-update-user-email-mutation";
+import { useOnceOnReturn } from "@/hooks/use-once-on-return";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { isSameEmail } from "@/lib/auth/same-email";
 import {
@@ -45,6 +46,10 @@ export function ProfileEmail(props: {
   const [editing, setEditing] = useState(false);
   const changeRef = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
+  // Another window or the website can have changed it, and nothing tells this
+  // one. The confirm names this address, so the form starts on a fresh one.
+  const rereadUser = useAuthRereadUser();
+  useOnceOnReturn(true, () => void rereadUser());
   // The control that closed the form went with it.
   useEffect(() => {
     if (wasEditing.current && !editing) changeRef.current?.focus();
@@ -86,7 +91,10 @@ export function ProfileEmail(props: {
               variant="outline"
               size="sm"
               aria-label="Change email"
-              onClick={() => setEditing(true)}
+              onClick={() => {
+                setEditing(true);
+                void rereadUser();
+              }}
             >
               Change
             </Button>
@@ -170,7 +178,14 @@ function ProfileEmailForm(props: {
     setError(null);
     sendCode.mutateAsync(address).then(() => {
       setSentTo(address);
-      setCode("");
+      if (!codeSent) {
+        setCode("");
+        return;
+      }
+      // The server sends a code that still works again, so what was typed for
+      // this address stays. Selected, a new code replaces it.
+      codeRef.current?.focus();
+      codeRef.current?.select();
     }, say);
   };
 
@@ -181,10 +196,7 @@ function ProfileEmailForm(props: {
     }
     setError(null);
     submitted.set({ email: confirmedAddress, code });
-    update.mutateAsync().then(() => {
-      toast.success("Changed your email");
-      onClose();
-    }, say);
+    update.mutateAsync().then(onClose, say);
   };
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>): void => {
@@ -270,7 +282,7 @@ function ProfileEmailForm(props: {
               disabled={busy}
               onClick={send}
             >
-              Send a new code
+              Resend code
               {sendCode.isPending ? (
                 <AgentSpinningDots
                   className={undefined}

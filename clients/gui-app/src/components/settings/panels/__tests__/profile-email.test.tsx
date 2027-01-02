@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import type { SendEmailCodeFetchResult } from "@traycer-clients/shared/auth/send-email-code";
 import type { UpdateUserEmailFetchResult } from "@traycer-clients/shared/auth/update-user-email";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -11,7 +12,9 @@ import {
   screen,
   waitFor,
   within,
+  type RenderResult,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -19,7 +22,8 @@ import {
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import type { OpenLink } from "@/lib/links/open-link";
-import { authQueryKeys } from "@/lib/query-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -46,6 +50,7 @@ import { ProfileSettingsPanel } from "@/components/settings/panels/profile-setti
 
 const OLD = "ada@example.com";
 const NEW = "new@example.com";
+const ELSEWHERE = "elsewhere@example.com";
 const WEBSITE = "https://auth.traycer.invalid/settings";
 
 let signIn: RealSignInBinding | null = null;
@@ -72,27 +77,42 @@ function account(id: string, email: string | null): AuthenticatedUser {
   });
 }
 
-/** What the server holds: the account it reads back, and its two writes. */
+/** A read of `user-a` that finds this address saved. */
+function holds(email: string | null): AuthIdentityValidationResult {
+  return { kind: "valid", user: account("user-a", email) };
+}
+
+const UNREADABLE: AuthIdentityValidationResult = { kind: "network-error" };
+
+/**
+ * What the server holds: the account it reads back, and its two writes. The
+ * account is faked under the auth service, whose sharing of reads is part of
+ * what is tested.
+ */
 function server() {
-  const auth = realSignIn().auth;
+  const { auth, runnerHost } = realSignIn();
   return {
     read: vi
-      .spyOn(auth, "fetchAuthenticatedUser")
-      .mockResolvedValue(account("user-a", OLD)),
+      .spyOn(runnerHost, "validateAuthTokenIdentity")
+      .mockResolvedValue(holds(OLD)),
     send: vi.spyOn(auth, "sendEmailCode").mockResolvedValue({ kind: "sent" }),
     update: vi.spyOn(auth, "updateUserEmail").mockResolvedValue({ kind: "ok" }),
   };
 }
 
-async function renderPanel(): Promise<void> {
-  render(
+async function renderPanel(mode: "plain" | "strict"): Promise<RenderResult> {
+  const panel = (
     <RunnerHostProvider runnerHost={realSignIn().runnerHost}>
       <QueryClientProvider client={client()}>
         <ProfileSettingsPanel />
       </QueryClientProvider>
-    </RunnerHostProvider>,
+    </RunnerHostProvider>
+  );
+  const view = render(
+    mode === "strict" ? <StrictMode>{panel}</StrictMode> : panel,
   );
   await screen.findByTestId("profile-email");
+  return view;
 }
 
 function emailRow() {
@@ -143,6 +163,13 @@ async function formClosed(): Promise<void> {
   );
 }
 
+function savesWaiting(): number {
+  return client().getMutationCache().findAll({
+    mutationKey: authMutationKeys.updateUserEmail(),
+    status: "pending",
+  }).length;
+}
+
 async function alertText(): Promise<string | null> {
   return (await screen.findByRole("alert")).textContent;
 }
@@ -151,7 +178,12 @@ beforeEach(async () => {
   signIn = await createRealSignInBinding();
   bound.binding = signIn.binding;
   queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    defaultOptions: {
+      // The app's hash: the default one re-keys the read of the user each time
+      // the auth service in its key changes.
+      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+      mutations: { retry: false },
+    },
   });
   openLink.mockClear();
 });
@@ -173,12 +205,12 @@ describe("changing the account's email", () => {
   it("sends a code to the new address, changes it, and reads the account again", async () => {
     const api = server();
     const success = vi.spyOn(toast, "success");
-    await renderPanel();
+    await renderPanel("plain");
 
     fireEvent.click(button("Change email"));
     await sendCodeTo(`  ${NEW}  `);
     type(codeField(), "123456");
-    api.read.mockResolvedValue(account("user-a", NEW));
+    api.read.mockResolvedValue(holds(NEW));
     submitChange();
     await formClosed();
 
@@ -194,62 +226,94 @@ describe("changing the account's email", () => {
 
   it("does not take the old address back from a read that began before the change", async () => {
     const api = server();
-    await renderPanel();
+    await renderPanel("plain");
     await typeAChange();
-    const stale = Promise.withResolvers<AuthenticatedUser>();
+    const stale = Promise.withResolvers<AuthIdentityValidationResult>();
+    api.read.mockClear();
     api.read.mockReturnValueOnce(stale.promise);
     fireEvent.click(button("Refresh"));
-    await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.read).toHaveBeenCalledTimes(1));
 
-    api.read.mockResolvedValue(account("user-a", NEW));
+    api.read.mockResolvedValue(holds(NEW));
     submitChange();
     // Answers after the change was made, with what was true before it.
     await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
-    stale.resolve(account("user-a", OLD));
+    stale.resolve(holds(OLD));
     await formClosed();
 
     await waitFor(() => expect(emailRow().getByText(NEW)).toBeDefined());
+    expect(api.read).toHaveBeenCalledTimes(2);
   });
 
-  async function askedToConfirm() {
+  async function askedToConfirm(mode: "plain" | "strict") {
     const api = server();
     api.update.mockResolvedValueOnce({ kind: "step-up-required" });
     vi.spyOn(realSignIn().auth, "requestStepUpChallenge").mockResolvedValue({
       kind: "ok",
       response: { ok: true, expires_in: 600 },
     });
-    await renderPanel();
+    const view = await renderPanel(mode);
     await typeAChange();
     submitChange();
     const dialog = within(
       await screen.findByRole("dialog", { name: "Confirm it's you" }),
     );
     await dialog.findByText(`Enter the code we sent to ${OLD} to change it.`);
-    return { api, dialog };
+    return { api, dialog, view };
   }
 
-  it("confirms who is asking, then makes the same change with that confirmation", async () => {
-    const { api, dialog } = await askedToConfirm();
-    const verify = vi
-      .spyOn(realSignIn().auth, "verifyStepUpChallenge")
-      .mockResolvedValue({ kind: "ok", response: { expires_in: 300 } });
+  it.each(["plain", "strict"] as const)(
+    "confirms who is asking, then makes the same change with that confirmation (%s mode)",
+    async (mode) => {
+      const { api, dialog } = await askedToConfirm(mode);
+      const verify = vi
+        .spyOn(realSignIn().auth, "verifyStepUpChallenge")
+        .mockResolvedValue({ kind: "ok", response: { expires_in: 300 } });
 
-    type(
-      dialog.getByRole<HTMLInputElement>("textbox", { name: "Email code" }),
-      "654321",
-    );
-    fireEvent.click(dialog.getByRole("button", { name: "Verify" }));
-    await formClosed();
+      type(
+        dialog.getByRole<HTMLInputElement>("textbox", { name: "Email code" }),
+        "654321",
+      );
+      fireEvent.click(dialog.getByRole("button", { name: "Verify" }));
+      await formClosed();
 
-    expect(verify).toHaveBeenCalledExactlyOnceWith("654321");
-    expect(api.update.mock.calls).toEqual([
-      [{ email: NEW, code: "123456" }, false],
-      [{ email: NEW, code: "123456" }, true],
-    ]);
+      expect(verify).toHaveBeenCalledExactlyOnceWith("654321");
+      expect(api.update.mock.calls).toEqual([
+        [{ email: NEW, code: "123456" }, false],
+        [{ email: NEW, code: "123456" }, true],
+      ]);
+    },
+  );
+
+  it("ends the waiting change when the page goes away under the confirm", async () => {
+    const { api, view } = await askedToConfirm("plain");
+    expect(savesWaiting()).toBe(1);
+
+    view.unmount();
+
+    await waitFor(() => expect(savesWaiting()).toBe(0));
+    expect(api.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nobody when the server wants a confirm after the page went away", async () => {
+    const api = server();
+    const answer = Promise.withResolvers<UpdateUserEmailFetchResult>();
+    api.update.mockReturnValueOnce(answer.promise);
+    const view = await renderPanel("plain");
+    await typeAChange();
+    submitChange();
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+
+    view.unmount();
+    expect(savesWaiting()).toBe(1);
+    answer.resolve({ kind: "step-up-required" });
+
+    await waitFor(() => expect(savesWaiting()).toBe(0));
+    expect(api.update).toHaveBeenCalledTimes(1);
   });
 
   it("keeps what was typed, without a failure, when the confirmation is cancelled", async () => {
-    const { api, dialog } = await askedToConfirm();
+    const { api, dialog } = await askedToConfirm("plain");
 
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -265,7 +329,7 @@ describe("changing the account's email", () => {
   });
 
   it("sends a person who can't read the saved inbox to the website", async () => {
-    const { dialog } = await askedToConfirm();
+    const { dialog } = await askedToConfirm("plain");
 
     fireEvent.click(
       dialog.getByRole("button", { name: "Change it on the website" }),
@@ -292,7 +356,7 @@ describe("changing the account's email", () => {
     },
   ])("asks for no code for $title", async ({ address, line }) => {
     const api = server();
-    await renderPanel();
+    await renderPanel("plain");
     fireEvent.click(button("Change email"));
 
     type(addressField(), address);
@@ -304,7 +368,7 @@ describe("changing the account's email", () => {
 
   it("asks for a new code once another address is typed, and changes to that one", async () => {
     const api = server();
-    await renderPanel();
+    await renderPanel("plain");
     await typeAChange();
 
     type(addressField(), "other@example.com");
@@ -321,9 +385,26 @@ describe("changing the account's email", () => {
     );
   });
 
+  it("keeps the typed code, selected, when a code is sent again to the same address", async () => {
+    const api = server();
+    await renderPanel("plain");
+    await typeAChange();
+    codeField().setSelectionRange(6, 6);
+    button("Resend code").focus();
+
+    fireEvent.click(button("Resend code"));
+
+    await waitFor(() => expect(document.activeElement).toBe(codeField()));
+    expect(api.send).toHaveBeenCalledTimes(2);
+    expect(codeField().value).toBe("123456");
+    expect([codeField().selectionStart, codeField().selectionEnd]).toEqual([
+      0, 6,
+    ]);
+  });
+
   it("asks for all six digits before it sends a change", async () => {
     const api = server();
-    await renderPanel();
+    await renderPanel("plain");
     await typeAChange();
 
     type(codeField(), "12345");
@@ -346,7 +427,7 @@ describe("changing the account's email", () => {
   ])("says why no code came for $kind", async ({ kind, line }) => {
     const api = server();
     api.send.mockResolvedValue({ kind });
-    await renderPanel();
+    await renderPanel("plain");
     fireEvent.click(button("Change email"));
 
     type(addressField(), NEW);
@@ -357,57 +438,88 @@ describe("changing the account's email", () => {
     expect(screen.queryByRole("textbox", { name: "Code" })).toBeNull();
   });
 
+  // `saved` is what the account holds: a refusal that cannot follow a change
+  // that was made is believed without a read, whatever the account holds.
   it.each<{
     readonly kind: Exclude<
       UpdateUserEmailFetchResult["kind"],
       "ok" | "step-up-required"
     >;
+    readonly saved: string;
+    readonly reads: number;
     readonly line: string;
   }>([
     {
       kind: "address-in-use",
+      saved: NEW,
+      reads: 0,
       line: "That email address is already used by another Traycer account. Contact support to merge the accounts.",
     },
     {
-      kind: "code-wrong",
-      line: "That code is wrong. Check the email and try again.",
-    },
-    { kind: "code-expired", line: "That code has expired. Send a new one." },
-    {
       kind: "code-locked",
-      line: "Too many wrong codes. Wait 10 minutes, then send a new one.",
-    },
-    {
-      kind: "code-refused",
-      line: "That code is wrong or has expired. Try again, or send a new one.",
+      saved: NEW,
+      reads: 0,
+      line: "Too many wrong codes. Wait 10 minutes, then press Resend code.",
     },
     {
       kind: "invalid-email",
+      saved: NEW,
+      reads: 0,
       line: "Traycer can't use that email address. Try another.",
     },
-    { kind: "unauthorized", line: "Sign in again to change your email." },
-    // The account read back still holds the old address.
+    {
+      kind: "unauthorized",
+      saved: NEW,
+      reads: 0,
+      line: "Sign in again to change your email.",
+    },
+    {
+      kind: "code-wrong",
+      saved: OLD,
+      reads: 1,
+      line: "That code is wrong. Check the email and try again.",
+    },
+    {
+      kind: "code-expired",
+      saved: OLD,
+      reads: 1,
+      line: "That code has expired. Press Resend code.",
+    },
+    {
+      kind: "code-refused",
+      saved: OLD,
+      reads: 1,
+      line: "That code is wrong or has expired. Try again, or press Resend code.",
+    },
     {
       kind: "network-error",
+      saved: OLD,
+      reads: 1,
       line: "Couldn't reach Traycer to change your email. Try again.",
     },
-  ])("says why nothing changed for $kind", async ({ kind, line }) => {
-    const api = server();
-    api.update.mockResolvedValue({ kind });
-    await renderPanel();
-    await typeAChange();
+  ])(
+    "says why nothing changed for $kind",
+    async ({ kind, saved, reads, line }) => {
+      const api = server();
+      api.update.mockResolvedValue({ kind });
+      await renderPanel("plain");
+      await typeAChange();
+      api.read.mockClear();
+      api.read.mockResolvedValue(holds(saved));
 
-    submitChange();
+      submitChange();
 
-    expect(await alertText()).toBe(line);
-    expect(addressField().value).toBe(NEW);
-    expect(codeField().value).toBe("123456");
-  });
+      expect(await alertText()).toBe(line);
+      expect(api.read).toHaveBeenCalledTimes(reads);
+      expect(addressField().value).toBe(NEW);
+      expect(codeField().value).toBe("123456");
+    },
+  );
 
   it("shows its own words when the app could not hand the change over", async () => {
     const api = server();
     api.update.mockRejectedValue(new Error("Error invoking remote method"));
-    await renderPanel();
+    await renderPanel("plain");
     await typeAChange();
 
     submitChange();
@@ -421,19 +533,138 @@ describe("changing the account's email", () => {
     const api = server();
     api.update.mockResolvedValue({ kind: "network-error" });
     const success = vi.spyOn(toast, "success");
-    await renderPanel();
+    await renderPanel("plain");
     await typeAChange();
 
-    api.read.mockResolvedValue(account("user-a", "New@Example.com"));
+    api.read.mockResolvedValue(holds("New@Example.com"));
     submitChange();
     await formClosed();
 
     expect(success).toHaveBeenCalledExactlyOnceWith("Changed your email");
   });
 
+  it.each<"code-expired" | "code-wrong" | "code-refused">([
+    "code-expired",
+    "code-wrong",
+    "code-refused",
+  ])(
+    "counts a change whose answer was lost when the next press gets %s and the account has the new address",
+    async (kind) => {
+      const api = server();
+      api.update
+        .mockResolvedValueOnce({ kind: "network-error" })
+        .mockResolvedValueOnce({ kind });
+      const success = vi.spyOn(toast, "success");
+      await renderPanel("plain");
+      await typeAChange();
+      api.read.mockResolvedValue(UNREADABLE);
+      submitChange();
+      expect(await alertText()).toBe(
+        "Couldn't reach Traycer to change your email. Try again.",
+      );
+      expect(success).not.toHaveBeenCalled();
+
+      api.read.mockResolvedValue(holds(NEW));
+      submitChange();
+      await formClosed();
+
+      expect(success).toHaveBeenCalledExactlyOnceWith("Changed your email");
+    },
+  );
+
+  it("says the account could not be refreshed when a made change cannot be read back", async () => {
+    const api = server();
+    const success = vi.spyOn(toast, "success");
+    await renderPanel("plain");
+    await typeAChange();
+
+    api.read.mockResolvedValue(UNREADABLE);
+    submitChange();
+    await formClosed();
+
+    expect(success).toHaveBeenCalledExactlyOnceWith("Changed your email");
+    expect(
+      await screen.findByText("Couldn't refresh your account."),
+    ).toBeDefined();
+  });
+
+  /** Submits a change, and holds the server's answer to it. */
+  async function submittedAndUnanswered() {
+    const api = server();
+    const answer = Promise.withResolvers<UpdateUserEmailFetchResult>();
+    api.update.mockReturnValueOnce(answer.promise);
+    const success = vi.spyOn(toast, "success");
+    const view = await renderPanel("plain");
+    await typeAChange();
+    submitChange();
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    const succeed = async (): Promise<void> => {
+      answer.resolve({ kind: "ok" });
+      await waitFor(() => expect(savesWaiting()).toBe(0));
+    };
+    return { api, success, view, succeed };
+  }
+
+  it("tells a person who left the page that the change was made", async () => {
+    const { success, view, succeed } = await submittedAndUnanswered();
+
+    view.unmount();
+    await succeed();
+
+    expect(success).toHaveBeenCalledExactlyOnceWith("Changed your email");
+  });
+
+  it("tells the next person on the window nothing of the last one's change", async () => {
+    const { api, success, succeed } = await submittedAndUnanswered();
+
+    api.read.mockResolvedValue({
+      kind: "valid",
+      user: account("user-b", "bea@example.com"),
+    });
+    await act(() => realSignIn().switchTo("user-b"));
+    await succeed();
+
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it("reads the account again when the window gets the focus back, and confirms with that address", async () => {
+    const api = server();
+    api.update.mockResolvedValueOnce({ kind: "step-up-required" });
+    vi.spyOn(realSignIn().auth, "requestStepUpChallenge").mockResolvedValue({
+      kind: "ok",
+      response: { ok: true, expires_in: 600 },
+    });
+    await renderPanel("plain");
+
+    api.read.mockResolvedValue(holds(ELSEWHERE));
+    fireEvent.focus(window);
+    await waitFor(() => expect(emailRow().getByText(ELSEWHERE)).toBeDefined());
+    await typeAChange();
+    submitChange();
+
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Confirm it's you" }),
+    );
+    expect(
+      await dialog.findByText(
+        `Enter the code we sent to ${ELSEWHERE} to change it.`,
+      ),
+    ).toBeDefined();
+  });
+
+  it("reads the account again when the form opens", async () => {
+    const api = server();
+    await renderPanel("plain");
+
+    api.read.mockResolvedValue(holds(ELSEWHERE));
+    fireEvent.click(button("Change email"));
+
+    await waitFor(() => expect(emailRow().getByText(ELSEWHERE)).toBeDefined());
+  });
+
   it("sends an account with no email to the website to add one", async () => {
-    server().read.mockResolvedValue(account("user-a", null));
-    await renderPanel();
+    server().read.mockResolvedValue(holds(null));
+    await renderPanel("plain");
 
     expect(emailRow().getByText("No email")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Change email" })).toBeNull();
@@ -448,7 +679,7 @@ describe("changing the account's email", () => {
 
   it("shows the next person nothing of what the last one typed", async () => {
     server();
-    await renderPanel();
+    await renderPanel("plain");
     await typeAChange();
     const auth = realSignIn().auth;
 
