@@ -1378,6 +1378,7 @@ import {
 } from "@traycer/protocol/host/epic/chat-role-change";
 import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import { epicChatChoicesV10 } from "@traycer/protocol/host/epic/chat-choices";
+import { epicListArchivedChatRecordsV10 } from "@traycer/protocol/host/epic/archived-chat-pages";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12403,6 +12404,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicChatChoicesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.listArchivedChatRecords": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListArchivedChatRecordsV10,
           upgradeFromPreviousVersion: null,
         },
       },
