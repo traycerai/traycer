@@ -386,7 +386,13 @@ function NextSteps(
       ? (facts.missingAccounts ?? []).filter((bot) => chatIds.has(bot.chatId))
       : [];
   const showFolders = bots.length > 0 && waiting !== null;
-  if (!showFolders && !items.length && !model.length) return null;
+  const hasNextSteps = [
+    showFolders,
+    items.length > 0,
+    model.length > 0,
+    setup.unavailableNote !== null,
+  ].some(Boolean);
+  if (!hasNextSteps) return null;
   return (
     <section className="space-y-4">
       <h3 className="text-base font-semibold">Set up next</h3>
@@ -413,6 +419,11 @@ function NextSteps(
         {items.map((item) => (
           <LiveItem key={item.id} item={item} actions={actions} />
         ))}
+        {setup.unavailableNote === null ? null : (
+          <li className="px-3.5 py-2.5 text-ui-xs text-muted-foreground">
+            {setup.unavailableNote}
+          </li>
+        )}
       </ul>
     </section>
   );

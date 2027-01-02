@@ -253,6 +253,23 @@ it("includes the model for a moved worker", () => {
   );
   expect(screen.queryByText("Model")).toBeTruthy();
 });
+it.each(["alone", "with items"] as const)(
+  "shows the setup availability note once %s",
+  (mode) => {
+    const unavailableNote = "Couldn’t check Acme setup";
+    const alone = mode === "alone";
+    render(
+      movedView({
+        move: alone ? completedMove() : completedMove("c-api"),
+        setup: { ...setup, items: alone ? [] : setup.items, unavailableNote },
+      }),
+    );
+    expect(screen.getByRole("heading", { name: "Set up next" })).toBeTruthy();
+    expect(screen.getAllByText(unavailableNote)).toHaveLength(1);
+    if (!alone) expect(screen.getByText("STRIPE_KEY")).toBeTruthy();
+  },
+);
+
 it("omits setup for a bot the server did not move", () => {
   render(movedView({ move: completedMove("c-notes") }));
   expect(screen.queryByText("STRIPE_KEY")).toBeNull();
