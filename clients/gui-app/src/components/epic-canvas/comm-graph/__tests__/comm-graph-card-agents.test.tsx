@@ -1,3 +1,7 @@
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { placeFixtureTile } from "@/__tests__/posted-transcript-jump";
 /**
  * The graph tile over agents its task's chat list does not hold. The held feed
@@ -211,6 +215,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   harness.teardown();
   cleanup();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
@@ -586,6 +591,7 @@ describe("the graph with nobody to draw", () => {
   );
 
   it("says the task has no agents, with no transport, when there is no message either", async () => {
+    recordNegotiatedHostManifest("host-a", {});
     mountTile({ events: [] });
 
     expect(

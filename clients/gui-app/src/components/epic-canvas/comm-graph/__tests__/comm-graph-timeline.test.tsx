@@ -1,4 +1,8 @@
 import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   placeFixtureTile,
   postedJumpForChat,
 } from "@/__tests__/posted-transcript-jump";
@@ -520,6 +524,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   // Unmount BEFORE the auth store flips - see the cloud-authority hook
   // suite's afterEach for why.
   cleanup();
@@ -1632,6 +1637,7 @@ describe("comm-graph transport", () => {
     // can relay its messages then, only one the directory lists.
     harness.install({ ...SEED, chats: [] }, "owner");
     listedDirectory.rows = [personComputer(HOST_A)];
+    recordNegotiatedHostManifest(HOST_A, {});
     const store = useCommGraphTimelineStore.getState();
     store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
     store.setPlaying(EPIC_ID, true);

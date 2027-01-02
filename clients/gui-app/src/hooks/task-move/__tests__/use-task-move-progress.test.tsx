@@ -68,10 +68,6 @@ const namedRows = vi.hoisted(() => ({
 vi.mock("@/lib/chats/ensure-chats-held", () => ({
   ensureChatsHeld: namedRows.hold,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : { hostId },
-}));
 vi.mock("@/hooks/host/use-host-queries", () => ({
   useHostQueries: (args: {
     options: { enabled: boolean };
@@ -256,6 +252,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useOptionalHostClient: () => ({ getRequestContextUserId: () => "user-me" }),
   useHostBinding: () => ({
+    hostClient: { createRequesterForHostId: (hostId: string) => ({ hostId }) },
     directory: {
       findById: (id: string) =>
         harness.directory.find((row) => row.hostId === id),

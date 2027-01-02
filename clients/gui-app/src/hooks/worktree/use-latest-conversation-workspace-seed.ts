@@ -115,7 +115,7 @@ export function useLatestConversationWorkspaceSeed(
   };
 }
 
-/** Run settings can come from an archived chat still held on this computer. */
+/** Run settings can come from any held chat when no computer matches. */
 export function latestCreatedConversationOwner(
   projection: Pick<OpenEpicState, "chats"> | null,
   hostId: string | null,
@@ -128,12 +128,12 @@ function latestConversationOwner(
   hostId: string | null,
   unarchivedOnly: boolean,
 ): ConversationWorkspaceOwner | null {
-  if (projection === null || hostId === null) return null;
+  if (projection === null || (unarchivedOnly && hostId === null)) return null;
   let latest: ConversationWorkspaceOwner | null = null;
   for (const id of projection.chats.allIds) {
     const chat = projection.chats.byId[id];
     if (unarchivedOnly && chat.archivedAt !== null) continue;
-    if (chat.hostId !== null && chat.hostId !== hostId) {
+    if (hostId !== null && chat.hostId !== null && chat.hostId !== hostId) {
       continue;
     }
     const owner: ConversationWorkspaceOwner = {
