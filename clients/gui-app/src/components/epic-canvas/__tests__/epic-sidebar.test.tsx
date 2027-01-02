@@ -1602,17 +1602,12 @@ describe("<EpicLeftPanelRail />", () => {
       ).toBe("false");
     });
 
-    it("lists no Bots, folder or sharing panel in the assistant task", () => {
+    it("lists no Bots, Terminals, folder or sharing panel in the assistant task", () => {
       assistant.task = true;
       renderRail();
       openRailMenu();
 
-      expect(menuPanelNames()).toEqual([
-        "Artifacts",
-        "Terminals",
-        "Browsers",
-        "Comments",
-      ]);
+      expect(menuPanelNames()).toEqual(["Artifacts", "Browsers", "Comments"]);
     });
 
     it("shows Artifacts in the assistant task whose stored panel is Bots", () => {
