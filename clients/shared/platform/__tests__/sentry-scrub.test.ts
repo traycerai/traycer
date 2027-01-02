@@ -68,6 +68,37 @@ describe("shared client Sentry scrub", () => {
     expect(event.message).toBe("Reading /data/worktrees-backup/other");
   });
 
+  it("scrubs each worktree path and keeps Git and cause lines between them", () => {
+    const event: ClientSentryEvent = {
+      message: [
+        "resume with --cursor /data/worktrees/sample__repo/feature",
+        "fatal: unable to read index",
+        String.raw`open C:\data\worktrees\other__repo\topic\file.ts`,
+        "Cause: EBUSY",
+        "worktrees/local__sample__123/another",
+      ].join("\r\n"),
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.message).toBe(
+      [
+        "resume with --cursor <redacted>",
+        "fatal: unable to read index",
+        String.raw`open C:\data\worktrees\<redacted>`,
+        "Cause: EBUSY",
+        "worktrees/<redacted>",
+      ].join("\r\n"),
+    );
+  });
+
+  it("does not mistake a quote inside a path for the end of the filename", () => {
+    const event: ClientSentryEvent = {
+      message:
+        "open '/data/worktrees/sample__repo/topic/file': private name': EBUSY\nCause: busy",
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.message).toBe("open '/data/worktrees/<redacted>\nCause: busy");
+  });
+
   it("redacts the exception message an unhandled error uploads", () => {
     const event: ClientSentryEvent = {
       exception: {

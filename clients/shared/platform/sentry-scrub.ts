@@ -43,10 +43,11 @@ import {
 // The data root can move. Everything under worktrees can name a repository,
 // branch or file. The CLI resume hint ends in the raw cursor, including its
 // root. Neither spaces nor quotes reliably delimit these paths in free text.
+// Stop at each line break so Git diagnostics and nested causes survive.
 function scrubClientPaths(value: string): string {
   return redactHomeDirectoryNames(
     value.replace(
-      /(resume with --cursor |(?:^|[\\/])worktrees[\\/]).+/isu,
+      /(resume with --cursor |(?:^|[\\/])worktrees[\\/]).+/gimu,
       "$1<redacted>",
     ),
   );
