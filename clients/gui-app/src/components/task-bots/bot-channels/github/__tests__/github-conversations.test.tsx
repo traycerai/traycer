@@ -20,10 +20,159 @@ import {
   onGithub,
   openPanel,
   openRepositories,
+  rowSaying,
   setupGithubWorld,
 } from "./github-channel-test-support";
 
 const world = setupGithubWorld();
+
+function watching(...keys: string[]) {
+  return [
+    {
+      ...onGithub([ACME]),
+      state: "narrowed" as const,
+      scopes: keys.map((scopeKey) => ({
+        installKey: installKeyOf(ACME),
+        scopeKey,
+      })),
+    },
+  ];
+}
+
+describe("changing where the bot listens", () => {
+  it("opens on the saved repository when settings closed during the write", async () => {
+    const write = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
+    const server = githubServer([ACME], {
+      mentions: watching("repo:3", "repo:2"),
+      mentionsUpdateGate: write.promise,
+    });
+    const user = userEvent.setup();
+    const view = await world.mountConnect(server, {}, {});
+    await rowSaying(`${ADDRESS} · only in 2 repositories`);
+    await user.click(screen.getByRole("button", { name: "GitHub settings" }));
+    const panel = await screen.findByRole("dialog", {
+      name: "Listening in GitHub",
+    });
+    const menu = await openRepositories(user, panel, "2 repositories");
+    await user.click(
+      await within(menu).findByRole("menuitemcheckbox", { name: "acme/web" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.update")).toHaveLength(1),
+    );
+    view.close();
+    write.resolve();
+    await world.writesSettled();
+
+    server.state.mentionsGate = refresh.promise;
+    try {
+      view.mountBeside(server, {});
+      await user.click(
+        await screen.findByRole("button", { name: "GitHub settings" }),
+      );
+      const reopened = await screen.findByRole("dialog", {
+        name: "Listening in GitHub",
+      });
+      within(reopened).getByRole("button", { name: /docs$/ });
+    } finally {
+      refresh.resolve();
+      await world.settled();
+    }
+  });
+
+  it.each([
+    { action: "ends", closed: false, restoring: false },
+    { action: "ends", closed: true, restoring: false },
+    { action: "restores", closed: true, restoring: true },
+  ])(
+    "shows the list the server returns when it $action a conversation (closed during save: $closed)",
+    async ({ closed, restoring }) => {
+      const write = Promise.withResolvers<void>();
+      const refresh = Promise.withResolvers<void>();
+      const issue = placeRow({
+        place: "repo:3",
+        thread: "#20",
+        name: "Web issue",
+        kind: "issue",
+        inPlace: "acme/web",
+        level: "everything",
+      });
+      const kept = placeRow({
+        place: "repo:1",
+        thread: "#7",
+        name: "Triggered issue",
+        kind: "issue",
+        inPlace: "acme/api",
+      });
+      const both = placesPage({
+        threads: [issue, kept],
+        counts: { places: 0, threads: 2 },
+      });
+      const one = placesPage({
+        threads: [kept],
+        counts: { places: 0, threads: 1 },
+      });
+      const server = githubServer([ACME], {
+        mentions: restoring ? watching("repo:2") : watching("repo:3", "repo:2"),
+        mentionsUpdateGate: write.promise,
+        allPlaces: { root: restoring ? one : both },
+      });
+      const user = userEvent.setup();
+      const panel = await openPanel(
+        world,
+        user,
+        server,
+        `${ADDRESS} · only in ${restoring ? "acme/docs" : "2 repositories"}`,
+      );
+      await within(panel).findByRole("button", {
+        name: restoring ? "1 conversation" : "2 conversations",
+      });
+      await user.click(
+        within(panel).getByRole("button", {
+          name: restoring ? /docs$/ : "2 repositories",
+        }),
+      );
+      await user.click(
+        await screen.findByRole("menuitemcheckbox", { name: "acme/web" }),
+      );
+      await user.keyboard("{Escape}");
+      if (closed) {
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(panel.isConnected).toBe(false));
+      }
+      server.state.allPlaces = { root: restoring ? both : one };
+      // While open the list can update before mentions return. On reopening,
+      // the first draw must already reflect the read made after the write.
+      if (!closed) server.state.mentionsGate = refresh.promise;
+      write.resolve();
+      try {
+        if (closed) {
+          await world.writesSettled();
+          await world.settled();
+          server.state.allPlacesGate = refresh.promise;
+          await user.click(
+            screen.getByRole("button", { name: "GitHub settings" }),
+          );
+        }
+        const current = within(
+          await screen.findByRole("dialog", { name: "Listening in GitHub" }),
+        );
+        const count = {
+          name: restoring ? "2 conversations" : "1 conversation",
+        };
+        if (closed) current.getByRole("button", count);
+        else await current.findByRole("button", count);
+        expect(current.queryByText("“Web issue”") !== null).toBe(restoring);
+        current.getByText("“Triggered issue”");
+      } finally {
+        refresh.resolve();
+        await world.writesSettled();
+        await world.settled();
+      }
+    },
+  );
+});
 
 describe("conversations the bot follows", () => {
   it.each([false, true])(

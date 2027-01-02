@@ -157,13 +157,48 @@ export function useGithubBotReachSave<Reach>(
     mutationFn: async ({ write }, pressed) => {
       await settleGithubReads(pressed);
       requireGithub(pressed, [write, ...(write.otherInstalls ?? [])]);
+      const { client, viewer, bot } = pressed;
       try {
-        await sendBotConnectorRead(pressed.viewer, {
+        const { mention } = await sendBotConnectorRead(viewer, {
           op: "mentions.update",
-          write: { ...pressed.bot, provider: "github", ...write },
+          write: { ...bot, provider: "github", ...write },
         });
+        // Closing settings drops the optimistic choice and leaves the list inactive.
+        const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
+        await client.cancelQueries({ queryKey, exact: true });
+        if (mention.provider === "github")
+          client.setQueryData<MentionListing>(
+            queryKey,
+            (listing) =>
+              listing && {
+                ...listing,
+                mentions: listing.mentions.map((choice) =>
+                  choice.provider === "github"
+                    ? {
+                        ...choice,
+                        state: mention.state,
+                        scopes: mention.scopes,
+                      }
+                    : choice,
+                ),
+              },
+          );
       } finally {
-        await reread(pressed);
+        // The regular refresh only refetches active lists. A change of reach
+        // can end or restore conversations while Listening is closed.
+        await Promise.all([
+          reread(pressed),
+          client.refetchQueries({
+            queryKey: botConnectorQueryKeys.places(
+              viewer,
+              bot,
+              { provider: "github", installKey: null },
+              "all",
+            ),
+            exact: true,
+            type: "inactive",
+          }),
+        ]);
       }
     },
   });
