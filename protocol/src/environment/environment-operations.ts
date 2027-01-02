@@ -136,6 +136,9 @@ export type CursorScope = {
   access: readonly EnvironmentVersion[];
 };
 export type HistoryEntry = {
+  // Project for the current reader. Omit hidden names, account identifiers and credentials.
+  title?: string;
+  detail?: string;
   itemId?: string;
   eventId: string;
   operationId: string;
@@ -440,6 +443,12 @@ export type TaskMove = {
   transfer: "personalInPlace" | "teamSibling" | "crossOwner";
   dependencyFingerprint: string;
   changedReaders: readonly string[];
+  // Only project visible changes. Never derive grants from the preview.
+  previousAudienceSize?: number;
+  gainedReaders?: readonly string[];
+  lostReaders?: readonly string[];
+  bots?: readonly { chatId: string; name: string }[];
+  channels?: readonly { chatId: string; label: string; provider: string }[];
   chats: readonly string[];
   retainedShares: readonly string[];
   pausedBots: readonly string[];
@@ -498,6 +507,10 @@ export type Checklist = {
   state: "occupied" | "closing" | "ready" | "deleted";
   blockers: readonly {
     dependencyId: string;
+    // Display only. A Move must select and authorize its own destination.
+    label?: string;
+    type?: string;
+    destination?: string;
     kind:
       | "task"
       | "bot"

@@ -6,6 +6,8 @@ import {
 } from "../src/environment/compatibility";
 import { directoryPageSchema } from "../src/environment/directory";
 import {
+  checklistSchema,
+  historyEntrySchema,
   computerMoveSchema,
   discoverySchema,
   installTargetSchema,
@@ -21,7 +23,11 @@ import {
   connectorReturnSchema,
   profileDeliverySchema,
   scopePreviewSchema,
+  settingCommitRequestSchema,
+  settingPreviewRequestSchema,
   workStatusSchema,
+  workStartSchema,
+  workFinishSchema,
 } from "../src/environment/settings-codecs";
 import type {
   DirectoryPage,
@@ -237,6 +243,8 @@ describe("environment compatibility", () => {
       ["record", profileDeliverySchema],
       ["cancelled", connectorReturnSchema],
       ["connector", connectorPreviewSchema],
+      ["start", workStartSchema],
+      ["finish", workFinishSchema],
       ["admission", workStatusSchema],
     ] as const;
     for (const [key, schema] of cases) {
@@ -247,6 +255,112 @@ describe("environment compatibility", () => {
       const wire: unknown = JSON.parse(bytes);
       expect(operationOutcomeSchema.parse(wire)).toEqual(wire);
     }
+  });
+
+  it("rejects a finish without the worker incarnation or a valid stop episode", () => {
+    const finish = workFinishSchema.parse(JSON.parse(scopedBytes.finish));
+    expect(
+      workFinishSchema.safeParse({
+        ...finish,
+        start: { ...finish.start, workerIncarnation: undefined },
+      }).success,
+    ).toBe(false);
+    expect(
+      workFinishSchema.safeParse({ ...finish, stopEpisode: "-1" }).success,
+    ).toBe(false);
+  });
+
+  it("preserves visible labels without changing the identifiers of checklist actions", () => {
+    const { operation } = taskCreateSchema.parse(
+      JSON.parse(scopedBytes.create),
+    );
+    const history = {
+      eventId: "event",
+      operationId: operation.operationId,
+      actorRef: null,
+      action: "scope.changed",
+      atMs: 1,
+      visibleChanges: [],
+    };
+    expect(historyEntrySchema.parse(history)).toEqual(history);
+    const visible = {
+      ...history,
+      title: "Sharing changed",
+      detail: "Added to Default",
+    };
+    expect(historyEntrySchema.parse(visible)).toEqual(visible);
+    const blocker = {
+      dependencyId: "task",
+      kind: "task",
+      count: 1,
+      actions: ["move"],
+    };
+    const checklist = {
+      target: operation.target,
+      isDefault: false,
+      revision: "1",
+      state: "occupied",
+      blockers: [blocker],
+      survivingShares: [],
+    };
+    expect(checklistSchema.parse(checklist)).toEqual(checklist);
+    const named = {
+      ...checklist,
+      blockers: [
+        { ...blocker, label: "Review", type: "Task", destination: "Default" },
+      ],
+    };
+    expect(checklistSchema.parse(named)).toEqual(named);
+  });
+
+  it("keeps a Move preview’s visible readers and chat labels separate from the existing identifiers", () => {
+    const move = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+    const preview = {
+      ...move,
+      previousAudienceSize: 2,
+      gainedReaders: ["Meera"],
+      lostReaders: [],
+      bots: [{ chatId: "chat", name: "Review" }],
+      channels: [{ chatId: "chat", label: "Design", provider: "Slack" }],
+    };
+    expect(taskMoveSchema.parse(preview)).toEqual(preview);
+    expect(
+      taskMoveSchema.safeParse({ ...preview, previousAudienceSize: -1 })
+        .success,
+    ).toBe(false);
+  });
+
+  it("accepts a replacement value only on commit and forbids it on retirement", () => {
+    const { operation } = taskCreateSchema.parse(
+      JSON.parse(scopedBytes.create),
+    );
+    const preview = {
+      operation,
+      scope: { kind: "includingFuture" },
+      kind: "variable",
+      key: "theme",
+      os: "any",
+      itemRevision: "1",
+      action: "replace",
+    };
+    expect(settingPreviewRequestSchema.parse(preview)).toEqual(preview);
+    expect(
+      settingPreviewRequestSchema.safeParse({ ...preview, value: "dark" })
+        .success,
+    ).toBe(false);
+    const commit = { ...preview, previewRef: "preview" };
+    expect(settingCommitRequestSchema.safeParse(commit).success).toBe(false);
+    expect(
+      settingCommitRequestSchema.parse({ ...commit, value: "dark" }),
+    ).toHaveProperty("value", "dark");
+    const retire = { ...commit, kind: "profile", action: "retire" };
+    expect(settingCommitRequestSchema.parse(retire)).toEqual(retire);
+    expect(
+      settingCommitRequestSchema.safeParse({ ...retire, value: "dark" })
+        .success,
+    ).toBe(false);
+    const local = { ...commit, action: "onlyHere" };
+    expect(settingCommitRequestSchema.parse(local)).toEqual(local);
   });
 
   it("requires the explicit environment ID in an install target", () => {
