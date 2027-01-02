@@ -1,3 +1,4 @@
+import { HostDelivery } from "../host-delivery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import type { RegisteredHostsPush } from "../../../ipc-contracts/host-types";
@@ -130,7 +131,7 @@ describe("registerRegisteredHostsBroadcast", () => {
 
 describe("createRegisteredHostsPublisher", () => {
   // RunnerIpcBridge owns delivery to individual windows.
-  it("fans out the exact push on the registeredHostsChange channel through bridge.fanOut - the app-wide broadcast primitive", () => {
+  it("projects a released envelope for a window which has not announced support", () => {
     const fanOut = vi.fn();
     const bridge: RegisteredHostsBroadcastBridge = {
       disposeFns: [],
@@ -147,7 +148,12 @@ describe("createRegisteredHostsPublisher", () => {
     expect(fanOut).toHaveBeenCalledTimes(1);
     expect(fanOut).toHaveBeenCalledWith(
       RunnerHostEvent.registeredHostsChange,
-      push,
+      expect.any(HostDelivery),
     );
+    const delivery: HostDelivery = fanOut.mock.calls[0][1];
+    expect(delivery.forFrame(undefined)).toStrictEqual(push);
+    publish({ identityKey: "user-a", coverageLost: 1 });
+    const notice: HostDelivery = fanOut.mock.calls[1][1];
+    expect(notice.forFrame(undefined)).toBeUndefined();
   });
 });

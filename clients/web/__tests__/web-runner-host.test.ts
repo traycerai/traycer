@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import type { SystemResumeEvent } from "@traycer-clients/shared/platform/runner-host";
@@ -24,7 +25,9 @@ function offlineRow(hostId: string): HostListItem {
     displayName: null,
     platform: null,
     kind: "personal",
-    publicKey: "pub-key",
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: null,
+    owner: { kind: "user", id: "user-1" },
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: "offline",

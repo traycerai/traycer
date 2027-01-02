@@ -81,7 +81,7 @@ export function createHostTokenFilePersistence(options: {
     change: (table: HostTokenTable) => HostTokenTable,
     signal: AbortSignal | null,
   ) => {
-    let current = false;
+    let current: boolean | null = null;
     const next = await update(async (latest) => {
       const credentials = await readCredentialsFile(
         cliCredentialsPath(options.environment),

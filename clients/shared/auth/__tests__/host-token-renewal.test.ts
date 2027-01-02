@@ -283,6 +283,7 @@ describe("host-token renewal", () => {
       () => true,
     );
     const remote = createRemoteHostTransport({
+      registration: undefined,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       hostId: relayHostId,

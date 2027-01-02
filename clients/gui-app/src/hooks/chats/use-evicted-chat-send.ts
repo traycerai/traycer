@@ -853,8 +853,9 @@ export function useEvictedChatSend(input: {
           settle(send, true);
         }
       };
-      // The writer cannot run store subscribers from inside a socket write.
-      // Loss or withdrawal in the meantime reads the same irreversible handoff.
+      // Handoff records commitment before the socket write. Defer store
+      // subscribers to a microtask so a synchronous loss still sees that
+      // commitment without reentering the writer.
       const check = () => {
         const live = session.getState();
         if (

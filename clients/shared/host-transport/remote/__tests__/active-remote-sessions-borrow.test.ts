@@ -30,6 +30,7 @@ let nextHostId = 0;
 function freshIdentity(): RemoteSessionIdentity {
   nextHostId += 1;
   return {
+    context: null,
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
     hostPublicKey: staticKeyHex(`host-${nextHostId}`),

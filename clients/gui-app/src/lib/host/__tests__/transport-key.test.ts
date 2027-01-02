@@ -33,6 +33,7 @@ import {
   hostTransportKey,
   hostTransportKeyFor,
   dialableHostEndpoint,
+  connectionIdentity,
   remoteAwareOwnerIdentityKey,
 } from "@/lib/host/transport-key";
 import {
@@ -174,7 +175,7 @@ describe("the transport's refusal gate", () => {
   });
 });
 
-describe("hostTransportKeyFor - whose computer it is is identity", () => {
+describe("hostTransportKeyFor - whose computer it is", () => {
   const personal = remoteEntry({ sandbox: null });
   const sandbox = remoteEntry({
     sandbox: {
@@ -186,18 +187,14 @@ describe("hostTransportKeyFor - whose computer it is is identity", () => {
     },
   });
 
-  it("changes transport identity when a physical host's owner changes from personal to team", () => {
-    const asPersonal = Object.assign(remoteEntry({ sandbox: null }), {
-      owner: { kind: "user" as const, id: "user-a" },
-    });
-    const asTeam = Object.assign(remoteEntry({ sandbox: null }), {
-      owner: { kind: "team" as const, id: "team-a", name: "Alpha" },
-    });
-
-    expect(hostTransportKeyFor(asPersonal, false)).not.toBeNull();
-    expect(hostTransportKeyFor(asTeam, false)).not.toBeNull();
-    expect(hostTransportKeyFor(asTeam, false)).not.toBe(
-      hostTransportKeyFor(asPersonal, false),
+  // `connectionIdentity` tells it, where the connection is opened.
+  it("stays the same when a physical host's owner changes from personal to team", () => {
+    const owned = (owner: RemoteHostDirectoryEntry["owner"]) =>
+      hostTransportKeyFor(remoteEntry({ owner }), false);
+    const asPersonal = owned({ kind: "user", id: "user-a" });
+    expect(asPersonal).not.toBeNull();
+    expect(owned({ kind: "team", id: "team-a", name: "Alpha" })).toBe(
+      asPersonal,
     );
   });
 
@@ -238,10 +235,43 @@ describe("hostTransportKeyFor - whose computer it is is identity", () => {
   });
 });
 
+describe("connectionIdentity", () => {
+  // What is open is built on the first identity, its connection on the second.
+  it.each([
+    ["registered again with the same keys", { registrationRevision: "2" }],
+    [
+      "moved to a team",
+      { owner: { kind: "team" as const, id: "team-a", name: "Alpha" } },
+    ],
+    ["came back after the access to it ended", { access: 2 }],
+  ])(
+    "is another one for a computer that %s, under the same holder",
+    (_, now) => {
+      const before = remoteEntry({ registrationRevision: "1", access: 1 });
+      const after = { ...before, ...now };
+      expect(connectionIdentity(after, "user-1")).not.toBe(
+        connectionIdentity(before, "user-1"),
+      );
+      expect(remoteAwareOwnerIdentityKey(after, "user-1")).toBe(
+        remoteAwareOwnerIdentityKey(before, "user-1"),
+      );
+    },
+  );
+});
+
 describe("remoteAwareOwnerIdentityKey", () => {
   it("returns null without a target or a signed-in user", () => {
     expect(remoteAwareOwnerIdentityKey(null, "user-1")).toBeNull();
     expect(remoteAwareOwnerIdentityKey(entry({}), null)).toBeNull();
+  });
+
+  it("names no connection for a computer the directory withholds", () => {
+    const withheld = entry({
+      kind: "remote",
+      websocketUrl: null,
+      withheld: true,
+    });
+    expect(remoteAwareOwnerIdentityKey(withheld, "user-1")).toBeNull();
   });
 
   it("(the R-1 discriminator) treats a remote host's public-key rotation as a distinct identity, isolated from every other field", () => {

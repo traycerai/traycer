@@ -40,7 +40,6 @@ export {
   type CanvasPage,
   type ScreenArea,
 } from "@/lib/canvas-page";
-export { showHostKeyPinMismatch } from "@/lib/toast/show-host-key-pin-mismatch";
 export { setNativeClipboardTextRead } from "@/lib/native-clipboard";
 export { setNativeCompositionEnd } from "@/lib/native-composition";
 export {

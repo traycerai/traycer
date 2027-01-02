@@ -49,6 +49,16 @@ export function isHostReachable(status: HostAvailability): boolean {
 export type HostTransportDialability = "dialable" | "not-dialable";
 
 export interface HostDirectoryEntry {
+  /** Time of the original authorized observation, including retained display. */
+  readonly observedAt?: number;
+  /** Retained display with no admission, route or connectivity evidence. */
+  readonly withheld?: true;
+  /**
+   * Names this person's access to a remote computer. It changes once that
+   * access ended, also when the very same row comes back. Absent on a local
+   * computer and where no listing is kept. See `hostGrantKey`.
+   */
+  readonly access?: number;
   readonly hostId: string;
   readonly label: string;
   readonly kind: HostKind;

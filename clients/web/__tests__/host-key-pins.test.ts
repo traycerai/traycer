@@ -1,6 +1,6 @@
-// The browser's remembered computer keys, through the real pin check, approval
+// The browser's remembered computer keys, through the real pin check, ordering
 // and runner host. One "tab" is one fresh module graph over the same database.
-import { Buffer } from "node:buffer";
+
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -10,10 +10,6 @@ import {
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { installWebLocks } from "@traycer-clients/shared/auth/web-session/__tests__/web-page";
 import { WEB_RUNNER_HOST_OPTIONS } from "./web-runner-host-options";
-
-vi.mock("@traycer-clients/gui-app", () => ({
-  showHostKeyPinMismatch: vi.fn(),
-}));
 
 const ME = { id: "user-1", email: "user-1@example.com", name: "User 1" };
 const MINE = { kind: "user", id: ME.id } as const;
@@ -60,14 +56,6 @@ async function openTab(): Promise<Tab> {
   const { WebRunnerHost } = await import("../src/web-runner-host");
   const pins = await installHostKeyPins();
   return { keys, pins, WebRunnerHost };
-}
-
-function codeFor(tab: Tab, row: HostListItem): string {
-  return tab.keys.hostVerificationCode(
-    row.hostId,
-    row.publicKey,
-    row.pqPublicKey ?? null,
-  );
 }
 
 /** A signed-in host whose account lists `rows`; `onList` runs on each read. */
@@ -137,94 +125,323 @@ describe("the browser's computer keys", () => {
     expect(admitted.flat()).toHaveLength(1);
   });
 
-  it.each([
-    ["the person's computer", {}],
-    ["the person's own sandbox", { kind: "sandbox" as const }],
-  ])("replaces the key of %s on the right code only", async (_, overrides) => {
-    const before = { ...original, ...overrides };
-    const after = { ...changed, ...overrides };
-    const tab = await openTab();
-    await tab.keys.applyHostKeyPins([before]);
-    const host = await signedInHost(tab, [after], async () => undefined);
-
-    const staticOnly = codeFor(tab, { ...after, pqPublicKey: null });
-    await expect(host.verifyHostKey("host-1", staticOnly)).resolves.toBe(false);
-    await expect(tab.keys.applyHostKeyPins([after])).resolves.toEqual([]);
-
-    await expect(
-      host.verifyHostKey("host-1", codeFor(tab, after)),
-    ).resolves.toBe(true);
-    const reloaded = await openTab();
-    await expect(reloaded.keys.applyHostKeyPins([after])).resolves.toEqual([
-      after,
-    ]);
-    await expect(reloaded.keys.applyHostKeyPins([before])).resolves.toEqual([]);
-  });
-
-  it.each([
-    [
-      "a team's sandbox",
-      [
-        {
-          ...changed,
-          kind: "sandbox" as const,
-          owner: { kind: "team" as const, id: "team-1", name: "Team" },
-        },
-      ],
-    ],
-    [
-      "another person's computer",
-      [{ ...changed, owner: { kind: "user" as const, id: "user-2" } }],
-    ],
-    ["a computer with no known owner", [{ ...changed, owner: undefined }]],
-    ["an id listed twice", [changed, changed]],
-    // The post-quantum key it had must not be dropped by approving.
-    ["new keys with no post-quantum key", [{ ...changed, pqPublicKey: null }]],
-  ])("changes nothing for %s", async (_, rows) => {
-    const tab = await openTab();
-    await tab.keys.applyHostKeyPins([original]);
-    const host = await signedInHost(tab, rows, async () => undefined);
-
-    // The right code for the keys offered, so only the rule in the name refuses.
-    await expect(
-      host.verifyHostKey("host-1", codeFor(tab, rows[0])),
-    ).resolves.toBe(false);
-    await expect(tab.pins.read("host-1")).resolves.toBe(original.publicKey);
-  });
-
-  it("changes nothing when the sign-in changes while it runs", async () => {
-    const tab = await openTab();
-    await tab.keys.applyHostKeyPins([original]);
-    let replaceSignIn = async (): Promise<void> => undefined;
-    const host = await signedInHost(tab, [changed], () => replaceSignIn());
-    replaceSignIn = async () => {
-      replaceSignIn = async () => undefined;
-      await host.tokenStore.signIn(
-        { token: "other-token", refreshToken: "other-refresh" },
-        { id: "user-2", email: "user-2@example.com", name: "User 2" },
+  it.each([false, true])(
+    "replaces an older pair silently and keeps it across reload (pending first: %s)",
+    async (pending) => {
+      const tab = await openTab();
+      const rows: HostListItem[] = [{ ...original, registrationRevision: "4" }];
+      const host = await signedInHost(tab, rows, async () => undefined);
+      const list = () => host.listRegisteredHosts("access-token");
+      await expect(list()).resolves.toMatchObject({
+        kind: "ok",
+        response: { hosts: rows },
+      });
+      if (pending) {
+        rows[0] = { ...changed, registrationRevision: "5", pqPublicKey: null };
+        await expect(list()).resolves.toMatchObject({
+          response: { hosts: [] },
+        });
+      }
+      rows[0] = { ...changed, registrationRevision: "5" };
+      await expect(list()).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: rows },
+      });
+      expect(console.error).not.toHaveBeenCalled();
+      const reload = await openTab();
+      expect(await reload.pins.read(original.hostId)).toBe(changed.publicKey);
+      expect(await reload.pins.readPq(original.hostId, changed.publicKey)).toBe(
+        changed.pqPublicKey,
       );
-    };
+    },
+  );
 
-    await expect(
-      host.verifyHostKey("host-1", codeFor(tab, changed)),
-    ).resolves.toBe(false);
-    await expect(tab.pins.read("host-1")).resolves.toBe(original.publicKey);
+  it.each(["4", "3", undefined])(
+    "refuses a different key at %s after revision four",
+    async (revision) => {
+      const tab = await openTab();
+      const rows: HostListItem[] = [{ ...original, registrationRevision: "4" }];
+      const host = await signedInHost(tab, rows, async () => undefined);
+      await expect(
+        host.listRegisteredHosts("access-token"),
+      ).resolves.toMatchObject({ kind: "ok", response: { hosts: rows } });
+      rows[0] = { ...changed, registrationRevision: revision };
+      const answer = await host.listRegisteredHosts("access-token");
+      expect(answer).toMatchObject({ kind: "ok", response: { hosts: [] } });
+      if (revision === "4")
+        expect(answer).toMatchObject({
+          response: {
+            blockedHosts: [{ hostId: original.hostId, canVerify: false }],
+          },
+        });
+      expect(await (await openTab()).pins.read(original.hostId)).toBe(
+        original.publicKey,
+      );
+    },
+  );
+
+  async function writeLegacyPair({
+    hostId,
+    publicKey,
+    pqPublicKey,
+  }: HostListItem) {
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open("traycer-host-key-pins", 1);
+      request.onupgradeneeded = () =>
+        request.result.createObjectStore("hosts", { keyPath: "hostId" });
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const database = request.result;
+        const transaction = database.transaction("hosts", "readwrite");
+        transaction
+          .objectStore("hosts")
+          .put({ hostId, publicKey, pqPublicKey, verified: true });
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        database.close();
+      };
+    });
+  }
+
+  it.each([false, true])(
+    "an old tab cannot erase a newer registration across reload (pending=%s)",
+    async (pending) => {
+      const rows: HostListItem[] = [{ ...original, registrationRevision: "4" }];
+      const host = await signedInHost(
+        await openTab(),
+        rows,
+        async () => undefined,
+      );
+      await expect(
+        host.listRegisteredHosts("access-token"),
+      ).resolves.toMatchObject({ response: { hosts: rows } });
+      rows[0] = {
+        ...changed,
+        registrationRevision: "6",
+        pqPublicKey: pending ? null : changed.pqPublicKey,
+      };
+      await expect(
+        host.listRegisteredHosts("access-token"),
+      ).resolves.toMatchObject({ response: { hosts: pending ? [] : rows } });
+      await writeLegacyPair(original);
+      const fresh = await openTab();
+      rows[0] = { ...original, registrationRevision: "5" };
+      const reopened = await signedInHost(fresh, rows, async () => undefined);
+      await expect(
+        reopened.listRegisteredHosts("access-token"),
+      ).resolves.toMatchObject({ response: { hosts: [] } });
+      rows[0] = { ...changed, registrationRevision: "6" };
+      await expect(
+        reopened.listRegisteredHosts("access-token"),
+      ).resolves.toMatchObject({ response: { hosts: rows } });
+      expect(await fresh.pins.read(original.hostId)).toBe(changed.publicKey);
+    },
+  );
+
+  it("a released pin is revision zero and survives an unnumbered answer", async () => {
+    const tab = await openTab();
+    await writeLegacyPair(original);
+    expect(await tab.pins.read(original.hostId)).toBe(original.publicKey);
+    const rows = [original];
+    const host = await signedInHost(tab, rows, async () => undefined);
+    const list = () => host.listRegisteredHosts("access-token");
+    await expect(list()).resolves.toMatchObject({
+      kind: "ok",
+      response: { hosts: rows },
+    });
+    rows[0] = { ...changed, registrationRevision: "0" };
+    await expect(list()).resolves.toMatchObject({
+      kind: "ok",
+      response: { hosts: [] },
+    });
+    expect(await tab.pins.read(original.hostId)).toBe(original.publicKey);
+    rows[0] = { ...original, registrationRevision: "0" };
+    await expect(list()).resolves.toMatchObject({
+      kind: "ok",
+      response: { hosts: rows },
+    });
   });
 
-  it("names a refused computer in the list it answers", async () => {
+  it("fences a higher pair after a failed write until that exact pair is saved", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => undefined);
     const tab = await openTab();
-    await tab.keys.applyHostKeyPins([original]);
-    const host = await signedInHost(tab, [changed], async () => undefined);
+    const hostId = "computer/one";
+    const rows: HostListItem[] = [
+      { ...original, hostId, registrationRevision: "7" },
+    ];
+    const host = await signedInHost(tab, rows, async () => undefined);
+    const list = () => host.listRegisteredHosts("access-token");
+    await expect(list()).resolves.toMatchObject({ response: { hosts: rows } });
+    const put = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    rows[0] = { ...changed, hostId, registrationRevision: "15" };
+    await expect(list()).resolves.toMatchObject({ response: { hosts: [] } });
+    put.mockRestore();
+    expect(await tab.pins.read(hostId)).toBe(original.publicKey);
+    for (const row of [
+      { ...original, registrationRevision: "11" },
+      {
+        ...changed,
+        pqPublicKey: original.pqPublicKey,
+        registrationRevision: "15",
+      },
+    ]) {
+      rows[0] = { ...row, hostId };
+      await expect(list()).resolves.toMatchObject({ response: { hosts: [] } });
+    }
+    expect(log).not.toHaveBeenCalled();
+    rows[0] = { ...changed, hostId, registrationRevision: "15" };
+    await expect(list()).resolves.toMatchObject({ response: { hosts: rows } });
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "[host-key-pin] accepted changed key host=computer_one",
+    );
+    expect(await (await openTab()).pins.read(hostId)).toBe(changed.publicKey);
+  });
 
+  it("keeps a numbered pair when only the old database is unavailable", async () => {
+    const host = await signedInHost(
+      await openTab(),
+      [{ ...original, registrationRevision: "15" }],
+      async () => undefined,
+    );
     await expect(
       host.listRegisteredHosts("access-token"),
-    ).resolves.toMatchObject({
-      kind: "ok",
-      response: {
-        hosts: [],
-        blockedHosts: [{ hostId: "host-1", staging: true, canVerify: true }],
-      },
+    ).resolves.toMatchObject({ response: { hosts: [original] } });
+    const open = indexedDB.open.bind(indexedDB);
+    vi.spyOn(indexedDB, "open").mockImplementation((name, version) => {
+      if (name === "traycer-host-key-pins")
+        throw new DOMException("unavailable", "UnknownError");
+      return open(name, version);
     });
+    const rows = [
+      { ...changed, registrationRevision: "11" },
+      { ...original, hostId: "unimported", registrationRevision: "1" },
+    ];
+    const fresh = await openTab();
+    const next = await signedInHost(fresh, rows, async () => undefined);
+    await expect(
+      next.listRegisteredHosts("access-token"),
+    ).resolves.toMatchObject({ response: { hosts: [] } });
+    expect(await fresh.pins.read(original.hostId)).toBe(original.publicKey);
+  });
+
+  async function offer(
+    tab: Tab,
+    row: HostListItem,
+    registrationRevision: string,
+  ) {
+    return tab.pins.registrations.settle(
+      "web",
+      [
+        {
+          hostId: row.hostId,
+          value: {
+            publicKey: row.publicKey,
+            pqPublicKey: row.pqPublicKey ?? null,
+            registrationRevision,
+          },
+          minimum: null,
+          current: () => true,
+        },
+      ],
+      () => undefined,
+      () => undefined,
+      undefined,
+    );
+  }
+  it.each([false, true])(
+    "keeps a required second key after a failed first fill (another tab saved the next static key: %s)",
+    async (savedElsewhere) => {
+      const tab = await openTab();
+      const bare = { ...original, pqPublicKey: null };
+      await offer(tab, bare, "7");
+      const put = vi
+        .spyOn(IDBObjectStore.prototype, "put")
+        .mockImplementation(() => {
+          throw new DOMException("full", "QuotaExceededError");
+        });
+      expect((await offer(tab, changed, "15")).get(original.hostId)?.kind).toBe(
+        "save-failed",
+      );
+      put.mockRestore();
+      if (savedElsewhere)
+        expect(
+          (await offer(await openTab(), bare, "16")).get(original.hostId)?.kind,
+        ).toBe("accepted");
+      expect((await offer(tab, bare, "16")).get(original.hostId)?.kind).toBe(
+        "missing-key",
+      );
+      const next = await openTab();
+      expect(
+        (await offer(savedElsewhere ? tab : next, bare, "16")).get(
+          original.hostId,
+        )?.kind,
+      ).toBe("missing-key");
+      expect(
+        (await offer(next, original, "16")).get(original.hostId)?.kind,
+      ).toBe("accepted");
+    },
+  );
+
+  it("fences the current admission before storage answers", async () => {
+    const tab = await openTab();
+    const host = await signedInHost(
+      tab,
+      [{ ...original, registrationRevision: "7" }],
+      async () => undefined,
+    );
+    const result = await host.listRegisteredHosts("access-token");
+    if (result.kind !== "ok") throw new Error("expected a listing");
+    const previous = host.nativeHostListings
+      .directoryFor?.(result.response)
+      ?.lookup(original.hostId);
+    if (previous?.kind !== "present") throw new Error("expected an admission");
+    expect(previous.status()).toBe("current");
+    const pending = offer(tab, changed, "15");
+    const during = previous.status();
+    await pending;
+    expect(during).toBe("stale");
+  });
+
+  it("a failed save cannot displace another tab's winner at the same number", async () => {
+    const a = await openTab(),
+      b = await openTab();
+    const put = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    expect((await offer(a, original, "15")).get(original.hostId)?.kind).toBe(
+      "save-failed",
+    );
+    put.mockRestore();
+    expect((await offer(b, changed, "15")).get(original.hostId)?.kind).toBe(
+      "accepted",
+    );
+    expect((await offer(a, original, "15")).get(original.hostId)?.kind).toBe(
+      "conflict",
+    );
+    expect(await (await openTab()).pins.read(original.hostId)).toBe(
+      changed.publicKey,
+    );
+  });
+
+  it("two concurrent tab writes cannot lower the saved revision", async () => {
+    const first = await openTab(),
+      second = await openTab();
+    await Promise.all([
+      offer(first, changed, "10"),
+      offer(second, original, "9"),
+    ]);
+    expect(
+      (await offer(second, original, "9")).get(original.hostId)?.kind,
+    ).toBe("stale");
+    expect(await (await openTab()).pins.read(original.hostId)).toBe(
+      changed.publicKey,
+    );
   });
 
   function blockPinDatabase(): () => void {
@@ -232,7 +449,7 @@ describe("the browser's computer keys", () => {
     const blocked = vi
       .spyOn(indexedDB, "open")
       .mockImplementation((name, version) => {
-        if (name === "traycer-host-key-pins")
+        if (name === "traycer-host-registrations")
           throw new DOMException("denied", "SecurityError");
         return open(name, version);
       });
@@ -241,7 +458,7 @@ describe("the browser's computer keys", () => {
 
   async function deletePinDatabase(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.deleteDatabase("traycer-host-key-pins");
+      const request = indexedDB.deleteDatabase("traycer-host-registrations");
       request.onsuccess = () => resolve();
       request.onerror = () => reject(request.error);
     });
@@ -255,60 +472,6 @@ describe("the browser's computer keys", () => {
       pqKeyWire("first"),
     );
   }
-
-  it.each(["blocked at startup", "deleted after first sight"])(
-    "requires the computer's code when both keys change with the pin database %s",
-    async (loss) => {
-      if (loss === "blocked at startup") blockPinDatabase();
-      const tab = await openTab();
-      if (loss === "deleted after first sight") await savePair(tab);
-      const { ensureBrowserKey } =
-        await import("@traycer-clients/shared/auth/web-session/browser-key");
-      await ensureBrowserKey();
-      const rows = [original];
-      const host = await signedInHost(tab, rows, async () => undefined);
-      const list = () => host.listRegisteredHosts("access-token");
-      await expect(list()).resolves.toMatchObject({
-        kind: "ok",
-        response: { hosts: [{ hostId: original.hostId }] },
-      });
-
-      if (loss === "deleted after first sight") await deletePinDatabase();
-      rows[0] = changed;
-      const refused = {
-        kind: "ok",
-        response: {
-          hosts: [],
-          blockedHosts: [{ hostId: original.hostId, canVerify: true }],
-        },
-      };
-      await expect(list()).resolves.toMatchObject(refused);
-      const { showHostKeyPinMismatch } =
-        await import("@traycer-clients/gui-app");
-      expect(showHostKeyPinMismatch).toHaveBeenCalledWith(
-        changed.hostId,
-        changed.displayName,
-      );
-      expect(host.temporaryHostKeys).toBe(loss === "blocked at startup");
-      await expect(host.verifyHostKey(original.hostId, "wrong")).resolves.toBe(
-        false,
-      );
-      await expect(list()).resolves.toMatchObject(refused);
-      rows[0] = original;
-      await expect(list()).resolves.toMatchObject({
-        kind: "ok",
-        response: { hosts: [{ publicKey: original.publicKey }] },
-      });
-      rows[0] = changed;
-      await expect(
-        host.verifyHostKey(original.hostId, codeFor(tab, changed)),
-      ).resolves.toBe(true);
-      await expect(list()).resolves.toMatchObject({
-        kind: "ok",
-        response: { hosts: [{ hostId: changed.hostId }] },
-      });
-    },
-  );
 
   it("remembers a saved pair even if another tab sees a different pair first in the new database", async () => {
     await savePair(await openTab());
@@ -326,171 +489,13 @@ describe("the browser's computer keys", () => {
     await expect(live.keys.applyHostKeyPins([original])).resolves.toEqual([
       original,
     ]);
-    const host = await signedInHost(live, [changed], async () => undefined);
-    await expect(
-      host.verifyHostKey(original.hostId, codeFor(live, changed)),
-    ).resolves.toBe(true);
-    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
-      changed,
-    ]);
   });
-
-  it("keeps an approval from another tab after the database is deleted", async () => {
-    const live = await openTab();
-    await savePair(live);
-    const other = await openTab();
-    const host = await signedInHost(other, [changed], async () => undefined);
-    await expect(
-      host.verifyHostKey(original.hostId, codeFor(other, changed)),
-    ).resolves.toBe(true);
-    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
-      changed,
-    ]);
-    await deletePinDatabase();
-    await expect(live.keys.applyHostKeyPins([original])).resolves.toEqual([]);
-    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
-      changed,
-    ]);
-  });
-
-  async function loseDatabaseAfterTwoApprovals() {
-    const older = await openTab();
-    const newer = await openTab();
-    await savePair(older);
-    const rows = [changed];
-    const olderHost = await signedInHost(older, rows, async () => undefined);
-    await expect(
-      olderHost.verifyHostKey(changed.hostId, codeFor(older, changed)),
-    ).resolves.toBe(true);
-    await expect(older.keys.applyHostKeyPins([changed])).resolves.toEqual([
-      changed,
-    ]);
-
-    const latest = hostRow({
-      publicKey: staticKeyHex("third"),
-      pqPublicKey: pqKeyWire("third"),
-    });
-    rows[0] = latest;
-    const newerHost = await signedInHost(newer, rows, async () => undefined);
-    await expect(
-      newerHost.verifyHostKey(latest.hostId, codeFor(newer, latest)),
-    ).resolves.toBe(true);
-    await deletePinDatabase();
-    return { older, olderHost, newer, latest };
-  }
-
-  it.each(["listing", "background pin write"])(
-    "keeps the newer approval when the older tab restores its keys first via a %s",
-    async (operation) => {
-      const { older, newer, latest } = await loseDatabaseAfterTwoApprovals();
-      if (operation === "listing") {
-        await expect(older.keys.applyHostKeyPins([changed])).resolves.toEqual([
-          changed,
-        ]);
-      } else {
-        await older.pins.pin(changed.hostId, changed.publicKey);
-      }
-      const fresh = await openTab();
-      await expect(
-        fresh.pins.readPq(changed.hostId, changed.publicKey),
-      ).resolves.toBe(changed.pqPublicKey);
-      await expect(newer.keys.applyHostKeyPins([changed])).resolves.toEqual([]);
-      await expect(newer.keys.applyHostKeyPins([latest])).resolves.toEqual([
-        latest,
-      ]);
-    },
-  );
-
-  it("lets the older tab verify the new keys when the newer tab restores first", async () => {
-    const { older, olderHost, newer, latest } =
-      await loseDatabaseAfterTwoApprovals();
-    await expect(newer.keys.applyHostKeyPins([latest])).resolves.toEqual([
-      latest,
-    ]);
-    await expect(
-      olderHost.listRegisteredHosts("access-token"),
-    ).resolves.toMatchObject({
-      kind: "ok",
-      response: {
-        hosts: [],
-        blockedHosts: [{ hostId: latest.hostId, canVerify: true }],
-      },
-    });
-    await expect(
-      olderHost.verifyHostKey(latest.hostId, codeFor(older, latest)),
-    ).resolves.toBe(true);
-    await expect(older.keys.applyHostKeyPins([latest])).resolves.toEqual([
-      latest,
-    ]);
-  });
-
-  it("keeps both approved keys if storage is cleared before the next listing", async () => {
-    const live = await openTab();
-    await savePair(live);
-    const host = await signedInHost(live, [changed], async () => undefined);
-    await expect(
-      host.verifyHostKey(original.hostId, codeFor(live, changed)),
-    ).resolves.toBe(true);
-    await deletePinDatabase();
-    const fresh = await openTab();
-    const incomplete = { ...changed, pqPublicKey: null };
-    await fresh.keys.applyHostKeyPins([incomplete]);
-    await expect(live.keys.applyHostKeyPins([incomplete])).resolves.toEqual([]);
-    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
-      changed,
-    ]);
-  });
-
-  it("does not accept a replacement missing the second key even if a fresh tab approved it", async () => {
-    const live = await openTab();
-    await savePair(live);
-    await live.keys.applyHostKeyPins([original]);
-    await deletePinDatabase();
-    const fresh = await openTab();
-    await fresh.keys.applyHostKeyPins([{ ...original, pqPublicKey: null }]);
-    const replacement = { ...changed, pqPublicKey: null };
-    const host = await signedInHost(
-      fresh,
-      [replacement],
-      async () => undefined,
-    );
-    await expect(
-      host.verifyHostKey(original.hostId, codeFor(fresh, replacement)),
-    ).resolves.toBe(true);
-    await expect(live.keys.applyHostKeyPins([replacement])).resolves.toEqual(
-      [],
-    );
-  });
-
   it("refuses a new second key if the saved one is corrupt", async () => {
     const saved = await openTab();
     await saved.pins.pin(original.hostId, original.publicKey);
     await saved.pins.pinPq(original.hostId, original.publicKey, "");
     const tab = await openTab();
     await expect(tab.keys.applyHostKeyPins([original])).resolves.toEqual([]);
-  });
-
-  it("keeps temporary approvals in the page and uses the saved pin when storage returns", async () => {
-    const saved = await openTab();
-    await saved.keys.applyHostKeyPins([original]);
-    const restore = blockPinDatabase();
-    const temporary = await openTab();
-    await temporary.keys.applyHostKeyPins([original]);
-    const host = await signedInHost(
-      temporary,
-      [changed],
-      async () => undefined,
-    );
-    await expect(
-      host.verifyHostKey(original.hostId, codeFor(temporary, changed)),
-    ).resolves.toBe(true);
-    const reloaded = await openTab();
-    await expect(reloaded.pins.read(original.hostId)).resolves.toBeNull();
-    restore();
-    const recovered = await openTab();
-    await expect(recovered.keys.applyHostKeyPins([changed])).resolves.toEqual(
-      [],
-    );
   });
 
   it("keeps one winner for concurrent first sightings in a tab without storage", async () => {

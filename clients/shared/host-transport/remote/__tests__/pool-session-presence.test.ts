@@ -77,6 +77,7 @@ function fakeSession(): FakeSession {
 
 function poolIdentity(userId: string): RemoteSessionIdentity {
   return {
+    context: null,
     hostId: POOL_ID,
     userId,
     hostPublicKey: "pool-key",

@@ -211,6 +211,37 @@ function answerWithToken(index: number): void {
 }
 
 describe("two handles of one person asking fresh for one host process's token", () => {
+  it.each(["alone", "joined"] as const)(
+    "drops a retired remote session's mint when %s",
+    async (mode) => {
+      const { first, second } = await twoHandles();
+      let live = true;
+      const source = first.tokens.remoteSource;
+      const owner = processReleasedHosts.currentInstance(hostId);
+      const ask = {
+        signal: null,
+        owner,
+        observedNow: () =>
+          processReleasedHosts.currentInstance(hostId).observed,
+        sessionCurrent: () => live,
+      };
+      const retired = source.obtain(userId, hostId, true, ask);
+      await vi.waitFor(() => expect(harness.mints).toHaveLength(1));
+      const joined =
+        mode === "joined" ? second.tokens.mintFresh(hostId, null) : null;
+      live = false;
+      answerWithToken(0);
+      expect(await retired).toEqual({ kind: "superseded" });
+      if (joined) {
+        expect(tokenOf(await joined)).toBe("host-token-bought-0");
+        expect(harness.mints).toHaveLength(1);
+      } else {
+        expect(source.current(userId, hostId)).toBeNull();
+        expect(harness.table.size).toBe(0);
+      }
+    },
+  );
+
   it("keeps the one request out for the second handle when the first handle's ask ends", async () => {
     const { first, second } = await twoHandles();
     try {

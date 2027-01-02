@@ -14,6 +14,7 @@ import {
   type BearerSourceProvider,
   type OpenFrameBearerSource,
 } from "@traycer-clients/shared/auth/bearer-source";
+import { signedInAccess } from "@traycer-clients/shared/auth/request-context-provider";
 import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { ServerClockSkewSignal } from "@traycer-clients/shared/clock/server-time-offset-tracker";
@@ -66,6 +67,12 @@ import {
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
+import {
+  legacyStatus,
+  remoteContext,
+  type RemoteRegistration,
+} from "./remote-registration";
+import { hostRegistryUrl } from "../../host-client/remote-fetcher";
 import { noteRemoteDial } from "@traycer/protocol/host-transport/remote/dial-timing";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
 import { poolSessionPresence } from "./pool-session-presence";
@@ -91,6 +98,7 @@ export interface CreateRemoteTransportOptions<
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
   readonly hostPqPublicKey: string | null;
+  readonly registration: RemoteRegistration | undefined;
   /** User sign-in for grant minting and permitted released-host fallback. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
@@ -285,21 +293,46 @@ export function createRemoteHostTransport<
   options: CreateRemoteTransportOptions<RpcRegistry, StreamRegistry>,
 ): RemoteHostTransport<RpcRegistry, StreamRegistry> | null {
   const effectivePqKey = options.hostPqPublicKey;
+  let registry: string;
   let hostStaticPublicKey: Uint8Array;
   let hostStaticPqPublicKey: Uint8Array | null;
   try {
+    registry = hostRegistryUrl(options.authnBaseUrl);
     hostStaticPublicKey = decodeHostPublicKey(options.hostPublicKey);
     hostStaticPqPublicKey =
       effectivePqKey === null ? null : decodeHostPqPublicKey(effectivePqKey);
   } catch {
     return null;
   }
+  const registration = options.registration;
+  const row = registration?.admission.row;
+  const remote = {
+    registry,
+    publicKey: options.hostPublicKey,
+    pqPublicKey: effectivePqKey,
+    owner: row?.owner ?? null,
+    ...(row?.registrationRevision !== undefined
+      ? { registrationRevision: row.registrationRevision }
+      : {}),
+  };
+  const keys = {
+    hostId: options.hostId,
+    userId: options.userId,
+    hostPublicKey: options.hostPublicKey,
+    hostPqPublicKey: effectivePqKey,
+  };
+
+  // Check the floor before a direct dial can pin a key or read a bearer.
   if (
-    !acceptHostPqKeyForPendingDial(
-      options.hostId,
-      options.hostPublicKey,
-      effectivePqKey,
-    )
+    registration
+      ? registration.registry !== registry ||
+        registration.admission.status() !== "current"
+      : legacyStatus(registry, keys) !== "current" ||
+        !acceptHostPqKeyForPendingDial(
+          keys.hostId,
+          keys.hostPublicKey,
+          effectivePqKey,
+        )
   )
     return null;
 
@@ -337,11 +370,25 @@ export function createRemoteHostTransport<
     return null;
   }
 
+  // A live view follows a fresh sign-in by the same user. A real access
+  // loss ends this view even if that user later returns.
+  const access = signedInAccess(bearerSource);
+  let withdrawn = false;
+  const signedIn = () => {
+    if (withdrawn) return false;
+    const live = bearer();
+    if (
+      live === null ||
+      (access !== undefined && signedInAccess(live) !== access)
+    ) {
+      withdrawn = true;
+      return false;
+    }
+    return canProvideBearer(live);
+  };
   const identity: RemoteSessionIdentity = {
-    hostId: options.hostId,
-    userId: options.userId,
-    hostPublicKey: options.hostPublicKey,
-    hostPqPublicKey: effectivePqKey,
+    ...keys,
+    context: remoteContext(registry, keys, registration, signedIn),
     relayAttachUrl: options.relayAttachUrl,
     // Part of the identity, not a per-consumer option: on a cache hit the
     // factory below never runs, so `auth` would otherwise be silently
@@ -372,22 +419,32 @@ export function createRemoteHostTransport<
         dialDemand,
         _mayFinishLocalWork,
         noteDial,
+        permit,
       ) => {
         // The mint's permission check. `null` is a value the grant client
         // already handles (it is the signed-out channel), so this refuses
         // through an existing, tested path rather than inventing a failure
         // mode. See `cloudAuthorized` for why the check lives in here and not
         // at build time.
-        const original = deriveBearerToken(bearerSource);
-        const family =
+        // The view can outlive one sign-in. A queued attachment still
+        // belongs to the lease that earned its grant.
+        const grantSources = new WeakMap<AttachGrant, OpenFrameBearerSource>();
+        let login = bearerSource;
+        const original = deriveBearerToken(login);
+        let family =
           original === null ? null : readAccessTokenFamilyId(original);
         const currentBearer = () => {
+          if (!identityCurrent()) return null;
           const source = bearer();
           if (source === null) return null;
           const token = deriveBearerToken(source);
-          return token !== null && readAccessTokenFamilyId(token) === family
-            ? { source, token }
-            : null;
+          if (token === null) return null;
+          const liveFamily = readAccessTokenFamilyId(token);
+          if (login !== source && !canProvideBearer(login)) {
+            login = source;
+            family = liveFamily;
+          }
+          return liveFamily === family ? { source, token } : null;
         };
         const signInNow = () => (cloudAuthorized() ? currentBearer() : null);
         // A closed session's mints report nothing: its grant mint and its
@@ -419,7 +476,8 @@ export function createRemoteHostTransport<
           { readonly own: Held; readonly current: () => boolean }
         >();
         const onState: HostTokenStateSink = (stateHostId, kind) => {
-          if (!sessionClosed) options.onState(stateHostId, kind);
+          if (!sessionClosed && identityCurrent())
+            options.onState(stateHostId, kind);
         };
         // `null` when the person's era moves before authn answers or before the
         // save settles.
@@ -433,6 +491,7 @@ export function createRemoteHostTransport<
           sequence: DialSequence,
           attempt: AttachGrantAttempt,
         ): Promise<RelayPassMintOutcome | null> => {
+          if (!stillAsked()) return null;
           let attemptEra = era;
           const current = (): boolean =>
             options.hostTokens.era(options.userId) === attemptEra &&
@@ -494,8 +553,8 @@ export function createRemoteHostTransport<
           // Includes any work the grant sender does before returning its answer.
           if (attempt.leg === "dial" && attempt.current())
             noteRemoteDial(created, options.hostId, "grant-answer");
-          if (!current()) return null;
-          if (outcome.kind !== "ok" || !stillAsked()) return outcome;
+          if (!current() || !stillAsked()) return null;
+          if (outcome.kind !== "ok") return outcome;
           const own: Held = { token: outcome.hostToken, era: attemptEra };
           latest = own;
           openingTokens.set(outcome.grant, {
@@ -509,6 +568,12 @@ export function createRemoteHostTransport<
               ) === null,
           });
           created.notifyBearerRotated();
+          if (!stillAsked()) return null;
+          const mayAdopt = () => stillAsked() && current();
+          const guard = Object.assign(mayAdopt, {
+            mayPublish: mayAdopt,
+            remote,
+          });
           if (attempt.leg === "dial")
             noteRemoteDial(created, options.hostId, "adopt");
           const adoption =
@@ -518,14 +583,14 @@ export function createRemoteHostTransport<
                   options.hostId,
                   outcome.hostToken,
                   attemptEra,
-                  stillAsked,
+                  guard,
                 )
               : options.hostTokens.adoptWithSignal?.(
                   options.userId,
                   options.hostId,
                   outcome.hostToken,
                   attemptEra,
-                  stillAsked,
+                  guard,
                   options.mintSignal,
                 );
           await adoption?.catch(() => undefined);
@@ -536,6 +601,8 @@ export function createRemoteHostTransport<
           // as an announce is: the push at the mint may have carried a sign-in
           // the session no longer sends.
           if (latest === own && stillAsked()) created.notifyBearerRotated();
+          if (!stillAsked() || !current()) return null;
+          grantSources.set(outcome.grant, source);
           return outcome;
         };
         // authn refused the sign-in: refresh, unless the dial sequence this
@@ -580,10 +647,13 @@ export function createRemoteHostTransport<
             });
             return false;
           }
-          return acceptHostPqKeyForDial(
-            options.hostId,
-            options.hostPublicKey,
-            effectivePqKey,
+          return (
+            registration !== undefined ||
+            acceptHostPqKeyForDial(
+              identity.hostId,
+              identity.hostPublicKey,
+              effectivePqKey,
+            )
           );
         };
         // A superseded session reads no row: it would otherwise read one on
@@ -609,7 +679,9 @@ export function createRemoteHostTransport<
           if (attempt.leg === "dial" && attempt.current() && identityCurrent())
             noteDial();
           const readCompleted = await waitForFirstPqRead(
-            firstHostPqRead(options.hostId, options.hostPublicKey),
+            registration
+              ? null
+              : firstHostPqRead(identity.hostId, identity.hostPublicKey),
             options.mintSignal,
           );
           // Asked after every await and before every effect (spend, mint,
@@ -732,6 +804,12 @@ export function createRemoteHostTransport<
           hostStaticPqPublicKey,
           grantProvider,
           identityAdmitted,
+          permit: (operation, grant) => {
+            if (!permit(operation, grant)) return false;
+            if (operation.attached) return true;
+            const source = grantSources.get(grant);
+            return source !== undefined && canProvideBearer(source);
+          },
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);
@@ -765,6 +843,7 @@ export function createRemoteHostTransport<
           ...hostTokenSessionAuth(
             {
               tokens: options.hostTokens,
+              remote,
               hosts: processReleasedHosts,
               currentUserId: () =>
                 currentBearer()?.source.identity.userId ?? null,
@@ -793,13 +872,24 @@ export function createRemoteHostTransport<
         const stopRenewals = options.hostTokens.subscribe((change) => {
           if (
             change.userId === options.userId &&
-            change.hostId === options.hostId
+            change.hostId === options.hostId &&
+            identityCurrent()
           ) {
             // The era first: reading it can drop the person's tokens, and a token
             // read before that would be stamped with the era that retired it.
             const era = options.hostTokens.era(options.userId);
+            const token = options.hostTokens.current(
+              options.userId,
+              options.hostId,
+            );
+            if (
+              sessionClosed ||
+              !identityCurrent() ||
+              options.hostTokens.era(options.userId) !== era
+            )
+              return;
             latest = {
-              token: options.hostTokens.current(options.userId, options.hostId),
+              token,
               era,
             };
             created.notifyBearerRotated();
@@ -981,6 +1071,7 @@ function poolSessionIdentity(input: {
     authRecovery: input.authRecovery,
     authEpoch: input.authEpoch,
     openAuth: "pool-bearer",
+    context: null,
     // The pool is one shared endpoint, not a per-machine process instance.
     localGeneration: "",
   };

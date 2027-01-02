@@ -153,6 +153,7 @@ function newTransport(
     clientIdentity: TEST_CLIENT_IDENTITY,
     opensReleasedWay: () => false,
     confirmRowBeforeSignIn: null,
+    registration: undefined,
     hostId: HOST_ID,
     userId: "user-marks",
     relayAttachUrl: "wss://relay.invalid/attach",

@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   HOST_DOOR_REASONS,
+  hostRecoveryObservationSchema,
   readDoorReason,
 } from "@traycer/protocol/framework/door-reason";
-import { hostStreamFatalErrorFrameSchema } from "@traycer/protocol/framework/stream-ws-protocol";
+import {
+  hostStreamFatalErrorFrameSchema,
+  hostStreamOpenAckFrameSchema,
+} from "@traycer/protocol/framework/stream-ws-protocol";
 import {
   fatalErrorDetailsSchema,
   hostFatalErrorFrameSchema,
@@ -183,6 +187,129 @@ describe("doorReason", () => {
     const parsed = olderResponseFrameSchema.parse(responseFrame(KNOWN_REASON));
     expect(parsed.error).toMatchObject(RESPONSE_ERROR);
     expect(parsed.error).not.toHaveProperty("doorReason");
+  });
+});
+
+describe("host recovery observations on fatal frames", () => {
+  it("control: keeps legacy fatal frames valid when recovery is absent on all three planes", () => {
+    expect(
+      hostFatalErrorFrameSchema.safeParse(fatalErrorFrame(undefined)).success,
+    ).toBe(true);
+    expect(
+      hostStreamFatalErrorFrameSchema.safeParse(fatalErrorFrame(undefined))
+        .success,
+    ).toBe(true);
+    expect(
+      fatalPayloadSchema.safeParse({ details: FATAL_DETAILS }).success,
+    ).toBe(true);
+  });
+
+  it("carries a local recovery observation through /rpc, /stream and relay FATAL", () => {
+    const recovery = { reason: "personal_recovery_live" } as const;
+    const details = { ...FATAL_DETAILS, recovery };
+    expect(
+      hostFrameSchema.parse({ kind: "fatalError", details }),
+    ).toMatchObject({ details: { recovery } });
+    expect(
+      hostStreamFatalErrorFrameSchema.parse({ kind: "fatalError", details }),
+    ).toMatchObject({ details: { recovery } });
+    expect(fatalPayloadSchema.parse({ details })).toMatchObject({
+      details: { recovery },
+    });
+    expect(
+      hostResponseErrorSchema.parse({ ...RESPONSE_ERROR, recovery }),
+    ).toMatchObject({ recovery });
+  });
+
+  it.each([
+    "personal_recovery_pending",
+    "personal_recovery_live",
+    "registration_superseded",
+  ] as const)(
+    "keeps %s personal and rejects team or continuity claims",
+    (reason) => {
+      expect(hostRecoveryObservationSchema.safeParse({ reason }).success).toBe(
+        true,
+      );
+      expect(
+        hostRecoveryObservationSchema.safeParse({
+          reason,
+          workContinuity: true,
+        }).success,
+      ).toBe(false);
+      expect(
+        hostRecoveryObservationSchema.safeParse({ reason, teamId: "team-1" })
+          .success,
+      ).toBe(false);
+    },
+  );
+
+  it("allows continuity only on team pending and sign-in, never team live", () => {
+    for (const reason of [
+      "team_recovery_pending",
+      "team_recovery_sign_in",
+    ] as const) {
+      expect(
+        hostRecoveryObservationSchema.safeParse({
+          reason,
+          workContinuity: true,
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      hostRecoveryObservationSchema.safeParse({ reason: "team_recovery_live" })
+        .success,
+    ).toBe(true);
+    expect(
+      hostRecoveryObservationSchema.safeParse({
+        reason: "team_recovery_live",
+        workContinuity: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("bounds recovery_unconfirmed process identity and requires a positive safe sequence", () => {
+    const valid = {
+      reason: "recovery_unconfirmed",
+      processId: "proc-1",
+      failureSequence: 1,
+    } as const;
+    expect(hostRecoveryObservationSchema.parse(valid)).toEqual(valid);
+    for (const invalid of [
+      { ...valid, processId: "" },
+      { ...valid, processId: "p".repeat(65) },
+      { ...valid, failureSequence: 0 },
+      { ...valid, failureSequence: -1 },
+      { ...valid, failureSequence: 1.5 },
+      { ...valid, failureSequence: Number.MAX_SAFE_INTEGER + 1 },
+      { ...valid, command: "run" },
+      { ...valid, accountId: "account-1" },
+      { ...valid, key: "secret" },
+    ]) {
+      expect(hostRecoveryObservationSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("accepts a team pending open acknowledgement only with team-unavailable", () => {
+    const frame = {
+      kind: "openAck",
+      manifest: {},
+      recovery: { reason: "team_recovery_pending" },
+    } as const;
+    expect(
+      hostStreamOpenAckFrameSchema.safeParse({
+        ...frame,
+        hostCredentialState: "team-unavailable",
+      }).success,
+    ).toBe(true);
+    expect(
+      hostStreamOpenAckFrameSchema.safeParse({
+        ...frame,
+        hostCredentialState: "missing",
+      }).success,
+    ).toBe(false);
   });
 });
 

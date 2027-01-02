@@ -1115,6 +1115,7 @@ const hostBinding = vi.hoisted(() => {
     directory: {
       snapshot: () => mocks.directoryRows,
       awaitsFirstListing: () => false,
+      hasSettledOmission: () => true,
       refresh: () => Promise.resolve(),
       refreshAfterJoinedMiss: () => undefined,
       findById: (hostId: string) => mocks.findById(hostId),

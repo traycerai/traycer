@@ -91,14 +91,18 @@ describe("task directory bearer recovery", () => {
           return Response.json({ error: "expired" }, { status: 401 });
         }
         return Response.json({
-          hosts: [hostRow("directory-host", "Directory", {})],
+          hosts: [
+            hostRow("directory-host", "Directory", {
+              owner: { kind: "user", id: USER_ID },
+            }),
+          ],
         });
       }),
     );
 
-    await expect(readTaskHosts(cloud)).resolves.toEqual([
-      hostRow("directory-host", "Directory", {}),
-    ]);
+    expect((await readTaskHosts(cloud)).lookup("directory-host").kind).toBe(
+      "present",
+    );
     expect(sent).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenB}`]);
     expect(refreshBodies).toHaveLength(1);
     expect(JSON.parse(refreshBodies[0] ?? "{}")).toMatchObject({

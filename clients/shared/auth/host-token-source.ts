@@ -1,3 +1,4 @@
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { drawHostMintOrder } from "./host-mint-order";
@@ -47,6 +48,21 @@ export interface HostMintOwner {
   readonly observed: string | null;
 }
 
+/** Only values for comparison. The receiving process supplies its own admission. */
+export interface RemoteTokenBinding {
+  readonly registry: string;
+  readonly publicKey: string;
+  readonly pqPublicKey: string | null;
+  readonly owner: HostOwnerPrincipal | null;
+  readonly registrationRevision?: string;
+}
+
+type SessionCheck = (() => boolean) & {
+  readonly remote?: RemoteTokenBinding | undefined;
+  /** In-process only. Identifies the document taking the invoke reply. */
+  readonly origin?: object | undefined;
+};
+
 /**
  * What an `obtain` is asked with: the signal that cancels its mint, and the
  * host process it is for (`null`: none). An owned ask also says which process
@@ -54,13 +70,17 @@ export interface HostMintOwner {
  * written only while that is still the one observed, read in the same step as
  * the write.
  */
-export type HostTokenAsk =
+export type HostTokenAsk = {
+  /** Rechecked separately for each session sharing the request. */
+  readonly sessionCurrent?: SessionCheck | undefined;
+} & (
   | { readonly signal: AbortSignal | null; readonly owner: null }
   | {
       readonly signal: AbortSignal | null;
       readonly owner: HostMintOwner;
       readonly observedNow: () => string | null;
-    };
+    }
+);
 
 /** How a pair's `obtain` can end without a token. */
 export type HostTokenMintFailure = Exclude<
@@ -101,18 +121,30 @@ export interface HostMintRecords {
 // A sign-in is identified by itself: a SHA-256 digest of the whole token
 // (lowercase hex), computed in memory. Two sign-ins never share it, whatever
 // claims they share.
-function signInDigest(signInToken: string): string {
-  return bytesToHex(sha256(utf8ToBytes(signInToken)));
+function tokenDigest(token: string): string {
+  return bytesToHex(sha256(utf8ToBytes(token)));
 }
 
 /**
- * A sign-in's key ({@link signInDigest}): what a mint's flight, its refresh
+ * A sign-in's key ({@link tokenDigest}): what a mint's flight, its refresh
  * mark and the record of how it ended are kept under; `null` with no sign-in,
  * which matches nothing. Never logged, written to disk or sent off the
  * machine; only this crosses to a window, never the sign-in itself.
  */
 export function hostSignInKey(signInToken: string | null): string | null {
-  return signInToken === null ? null : signInDigest(signInToken);
+  return signInToken === null ? null : tokenDigest(signInToken);
+}
+
+// Persistence can finish after a registering caller has lost its authority.
+// Only a caller whose writer check carries this second one is asked again.
+export type PublicationGuardedWrite = SessionCheck & {
+  readonly mayPublish: () => boolean;
+};
+
+function isPublicationGuarded(
+  mayWrite: () => boolean,
+): mayWrite is PublicationGuardedWrite {
+  return "mayPublish" in mayWrite;
 }
 
 // A token write: the era it began in, the writer's own check, and the token
@@ -290,6 +322,13 @@ function mayWriteFor(asker: MintAsker): () => boolean {
   return () => asker.observedNow() === asker.observed;
 }
 
+const SUPERSEDED_MINT: IdentifiedMintOutcome = {
+  outcome: { kind: "superseded" },
+  signIn: null,
+  order: null,
+  purchase: null,
+};
+
 // An ask's answer, and the order of the request behind it (`null`: none was
 // sent), which the source compares with the pair's kept writes.
 interface MintAnswer {
@@ -309,6 +348,7 @@ interface MintSent {
 interface MintAsk {
   readonly signal: AbortSignal | null;
   readonly asker: MintAsker;
+  readonly sessionCurrent: HostTokenAsk["sessionCurrent"];
   readonly owner: HostMintOwner | null;
   readonly replaces: string | null;
 }
@@ -395,7 +435,8 @@ export type VerifiedSignIn = (userId: string) => string | null;
 
 interface HostTokenSessionWrite {
   readonly table: HostTokenTable;
-  readonly current: boolean;
+  /** null when cancellation skipped the stored-login comparison. */
+  readonly current: boolean | null;
 }
 
 export interface HostTokenPersistence {
@@ -470,7 +511,7 @@ export interface HostTokenSource {
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: () => boolean,
+    stillWanted: SessionCheck,
   ): Promise<boolean>;
   readonly adoptWithSignal?: (
     userId: string,
@@ -694,10 +735,42 @@ export function createHostTokenSource(deps: {
   // A mint may be usable before it can be saved. Keep only these rows across
   // a disk reload that omits them. Omitted saved rows have been removed.
   const liveOnly = new Map<string, Set<string>>();
+  // A different save can read our write before our own transaction returns.
+  // Keep changed values private until a writer can publish them. A rejected
+  // value stays private in this source even across a whole-table reload.
+  // Retain its digest only, never the rejected credential itself.
+  const unpublished = new Map<string, Set<string>>();
+  const hidden = (partition: string, hostId: string, token: string): boolean =>
+    unpublished.get(keyOf(partition, hostId))?.has(tokenDigest(token)) === true;
+
+  const visibleRows = (
+    partition: string,
+    rows: ReadonlyMap<string, HostToken>,
+  ) => {
+    let filtered: Map<string, HostToken> | undefined;
+    for (const [id, value] of rows) {
+      if (!hidden(partition, id, value.token)) continue;
+      filtered ??= new Map(rows);
+      const previous = table.get(partition)?.get(id);
+      if (previous && !hidden(partition, id, previous.token))
+        filtered.set(id, previous);
+      else filtered.delete(id);
+    }
+    return filtered ?? rows;
+  };
+  const visibleTable = (loaded: HostTokenTable): HostTokenTable => {
+    if (!unpublished.size) return loaded;
+    const next = new Map(loaded);
+    for (const [partition, rows] of loaded)
+      next.set(partition, visibleRows(partition, rows));
+    return next;
+  };
   const held = (userId: string, hostId: string): HostToken | null => {
     const era = eraOf(userId);
     const family = familyOf(userId);
-    const token = table.get(partitionOf(userId, family))?.get(hostId) ?? null;
+    const partition = partitionOf(userId, family);
+    const token = table.get(partition)?.get(hostId) ?? null;
+    if (token && hidden(partition, hostId, token.token)) return null;
     if (token === null || (writeSession !== undefined && family !== null))
       return token;
     return (storedIn.get(keyOf(userId, hostId)) ?? 0) === era ? token : null;
@@ -717,8 +790,11 @@ export function createHostTokenSource(deps: {
   const signInKeyOf = (userId: string): string | null =>
     hostSignInKey(signIn?.(userId) ?? null);
 
-  const announce = (change: HostTokenChange): void => {
-    for (const listener of Array.from(listeners)) listener(change);
+  const announce = (change: HostTokenChange, current: () => boolean): void => {
+    for (const listener of Array.from(listeners)) {
+      if (!current()) break;
+      listener(change);
+    }
   };
 
   // After the table is taken from the file: each token of this person's held
@@ -728,10 +804,23 @@ export function createHostTokenSource(deps: {
   const announceHeldSince = (
     userId: string,
     before: ReadonlyMap<string, HostToken>,
+    current: () => boolean,
+    own: { hostId: string; token: string; origin: object } | null,
   ): void => {
     for (const [hostId, { token }] of heldFor(userId)) {
       const replaced = before.get(hostId)?.token ?? null;
-      if (token !== replaced) announce({ userId, hostId, replaced });
+      if (token !== replaced)
+        announce(
+          {
+            userId,
+            hostId,
+            replaced,
+            ...(own?.hostId === hostId && own.token === token
+              ? { origin: own.origin }
+              : {}),
+          },
+          () => current() && held(userId, hostId)?.token === token,
+        );
     }
   };
 
@@ -746,6 +835,9 @@ export function createHostTokenSource(deps: {
     write: TableWrite,
   ): Promise<TableWriteResult> => {
     const aborted = (): boolean => write.signal?.aborted === true;
+    const mayPublish = (): boolean =>
+      !aborted() &&
+      (!isPublicationGuarded(write.mayWrite) || write.mayWrite.mayPublish());
     // Set inside the update's step; a holder, so the read after it is not
     // narrowed to the value before it.
     const decided: { result: TableWriteResult; live: HostToken | null } = {
@@ -753,12 +845,23 @@ export function createHostTokenSource(deps: {
       live: null,
     };
     // Decided here, in the step that writes. A process replaced while the
-    // file is written is not fenced: a wait after the decision cannot be
-    // fenced by re-checking forever, and the token is this person's for this
-    // host id whichever process answers; R1 drops a retired owner's effects
-    // at the caller.
+    // file is written cannot retract that write. Publication into this
+    // source is a separate effect, guarded when persistence returns.
     const family = familyOf(userId);
     const partition = partitionOf(userId, family);
+    const pair = keyOf(partition, hostId);
+    // A joiner can be the first to publish our write even when it found
+    // the same bytes on disk. An independent import has no pending digest.
+    let released = false;
+    const publish = (): boolean => {
+      if (eraOf(userId) !== write.era || !mayPublish()) return false;
+      if (decided.result.kind === "kept") {
+        const pending = unpublished.get(pair);
+        released = pending?.delete(tokenDigest(token.token)) === true;
+        if (pending?.size === 0) unpublished.delete(pair);
+      }
+      return true;
+    };
     const change = (latest: HostTokenTable): HostTokenTable => {
       if (eraOf(userId) !== write.era) {
         decided.result = { kind: "era-moved" };
@@ -804,12 +907,17 @@ export function createHostTokenSource(deps: {
         above: verdict === "supersedes" && liveVerdict === "supersedes",
       };
       const next = new Map(latest);
+      if (held(userId, hostId)?.token !== token.token) {
+        const pending = unpublished.get(pair) ?? new Set<string>();
+        pending.add(tokenDigest(token.token));
+        unpublished.set(pair, pending);
+      }
       const forUser = new Map(latest.get(partition) ?? []);
       forUser.set(hostId, token);
       next.set(partition, forUser);
       return next;
     };
-    if (aborted()) return { kind: "not-wanted" };
+    if (!mayPublish()) return { kind: "not-wanted" };
     let before: ReadonlyMap<string, HostToken>;
     if (writeSession === undefined) {
       const reloaded =
@@ -817,9 +925,9 @@ export function createHostTokenSource(deps: {
         deps.persistence.updateWithSignal !== undefined
           ? await deps.persistence.updateWithSignal(change, write.signal)
           : await deps.persistence.update(change);
-      if (aborted()) return { kind: "not-wanted" };
       before = heldFor(userId);
-      table = reloaded;
+      if (!publish()) return { kind: "not-wanted" };
+      table = visibleTable(reloaded);
     } else {
       let persisted: HostTokenSessionWrite | undefined;
       if (family !== null) {
@@ -836,7 +944,6 @@ export function createHostTokenSource(deps: {
             () => undefined,
           );
         }
-        if (aborted()) return { kind: "not-wanted" };
       }
       // A returned transaction can only publish into the partition that
       // started it. A cache-save failure leaves this session's live pass.
@@ -855,22 +962,32 @@ export function createHostTokenSource(deps: {
         deps.retireSignIn?.();
         return { kind: "era-moved" };
       }
+      if (persisted?.current === null || !mayPublish())
+        return { kind: "not-wanted" };
       before = heldFor(userId);
       if (persisted === undefined) {
         // A relay attachment owns its unsaved pass and presents it itself.
         if (!write.keepLive) return { kind: "not-wanted" };
-        table = change(table);
+        const next = change(table);
+        if (!publish()) return { kind: "not-wanted" };
+        table = next;
         if (decided.result.kind === "kept" && decided.result.written) {
           const hosts = liveOnly.get(partition) ?? new Set<string>();
           hosts.add(hostId);
           liveOnly.set(partition, hosts);
         }
       } else {
-        const rows = new Map(persisted.table.get(partition));
+        if (!publish()) return { kind: "not-wanted" };
+        const rows = new Map(
+          visibleRows(partition, persisted.table.get(partition) ?? new Map()),
+        );
         const hosts = liveOnly.get(partition);
         for (const id of hosts ?? []) {
           const live = before.get(id);
-          const saved = rows.get(id);
+          // A filtered row can stand for the previous live pass. It is
+          // still live-only until that same pass is actually saved.
+          const saved = persisted.table.get(partition)?.get(id);
+          if (saved && hidden(partition, id, saved.token)) continue;
           const accepted =
             id === hostId &&
             decided.result.kind === "kept" &&
@@ -897,9 +1014,23 @@ export function createHostTokenSource(deps: {
     const { result } = decided;
     // Marked only once the file write has landed: a failed write marks
     // nothing. The token held now, written or kept over it, is this era's.
-    if (result.kind === "kept" || result.kind === "older")
+    if (
+      result.kind === "kept" ||
+      (result.kind === "older" && !hidden(partition, hostId, result.held.token))
+    )
       storedIn.set(keyOf(userId, hostId), write.era);
-    if (eraOf(userId) === write.era) announceHeldSince(userId, before);
+    const current = () => eraOf(userId) === write.era && mayPublish();
+    const origin =
+      isPublicationGuarded(write.mayWrite) && write.mayWrite.origin;
+    announceHeldSince(
+      userId,
+      before,
+      current,
+      origin && result.kind === "kept" && (result.written || released)
+        ? { hostId, token: token.token, origin }
+        : null,
+    );
+    if (!current()) return { kind: "not-wanted" };
     return result;
   };
 
@@ -917,6 +1048,8 @@ export function createHostTokenSource(deps: {
   ): HostTokenMintOutcome => {
     if (written.kind === "era-moved" || eraOf(userId) !== era)
       return { kind: "superseded" };
+    if (hidden(partitionOf(userId, familyOf(userId)), hostId, minted.token))
+      return { kind: "superseded" };
     if (written.kind === "not-wanted") return { kind: "ok", token: minted };
     return { kind: "ok", token: held(userId, hostId) ?? minted };
   };
@@ -925,18 +1058,13 @@ export function createHostTokenSource(deps: {
     userId: string,
     hostId: string,
     era: number,
-    { signal, asker, owner, replaces }: MintAsk,
+    { signal, asker, owner, replaces, sessionCurrent }: MintAsk,
   ): MintSent => {
-    if (eraOf(userId) !== era)
+    if (eraOf(userId) !== era || sessionCurrent?.() === false)
       return {
         sentWith: null,
         outcome: Promise.resolve({
-          identified: {
-            outcome: { kind: "superseded" },
-            signIn: null,
-            order: null,
-            purchase: null,
-          },
+          identified: SUPERSEDED_MINT,
           order: null,
         }),
       };
@@ -955,7 +1083,7 @@ export function createHostTokenSource(deps: {
         }),
       };
     const key = keyOf(userId, hostId);
-    const mark = signInDigest(signInToken);
+    const mark = tokenDigest(signInToken);
     // Keyed by sign-in and era too: a mint begun before a refresh or a
     // sign-out must not stand in for a later ask.
     const flightKey = `${key}\u0000${mark}\u0000${era}`;
@@ -1005,16 +1133,29 @@ export function createHostTokenSource(deps: {
           },
           order,
         };
+      const processCurrent = mayWriteFor(asker);
+      const mayWrite = sessionCurrent
+        ? Object.assign(() => sessionCurrent() && processCurrent(), {
+            mayPublish: sessionCurrent,
+            origin: sessionCurrent.origin,
+          })
+        : processCurrent;
       const written = await store(userId, hostId, outcome.token, {
         era,
-        mayWrite: mayWriteFor(asker),
+        mayWrite,
         replaces,
         keepLive: true,
         ...(signal !== null ? { signal } : {}),
       });
-      if (written.kind === "kept")
+      if (sessionCurrent?.() === false)
+        return { identified: SUPERSEDED_MINT, order };
+      if (
+        written.kind === "kept" &&
+        held(userId, hostId)?.token === outcome.token.token
+      ) {
+        refreshMoved(written);
         mintedToken.set(key, { token: outcome.token.token, signIn: mark, era });
-      refreshMoved(written);
+      }
       const answer = answerAfter(userId, hostId, era, written, outcome.token);
       if (answer.kind !== "ok")
         return {
@@ -1031,7 +1172,8 @@ export function createHostTokenSource(deps: {
         order !== null &&
         written.kind === "kept" &&
         written.written &&
-        mayWriteFor(asker)()
+        held(userId, hostId)?.token === outcome.token.token &&
+        mayWrite()
           ? { owner, signIn: mark, order }
           : null;
       if (
@@ -1107,49 +1249,35 @@ export function createHostTokenSource(deps: {
     fresh: boolean,
     ask: HostTokenAsk,
   ): Promise<IdentifiedMintOutcome> => {
-    const { signal, owner } = ask;
+    const { signal, owner, sessionCurrent } = ask;
     const era = eraOf(userId);
+    const current = () => eraOf(userId) === era && sessionCurrent?.() !== false;
     // The process the ask is for, as observed when it was asked.
     const asker = askerOf(ask);
     // Its place in the order, before the load wait: two asks in one load
     // window never tie.
     const started = records.start();
     await loaded;
-    if (eraOf(userId) !== era)
-      return {
-        outcome: { kind: "superseded" },
-        signIn: null,
-        order: null,
-        purchase: null,
-      };
+    if (!current()) return SUPERSEDED_MINT;
     const family = familyOf(userId);
     if (family !== null && !fresh && held(userId, hostId) === null) {
       const partition = partitionOf(userId, family);
       const latest = await deps.persistence.load().catch(() => null);
-      if (eraOf(userId) !== era)
-        return {
-          outcome: { kind: "superseded" },
-          signIn: null,
-          order: null,
-          purchase: null,
-        };
+      if (!current()) return SUPERSEDED_MINT;
       const cached = latest?.get(partition);
       if (cached !== undefined && held(userId, hostId) === null) {
         const before = heldFor(userId);
         const next = new Map(table);
         next.set(
           partition,
-          new Map([...cached, ...(table.get(partition) ?? [])]),
+          new Map([
+            ...visibleRows(partition, cached),
+            ...(table.get(partition) ?? []),
+          ]),
         );
         table = next;
-        announceHeldSince(userId, before);
-        if (eraOf(userId) !== era)
-          return {
-            outcome: { kind: "superseded" },
-            signIn: null,
-            order: null,
-            purchase: null,
-          };
+        announceHeldSince(userId, before, current, null);
+        if (!current()) return SUPERSEDED_MINT;
       }
     }
     const token = held(userId, hostId);
@@ -1167,7 +1295,7 @@ export function createHostTokenSource(deps: {
       if (
         owner === null ||
         sentWith === null ||
-        eraOf(userId) !== era ||
+        !current() ||
         signInKeyOf(userId) !== sentWith
       )
         return;
@@ -1209,6 +1337,7 @@ export function createHostTokenSource(deps: {
     // for it replaces it whatever their order.
     const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
       signal,
+      sessionCurrent,
       asker,
       owner,
       replaces: token?.token ?? null,
@@ -1228,13 +1357,7 @@ export function createHostTokenSource(deps: {
     // without waiting: recording it only ends a refusal.
     if (owner !== null && identified.outcome.kind !== "ok")
       await signInUpToDate();
-    if (eraOf(userId) !== era)
-      return {
-        outcome: { kind: "superseded" },
-        signIn: null,
-        order: null,
-        purchase: null,
-      };
+    if (!current()) return SUPERSEDED_MINT;
     record(identified.outcome.kind, sentWith, order);
     return identified;
   };
@@ -1266,14 +1389,18 @@ export function createHostTokenSource(deps: {
       return next;
     };
     const heldRows = table.get(partition);
+    const era = eraOf(userId);
     table = remove(table);
     liveOnly.delete(partition);
     for (const hostId of heldRows?.keys() ?? [])
-      announce({ userId, hostId, replaced: null });
+      announce(
+        { userId, hostId, replaced: null },
+        () => eraOf(userId) === era && !table.get(partition)?.has(hostId),
+      );
     await loaded;
     table = remove(table);
     if (writeSession === undefined) {
-      table = await deps.persistence.update(remove);
+      table = visibleTable(await deps.persistence.update(remove));
     } else if (familyId !== null) {
       await deps.persistence.update(remove);
     }
@@ -1331,7 +1458,7 @@ export function createHostTokenSource(deps: {
       if (eraOf(userId) !== era) return { kind: "superseded" };
       const signInToken = signIn?.(userId) ?? null;
       if (signInToken === null) return { kind: "no-sign-in" };
-      const mark = signInDigest(signInToken);
+      const mark = tokenDigest(signInToken);
       const due = Array.from(new Set(hostIds)).filter(
         (hostId) => mintedWith.get(keyOf(userId, hostId)) !== mark,
       );
@@ -1342,6 +1469,7 @@ export function createHostTokenSource(deps: {
         mintOnce(userId, hostId, era, {
           signal: null,
           asker: NO_ASKER,
+          sessionCurrent: undefined,
           owner: null,
           replaces: null,
         }).outcome;

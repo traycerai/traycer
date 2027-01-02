@@ -44,6 +44,8 @@ export interface StreamDialTiming {
 /** Stream sockets support paired text envelopes and binary payloads. */
 export interface StreamWebSocketLike extends DialStartSignal {
   readonly dialTiming?: StreamDialTiming | undefined;
+  /** A gated socket checks this immediately before native construction. */
+  setDialAdmission?(admitted: () => boolean): void;
   /** Reclassify a queued dial when a user operation joins or leaves. */
   setDialPriority?(priority: DialPriority): void;
   onopen: ((event: WebSocketOpenEvent) => void) | null;

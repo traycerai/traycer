@@ -1,3 +1,4 @@
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -20,7 +21,7 @@ export function useSandboxGuestReading(
   );
   const directoryEntry = useHostDirectoryEntryForHostId(hostId);
   const transportIdentity = remoteAwareOwnerIdentityKey(
-    directoryEntry,
+    useHeldHostEntry(directoryEntry, viewerId),
     viewerId,
   );
   const reading = useGuestResourceReadings((state) => state.byHost.get(hostId));

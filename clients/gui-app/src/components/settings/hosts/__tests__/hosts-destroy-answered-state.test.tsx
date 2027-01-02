@@ -317,6 +317,45 @@ function registryItem(
   };
 }
 
+it("keeps a withheld neighbor through a sandbox answer", async () => {
+  const { ScopedRegisteredHosts } =
+    await import("@/lib/host/scoped-registered-hosts");
+  const { recordAnsweredDestroyState } =
+    await import("@/hooks/sandboxes/record-answered-destroy-state");
+  const client = new QueryClient();
+  const key = [...authQueryKeys.registeredHostsAll(), "scoped"];
+  const response = registryWith("awake");
+  let hidden = true;
+  const scoped = new ScopedRegisteredHosts(response, {
+    lookup(id) {
+      const row = response.hosts.find((host) => host.hostId === id);
+      if (!row || (id === OTHER && hidden))
+        return { kind: "withheld", reason: "unknown" };
+      return {
+        kind: "present",
+        row,
+        observedAt: 1,
+        access: () => true,
+        status: () => "current",
+      };
+    },
+  });
+  client.setQueryData(key, scoped);
+  try {
+    expect(scoped.hosts.map((row) => row.hostId)).toEqual([HOST]);
+    recordAnsweredDestroyState(client, null, testRow("destroying"), () => true);
+    const next =
+      client.getQueryData<InstanceType<typeof ScopedRegisteredHosts>>(key);
+    hidden = false;
+    expect(next?.hosts.map((row) => [row.hostId, row.sandboxState])).toEqual([
+      [HOST, "destroying"],
+      [OTHER, "awake"],
+    ]);
+  } finally {
+    client.clear();
+  }
+});
+
 function registryWith(state: HostSandboxState): HostListResponse {
   return {
     hosts: [

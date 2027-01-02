@@ -1,15 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { HostKeyPinMismatch } from "../../../ipc-contracts/platform-types";
 import {
   applyHostKeyPins,
   clearHostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
-import {
-  installDesktopHostKeyPins,
-  setHostKeyPinMismatchEmitter,
-} from "../host-key-pins";
+import { installDesktopHostKeyPins } from "../host-key-pins";
 
 interface PinsPayload {
   pins: Record<string, string>;
@@ -226,6 +222,7 @@ vi.mock("../../app/json-file-store", () => ({
       storeState.payload = { pins: { ...payload.pins } };
       return Promise.resolve();
     },
+    hasPendingSync: () => false,
     syncPendingStrict: () => Promise.resolve(),
     // `save` swallows a persist failure; `saveStrict` is the one the pin
     // store must use, so the fake distinguishes them.
@@ -324,7 +321,6 @@ beforeEach(() => {
 
 afterEach(() => {
   clearHostKeyPinStore();
-  setHostKeyPinMismatchEmitter(() => undefined);
 });
 
 describe("desktop host key pins", () => {
@@ -348,26 +344,12 @@ describe("desktop host key pins", () => {
     expect(storeState.payload.pins).toEqual({ "host-1": "pk-1" });
   });
 
-  it("fans a changed key out to the renderer surface, not just the log", async () => {
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
-
+  it("logs a refusal and keeps the original key", async () => {
     await applyHostKeyPins([item("pk-1", undefined)]);
     const admitted = await applyHostKeyPins([item("pk-IMPOSTER", undefined)]);
 
     expect(admitted).toEqual([]);
-    expect(surfaced).toHaveLength(1);
-    const entry = surfaced[0];
-    if (entry === undefined) throw new Error("expected one mismatch");
-    expect(entry.hostId).toBe("host-1");
-    expect(entry.pinnedKey).toBe("pk-1");
-    expect(entry.offeredKey).toBe("pk-IMPOSTER");
-    // The one honest recovery there is, carried to whoever renders it.
-    expect(entry.pinLocation).toContain("host-key-pins.json");
-    expect(entry.remedy).toContain(entry.pinLocation);
-    // Structured-clone-safe: the typed error never crosses the boundary.
-    expect(JSON.parse(JSON.stringify(entry))).toEqual(entry);
-    // And the pin is untouched.
+    expect(logger.error).toHaveBeenCalledTimes(1);
     expect(storeState.payload.pins).toEqual({ "host-1": "pk-1" });
   });
 
@@ -393,8 +375,6 @@ describe("desktop host key pins", () => {
 
   it("R3-10: two concurrent first-sight pins for the SAME host pin exactly one key and refuse the other", async () => {
     // Once one key wins the race, the other must not overwrite its pin.
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
     let releaseLoad: () => void = () => undefined;
     storeState.loadGate = new Promise<void>((resolve) => {
       releaseLoad = resolve;
@@ -409,11 +389,7 @@ describe("desktop host key pins", () => {
     const winner = admitted[0];
     if (winner === undefined) throw new Error("expected one admitted host");
     expect(storeState.payload.pins).toEqual({ "host-1": winner.publicKey });
-    expect(surfaced).toHaveLength(1);
-    const refusal = surfaced[0];
-    if (refusal === undefined) throw new Error("expected one refusal");
-    expect(refusal.pinnedKey).toBe(winner.publicKey);
-    expect(refusal.offeredKey).not.toBe(winner.publicKey);
+    expect(logger.error).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -449,10 +425,7 @@ describe("desktop host post-quantum key pins", () => {
     });
   });
 
-  it("persists K across a restart and refuses a changed or missing K with the existing alert", async () => {
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
-
+  it("persists K across a restart and refuses a changed or missing K", async () => {
     const key = pqKeyWire("pq-1");
     expect(await applyHostKeyPins([item("pk-1", key)])).toHaveLength(1);
     await pqPinPersisted("host-1", "pk-1", key);
@@ -466,7 +439,7 @@ describe("desktop host post-quantum key pins", () => {
     const keyless = await applyHostKeyPins([item("pk-1", null)]);
 
     expect(keyless).toEqual([]);
-    expect(surfaced.map((entry) => entry.hostId)).toEqual(["host-1", "host-1"]);
+    expect(logger.error).toHaveBeenCalledTimes(2);
     expect(storeState.payload.pqPins).toEqual({
       "host-1": remembered("pk-1", key),
     });
@@ -481,14 +454,12 @@ describe("desktop host post-quantum key pins", () => {
       pins: { "host-1": "pk-1" },
       pqPins: { "host-1": remembered("pk-1", "stored-key") },
     };
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     const key = pqKeyWire("pq-offered");
     const admitted = await applyHostKeyPins([item("pk-1", key)]);
 
     expect(admitted.map((host) => host.pqPublicKey)).toEqual([key]);
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.saveStarts).toBe(0);
     expect(storeState.payload.pins).toEqual({ "host-1": "pk-1" });
     expect(storeState.payload.pqPins).toEqual({
@@ -496,7 +467,7 @@ describe("desktop host post-quantum key pins", () => {
     });
   });
 
-  it("uses K while a strict K read fails, then alerts if the recovered pin disagrees", async () => {
+  it("uses K while a strict K read fails, then refuses the row if the recovered pin disagrees", async () => {
     const key = pqKeyWire("pq-offered-after-read-error");
     const storedKey = pqKeyWire("pq-durable-after-read-error");
     storeState.payload = {
@@ -507,13 +478,11 @@ describe("desktop host post-quantum key pins", () => {
     storeState.loadError = Object.assign(new Error("read failed"), {
       code: "EIO",
     });
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     const first = await applyHostKeyPins([item("pk-1", key)]);
 
     expect(first.map((host) => host.pqPublicKey)).toEqual([key]);
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.saveStarts).toBe(0);
     expect(storeState.payload.pins).toEqual({ "host-1": "pk-1" });
 
@@ -521,7 +490,7 @@ describe("desktop host post-quantum key pins", () => {
     const recovered = await applyHostKeyPins([item("pk-1", key)]);
 
     expect(recovered).toEqual([]);
-    expect(surfaced).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledTimes(1);
     expect(storeState.saveStarts).toBe(0);
   });
 
@@ -558,8 +527,6 @@ describe("desktop host post-quantum key pins", () => {
     storeState.loadStrictGate = new Promise<void>((resolve) => {
       releaseRead = resolve;
     });
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     const admission = applyHostKeyPins([item("pk-1", offeredKey)]);
     const phase = await Promise.race([
@@ -570,7 +537,7 @@ describe("desktop host post-quantum key pins", () => {
     expect(phase).toBe("reading");
     releaseRead();
     expect(await admission).toEqual([]);
-    expect(surfaced).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a keyless host on NK when its K read fails before any K is held", async () => {
@@ -592,15 +559,13 @@ describe("desktop host post-quantum key pins", () => {
       pins: {},
       pqPins: { "host-1": remembered("pk-OLD", pqKeyWire("pq-OLD")) },
     };
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     expect(
       await applyHostKeyPins([item("pk-NEW", pqKeyWire("pq-NEW"))]),
     ).toHaveLength(1);
     await pqPinPersisted("host-1", "pk-NEW", pqKeyWire("pq-NEW"));
 
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.payload.pins).toEqual({ "host-1": "pk-NEW" });
     expect(storeState.payload.pqPins).toEqual({
       "host-1": remembered("pk-NEW", pqKeyWire("pq-NEW")),
@@ -632,8 +597,6 @@ describe("desktop host post-quantum key pins", () => {
     storeState.payload = { pins: { "host-1": "pk-1" } };
     storeState.rawFile = structuredClone(storeState.payload);
     storeState.saveError = new Error("EROFS: read-only file system");
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     const admitted = await applyHostKeyPins([item("pk-1", key)]);
     expect(admitted.map((host) => host.pqPublicKey)).toEqual([key]);
@@ -648,7 +611,7 @@ describe("desktop host post-quantum key pins", () => {
 
     // Persistence failure does not turn a held K into permission to fall back.
     expect(await applyHostKeyPins([item("pk-1", null)])).toEqual([]);
-    expect(surfaced).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledTimes(1);
 
     storeState.saveError = null;
     const retry = await applyHostKeyPins([item("pk-1", key)]);
@@ -767,15 +730,13 @@ describe("desktop host post-quantum key pins", () => {
       pins: {},
       pqPins: { "host-1": remembered("pk-1", pqKeyWire("pq-OLD")) },
     };
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     expect(
       await applyHostKeyPins([item("pk-1", pqKeyWire("pq-NEW"))]),
     ).toHaveLength(1);
     await pqPinPersisted("host-1", "pk-1", pqKeyWire("pq-NEW"));
 
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.payload.pins).toEqual({ "host-1": "pk-1" });
     expect(storeState.payload.pqPins).toEqual({
       "host-1": remembered("pk-1", pqKeyWire("pq-NEW")),
@@ -787,8 +748,6 @@ describe("desktop host post-quantum key pins", () => {
       pins: { "host-1": "pk-S2" },
       pqPins: { "host-1": remembered("pk-S1", pqKeyWire("pq-UNDER-S1")) },
     };
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
     storeState.saveError = new Error("EROFS: read-only file system");
 
     // Admitted: a write failure is not a mismatch.
@@ -796,7 +755,7 @@ describe("desktop host post-quantum key pins", () => {
       await applyHostKeyPins([item("pk-S2", pqKeyWire("pq-UNDER-S2"))]),
     ).toHaveLength(1);
     await saveSettled(1);
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.payload.pqPins).toBeUndefined();
     expect(storeState.rawFile).toEqual({
       pins: { "host-1": "pk-S2" },
@@ -810,27 +769,25 @@ describe("desktop host post-quantum key pins", () => {
       await applyHostKeyPins([item("pk-S2", pqKeyWire("pq-UNDER-S2"))]),
     ).toHaveLength(1);
     await pqPinPersisted("host-1", "pk-S2", pqKeyWire("pq-UNDER-S2"));
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.payload.pqPins).toEqual({
       "host-1": remembered("pk-S2", pqKeyWire("pq-UNDER-S2")),
     });
   });
 
-  it("ignores a K learned under another S: once the new S is remembered the new K pins on first sight with no refusal, and a missing-K row is no lost key", async () => {
+  it("requires K across a change of S without copying the old K to the new pin", async () => {
     storeState.rawFile = {
       pins: { "host-1": "pk-S2" },
       pqPins: { "host-1": remembered("pk-S1", pqKeyWire("pq-UNDER-S1")) },
     };
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
-    expect(await applyHostKeyPins([item("pk-S2", undefined)])).toHaveLength(1);
+    expect(await applyHostKeyPins([item("pk-S2", undefined)])).toEqual([]);
     expect(
       await applyHostKeyPins([item("pk-S2", pqKeyWire("pq-UNDER-S2"))]),
     ).toHaveLength(1);
     await pqPinPersisted("host-1", "pk-S2", pqKeyWire("pq-UNDER-S2"));
 
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(storeState.payload.pqPins).toEqual({
       "host-1": remembered("pk-S2", pqKeyWire("pq-UNDER-S2")),
     });

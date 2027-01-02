@@ -41,19 +41,7 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 
 afterEach(() => {
   cleanup();
-  shell.temporaryHostKeys = false;
   vi.clearAllMocks();
-});
-
-it("explains temporary computer keys even when there is no key to verify", () => {
-  const notice =
-    "This tab remembers computer keys until you reload or close it.";
-  shell.temporaryHostKeys = true;
-  const { rerender } = render(<HostKeyAlerts team />);
-  expect(screen.getByText(notice)).toBeTruthy();
-  shell.temporaryHostKeys = false;
-  rerender(<HostKeyAlerts team />);
-  expect(screen.queryByText(notice)).toBeNull();
 });
 
 it("keeps blocked computers visible with an empty directory and refreshes every reader only after verification", async () => {
@@ -97,4 +85,14 @@ it("keeps blocked computers visible with an empty directory and refreshes every 
   expect(shell.refreshHostFleet).toHaveBeenCalledTimes(1);
   expect(shell.refresh).toHaveBeenCalledTimes(1);
   client.clear();
+});
+it("explains temporary computer keys even when there is no key to verify", () => {
+  const notice =
+    "This tab remembers computer keys until you reload or close it.";
+  shell.temporaryHostKeys = true;
+  const { rerender } = render(<HostKeyAlerts team />);
+  expect(screen.getByText(notice)).toBeTruthy();
+  shell.temporaryHostKeys = false;
+  rerender(<HostKeyAlerts team />);
+  expect(screen.queryByText(notice)).toBeNull();
 });

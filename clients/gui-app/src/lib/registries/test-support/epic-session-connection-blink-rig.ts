@@ -41,6 +41,7 @@ import {
   installTestEpicSessionEnvironment,
   openTestEpicTab,
   setTestEffectiveHost,
+  type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
   assertPoolTaskLanes,
@@ -138,6 +139,10 @@ export interface BlinkRig {
   readonly otherChanges: (edit: BodyEdit) => void;
   /** The connection to the computer is gone. */
   readonly connectionBlinks: () => void;
+  /** The task's own streams are gone, or back. */
+  readonly taskStreams: (up: boolean) => Promise<void>;
+  readonly artifactId: string;
+  readonly epicId: string;
   /**
    * The connection is back. The window names what it has; the computer
    * answers on the same document with its own whole state vector and only what
@@ -162,6 +167,8 @@ export interface BlinkRigOptions {
   readonly paragraphs: readonly string[];
   /** The position a document on the chain states; none for one in its room. */
   readonly position: number | undefined;
+  /** The client the window reads the computer's row through. */
+  readonly resolveHostClient?: TestEpicSessionEnvironment["resolveHostClient"];
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -211,6 +218,9 @@ export async function openConnectionBlinkRig(
   // The computer agreed on the current minor of the document stream.
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
+    ...(options.resolveHostClient === undefined
+      ? {}
+      : { resolveHostClient: options.resolveHostClient }),
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
       return {
@@ -429,6 +439,19 @@ export async function openConnectionBlinkRig(
       await flushAll();
     },
     otherChanges: (edit) => edit(bodyOf(computerDoc)),
+    artifactId,
+    epicId,
+    taskStreams: async (up) => {
+      act(() => {
+        const status = up ? "open" : "reconnecting";
+        session.status.onConnectionStatus(status, null, null, null);
+        session.state.onConnectionStatus(status, null, null, null);
+        if (!up) return;
+        session.status.onSnapshot(poolStatusLaneSnapshot(authorityEpoch), true);
+        session.state.onSnapshot(stateSnapshot());
+      });
+      await flushAll();
+    },
     connectionBlinks: () => {
       act(() =>
         lane.callbacks.onConnectionStatus("reconnecting", null, null, null),

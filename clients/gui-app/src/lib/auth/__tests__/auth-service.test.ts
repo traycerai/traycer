@@ -2617,6 +2617,10 @@ describe("AuthService", () => {
     const { service, host } = makeService();
     await service.start();
     await service.signIn();
+    const session = host.deviceFlow.lastSession;
+    if (!session) throw new Error("No device session");
+    const accepted = Promise.withResolvers<void>();
+    Object.assign(session, { accepted: accepted.resolve });
     fixture.restoreFetch();
     const validationCalls: string[] = [];
     fixture.restoreFetch = installFetch((input) => {
@@ -2630,9 +2634,8 @@ describe("AuthService", () => {
       refreshToken: "new-token-refresh",
     });
 
-    await vi.waitFor(() => {
-      expect(service.getCurrentSessionSnapshot().token).toBe("new-token");
-    });
+    await accepted.promise;
+    expect(service.getCurrentSessionSnapshot().token).toBe("new-token");
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(await host.tokenStore.get()).toEqual(
       expectedStored("new-token", "new-token-refresh"),

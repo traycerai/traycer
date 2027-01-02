@@ -1,9 +1,9 @@
+import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,10 +15,9 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 export function HostKeyAlerts({ team }: { readonly team: boolean }): ReactNode {
   const runner = useRunnerHostOrNull();
-  if (!runner?.verifyHostKey) return null;
   return (
     <>
-      {runner.temporaryHostKeys ? (
+      {runner?.temporaryHostKeys ? (
         <HostNoticeBox
           tone="note"
           testId="temporary-host-keys"
@@ -28,22 +27,18 @@ export function HostKeyAlerts({ team }: { readonly team: boolean }): ReactNode {
           This tab remembers computer keys until you reload or close it.
         </HostNoticeBox>
       ) : null}
-      {team ? null : (
-        <BlockedComputers verify={runner.verifyHostKey.bind(runner)} />
-      )}
+      {team ? null : <BlockedComputers />}
     </>
   );
 }
 
-type Verify = (hostId: string, code: string) => Promise<boolean>;
-
-function BlockedComputers({ verify }: { readonly verify: Verify }): ReactNode {
+function BlockedComputers(): ReactNode {
   const { data } = useRegisteredHosts();
   if (!data?.blockedHosts?.length) return null;
   return (
     <div className="max-h-[60vh] space-y-2 overflow-y-auto">
       {data.blockedHosts.map((host) => (
-        <HostKeyAlert key={host.hostId} host={host} verify={verify} />
+        <HostKeyAlert key={host.hostId} host={host} />
       ))}
     </div>
   );
@@ -51,10 +46,8 @@ function BlockedComputers({ verify }: { readonly verify: Verify }): ReactNode {
 
 export function HostKeyAlert({
   host,
-  verify,
 }: {
   readonly host: BlockedHost;
-  readonly verify: Verify;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const [code, setCode] = useState("");
@@ -62,9 +55,11 @@ export function HostKeyAlert({
   const queryClient = useQueryClient();
   const binding = useHostBinding();
   const runner = useRunnerHostOrNull();
+  const canVerify = host.canVerify && !!runner?.verifyHostKey;
   const mutation = useMutation({
     mutationKey: authMutationKeys.verifyHostKey(host.hostId),
-    mutationFn: (value: string) => verify(host.hostId, value),
+    mutationFn: (value: string) =>
+      runner?.verifyHostKey?.(host.hostId, value) ?? Promise.resolve(false),
     retry: false,
     onSuccess: async (accepted) => {
       if (!accepted) return;
@@ -98,12 +93,12 @@ export function HostKeyAlert({
           </h2>
           <p className="text-muted-foreground">
             Connection blocked.{" "}
-            {host.canVerify
+            {canVerify
               ? "This computer’s key changed."
               : "Traycer couldn’t verify this computer’s key."}
           </p>
         </div>
-        {host.canVerify ? (
+        {canVerify ? (
           <Button
             type="button"
             variant="outline"
@@ -120,7 +115,7 @@ export function HostKeyAlert({
           </Button>
         ) : null}
       </div>
-      {expanded ? (
+      {expanded && canVerify ? (
         <form
           className="space-y-2 border-t border-warning/30 pt-3"
           onSubmit={(event) => {

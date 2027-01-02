@@ -5,6 +5,7 @@ import type {
   RemoteMcpLoginResult,
 } from "@traycer/protocol/host/mcp-remote-login";
 import { loggableIpcError } from "./desktop-state-fault";
+import type { RemoteRegistration } from "../host-transport/remote/remote-registration";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
@@ -67,7 +68,10 @@ import type {
   DirectoryRead,
   HostListFetchResult,
 } from "../host-client/remote-fetcher";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type {
+  HostListItem,
+  HostListResponse,
+} from "@traycer/protocol/host/host-status";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/host-notifications";
 import type { LiveHostAvailability } from "../host-client/host-directory";
 import type {
@@ -403,14 +407,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     read: DirectoryRead | void,
   ): Promise<HostListFetchResult>;
-  /**
-   * Trusts a computer's changed key once `code` matches the one it shows.
-   * Desktop verifies against its own session and confirms in a native prompt,
-   * the website against the stored sign-in. Absent where keys are not kept.
-   */
-  verifyHostKey?(hostId: string, code: string): Promise<boolean>;
   /** This tab could not open storage for remembered computer keys. */
   readonly temporaryHostKeys?: boolean;
+  /** Desktop verifies against its own session and confirms in a native prompt. */
+  verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
   /**
    * Fetch the user's sessions in Electron main on desktop to avoid CORS.
@@ -1188,6 +1188,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   refreshHostFleet(): Promise<FleetRefreshOutcome>;
 
+  /** Native in-process directory feed. Desktop pushes and dev loopback have separate lifetimes. */
+  readonly nativeHostListings?: NativeHostListings | undefined;
+
   /**
    * Whether the selection authority's fleet already stands on THIS listing:
    * the very response object this runner host's own `listRegisteredHosts`
@@ -1699,6 +1702,49 @@ export type FleetRefreshOutcome =
   | { readonly kind: "unavailable" }
   | { readonly kind: "superseded" };
 
+export interface NativeHostListings {
+  /** Decide before a speculative read replaces the shared fleet or saved list. */
+  probe?(
+    bearer: string,
+    accept: (
+      view: import("../host-client/phone-listings").PhoneView,
+    ) => boolean,
+  ): Promise<boolean>;
+  /** Main's live admission for this exact response. Absent on legacy listings. */
+  directoryFor?(
+    response: HostListResponse,
+  ):
+    | Extract<
+        import("../host-client/ordered-directory").DirectoryResult,
+        { kind: "partial" | "complete" }
+      >
+    | undefined;
+  /**
+   * What a connection to a computer `directoryFor` admitted must carry. With
+   * no view, what this shell vouches for itself: a computer on the saved list.
+   */
+  registrationOf?(
+    view: import("../host-client/ordered-directory").DirectoryResult | null,
+    hostId: string,
+  ): RemoteRegistration | null;
+  /**
+   * The account's computers as last saved, for a shell that keeps them.
+   * `null` where there are none. Reading them teaches no key.
+   */
+  saved?(identity: string): readonly HostListItem[] | null;
+  /** Saves the computers this view admits for the next launch. */
+  save?(
+    identity: string,
+    view: import("../host-client/ordered-directory").DirectoryResult,
+  ): void;
+  started(): number;
+  current(
+    identity: string,
+    bearer: string,
+  ): { readonly read: number; readonly response: HostListResponse } | null;
+  subscribe(stage: () => (() => void) | null): () => void;
+}
+
 /**
  * One shell-owned registry read, delivered to a consumer that would otherwise
  * have fetched it itself. See `IRunnerHost.onRegisteredHostsChange`.
@@ -2183,6 +2229,8 @@ export type DeviceFlowResult =
 export interface DeviceFlowSession {
   readonly authorization: DeviceFlowAuthorization;
   onResult(handler: (result: DeviceFlowResult) => void): Disposable;
+  /** Only the originating flow may acknowledge a saved and applied sign-in. */
+  accepted?(): void;
   /**
    * Nudges the shell-side poll loop to dispatch a `/device/token` poll
    * immediately (collapsing the remaining interval wait). Best-effort and

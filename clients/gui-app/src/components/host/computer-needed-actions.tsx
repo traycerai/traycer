@@ -325,7 +325,7 @@ function StartSandbox(props: {
       return auth.createSandbox(input.request);
     },
   });
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
   const scope = useTaskSandboxScope(epicId);
   const accountCredits = useAccountCredits(chatAccount);

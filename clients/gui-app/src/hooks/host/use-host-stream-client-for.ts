@@ -3,8 +3,16 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { hostGrantKey } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import {
   toStreamDialUrl,
@@ -106,9 +114,11 @@ import {
 } from "@/lib/host/stream-runtime-context";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
+  connectionIdentity,
   dialableHostEndpoint,
   hostTransportKey,
   remoteAwareOwnerIdentity,
+  remoteRegistrationRevisionOf,
 } from "@/lib/host/transport-key";
 import {
   DEFAULT_INITIAL_BACKOFF_MS,
@@ -378,6 +388,10 @@ function buildSharedSessionTransport(
     ) {
       return null;
     }
+    const registration = getHostBindingSnapshot()?.directory.registrationOf?.(
+      params.target,
+    );
+    if (registration === null) return null;
 
     const remoteTransport = createRemoteHostTransport<
       HostRpcRegistry,
@@ -390,6 +404,7 @@ function buildSharedSessionTransport(
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
+      registration,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -651,6 +666,7 @@ export function buildHostStreamClient(
           HostStreamRpcRegistry
         >(
           {
+            context: null,
             hostId,
             userId: params.userId,
             hostPublicKey: "",
@@ -950,8 +966,84 @@ export function useHostStreamClientBindingFor(
   return useHostStreamClientBindingWithDemand(observedTarget, auth, undefined);
 }
 
-export function useHostStreamClientBindingWithDemand(
+/** What a client opened on `target` is opened as; `null` with nothing to open. */
+function connectionOf(
   target: HostDirectoryEntry | null,
+  userId: string | null,
+): string | null {
+  return target === null || userId === null
+    ? null
+    : connectionIdentity(target, userId);
+}
+
+/** The binding while it is still the one of `connection`. */
+function bindingOn(
+  leased: LeasedBinding | null,
+  connection: string | null,
+): HostStreamClientBinding | null {
+  return leased?.connection === connection ? leased.binding : null;
+}
+
+interface LeasedBinding {
+  readonly connection: string;
+  readonly binding: HostStreamClientBinding;
+}
+
+function isWithheld(entry: HostDirectoryEntry | null): boolean {
+  return entry?.withheld === true;
+}
+
+function isAdmittedNow(target: HostDirectoryEntry): boolean {
+  return getHostBindingSnapshot()?.directory.registrationOf?.(target) !== null;
+}
+
+/**
+ * Rebuilt from the primitive dependency values (not the live `target`
+ * object identity) so a same-content directory re-emit does not rebuild
+ * the client. Transport setup needs the remote entry shape but does not
+ * use the contents of remoteStatus, so a placeholder suffices.
+ *
+ * `transportDialability` is written coarsely here for the same reason: this
+ * is a FABRICATED entry describing an endpoint the hook has already decided
+ * to dial, not a directory row carrying a verdict about a machine. The gate
+ * that decides whether to dial at all ran before, against the real entry.
+ */
+function dialedEntry(
+  row: HostDirectoryEntry | null,
+  endpoint: {
+    readonly hostId: string;
+    readonly kind: HostDirectoryEntry["kind"];
+    readonly websocketUrl: string;
+    readonly publicKey: string | null;
+    readonly pqPublicKey: string | null;
+  },
+): HostDirectoryEntry {
+  const { hostId, kind, websocketUrl, publicKey, pqPublicKey } = endpoint;
+  const dialed = {
+    hostId,
+    label: hostId,
+    websocketUrl,
+    version: null,
+    transportDialability: "dialable" as const,
+  };
+  if (row === null || !isRemoteHostDirectoryEntry(row) || publicKey === null)
+    return { ...dialed, kind };
+  const remote: RemoteHostDirectoryEntry = {
+    ...row,
+    ...dialed,
+    kind: "remote",
+    publicKey,
+    pqPublicKey,
+    remoteStatus: PLACEHOLDER_REMOTE_STATUS,
+    // Fabricated endpoint, not a directory verdict: never in fuse grace.
+    relayFuseGrace: false,
+    sandbox: null,
+  };
+  return remote;
+}
+
+export function useHostStreamClientBindingWithDemand(
+  observedTarget: HostDirectoryEntry | null,
   auth: StreamAuthRevalidator | null,
   dialDemand: RemoteDialInterest | undefined,
 ): HostStreamClientBinding | null {
@@ -966,6 +1058,9 @@ export function useHostStreamClientBindingWithDemand(
   // `null` when signed out or the credential lease was released - the
   // "no bound user" / "no auth" gate.
   const userId = useRequestContextUserId(globalClient);
+  const target = useHeldHostEntry(observedTarget, userId);
+  // A client that closed meanwhile is built again once the row is admitted.
+  const withheld = isWithheld(observedTarget);
   const endpointHostId = target?.hostId ?? null;
   const endpointWebsocketUrl = target?.websocketUrl ?? null;
   const endpointKind = target?.kind ?? null;
@@ -978,7 +1073,18 @@ export function useHostStreamClientBindingWithDemand(
   // and its owner.
   const dialKey = hostStreamTransportKeyFor(target, userId);
 
-  const [binding, setBinding] = useState<HostStreamClientBinding | null>(null);
+  // What a client here was opened as. The effects below compare this string and
+  // read the row it describes from the ref.
+  const connection = connectionOf(target, userId);
+  const targetRef = useRef(target);
+  useLayoutEffect(() => {
+    targetRef.current = target;
+  }, [target]);
+
+  const [leased, setLeased] = useState<LeasedBinding | null>(null);
+  // From the first render: until the effect below replaces it, what is leased
+  // can still be another computer's client.
+  const binding = bindingOn(leased, connection);
   const [rebuildNonce, setRebuildNonce] = useState(0);
   // A frozen sandbox refuses every fresh session's grant, so its close parks
   // the rebuild until the list shows the sandbox thawed or gone.
@@ -1028,8 +1134,7 @@ export function useHostStreamClientBindingWithDemand(
       authnBaseUrl,
       dialDemand,
       dialKey,
-      endpointPublicKey,
-      endpointPqPublicKey,
+      connection,
       globalClient,
       hostTokens,
       releaseHeldLease,
@@ -1044,9 +1149,10 @@ export function useHostStreamClientBindingWithDemand(
       endpointHostId === null ||
       endpointWebsocketUrl === null ||
       endpointKind === null ||
+      connection === null ||
       userId === null
     ) {
-      setBinding(null);
+      setLeased(null);
       return;
     }
     // Still the client for this identity: a new version or a rebuild request
@@ -1062,42 +1168,20 @@ export function useHostStreamClientBindingWithDemand(
       hostId: endpointHostId,
       websocketUrl: endpointWebsocketUrl,
     };
-    // Rebuilt from the primitive dependency values (not the live `target`
-    // object identity) so a same-content directory re-emit does not rebuild
-    // the client. Transport setup needs the remote entry shape but does not
-    // use the contents of remoteStatus, so a placeholder suffices.
-    //
-    // `transportDialability` is written coarsely here for the same reason: this
-    // is a FABRICATED entry describing an endpoint this effect has already
-    // decided to dial, not a directory row carrying a verdict about a machine.
-    // The gate that decides whether to dial at all ran above this, against the
-    // real entry.
-    const memoizedTarget =
-      endpointKind === "remote" && endpointPublicKey !== null
-        ? ({
-            hostId: endpointHostId,
-            label: endpointHostId,
-            kind: "remote",
-            websocketUrl: endpointWebsocketUrl,
-            version: null,
-            transportDialability: "dialable",
-            publicKey: endpointPublicKey,
-            pqPublicKey: endpointPqPublicKey,
-            remoteStatus: PLACEHOLDER_REMOTE_STATUS,
-            // Fabricated endpoint, not a directory verdict: never in fuse grace.
-            relayFuseGrace: false,
-            owner: null,
-            sandbox: null,
-          } satisfies RemoteHostDirectoryEntry)
-        : ({
-            hostId: endpointHostId,
-            label: endpointHostId,
-            kind: endpointKind,
-            websocketUrl: endpointWebsocketUrl,
-            version: null,
-            transportDialability: "dialable",
-          } satisfies HostDirectoryEntry);
+    const row = targetRef.current;
+    const memoizedTarget = dialedEntry(row, {
+      ...endpoint,
+      kind: endpointKind,
+      publicKey: endpointPublicKey,
+      pqPublicKey: endpointPqPublicKey,
+    });
 
+    // Asked for every lease, not only for a client built here: a sibling or a
+    // pin can hold one whose computer is not admitted any more.
+    if (!isAdmittedNow(memoizedTarget)) {
+      setLeased(null);
+      return;
+    }
     // A pin can outlive the hook's lease after an address change. A retained
     // local client must acquire and dial against the directory's live row.
     const localRow = liveLocalRow(memoizedTarget);
@@ -1118,6 +1202,8 @@ export function useHostStreamClientBindingWithDemand(
         websocketUrl: endpointWebsocketUrl,
         publicKey: endpointPublicKey ?? "",
         pqPublicKey: endpointPqPublicKey,
+        registrationRevision: remoteRegistrationRevisionOf(row),
+        grant: hostGrantKey(row),
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
@@ -1153,7 +1239,7 @@ export function useHostStreamClientBindingWithDemand(
         }),
     );
     if (lease === null) {
-      setBinding(null);
+      setLeased(null);
       return;
     }
     heldLeaseRef.current = lease;
@@ -1163,22 +1249,26 @@ export function useHostStreamClientBindingWithDemand(
     // dialing a different machine, and the previous one's failures are not
     // evidence about it.
     const builtTransportKey = remoteAwareOwnerIdentity(memoizedTarget, userId);
-    rebuildBackoff.markBuilt(Date.now(), builtTransportKey);
-    setBinding({
-      transportKey: builtTransportKey,
-      client,
-      // `pin`/`unpin` ARE this lease's retain/release. Deliberately not a
-      // second count beside the cache's: two lifecycles over one object is
-      // how the same code yields premature disposal in one race and a leak in
-      // another.
-      pin: lease.retain,
-      unpin: lease.release,
+    rebuildBackoff.markBuilt(Date.now(), connection);
+    setLeased({
+      connection,
+      binding: {
+        transportKey: builtTransportKey,
+        client,
+        // `pin`/`unpin` ARE this lease's retain/release. Deliberately not a
+        // second count beside the cache's: two lifecycles over one object is
+        // how the same code yields premature disposal in one race and a leak in
+        // another.
+        pin: lease.retain,
+        unpin: lease.release,
+      },
     });
   }, [
     auth,
     authnBaseUrl,
     dialDemand,
     dialKey,
+    connection,
     endpointHostId,
     endpointKind,
     endpointPublicKey,
@@ -1192,6 +1282,7 @@ export function useHostStreamClientBindingWithDemand(
     releaseHeldLease,
     frozenParkReleases,
     userId,
+    withheld,
   ]);
 
   // Push the rotated bearer onto this client's open sessions whenever a token

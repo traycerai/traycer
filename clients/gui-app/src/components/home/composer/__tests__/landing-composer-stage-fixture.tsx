@@ -86,7 +86,7 @@ import {
 /** The record hook's binding, plus what the composer reads beside it. */
 interface RecordBinding extends SetupOriginBinding {
   readonly directory: SetupOriginBinding["directory"] & {
-    awaitsFirstListing(): boolean;
+    hasSettledOmission(): boolean;
     getLocalHostId(): string | null;
     onChange(listener: () => void): { readonly dispose: () => void };
   };

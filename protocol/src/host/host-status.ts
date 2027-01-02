@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { registrationRevisionSchema } from "@traycer/protocol/framework/host-registration";
 
 /**
  * Client-side mirror of the Remote Host Support status contract.
@@ -264,6 +265,8 @@ export type HostListItem = {
    * does not ask parses the row it always did.
    */
   pqPublicKey?: string | null;
+  /** Direct directory reads only, independently requested with include=registrationRevision. */
+  registrationRevision?: string;
   createdAt: string;
   status: HostStatusDTO;
   /**
@@ -417,9 +420,8 @@ export const hostListItemSchema: z.ZodType<HostListItem> = lazySchema(() =>
       platform: z.string().nullable(),
       kind: hostRegistryKindSchema,
       publicKey: z.string(),
-      // Behind `?include=pqKey`. No released inventory minor carries it: @1.2
-      // is frozen on `hostListItemSchemaV12` below.
       pqPublicKey: z.string().nullable().optional(),
+      registrationRevision: registrationRevisionSchema.optional(),
       createdAt: z.string(),
       status: hostStatusDtoSchema,
       // Gate the key behind `?include=` because older clients' strict
@@ -505,7 +507,7 @@ export const hostListItemSchemaV11: z.ZodType<HostListItemV11> = lazySchema(
  * row before `pqPublicKey`. FROZEN, a hand-copy for the same reason as
  * {@link hostListItemSchemaV10}.
  */
-export type HostListItemV12 = Omit<HostListItem, "pqPublicKey">;
+export type HostListItemV12 = Omit<HostListItemV13, "pqPublicKey">;
 
 export const hostListItemSchemaV12: z.ZodType<HostListItemV12> = lazySchema(
   () =>
@@ -516,6 +518,31 @@ export const hostListItemSchemaV12: z.ZodType<HostListItemV12> = lazySchema(
         platform: z.string().nullable(),
         kind: hostRegistryKindSchema,
         publicKey: z.string(),
+        createdAt: z.string(),
+        status: hostStatusDtoSchema,
+        commandInterpreter: hostCommandInterpreterSchema.nullable().optional(),
+        sandboxState: hostSandboxStateSchema.nullable().optional(),
+        sandboxFrozen: z.boolean().nullable().optional(),
+        profile: hostProfileSchema.nullable().optional(),
+        owner: hostOwnerPrincipalSchema.optional(),
+        updatePolicy: hostUpdatePolicySchema,
+      })
+      .strict(),
+);
+
+/** Frozen inventory row. Direct-read additions must never reach a 1.3 subscriber. */
+export type HostListItemV13 = Omit<HostListItem, "registrationRevision">;
+
+export const hostListItemSchemaV13: z.ZodType<HostListItemV13> = lazySchema(
+  () =>
+    z
+      .object({
+        hostId: z.string(),
+        displayName: z.string().nullable(),
+        platform: z.string().nullable(),
+        kind: hostRegistryKindSchema,
+        publicKey: z.string(),
+        pqPublicKey: z.string().nullable().optional(),
         createdAt: z.string(),
         status: hostStatusDtoSchema,
         commandInterpreter: hostCommandInterpreterSchema.nullable().optional(),

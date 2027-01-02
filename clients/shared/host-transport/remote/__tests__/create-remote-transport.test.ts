@@ -134,6 +134,7 @@ function transportFor(bearerSource: OpenFrameBearerSource | null) {
     VersionedRpcRegistry,
     VersionedStreamRpcRegistry
   >({
+    registration: undefined,
     clientIdentity: TEST_CLIENT_IDENTITY,
     opensReleasedWay: () => false,
     confirmRowBeforeSignIn: null,
@@ -238,6 +239,7 @@ describe("createRemoteHostTransport unusable host key K", () => {
         VersionedRpcRegistry,
         VersionedStreamRpcRegistry
       >({
+        registration: undefined,
         clientIdentity: TEST_CLIENT_IDENTITY,
         opensReleasedWay: () => false,
         confirmRowBeforeSignIn: null,
@@ -373,6 +375,7 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         VersionedRpcRegistry,
         VersionedStreamRpcRegistry
       >({
+        registration: undefined,
         clientIdentity: TEST_CLIENT_IDENTITY,
         opensReleasedWay: () => false,
         confirmRowBeforeSignIn: null,
@@ -488,6 +491,7 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         VersionedRpcRegistry,
         VersionedStreamRpcRegistry
       >({
+        registration: undefined,
         clientIdentity: TEST_CLIENT_IDENTITY,
         opensReleasedWay: () => false,
         confirmRowBeforeSignIn: null,
@@ -848,6 +852,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
     >({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
@@ -1106,6 +1111,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
     >({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
@@ -1467,6 +1473,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
     >({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: tokenSource.opensReleasedWay ?? (() => false),
       confirmRowBeforeSignIn: null,
@@ -1704,6 +1711,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
     >({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
@@ -2655,6 +2663,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
     >({
+      registration: undefined,
       clientIdentity: TEST_CLIENT_IDENTITY,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
@@ -2754,6 +2763,7 @@ describe("createRemoteHostTransport session superseded while held", () => {
         VersionedRpcRegistry,
         VersionedStreamRpcRegistry
       >({
+        registration: undefined,
         clientIdentity: TEST_CLIENT_IDENTITY,
         opensReleasedWay: () => false,
         confirmRowBeforeSignIn: null,

@@ -112,6 +112,7 @@ describe("feed demand on shared remote sessions", () => {
       relay === null ? keyHex : Buffer.from(hostKey).toString("hex");
     return acquireRemoteSession<HostRpcRegistry, HostStreamRpcRegistry>(
       {
+        context: null,
         hostId,
         userId: "feed-test",
         hostPublicKey: hostKeyHex,

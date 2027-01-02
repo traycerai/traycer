@@ -103,10 +103,12 @@ export function watchWaitingHost(input: {
         !row.frozen;
       if (!creating || attempts >= 2 || currentRoute() !== "offline") return;
       if (
-        probeDirectoryPaced(directory, now, (entries) => {
+        probeDirectoryPaced(directory, now, (entries, published) => {
+          // A native fleet can publish this very answer before the read returns.
+          const live = currentRoute();
           if (
             !creating ||
-            currentRoute() !== "offline" ||
+            (live !== "offline" && !(published && live === "online")) ||
             route(entries.find((entry) => entry.hostId === hostId) ?? null) !==
               "online"
           )

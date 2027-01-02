@@ -40,16 +40,21 @@ export class WithdrawableWrites {
   ): () => number {
     const attempt = new WithdrawableWrite(signal, () => signal.aborted);
     return () => {
-      // The serialized scheduler draws seq at pull, immediately before the
-      // writer appends this frame. A masked send dropped before pull has no slot.
+      // The serialized scheduler draws seq at pull, reserving the next
+      // ordinal until commitment. A masked send dropped before pull has no slot.
       this.record(ledger.sent, attempt);
       return nextSeq();
     };
   }
 
+  isFirst(index: number): boolean {
+    return this.slots.get(index)?.first === index;
+  }
+
   prune(ledger: ResumeLedger): void {
     for (const index of this.slots.keys()) {
-      if (ledger.retains(index)) break;
+      // The uncounted first frame follows the whole acknowledged prefix.
+      if (index === ledger.sent || ledger.retains(index)) break;
       this.slots.delete(index);
     }
   }

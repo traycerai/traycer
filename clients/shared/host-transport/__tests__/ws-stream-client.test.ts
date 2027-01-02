@@ -94,6 +94,7 @@ import {
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE,
 } from "@traycer/protocol/framework/stream-ws-protocol";
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
@@ -666,6 +667,7 @@ describe("WsStreamClient", () => {
       label: "takesOwnDeleteVerdict: true",
       takes: true,
       lists: [
+        CLIENT_CAPABILITY_HOST_RECOVERY,
         CLIENT_CAPABILITY_FINAL_STOP,
         CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
       ],
@@ -673,12 +675,12 @@ describe("WsStreamClient", () => {
     {
       label: "takesOwnDeleteVerdict: false",
       takes: false,
-      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+      lists: [CLIENT_CAPABILITY_HOST_RECOVERY, CLIENT_CAPABILITY_FINAL_STOP],
     },
     {
       label: "no takesOwnDeleteVerdict option",
       takes: undefined,
-      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+      lists: [CLIENT_CAPABILITY_HOST_RECOVERY, CLIENT_CAPABILITY_FINAL_STOP],
     },
   ])(
     "lists $lists on every open, redials included, with $label",
@@ -748,7 +750,10 @@ describe("WsStreamClient", () => {
     expect(stub.textSent).toHaveLength(1);
     const openFrame = parseText(stub.textSent[0]);
     expect(openFrame.kind).toBe("open");
-    expect(openFrame.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
+    expect(openFrame.capabilities).toEqual([
+      CLIENT_CAPABILITY_HOST_RECOVERY,
+      CLIENT_CAPABILITY_FINAL_STOP,
+    ]);
     expect(openFrame.token).toBe("token-abc");
     // The open frame's manifest is the client's raw canonical - no per-method
     // substitution needed. `canBridgeStream` accepts a newer minor on the
@@ -1805,7 +1810,10 @@ describe("WsStreamClient", () => {
       const established = recorder.ofKind("sessionEstablished");
       expect(established).toHaveLength(1);
       expect(established[0]?.hostInstanceId).toBe("instance-42");
-      expect(open.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
+      expect(open.capabilities).toEqual([
+        CLIENT_CAPABILITY_HOST_RECOVERY,
+        CLIENT_CAPABILITY_FINAL_STOP,
+      ]);
 
       socket.fireText({
         kind: "fatalError",

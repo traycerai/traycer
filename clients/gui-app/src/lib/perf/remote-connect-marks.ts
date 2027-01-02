@@ -50,16 +50,20 @@ function readName(read: ListRead | { joined: () => void }): string {
   return read.replace("registry-directory:", "");
 }
 
-/** Taken as a read starts; `finish` when the listing it brought is committed. */
-export function beginListingRead(read: ListRead | { joined: () => void }): {
+export interface ListingRead {
   readonly finish: (
     dialable: ReadonlySet<string>,
     entries: readonly HostDirectoryEntry[],
     localHostId: string | null,
   ) => Set<string>;
-} {
-  const startedAt = performance.now();
-  const listedBy = asker ?? readName(read);
+}
+
+/** A native replay can arrive without a read in this window. */
+export function beginListingRead(
+  read: ListRead | { joined: () => void } | null,
+): ListingRead {
+  const startedAt = read === null ? null : performance.now();
+  const listedBy = read === null ? "native" : (asker ?? readName(read));
   return {
     finish: (dialable, entries, localHostId) => {
       const now = performance.now();
@@ -76,7 +80,8 @@ export function beginListingRead(read: ListRead | { joined: () => void }): {
           hostId: entry.hostId,
           listedDialableMs: Math.round(now),
           listedBy,
-          listingReadMs: Math.round(now - startedAt),
+          listingReadMs:
+            startedAt === null ? null : Math.round(now - startedAt),
         });
       }
       return next;

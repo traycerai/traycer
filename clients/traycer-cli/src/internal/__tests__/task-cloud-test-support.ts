@@ -1,3 +1,4 @@
+import { staticKeyHex } from "../../../../shared/test-fixtures/pq-public-keys";
 /**
  * Typed fakes for CLI task placement and sandbox tests. No live cloud,
  * credentials, or transport.
@@ -15,7 +16,12 @@ import {
   createAuthenticatedUserFixture,
 } from "../../../../shared/test-fixtures/authenticated-user";
 import type { Output } from "../../runner/output";
-import { checkedTaskBearer, type TaskCloud } from "../task-placement";
+import {
+  checkedTaskBearer,
+  type TaskCloud,
+  type TaskHost,
+  type TaskDirectory,
+} from "../task-placement";
 
 const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
 
@@ -136,6 +142,12 @@ export function taskCloudWithState(
 ): TaskCloud {
   const user = createAuthenticatedUserFixture({});
   const cloud: TaskCloud = {
+    authority: {
+      signal: new AbortController().signal,
+      userId: user.user.id,
+      coverage: "coherent",
+      canAccess: () => true,
+    },
     authnBaseUrl: "https://authn.test",
     user: {
       ...user,
@@ -154,6 +166,28 @@ export function taskCloudWithState(
   return cloud;
 }
 
+export function taskHost(
+  hostId: string,
+  displayName: string | null,
+  extra: Partial<HostListItem>,
+): TaskHost {
+  return {
+    kind: "present",
+    row: hostRow(hostId, displayName, extra),
+    observedAt: 0,
+    status: () => "current",
+    access: () => true,
+  };
+}
+
+export function taskDirectory(hosts: readonly TaskHost[]): TaskDirectory {
+  return {
+    lookup: (id) =>
+      hosts.find((host) => host.row.hostId === id) ?? { kind: "absent" },
+    names: hosts.map(({ row }) => [row.hostId, row.displayName]),
+  };
+}
+
 export function hostRow(
   hostId: string,
   displayName: string | null,
@@ -164,7 +198,9 @@ export function hostRow(
     displayName,
     platform: "linux-x64",
     kind: "personal",
-    publicKey: `pk-${hostId}`,
+    owner: { kind: "user", id: AUTHENTICATED_USER_FIXTURE_ID },
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: null,
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: extra.status?.connectivity ?? "connectable",

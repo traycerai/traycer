@@ -6,7 +6,7 @@ import { PLAIN_DISPATCH, hostRpcWroteNoRequest } from "../host-rpc";
 import { openTaskPlacement, type TaskCloud } from "../task-placement";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import {
-  hostRow,
+  taskHost,
   TASK_CLOUD_EMAIL,
   taskCloudWithState,
 } from "./task-cloud-test-support";
@@ -58,7 +58,7 @@ describe("remote task placement transient preflight", () => {
     relayFactory.current = relay.factory;
     const placement = await openTaskPlacement(
       cloud,
-      hostRow("remote-host", "Synthetic host", {
+      taskHost("remote-host", "Synthetic host", {
         publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
       }),
     );

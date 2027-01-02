@@ -1933,7 +1933,7 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
       ...binding,
       directory: {
         ...binding.directory,
-        awaitsFirstListing: () => false,
+        hasSettledOmission: () => true,
         getLocalHostId: () => null,
         onChange: () => ({ dispose: () => undefined }),
       },

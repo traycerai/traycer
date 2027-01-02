@@ -1022,6 +1022,28 @@ describe("HostClient", () => {
       rig.client.dispose();
     });
 
+    it("returns AbortError for a queued call on a replaced binding even without native abort helpers", async () => {
+      const rig = await queueBehindActive();
+      removeNativeAbortHelpers();
+      try {
+        const active = expect(rig.active).rejects.toBeInstanceOf(
+          HostRequestAbortedError,
+        );
+        const queued = expect(rig.queued).rejects.toMatchObject({
+          name: "AbortError",
+        });
+        const next = { ...mockLocalHostEntry, version: "0.0.1-mock" };
+        rig.client.getAuthorityRegistry().capture(next, next);
+        rig.release();
+        await Promise.all([active, queued]);
+        expect(rig.ping).toHaveBeenCalledTimes(1);
+        expect(rig.handedOff).not.toHaveBeenCalled();
+      } finally {
+        vi.restoreAllMocks();
+        rig.client.dispose();
+      }
+    });
+
     it("never tells the caller when its guard stops it in the queue", async () => {
       const rig = await queueBehindActive();
       const refused = expect(rig.queued).rejects.toBeInstanceOf(

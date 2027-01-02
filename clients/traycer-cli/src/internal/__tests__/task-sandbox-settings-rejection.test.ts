@@ -50,6 +50,11 @@ function taskCloudWithPersonalSettings(): TaskCloud {
   };
   const environment: EnvironmentCloud = unusedEnvironmentCloud();
   const cloud: TaskCloud = {
+    authority: {
+      signal: new AbortController().signal,
+      userId: user.user.id,
+      canAccess: () => true,
+    },
     authnBaseUrl: "https://authn.test",
     user,
     environment,

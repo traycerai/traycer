@@ -43,8 +43,8 @@ export async function readTraycerAccounts(
   if (scope === "personal-and-seats")
     return [{ account: { type: "PERSONAL" }, label: "Personal" }, ...teams];
   const { hostId } = await resolveEndpoint();
-  const hosts = await readTaskHosts(cloud);
-  const owner = hosts.find((host) => host.hostId === hostId)?.owner;
+  const found = (await readTaskHosts(cloud)).lookup(hostId);
+  const owner = found.kind === "present" ? found.row.owner : null;
   if (owner?.kind !== "team") throw payersNotKnownYet();
   return [
     teams.find(

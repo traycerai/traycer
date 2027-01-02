@@ -20,6 +20,7 @@ import {
   hostInventorySubscribeV13,
 } from "../host-inventory";
 import { hostStreamRpcRegistry } from "../registry";
+import { hostListResponseSchema } from "../host-status";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "../__fixtures__/host-status-golden-fixture";
 
 const SANDBOX_ROW = {
@@ -49,6 +50,21 @@ function snapshot(hosts: readonly object[]) {
 }
 
 describe("host.hostInventory.subscribe minors", () => {
+  it("reads a numbered directory row directly but refuses it inside a 1.3 snapshot", () => {
+    const row = {
+      ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+      pqPublicKey: "pq-k",
+      registrationRevision: "9007199254740993",
+    };
+    const directory = hostListResponseSchema.parse({ hosts: [row] });
+    expect(directory.hosts).toEqual([row]);
+    expect(
+      hostInventorySubscribeServerFrameSchemaV13.safeParse(
+        snapshot(directory.hosts),
+      ).success,
+    ).toBe(false);
+  });
+
   it("an @1.2 snapshot refuses a row carrying pqPublicKey", () => {
     expect(
       hostInventorySubscribeServerFrameSchemaV12.safeParse(

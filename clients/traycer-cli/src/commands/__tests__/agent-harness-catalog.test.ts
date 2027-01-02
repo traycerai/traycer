@@ -24,7 +24,8 @@ import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../../shared/test-fixtures/authenticated-user";
 import {
-  hostRow,
+  taskHost,
+  taskDirectory,
   TASK_CLOUD_EMAIL,
   taskCloud,
 } from "../../internal/__tests__/task-cloud-test-support";
@@ -135,7 +136,9 @@ beforeEach(() => {
   delete process.env.TRAYCER_AGENT_ID;
   authMock.mockResolvedValue(AUTH);
   cloudMock.mockResolvedValue(taskCloud(TASK_CLOUD_EMAIL));
-  hostsMock.mockResolvedValue([hostRow("host-target", "workstation", {})]);
+  hostsMock.mockResolvedValue(
+    taskDirectory([taskHost("host-target", "workstation", {})]),
+  );
   openMock.mockResolvedValue(
     localTaskPlacement(
       { hostId: "host-target", websocketUrl: "ws://127.0.0.1:9/rpc" },
@@ -219,7 +222,9 @@ describe("agent harness catalog commands", () => {
     expect(hostsMock).toHaveBeenCalledOnce();
     expect(openMock).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ hostId: "host-target" }),
+      expect.objectContaining({
+        row: expect.objectContaining({ hostId: "host-target" }),
+      }),
     );
     expect(placedRpcMock).toHaveBeenCalledWith(
       "agent.listHarnessModels",

@@ -131,11 +131,11 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     poolConfigured: config.poolBaseUrl.length > 0,
   });
 
+  bridge.claimVerifiedFleet = () => fleet.claimVerifiedFleet();
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
+    fleet.confirmsAbsent(hostId) &&
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
   bridge.selectionSnapshot = () => engine.snapshot();
-  bridge.joinPendingVerificationFleetRead = (session) =>
-    fleet.joinPendingVerificationRead(session);
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
@@ -144,8 +144,8 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   // The app's one registry cadence. Registered here, beside the fleet source
   // it drives, because that source is what owns the fetch's race rules.
   registerRegisteredHostsBroadcast(bridge, fleet);
-  // Local host pushes refresh personal rows between ticks. Keep polling
-  // with the user bearer because the host credential excludes team rows.
+  // Inventory refreshes matching status. Keep the user poll for team rows
+  // and for confirmation of new computers, owners and keys.
   const localHostEndpoint = (): LocalHostEndpoint | null => {
     const snapshot = bridge.options.host.getSnapshot();
     if (snapshot === null || snapshot.websocketUrl === null) return null;

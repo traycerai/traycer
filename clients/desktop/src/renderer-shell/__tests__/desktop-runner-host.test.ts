@@ -1,7 +1,13 @@
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { openSettingsRows } from "@/lib/host/test-support/settings-rows";
+import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostPqKeySignal as MainSignal } from "../../ipc-contracts/platform-types";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopSystemWake,
   RegisteredHostsPush,
+  RegisteredHostsListing,
 } from "../../ipc-contracts/host-types";
 import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
 import type {
@@ -109,7 +115,7 @@ interface FakeBridgeHandle {
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
-  emitPqConflict(entry: HostPqKeySignal): void;
+  emitPqConflict(entry: MainSignal): void;
   pqConflictBridgeSubscriptionCount(): number;
   emitConnectorReturn(delivery: ConnectorReturnDelivery): void;
   connectorReturnBridgeSubscriptionCount(): number;
@@ -128,7 +134,7 @@ function buildFakeBridge(
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
-  const pqConflictHandlers = new Set<(entry: HostPqKeySignal) => void>();
+  const pqConflictHandlers = new Set<(entry: MainSignal) => void>();
   const connectorReturnHandlers = new Set<
     (delivery: ConnectorReturnDelivery) => void
   >();
@@ -2574,6 +2580,389 @@ describe("DesktopRunnerHost.appIconBadge", () => {
     expect(setAppBadgeCount).toHaveBeenCalledTimes(1);
     expect(setAppBadgeCount).toHaveBeenCalledWith(6);
   });
+});
+
+const settingsAuth = vi.hoisted(() => ({
+  currentAuthEra: () => ({ identity: "user-a", credentialGeneration: 1 }),
+  fetchRegisteredHosts: vi.fn<() => Promise<RegisteredHostList>>(),
+  nativeHostListings: undefined as
+    | DesktopRunnerHost["nativeHostListings"]
+    | undefined,
+}));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => ({ auth: settingsAuth }),
+}));
+
+function officeRow(): HostListItem {
+  return {
+    hostId: "office",
+    displayName: "Office",
+    owner: { kind: "user", id: "user-a" },
+    platform: null,
+    kind: "personal",
+    updatePolicy: "manual",
+    publicKey: staticKeyHex("office"),
+    pqPublicKey: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "2.0.0",
+      lastSeenAt: null,
+    },
+  };
+}
+
+it("refreshes open Settings versions, updates and key alerts on the desktop minute push", async () => {
+  const fake = buildFakeBridge(null);
+  const host = new DesktopRunnerHost({
+    bridge: fake.bridge,
+    signInUrl: "https://auth.example.invalid",
+  });
+  const row = officeRow();
+  const blocked: RegisteredHostList = {
+    hosts: [
+      {
+        ...row,
+        displayName: "Renamed",
+        status: {
+          ...row.status,
+          appVersion: "2.0.1",
+          updateState: "available",
+        },
+      },
+    ],
+    blockedHosts: [
+      { hostId: "home", displayName: "Home", canVerify: false, staging: false },
+    ],
+  };
+  const initial = windowAnswer([row], 1);
+  const native = host.nativeHostListings;
+  native.attach(
+    blocked,
+    {
+      ...initial.directory,
+      complete: false,
+      decisions: [
+        ...initial.directory.decisions,
+        ["home", { kind: "withheld", reason: "missing-key" }],
+      ],
+    },
+    native.begin("token"),
+  );
+  settingsAuth.nativeHostListings = native;
+  settingsAuth.fetchRegisteredHosts
+    .mockResolvedValueOnce({ hosts: [row] })
+    .mockResolvedValueOnce(blocked)
+    .mockResolvedValue({
+      hosts: [row, { ...row, hostId: "home", displayName: "Home" }],
+    });
+  const settings = openSettingsRows();
+  const remoteFetcher = vi.fn(async () => ({
+    kind: "hosts" as const,
+    entries: [],
+  }));
+  const directory = new HostDirectoryService({
+    runnerHost: host,
+    remoteFetcher,
+    localHostIdSeeder: async () => null,
+    authContextId: () => "user-a",
+    credentialGeneration: () => 1,
+    onRegistryPollTick: settings.tick,
+  });
+  try {
+    await directory.startSeeded();
+    await settings.screen.findByText("Office 2.0.0 current");
+    const reads = remoteFetcher.mock.calls.length;
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-a",
+      response: { hosts: [row] },
+      fleetRevision: 2,
+      directory: {
+        ...windowAnswer([row], 1).directory,
+        decisions: [[row.hostId, { kind: "present", observedAt: 60_000 }]],
+      },
+    });
+    await settings.screen.findByText("Renamed 2.0.1 available");
+    expect(settings.screen.getByRole("region", { name: "Home" })).toBeTruthy();
+    const recovered = windowAnswer(
+      [row, { ...row, hostId: "home", displayName: "Home" }],
+      2,
+    );
+    fake.emitRegisteredHostsChange({ ...recovered, fleetRevision: 3 });
+    await settings.screen.findByText("Home 2.0.0 current");
+    expect(settings.screen.queryByRole("region", { name: "Home" })).toBeNull();
+    expect(settingsAuth.fetchRegisteredHosts).toHaveBeenCalledTimes(3);
+    expect(remoteFetcher).toHaveBeenCalledTimes(reads);
+  } finally {
+    settings.close();
+    settingsAuth.nativeHostListings = undefined;
+    settingsAuth.fetchRegisteredHosts.mockReset();
+    directory.dispose();
+    host.dispose();
+  }
+});
+
+function windowAnswer(hosts: HostListItem[], coverageRevision: number) {
+  return {
+    identityKey: "user-a",
+    response: { hosts },
+    directory: {
+      complete: true,
+      coverageRevision,
+      membership: {
+        generation: coverageRevision,
+        entries: hosts.map((row) => {
+          if (!row.owner) throw new Error("missing owner");
+          return [row.hostId, { ...row.owner, joined: 1 }];
+        }),
+      },
+      decisions: hosts.map((row) => [
+        row.hostId,
+        { kind: "present", observedAt: 42 },
+      ]),
+    },
+  } satisfies RegisteredHostsListing;
+}
+it.each([false, true])(
+  "retires an earlier window absence on a direct sighting (neighbour %s)",
+  async (neighbour) => {
+    const fake = buildFakeBridge(null);
+    const before = neighbour ? [officeRow()] : [];
+    const after = [...before, { ...officeRow(), hostId: "new" }];
+    let next = windowAnswer(before, 1);
+    const host = new DesktopRunnerHost({
+      signInUrl: "https://auth.example.invalid",
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts: async () => ({ kind: "ok", ...next }),
+      },
+    });
+    try {
+      fake.emitRegisteredHostsChange(next);
+      const native = host.nativeHostListings;
+      const original = native.current("user-a", "token");
+      if (!original) throw new Error("missing live list");
+      const live = native.directoryFor(original.response);
+      const direct = await host.listRegisteredHosts("token");
+      if (direct.kind !== "ok" || live?.kind !== "complete")
+        throw new Error("incomplete observation");
+      const equal = native.directoryFor(direct.response);
+      if (equal?.kind !== "complete") throw new Error("missing direct view");
+      expect(live.enumerate()).toEqual(before);
+      expect(equal.enumerate()).toEqual(before);
+      expect(live.lookup("new").kind).toBe("absent");
+      next = windowAnswer(after, 2);
+      await host.listRegisteredHosts("token");
+      for (const old of [live, equal]) {
+        expect(old.enumerate()).toBeNull();
+        expect(old.lookup("new").kind).toBe("withheld");
+        if (neighbour) expect(old.lookup("office").kind).toBe("present");
+      }
+    } finally {
+      host.dispose();
+    }
+  },
+);
+
+it("retires coverage without replacing the list or ticking Settings", () => {
+  const fake = buildFakeBridge(null);
+  const host = new DesktopRunnerHost({
+    signInUrl: "https://auth.example.invalid",
+    bridge: fake.bridge,
+  });
+  try {
+    const native = host.nativeHostListings;
+    fake.emitRegisteredHostsChange(windowAnswer([officeRow()], 1));
+    const ticks = vi.fn();
+    const stop = host.onRegisteredHostsChange(ticks);
+    const live = native.current("user-a", "token");
+    if (!live) throw new Error("missing fleet");
+    const old = native.directoryFor(live.response);
+    if (old?.kind !== "complete") throw new Error("incomplete fleet");
+    fake.emitRegisteredHostsChange({ identityKey: "user-a", coverageLost: 2 });
+    expect(ticks).not.toHaveBeenCalled();
+    expect(old.coverageLost?.aborted).toBe(true);
+    expect(old.enumerate()).toBeNull();
+    expect(old.lookup("office").kind).toBe("present");
+    expect(native.current("user-a", "token")?.response).toBe(live.response);
+    stop?.dispose();
+  } finally {
+    host.dispose();
+  }
+});
+
+it("keeps direct and live listings distinct through first K, revision-only replacement and sign-out", async () => {
+  const fake = buildFakeBridge(null);
+  const row: HostListItem = {
+    hostId: "office",
+    displayName: "Office",
+    owner: { kind: "user", id: "user-a" },
+    platform: null,
+    kind: "personal",
+    updatePolicy: "manual",
+    publicKey: staticKeyHex("office"),
+    pqPublicKey: null,
+    registrationRevision: "4",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: null,
+      lastSeenAt: null,
+    },
+  };
+  const listing = {
+    identityKey: "user-a",
+    response: { hosts: [row] },
+    directory: {
+      complete: false,
+      membership: windowAnswer([row], 1).directory.membership,
+      decisions: [
+        [row.hostId, { kind: "present", observedAt: 42 }],
+        ["other", { kind: "withheld", reason: "duplicate" }],
+      ],
+    },
+  } satisfies RegisteredHostsPush;
+  let revoke = (_token: string) => {};
+  let signOut = () => {};
+  const host = new DesktopRunnerHost({
+    signInUrl: "https://auth.example.invalid",
+    bridge: {
+      ...fake.bridge,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        ...listing,
+        adoptedInFleetRevision: 1,
+      }),
+      windows: {
+        ...fake.bridge.windows,
+        authSession: {
+          ...fake.bridge.windows.authSession,
+          onVerificationRevoked(cb) {
+            revoke = (token) => cb(token, null);
+            return { dispose: () => undefined };
+          },
+          onChange(cb) {
+            signOut = () =>
+              cb({
+                status: "signed-out",
+                token: null,
+                profile: null,
+                credentialVersion: 1,
+              });
+            return { dispose: () => undefined };
+          },
+        },
+      },
+    },
+  });
+  const update = (
+    sequence: number,
+    registrationRevision: string,
+    pqPublicKey: string | null,
+  ) =>
+    fake.emitPqConflict({
+      kind: "registrations",
+      changes: [
+        {
+          kind: "registration",
+          sequence,
+          registry: "http://localhost:5005/api/v3/hosts",
+          hostId: row.hostId,
+          history: {
+            accepted: {
+              registrationRevision,
+              publicKey: row.publicKey,
+              pqPublicKey,
+            },
+            pending: null,
+          },
+        },
+      ],
+    });
+  try {
+    update(1, "4", null);
+    const direct = await host.listRegisteredHosts("token");
+    if (direct.kind !== "ok") throw new Error("listing failed");
+    const native = host.nativeHostListings;
+    const claimed = native.current("user-a", "token");
+    expect(claimed?.response.hosts).toEqual([row]);
+    expect(host.fleetHoldsListing(direct.response)).toBe(true);
+    const legacy = vi.fn();
+    const oldListener = host.onRegisteredHostsChange(legacy);
+    fake.emitRegisteredHostsChange({ ...listing, fleetRevision: 1 });
+    expect(native.current("user-a", "token")?.response).toBe(claimed?.response);
+    expect(legacy).not.toHaveBeenCalled();
+    oldListener?.dispose();
+    const current = native?.current("user-a", "token");
+    expect(current?.response.hosts).toEqual([row]);
+    if (!current) throw new Error("no live view");
+    expect(current.response).not.toBe(direct.response);
+    const own = native.directoryFor(direct.response);
+    const live = native.directoryFor(current.response);
+    expect(own?.lookup("other")).toMatchObject({
+      kind: "withheld",
+      reason: "duplicate",
+    });
+    const admission = own?.lookup(row.hostId);
+    if (admission?.kind !== "present") throw new Error("no admission");
+    const key = pqKeyWire("office");
+    update(2, "4", key);
+    expect(admission.status()).toBe("first-k");
+    update(3, "5", key);
+    expect(admission.status()).toBe("stale");
+    expect(live?.lookup(row.hostId)).toMatchObject({
+      kind: "withheld",
+      display: { displayName: "Office", observedAt: 42 },
+    });
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-a",
+      response: { hosts: [] },
+      directory: {
+        complete: false,
+        membership: { generation: 2, entries: [] },
+        decisions: [[row.hostId, { kind: "withdrawn" }]],
+      },
+    });
+    expect(admission.access()).toBe(false);
+    fake.emitRegisteredHostsChange(listing);
+    expect(admission.access()).toBe(false);
+    fake.emitRegisteredHostsChange({
+      ...listing,
+      directory: {
+        ...listing.directory,
+        membership: {
+          generation: 3,
+          entries: [[row.hostId, { kind: "user", id: "user-a", joined: 3 }]],
+        },
+      },
+      response: {
+        hosts: [{ ...row, registrationRevision: "5", pqPublicKey: key }],
+      },
+    });
+    const refreshed = native.current("user-a", "token");
+    if (!refreshed) throw new Error("no current fleet");
+    const latest = native.directoryFor(refreshed.response)?.lookup(row.hostId);
+    if (latest?.kind !== "present") throw new Error("no refreshed admission");
+    revoke("older-token");
+    expect(latest.access()).toBe(true);
+    revoke("token");
+    expect(latest.access()).toBe(false);
+    expect(latest.status()).toBe("stale");
+    expect(native.current("user-a", "token")).toBeNull();
+    fake.emitRegisteredHostsChange(listing);
+    signOut();
+    expect(live?.lookup(row.hostId)).toEqual({ kind: "withdrawn" });
+    expect(native.current("user-a", "token")).toBeNull();
+  } finally {
+    host.dispose();
+    clearHostKeyPinStore();
+  }
 });
 
 describe("DesktopRunnerHost.fleetHoldsListing", () => {

@@ -413,7 +413,7 @@ describe("RemoteSession tells the caller when it takes a request", () => {
   );
 
   it(
-    "once, after the request's own seal and before the host receives it",
+    "once, after the request's seal finishes and before the socket has any of it",
     async () => {
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];

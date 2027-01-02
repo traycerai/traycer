@@ -145,6 +145,7 @@ async function devDiscovery(
         ? null
         : { bearerToken: stored.token, accountId: stored.user.id };
     },
+    admits: (id, key) => runnerHost().admitsListedHost(id, key),
     listRegisteredHosts: (token) => runnerHost().listRegisteredHosts(token),
     relayBaseUrl: __TRAYCER_WEB_CONFIG__.relayBaseUrl,
     // One memory for the directory's and the fleet's reads, so a failed read

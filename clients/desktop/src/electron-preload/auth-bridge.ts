@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "../ipc-contracts/platform-types";
 import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
@@ -383,6 +384,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
         read,
+        CLIENT_CAPABILITY_HOST_RECOVERY,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
@@ -926,6 +928,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
     snapshot: () =>
       invokeRunnerHost(
         RunnerHostInvoke.hostTokensSnapshot,
+        "session",
       ) as Promise<HostTokenSnapshotReply>,
     subscribe: (handler) =>
       subscribe<HostTokenBridgeChange>(

@@ -1,3 +1,4 @@
+import { isStoreFormatFloorRefusal } from "../host/team-custody-floor";
 import {
   credentialProvisionForResult,
   formatCredentialProvisionNote,
@@ -258,6 +259,7 @@ async function runServiceStart(
             undefined,
           );
         } catch (cause) {
+          if (isStoreFormatFloorRefusal(cause)) throw cause;
           // The start failed AND the earlier read said nothing was registered:
           // that combination is what "you have no service" actually looks like,
           // so attach the actionable guidance here rather than refusing up

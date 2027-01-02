@@ -1,3 +1,5 @@
+import { HostDelivery } from "./host-delivery";
+import { releasedList } from "../host/registered-host-list";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopHostFleetSource } from "../selection/desktop-selection-ports";
@@ -34,16 +36,26 @@ export interface RegisteredHostsBroadcastBridge {
  * port just read - one `GET /api/v3/hosts` per tick for the whole app, however
  * many windows are open.
  *
- * Blind fan-out is correct here for the same reason it is on the selection
- * channels: a window that is not listening yet has done its own initial read
- * and will hear the next tick, and the payload asserts nothing a late listener
- * could act on wrongly.
+ * The sender chooses a projection for each current document.
  */
 export function createRegisteredHostsPublisher(
   bridge: RegisteredHostsBroadcastBridge,
 ): (push: RegisteredHostsPush) => void {
   return (push) => {
-    bridge.fanOut(RunnerHostEvent.registeredHostsChange, push);
+    const released =
+      "coverageLost" in push
+        ? undefined
+        : {
+            identityKey: push.identityKey,
+            ...(push.fleetRevision === undefined
+              ? {}
+              : { fleetRevision: push.fleetRevision }),
+            response: releasedList(push.response),
+          };
+    bridge.fanOut(
+      RunnerHostEvent.registeredHostsChange,
+      new HostDelivery(push, released),
+    );
   };
 }
 
@@ -82,16 +94,8 @@ export function registerRegisteredHostsBroadcast(
   fleet: DesktopHostFleetSource,
 ): void {
   const timer = setInterval(() => {
-    // NOT skipped while the local host is pushing the registry to this process
-    // (`local-host-inventory-subscription.ts`). The push cannot stand in for
-    // this read: the host reads with its device credential, which authn scopes
-    // to the owner's personal hosts, so its rows never include a team's hosts.
-    // Only this user-bearer read returns those, and a tick skipped for the
-    // push froze them - a teammate's suspended sandbox still read as awake in
-    // a member's directory minutes later, and a new one did not appear. The
-    // fleet merges the two by scope (`RegistryScope` in
-    // `desktop-selection-ports.ts`): the push refreshes the personal rows
-    // between ticks, and this read owns the team rows.
+    // The personal inventory can only refresh status. The poll remains
+    // responsible for directory reads, including every team computer.
     void fleet.refresh("desktop-fleet:timer");
   }, REGISTERED_HOSTS_POLL_MS);
   // The cadence must never be what keeps the main process alive.

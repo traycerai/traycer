@@ -1190,6 +1190,7 @@ export class AuthService
     readonly bearer: string;
     readonly era: AuthEra;
     readonly request: Promise<RegisteredHostList | null>;
+    readonly started: number | undefined;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   // The last confirmed owner survives a temporary withdrawal of the live
@@ -4637,6 +4638,66 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
+  /** The native request dispatched or joined for this current era and bearer. */
+  pendingNativeRead(era: AuthEra): number | undefined {
+    if (!this.runnerHost.nativeHostListings || this.disposed) return undefined;
+    const bearer = this.cloudBearer();
+    const live = this.currentAuthEra();
+    const inFlight = this.registeredHostsInFlight;
+    if (
+      bearer === null ||
+      live.identity !== era.identity ||
+      live.credentialGeneration !== era.credentialGeneration ||
+      inFlight === null ||
+      inFlight.bearer !== bearer ||
+      inFlight.era.identity !== era.identity ||
+      inFlight.era.credentialGeneration !== era.credentialGeneration
+    ) {
+      return undefined;
+    }
+    return inFlight.started;
+  }
+
+  get nativeHostListings() {
+    return this.runnerHost.nativeHostListings;
+  }
+
+  currentNativeListing() {
+    const bearer = this.cloudBearer();
+    const { identity } = this.currentAuthEra();
+    if (this.disposed || identity === null || bearer === null) return null;
+    return (
+      this.runnerHost.nativeHostListings?.current(identity, bearer) ?? null
+    );
+  }
+
+  private deliveredListing(
+    response: RegisteredHostList | null,
+    era: AuthEra,
+    started: number | undefined,
+  ): RegisteredHostList | null {
+    if (
+      !this.runnerHost.nativeHostListings ||
+      started === undefined ||
+      response === null
+    )
+      return response;
+    const live = this.currentAuthEra();
+    if (
+      this.disposed ||
+      era.identity !== live.identity ||
+      era.credentialGeneration !== live.credentialGeneration ||
+      this.cloudBearer() === null
+    )
+      throw new SupersededAuthEraError();
+    // A scoped response owns its admission. A newer fleet push may be
+    // displayed already, but it cannot answer this caller's request.
+    if (this.runnerHost.nativeHostListings.directoryFor?.(response))
+      return response;
+    const current = this.currentNativeListing();
+    return current && current.read >= started ? current.response : response;
+  }
+
   // Query keys can serialize the service. A read must not change its own key.
   #hostsReadVersion = 0;
 
@@ -4651,6 +4712,49 @@ export class AuthService
     )
       return null;
     return this.#hostsReadVersion;
+  }
+
+  probeNativeHosts(
+    era: AuthEra,
+    accept: (
+      view: import("@traycer-clients/shared/host-client/phone-listings").PhoneView,
+    ) => boolean,
+  ): Promise<boolean> {
+    const bearer = this.registeredHostsBearer(era);
+    return bearer === null
+      ? Promise.resolve(false)
+      : (this.runnerHost.nativeHostListings?.probe?.(bearer, accept) ??
+          Promise.resolve(false));
+  }
+
+  private registeredHostsBearer(era: AuthEra): string | null {
+    // Check at the credential read. A commit check alone cannot prevent
+    // sending a request under another account.
+    // `era` names the credential era this refresh was ISSUED FOR; the pair
+    // below is the era the live bearer actually belongs to, written together
+    // in `commitLiveCredential`. If they disagree, this call is about to send
+    // a credential from a different era than the one it is answering for —
+    // refuse instead, and let the caller take its retain-last-known path.
+    //
+    // The identity half is what makes the ordering contract fail CLOSED: if a
+    // future edit moves an assignment back after its emission, this sees a
+    // bearer still belonging to A while being asked for B and stops, rather
+    // than fetching A's hosts and committing them under B. The generation
+    // half catches the same mismatch within one identity, where the user id
+    // is identical and only the token has been replaced.
+    const liveEra = this.currentAuthEra();
+    if (
+      liveEra.identity !== era.identity ||
+      liveEra.credentialGeneration !== era.credentialGeneration
+    ) {
+      appLogger.debug("[auth] refusing a hosts read for a superseded era", {
+        requestedIdentity: era.identity,
+        requestedGeneration: era.credentialGeneration,
+        liveGeneration: liveEra.credentialGeneration,
+      });
+      throw new SupersededAuthEraError();
+    }
+    return this.cloudBearer();
   }
 
   /**
@@ -4688,33 +4792,7 @@ export class AuthService
     trigger: DirectoryRead | void,
     independent: true | void,
   ): Promise<RegisteredHostList | null> {
-    // Check at the credential read. A commit check alone cannot prevent
-    // sending a request under another account.
-    // `era` names the credential era this refresh was ISSUED FOR; the pair
-    // below is the era the live bearer actually belongs to, written together
-    // in `commitLiveCredential`. If they disagree, this call is about to send
-    // a credential from a different era than the one it is answering for —
-    // refuse instead, and let the caller take its retain-last-known path.
-    //
-    // The identity half is what makes the ordering contract fail CLOSED: if a
-    // future edit moves an assignment back after its emission, this sees a
-    // bearer still belonging to A while being asked for B and stops, rather
-    // than fetching A's hosts and committing them under B. The generation
-    // half catches the same mismatch within one identity, where the user id
-    // is identical and only the token has been replaced.
-    const liveEra = this.currentAuthEra();
-    if (
-      liveEra.identity !== era.identity ||
-      liveEra.credentialGeneration !== era.credentialGeneration
-    ) {
-      appLogger.debug("[auth] refusing a hosts read for a superseded era", {
-        requestedIdentity: era.identity,
-        requestedGeneration: era.credentialGeneration,
-        liveGeneration: liveEra.credentialGeneration,
-      });
-      throw new SupersededAuthEraError();
-    }
-    const bearer = this.cloudBearer();
+    const bearer = this.registeredHostsBearer(era);
     if (bearer === null) {
       return null;
     }
@@ -4725,31 +4803,8 @@ export class AuthService
         era,
         "registry-directory:timer",
       );
-    // Two independent callers reach this endpoint: the globally-mounted
-    // `HostDirectoryService` poll and the Settings liveness query, plus their
-    // event triggers (focus refetch, picker open, context change). They are
-    // on different sides of the TanStack cache, so nothing above this point
-    // can deduplicate them, and their triggers genuinely coincide — a window
-    // regaining focus fires both at once.
-    //
-    // In-flight coalescing only, deliberately: callers that arrive together
-    // share one request, and a caller that arrives after it settles gets a
-    // real fetch. A result memo would have been the way to halve the steady
-    // rate too, but `directory.refresh()` on picker-open is a correctness
-    // path — it exists to be current at that instant — and handing it a
-    // seconds-old answer to save a request is the wrong trade.
-    // KEYED BY BEARER, and that is the whole safety property. An unkeyed memo
-    // hands whoever arrives next the answer to somebody else's question: sign
-    // out of A and into B while A's request is in flight, and B is served A's
-    // host list — another account's machine names, ids and platforms rendered
-    // as B's own. The same slot would also let B await a request whose bearer
-    // is already invalid and inherit its 401.
-    //
-    // Losing the coalescing across a token rotation is an acceptable cost (one
-    // extra request); serving one identity's data to another is not, so the
-    // comparison is on the exact bearer rather than on user id — a rotated
-    // token for the SAME user is still a different request than the one in
-    // flight, and cheap to just re-issue.
+    // Main orders reads by document. Two overlapping sends from this
+    // window would supersede one another, including on picker refresh.
     const inFlight = this.registeredHostsInFlight;
     if (
       inFlight !== null &&
@@ -4765,20 +4820,43 @@ export class AuthService
         "join",
         1,
       );
-      return inFlight.request;
+      return this.deliveredListing(
+        await inFlight.request,
+        era,
+        inFlight.started,
+      );
     }
     this.#hostsReadVersion++;
+    const dispatched = this.dispatchRegisteredHosts(bearer, era, trigger);
+    this.registeredHostsInFlight = dispatched;
+    try {
+      return this.deliveredListing(
+        await dispatched.request,
+        era,
+        dispatched.started,
+      );
+    } finally {
+      this.releaseRegisteredHostsSlot(dispatched.request);
+    }
+  }
+
+  private dispatchRegisteredHosts(
+    bearer: string,
+    era: AuthEra,
+    trigger: DirectoryRead | void,
+  ) {
+    const before = this.runnerHost.nativeHostListings?.started();
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,
       trigger ?? "registry-directory:reconcile",
     );
-    this.registeredHostsInFlight = { bearer, era, request };
-    try {
-      return await request;
-    } finally {
-      this.releaseRegisteredHostsSlot(request);
-    }
+    const after = this.runnerHost.nativeHostListings?.started();
+    const started =
+      before !== undefined && after !== undefined && after > before
+        ? before + 1
+        : undefined;
+    return { bearer, era, request, started };
   }
 
   /**
@@ -4826,6 +4904,7 @@ export class AuthService
       );
     };
     if (!current()) throw new SupersededAuthEraError();
+    if (this.runnerHost.nativeHostListings) return result.response;
     const pinned = await applyHostKeyPinsGuarded(
       result.response.hosts,
       current,
@@ -7289,11 +7368,13 @@ export class AuthService
       if (progress !== null) {
         this.setDeviceProgress({ ...progress, phase: "finalizing" });
       }
-      await this.applyTokenInternal(
+      const outcome = await this.applyTokenInternal(
         result.token,
         result.refreshToken,
         expectedEpoch,
       );
+      if (outcome === "applied") attempt.deviceSession?.accepted?.();
+      else attempt.deviceSession?.cancel();
       return;
     }
     // Terminal device failure (denied / expired / unrecoverable error).

@@ -9,6 +9,7 @@ import type {
   RequestContextProvider,
 } from "../auth/request-context-provider";
 import type { IHostMessenger } from "../host-transport/host-messenger";
+import type { RemoteRegistration } from "../host-transport/remote/remote-registration";
 import { HostClient, type IHostQueryInvalidator } from "./host-client";
 import { POOL_HOST_ID, type HostDirectoryEntry } from "./host-directory";
 import {
@@ -31,6 +32,12 @@ import type { RpcSchedulingPolicy } from "./rpc-scheduling-policy";
 export interface IHostDirectoryService {
   list(): Promise<readonly HostDirectoryEntry[]>;
   findById(hostId: string): HostDirectoryEntry | null;
+  /** The admission a connection to `row` opens under. Absent where none is kept. */
+  registrationOf?(
+    row: HostDirectoryEntry,
+  ): RemoteRegistration | null | undefined;
+  /** Whether a later registration or key than `row`'s is known already. */
+  hasMovedOn?(row: HostDirectoryEntry): boolean;
   refresh(): Promise<readonly HostDirectoryEntry[]>;
   /**
    * Refresh on behalf of an explicitly named {@link AuthEra}. The

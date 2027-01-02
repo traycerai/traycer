@@ -42,7 +42,7 @@ import "@/lib/epics/epic-parking-open-tabs";
  * controller owns host selection, ownership and retries.
  */
 export function EpicSessionControllerBridge(): ReactNode {
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const attemptSharedSession = useSharedSessionAttempt();
   const runnerHost = useRunnerHostOrNull();
   const binding = useHostBinding();

@@ -228,7 +228,9 @@ beforeEach(() => {
     return { kind: "ok", settled: false };
   });
   fake.bill.mockResolvedValue({ kind: "ok", cost: charge });
-  fake.hosts.mockResolvedValue([host]);
+  fake.hosts.mockResolvedValue({
+    lookup: () => ({ kind: "present", row: host }),
+  });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -310,10 +312,12 @@ describe("staging Linux image verification", () => {
     expect(fake.remove).not.toHaveBeenCalled();
   });
   it("cleans up even when an unrelated host has the expected version", async () => {
-    fake.hosts.mockResolvedValue([
-      { ...host, hostId: "other" },
-      { ...host, status: { ...host.status, appVersion: "wrong" } },
-    ]);
+    fake.hosts.mockResolvedValue({
+      lookup: () => ({
+        kind: "present",
+        row: { ...host, status: { ...host.status, appVersion: "wrong" } },
+      }),
+    });
     expect((await run(ctx)).exitCode).toBe(1);
     expect(fake.remove).toHaveBeenCalledTimes(1);
     expect(fake.bill).toHaveBeenCalledTimes(1);
@@ -346,7 +350,7 @@ describe("staging Linux image verification", () => {
     expect(fake.remove).not.toHaveBeenCalled();
   });
   it("bounds a disconnected boot and still verifies cleanup", async () => {
-    fake.hosts.mockResolvedValue([]);
+    fake.hosts.mockResolvedValue({ lookup: () => ({ kind: "absent" }) });
     expect((await run(ctx)).exitCode).toBe(1);
     expect(fake.remove).toHaveBeenCalledTimes(1);
     expect(fake.bill).toHaveBeenCalledTimes(1);

@@ -1,4 +1,4 @@
-import { useKnownHostIds } from "@/hooks/host/use-known-host-ids";
+import { useCompleteHostIds } from "@/hooks/host/use-known-host-ids";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import {
   selectKnownHostsActivityCoverage,
@@ -12,8 +12,8 @@ import {
  * settled host list. An unsettled fleet is `indeterminate`.
  */
 export function useAccountActivityCoverage(): AgentActivityCoverage {
-  const knownHostIds = useKnownHostIds();
+  const completeHostIds = useCompleteHostIds();
   return useAgentActivityStore((state) =>
-    selectKnownHostsActivityCoverage(state.byHost, knownHostIds),
+    selectKnownHostsActivityCoverage(state.byHost, completeHostIds),
   );
 }

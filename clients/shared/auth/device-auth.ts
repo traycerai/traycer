@@ -228,6 +228,7 @@ export type DeviceAuthorizationResult =
 export type DevicePollResult =
   | {
       readonly kind: "authorized";
+      readonly takeoverIntentId?: string;
       readonly token: string;
       readonly refreshToken: string;
     }
@@ -248,7 +249,15 @@ export type DevicePollResult =
  */
 export async function startDeviceAuthorization(
   authnBaseUrl: string,
-  params: { readonly clientId: DeviceClientId; readonly hostLabel: string },
+  params: {
+    readonly clientId: DeviceClientId;
+    readonly hostLabel: string;
+    readonly takeover?: {
+      hostId: string;
+      purpose: "personal" | "team";
+      attemptId: string;
+    };
+  },
   options: DeviceRequestOptions,
 ): Promise<DeviceAuthorizationResult> {
   const request = buildRequestSignal(options);
@@ -264,6 +273,7 @@ export async function startDeviceAuthorization(
         body: JSON.stringify({
           client_id: params.clientId,
           host_label: params.hostLabel,
+          takeover: params.takeover,
         }),
         signal: request.signal,
       }),
@@ -360,6 +370,9 @@ export async function pollDeviceToken(
       kind: "authorized",
       token: tokens.token,
       refreshToken: tokens.refreshToken,
+      ...(tokens.takeoverIntentId && {
+        takeoverIntentId: tokens.takeoverIntentId,
+      }),
     };
   }
 

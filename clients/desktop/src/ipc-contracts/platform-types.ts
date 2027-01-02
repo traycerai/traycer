@@ -6,7 +6,17 @@ export type { FileSaveRequest };
 // Re-exported so the preload bridge (which must import only from
 // `src/ipc-contracts/`) can reach the protocol's `LogLevel` through this layer.
 export type { LogLevel };
-export type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
+export { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
+export interface RegistrationSignal {
+  readonly kind: "registration";
+  readonly registry: string;
+  readonly hostId: string;
+  readonly sequence: number;
+  readonly history: import("@traycer-clients/shared/host-client/host-registration").RegistrationHistory;
+}
+export type HostPqKeySignal =
+  | import("@traycer-clients/shared/host-client/host-key-pin").HostPqKeySignal
+  | { kind: "registrations"; changes: readonly RegistrationSignal[] };
 
 export interface AccessibilityThemeSnapshot {
   readonly prefersReducedTransparency: boolean;
@@ -122,23 +132,8 @@ export interface PendingCertificateError {
   readonly observedAt: number;
 }
 
-/**
- * A host whose registry-published Noise static key no longer matches the one
- * this client pinned on first sight (browser-security-hardening H11).
- *
- * The host has ALREADY been refused in main by the time this is emitted -
- * nothing a surface does re-admits it - so this exists to say so rather than
- * to ask. `remedy` carries the one honest recovery there is: delete the pin
- * record at `pinLocation`. Structured-clone-safe by construction; the typed
- * `HostKeyPinMismatchError` does not cross the boundary.
- */
 export interface HostKeyPinMismatch {
   readonly hostId: string;
-  readonly pinnedKey: string;
-  readonly offeredKey: string;
-  readonly pinLocation: string;
-  readonly remedy: string;
-  readonly observedAt: number;
 }
 
 export interface DisplaySnapshot {

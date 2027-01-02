@@ -27,7 +27,7 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { buildRawHostMessengerForTarget } from "@/lib/host/host-messenger";
 import {
   hostTransportKeyFor,
-  remoteAwareOwnerIdentity,
+  connectionIdentity,
 } from "@/lib/host/transport-key";
 import { isWebApp } from "@/lib/mobile-app";
 import {
@@ -123,6 +123,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     buildRawHostMessengerForTarget({
       target: row,
       resolveTarget: (hostId) => options.directory.findById(hostId),
+      registrationOf: (row) => options.directory.registrationOf(row),
       confirmRowBeforeSignIn,
       registry: options.registry,
       bearer: () =>
@@ -192,7 +193,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       }
     }
     const watchKey = (row: RemoteHostDirectoryEntry) =>
-      [remoteAwareOwnerIdentity(row, context.identity.userId), authEpoch].join(
+      [connectionIdentity(row, context.identity.userId), authEpoch].join(
         KEY_SEPARATOR,
       );
     const retainOnly = new Set<string>();
@@ -204,7 +205,11 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     observeSandboxSetup(options.directory.snapshot(), offline);
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
-    if (options.directory.awaitsFirstListing()) return wanted;
+    if (
+      options.directory.awaitsFirstListing() &&
+      options.directory.listedEntries() === null
+    )
+      return wanted;
     for (const hostId of dialOrder(watched, snapshot.effectiveHostId)) {
       const row = options.directory.findById(hostId);
       if (

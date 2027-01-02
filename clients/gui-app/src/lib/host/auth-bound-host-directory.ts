@@ -61,6 +61,20 @@ export function buildDefaultRemoteFetcher(
           live.credentialGeneration === era.credentialGeneration
         );
       };
+      if (runnerHost.nativeHostListings) {
+        if (!current()) throw new SupersededAuthEraError();
+        const view = runnerHost.nativeHostListings.directoryFor?.(response);
+        const published = runnerHost.fleetHoldsListing(response);
+        if (view) return { kind: "directory", view, published };
+        if (published) return { kind: "published" };
+        // An unadopted read whose credential reread failed still reconciles.
+        return {
+          kind: "hosts",
+          entries: response.hosts.map((item) =>
+            hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
+          ),
+        };
+      }
       const pinned = await applyHostKeyPinsGuarded(response.hosts, current);
       if (!current()) throw new SupersededAuthEraError();
       pinned.notify();
@@ -100,6 +114,20 @@ export async function seedRememberedHosts(
 ): Promise<void> {
   const { identity } = auth.currentAuthEra();
   if (!isMobileApp() || identity === null) return;
+  const native = runnerHost.nativeHostListings;
+  if (native) {
+    // Each row comes with the admission it is dialed under until the first
+    // listing confirms or ends it. Nothing here teaches a key.
+    const saved = native.saved?.(identity);
+    if (saved)
+      directory.seedRememberedRows(
+        identity,
+        saved.map((item) =>
+          hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
+        ),
+      );
+    return;
+  }
   const remembered = readRememberedHosts(identity);
   if (remembered === null) return;
   const isCurrent = (): boolean => auth.currentAuthEra().identity === identity;
@@ -133,8 +161,47 @@ export function createAuthBoundHostDirectory(
   options: AuthBoundHostDirectoryOptions,
 ): HostDirectoryService {
   const { auth, runnerHost } = options;
+  const native =
+    options.remoteFetcher === null ? runnerHost.nativeHostListings : undefined;
   return new HostDirectoryService({
     runnerHost,
+    startNative: native
+      ? (directory) => {
+          let active = true;
+          const stage = (): (() => void) | null => {
+            const current = auth.currentNativeListing();
+            if (!active || !current) return null;
+            return directory.stageNativeListing(
+              auth.currentAuthEra(),
+              current.read,
+              native.directoryFor?.(current.response) ?? current.response.hosts,
+            );
+          };
+          let stop: (() => void) | undefined;
+          // Take the old account seed before a replay can replace it on disk.
+          const ready = seedRememberedHosts(auth, runnerHost, directory).then(
+            () => {
+              if (!active) return;
+              stop = native.subscribe(stage);
+            },
+          );
+          return {
+            ready,
+            probe: native.probe
+              ? async (era, accept) =>
+                  // A deferred probe could overtake a subsequent ordinary read.
+                  active &&
+                  stop !== undefined &&
+                  (await auth.probeNativeHosts(era, accept))
+              : null,
+            pendingRead: (era) => auth.pendingNativeRead(era),
+            dispose() {
+              active = false;
+              stop?.();
+            },
+          };
+        }
+      : null,
     remoteFetcher:
       options.remoteFetcher ?? buildDefaultRemoteFetcher(auth, runnerHost),
     idleHostsReadVersion: () => auth.idleHostsReadVersion(),

@@ -595,7 +595,6 @@ vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
 }));
 vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,
-  setHostKeyPinMismatchEmitter: () => undefined,
 }));
 // A sign-in's bearer is checked against authn's published keys, over the
 // network; here every bearer is authentic for the account it names.

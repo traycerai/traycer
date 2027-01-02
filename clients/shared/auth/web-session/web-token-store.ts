@@ -72,6 +72,10 @@ export class WebTokenStore implements ITokenStore {
     return this.version;
   }
 
+  signedIn() {
+    const held = currentSession();
+    return held ? { userId: held.user.id, bearer: held.token } : null;
+  }
   matches(userId: string | null, bearer: string): boolean {
     const session = currentSession();
     return (

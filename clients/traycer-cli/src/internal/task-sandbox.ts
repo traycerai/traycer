@@ -7,7 +7,6 @@ import {
   modelMatchIsCovered,
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
 import { readConfigurationItemKind } from "@traycer-clients/shared/environment/configuration-settings";
 import {
@@ -67,6 +66,7 @@ import {
   unreachableTaskHost,
   waitForTaskHost,
   type TaskCloud,
+  type TaskHost,
 } from "./task-placement";
 
 const WAKE_POLL_INTERVAL_MS = 2_000;
@@ -357,10 +357,17 @@ export function cancelWakeInstruction(
 
 export async function readyTaskSandbox(
   cloud: TaskCloud,
-  hostId: string,
+  target: string | TaskHost,
   accepted: SandboxSummary | null,
   selection: SandboxRunSelection | null,
-): Promise<HostListItem> {
+): Promise<TaskHost> {
+  // A newly created sandbox has only its id until it first registers.
+  const hostId = typeof target === "string" ? target : target.row.hostId;
+  const requireTarget = () => {
+    if (typeof target !== "string" && target.status() !== "current")
+      throw unreachableTaskHost();
+  };
+  requireTarget();
   const read = async (signal: AbortSignal | null) => {
     const rows = await readTaskSandboxes(cloud, signal);
     return rows === undefined
@@ -424,8 +431,9 @@ export async function readyTaskSandbox(
         const result = await cloud.sendTask({
           signal,
           bearer: null,
-          send: (token) =>
-            runSandboxVerbViaHttpWithSignal(
+          send: (token) => {
+            requireTarget();
+            return runSandboxVerbViaHttpWithSignal(
               config.serverBaseUrl,
               token,
               proxy,
@@ -435,7 +443,8 @@ export async function readyTaskSandbox(
               timeoutMs,
               signal,
               waitForCapacity,
-            ),
+            );
+          },
           isUnauthorized: isUnauthorized401,
         });
         if (result.kind === "unauthorized") throw signInChanged();
@@ -520,6 +529,11 @@ export async function readyTaskSandbox(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
+      // The first PQ key can complete the same registration during the wait.
+      // Only the fresh admission can be used to connect.
+      if (typeof target !== "string" && target.status() === "stale")
+        throw unreachableTaskHost();
+      if (host.status() !== "current") throw unreachableTaskHost();
       return host;
     }
     case "stopped":

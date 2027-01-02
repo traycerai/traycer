@@ -1,6 +1,10 @@
 import type { HostRequestAuthority } from "../host-transport/host-messenger";
 import type { HostDirectoryEntry } from "./host-directory";
-import { StaleHostBindingAuthorityError } from "./host-binding-authority-error";
+import { withHostWithdrawal } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  HOST_BINDING_DISPLACED,
+  StaleHostBindingAuthorityError,
+} from "./host-binding-authority-error";
 import { isConfirmedTransportRefusal } from "./remote-fetcher";
 import { hasReadyRemoteSession } from "../host-transport/remote/active-remote-sessions";
 
@@ -15,6 +19,8 @@ export interface HostBindingAuthority {
 
 interface StoredBindingAuthority extends HostBindingAuthority {
   readonly controller: AbortController;
+  /** Survives route changes until this registry observes loss or refusal. */
+  readonly withdrawal: AbortController;
   readonly transport: HostTransportSnapshot;
 }
 
@@ -22,8 +28,8 @@ interface StoredBindingAuthority extends HostBindingAuthority {
  * The fields that make one binding generation a DIFFERENT route from the next.
  *
  * `transportDialability` is deliberately absent, and its absence is load-
- * bearing. Renewing a binding aborts the previous generation's in-flight
- * requests, so anything in here is a reason to cancel work — which is a claim
+ * bearing. Renewing a binding stops dispatch on the previous generation,
+ * so anything in here is a reason to stop sending work — which is a claim
  * about the route, not about how confident the directory currently feels. A
  * failed liveness read flips the coarse bit on a host whose address never
  * moved; including it meant one degraded read on the cloud side cancelled every
@@ -58,25 +64,40 @@ export class HostBindingAuthorityRegistry {
     requested: HostDirectoryEntry,
     current: HostDirectoryEntry | null,
   ): HostBindingAuthority {
-    if (this.disposed || current === null) {
-      const stale = this.bindings.get(requested.hostId);
-      stale?.controller.abort("host-binding-stale");
-      this.bindings.delete(requested.hostId);
-      throw new StaleHostBindingAuthorityError(requested.hostId);
-    }
-    if (!sameTransport(requested, current)) {
-      // The caller's routed entry is stale, not the stored binding. Keep the
-      // latter live for default and other routed requests that already hold it.
+    const transport = !this.disposed && current ? snapshot(current) : null;
+    if (!transport || !sameSnapshot(snapshot(requested), transport)) {
+      // A stale request cannot retire a usable binding. A confirmed refusal
+      // for that host still withdraws it, even if the requested route is stale.
+      if (
+        !transport ||
+        (transport.hostId === requested.hostId && transport.refused)
+      ) {
+        const stale = this.bindings.get(requested.hostId);
+        this.bindings.delete(requested.hostId);
+        stale?.withdrawal.abort();
+        stale?.controller.abort("host-binding-stale");
+      }
       throw new StaleHostBindingAuthorityError(requested.hostId);
     }
 
-    const transport = snapshot(current);
-    const previous = this.bindings.get(current.hostId);
+    const previous = this.bindings.get(transport.hostId);
     if (previous !== undefined && sameSnapshot(previous.transport, transport)) {
       return previous;
     }
 
-    previous?.controller.abort("host-binding-replaced");
+    const withdrawal =
+      previous && !previous.transport.refused
+        ? previous.withdrawal
+        : new AbortController();
+    if (transport.refused) withdrawal.abort();
+    if (previous) {
+      if (previous.withdrawal.signal.aborted)
+        previous.controller.abort("host-binding-refused");
+      else {
+        withHostWithdrawal(previous.abortSignal, withdrawal.signal);
+        previous.controller.abort(HOST_BINDING_DISPLACED);
+      }
+    }
     this.providerGeneration += 1;
     const controller = new AbortController();
     const binding: StoredBindingAuthority = {
@@ -88,9 +109,10 @@ export class HostBindingAuthorityRegistry {
       abortSignal: controller.signal,
       providerGeneration: this.providerGeneration,
       controller,
+      withdrawal,
       transport,
     };
-    this.bindings.set(current.hostId, binding);
+    this.bindings.set(transport.hostId, binding);
     return binding;
   }
 
@@ -100,6 +122,7 @@ export class HostBindingAuthorityRegistry {
     }
     this.disposed = true;
     for (const binding of this.bindings.values()) {
+      binding.withdrawal.abort();
       binding.controller.abort("host-binding-registry-disposed");
     }
     this.bindings.clear();
@@ -117,13 +140,6 @@ function snapshot(entry: HostDirectoryEntry): HostTransportSnapshot {
       hasReadyRemoteSession(entry.hostId),
     ),
   };
-}
-
-function sameTransport(
-  requested: HostDirectoryEntry,
-  current: HostDirectoryEntry,
-): boolean {
-  return sameSnapshot(snapshot(requested), snapshot(current));
 }
 
 function sameSnapshot(

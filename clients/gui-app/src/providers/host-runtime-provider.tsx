@@ -293,6 +293,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           : (runtimeMessenger = buildRuntimeHostMessenger({
               registry,
               resolveTarget,
+              registrationOf: (row) => directory.registrationOf(row),
               confirmRowBeforeSignIn: confirmRowWhenHidden(() => directory),
               // UNAUTHORIZED session-fatal recovery for the shared remote
               // session: revalidate + redial with the fresh bearer instead of
@@ -470,6 +471,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       // and a host can still have cached data without a live transport. Keep
       // the diff independently testable outside provider startup.
       const sweepRotatedHostScopes = buildHostKeyRotationSweep({
+        cache: queryClient,
         sweepHostScope: (hostId) => {
           if (runtime === null) {
             return;
@@ -537,7 +539,8 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           }
           // Not awaited: only a key check stands before the rows, and a listing
           // that lands first wins.
-          void seedRememberedHosts(auth, runnerHost, directory);
+          if (!runnerHost.nativeHostListings)
+            void seedRememberedHosts(auth, runnerHost, directory);
           phase = "runtime.start";
           activeRuntime.start();
           // Start the runtime first so pinned consumers can hear directory

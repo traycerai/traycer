@@ -1838,6 +1838,29 @@ describe("provisionInstalledHostCredential", () => {
     },
   );
 
+  it("ends provisioning on a confirmed local stop before opening", async () => {
+    mocks.onSessionCreated = (session): void => {
+      setTimeout(
+        () =>
+          session.emitStatus("reconnecting", null, {
+            code: "UNAUTHORIZED",
+            reason: "paused",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            doorReason: "not_admitted",
+            recovery: { reason: "registration_superseded" },
+          }),
+        0,
+      );
+    };
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 2000, progress: vi.fn() }),
+    );
+    expect(formatCredentialProvisionNote(outcome)).toBe("Sign in again");
+    expect(mocks.sessions).toHaveLength(1);
+    expectCleanTeardown(clearIntervalSpy);
+  });
+
   it("ends the lap immediately for a team-membership retry cause without a door reason", async () => {
     mocks.onSessionCreated = (session): void => {
       setTimeout(() => {

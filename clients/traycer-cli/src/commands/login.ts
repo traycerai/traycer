@@ -43,20 +43,32 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   ctx.runtime.logger.info("Interactive login command started", {
     environment: ctx.runtime.environment,
   });
-  const result = await runDeviceAuthFlow(ctx);
+  const result = await runDeviceAuthFlow(ctx, "login");
   ctx.runtime.logger.info("Interactive login command completed", {
     environment: ctx.runtime.environment,
     hasUserId: result.user.id.length > 0,
     hasEmail: result.user.email.length > 0,
   });
 
-  const credentialProvision = await provisionRunningHostCredential(ctx);
-  await mintHostTokenForNewSignIn(ctx);
+  const outcome = await provisionRunningHostCredential(ctx);
+  const credentialProvision = outcome === "team-recovery" ? null : outcome;
+  if (
+    outcome !== "team-recovery" &&
+    credentialProvision?.kind !== "registration-superseded"
+  )
+    await mintHostTokenForNewSignIn(ctx);
   return {
     data: { user: result.user, bootstrap: null, credentialProvision },
     human: ctx.runtime.json
       ? null
-      : formatSignedIn(result.user, credentialProvision),
+      : formatSignedIn(
+          result.user,
+          // The host may still be observing the sign-in we just confirmed.
+          result.confirmedTakeover &&
+            credentialProvision?.kind === "registration-superseded"
+            ? null
+            : credentialProvision,
+        ),
     exitCode: 0,
   };
 };
@@ -206,7 +218,7 @@ function loginWithToken(rawToken: string): CommandFn {
     // Persist through the locked mutation store (§7); `signIn` is unconditional
     // (aside from the refresh-token preservation above) and clears any
     // tombstone - the interactive re-seed semantics.
-    const persisted = await persistLoginCredentials(credentials, true);
+    const persisted = await persistLoginCredentials(credentials, true, null);
     if (persisted.outcome !== "applied") {
       ctx.runtime.logger.warn("Token login credentials persist failed", {
         environment: ctx.runtime.environment,
@@ -226,8 +238,9 @@ function loginWithToken(rawToken: string): CommandFn {
       hasFinalRefreshToken:
         (persisted.credentials?.refreshToken.length ?? 0) > 0,
     });
-    const credentialProvision = await provisionRunningHostCredential(ctx);
-    await mintHostTokenForNewSignIn(ctx);
+    const outcome = await provisionRunningHostCredential(ctx);
+    const credentialProvision = outcome === "team-recovery" ? null : outcome;
+    if (outcome !== "team-recovery") await mintHostTokenForNewSignIn(ctx);
     return {
       data: { user, bootstrap: null, credentialProvision },
       human: ctx.runtime.json

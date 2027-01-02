@@ -15,11 +15,10 @@ export function hostDispatchIsCurrent(item: object | null): boolean {
 }
 
 /**
- * Runs `handedOff` each time a transport takes the request dispatched under
- * `item` to send it: past its last {@link hostDispatchIsCurrent} read, so
- * from then on the host may run it. A request stopped wherever it waited is
- * never taken. One transport attempt is taken once: a session that sends the
- * same frame again after a reconnect takes nothing new.
+ * Runs `handedOff` when a transport commits an attempt and the caller's
+ * abort can no longer prevent delivery. For a relay request this happens
+ * after sealing and rechecking permission, before the socket write.
+ * Replaying the same frame after reconnect does not repeat the handoff.
  */
 export function onHostHandoff<T extends object>(
   item: T,

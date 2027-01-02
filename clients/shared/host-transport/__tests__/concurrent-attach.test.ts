@@ -68,6 +68,7 @@ function fixture(renewed: HostToken) {
   peer.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
   const relayGrants: string[] = [];
   const transport = createRemoteHostTransport({
+    registration: undefined,
     opensReleasedWay: () => false,
     confirmRowBeforeSignIn: null,
     hostId,

@@ -1,3 +1,4 @@
+import { ScopedRegisteredHosts } from "@/lib/host/scoped-registered-hosts";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -182,11 +183,14 @@ function rewriteRegisteredHosts(
 ): unknown {
   if (!isHostListResponse(current)) return undefined;
   const frozen = isSandboxFrozenInEffect(row.state, row.frozen);
-  const hosts = current.hosts.map((host) =>
+  if (current instanceof ScopedRegisteredHosts)
+    return current.mapHosts((host) => rewriteRegisteredHost(host, row, frozen));
+  const previous = current.hosts;
+  const hosts = previous.map((host) =>
     rewriteRegisteredHost(host, row, frozen),
   );
   for (let index = 0; index < hosts.length; index += 1) {
-    if (hosts[index] !== current.hosts[index]) {
+    if (hosts[index] !== previous[index]) {
       return { ...current, hosts };
     }
   }

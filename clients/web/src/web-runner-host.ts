@@ -1,4 +1,3 @@
-import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { InPageDeviceFlowHost } from "@traycer-clients/shared/auth/in-page-device-flow";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
@@ -49,7 +48,7 @@ interface WebRunnerHostOptions {
   readonly fleetHostIds: InPageRunnerHostOptions["fleetHostIds"];
   /** Whether this build signs in to staging. */
   readonly staging: boolean;
-  readonly hostKeyPins: Pick<HostKeyPins, "approve" | "temporary">;
+  readonly hostKeyPins: Pick<HostKeyPins, "temporary">;
   /** `null` for a build with no site of its own for the folder pages. */
   readonly sandboxArtifacts: IRunnerHost["sandboxArtifacts"];
 }
@@ -105,7 +104,6 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
   readonly haptics = null;
   readonly temporaryHostKeys: boolean;
   private readonly visibility: PageVisibility;
-  private readonly hostKeyPins: WebRunnerHostOptions["hostKeyPins"];
 
   constructor(options: WebRunnerHostOptions) {
     const visibility = new PageVisibility();
@@ -140,6 +138,8 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
           timezone,
         ),
       fleetHostIds: options.fleetHostIds,
+      savedHosts: null,
+      info: (line) => console.info(line),
       blockedHosts: { staging: options.staging },
       listReads: {
         fleet: "shared-client:reconcile",
@@ -148,9 +148,8 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
     });
     // A renewal invalidates list proofs. The same person's offline computers
     // stay visible until the next read. An identity change clears the fleet.
-    this.tokenStore.subscribe(() => this.listChecks.clear());
+    this.tokenStore.subscribe(() => this.invalidateListings());
     this.visibility = visibility;
-    this.hostKeyPins = options.hostKeyPins;
     this.temporaryHostKeys = options.hostKeyPins.temporary;
     this.signInUrl = options.signInUrl;
     this.webAppBaseUrl = options.webAppBaseUrl;
@@ -164,40 +163,6 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
       null,
       null,
     );
-  }
-
-  /**
-   * Who may be approved is decided here and not by the list the page shows:
-   * anything on the page can call this. The list this class answers has already
-   * dropped the refused computer, so the account's own list is read again.
-   */
-  async verifyHostKey(hostId: string, code: string): Promise<boolean> {
-    const version = this.tokenStore.credentialVersion();
-    const signIn = await this.tokenStore.get();
-    if (signIn === null) return false;
-    return this.hostKeyPins.approve({
-      hostId,
-      code,
-      isCurrent: () => this.tokenStore.credentialVersion() === version,
-      readHost: async () => {
-        const listed = await fetchRegisteredHostsUnpinned(
-          this.authnBaseUrl,
-          signIn.token,
-          "host-directory:user-action",
-          undefined,
-        );
-        if (listed.kind !== "ok") return null;
-        const rows = listed.response.hosts.filter(
-          (row) => row.hostId === hostId,
-        );
-        const [host] = rows;
-        return rows.length === 1 &&
-          host.owner?.kind === "user" &&
-          host.owner.id === signIn.user.id
-          ? host
-          : null;
-      },
-    });
   }
 
   async openExternalLink(url: string): Promise<void> {

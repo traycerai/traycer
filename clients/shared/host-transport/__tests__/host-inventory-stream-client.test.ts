@@ -180,7 +180,7 @@ describe("HostInventoryStreamClient", () => {
   });
 
   describe("D1: the ceiling is pinned against the registry - the promise the module's doc comment makes", () => {
-    it('equals hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor', () => {
+    it('control: equals hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor', () => {
       // Negotiation uses the registry, so a new minor can be selected
       // before this client has a parser for its frames.
       expect(HOST_INVENTORY_STREAM_PARSED_MINOR_CEILING).toBe(
@@ -244,7 +244,7 @@ describe("HostInventoryStreamClient", () => {
       h.client.close();
     });
 
-    it("DROPS the frame when the session negotiated a minor above this build's ceiling, instead of parsing it with the newest arm", () => {
+    it("control: DROPS the frame when the session negotiated a minor above this build's ceiling, instead of parsing it with the newest arm", () => {
       const h = harness();
       h.session.negotiatedSchemaVersion = {
         major: 1,

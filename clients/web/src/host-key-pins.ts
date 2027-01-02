@@ -1,17 +1,23 @@
-import type { HostListItem } from "@traycer/protocol/host/host-status";
-import { decodeHostPqPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
-import { showHostKeyPinMismatch } from "@traycer-clients/gui-app";
+import { registrationRevisionSchema } from "@traycer/protocol/framework/host-registration";
+import {
+  decideRegistration,
+  registration,
+  newer,
+  type RegistrationHistory,
+  type RegistrationStore,
+  type Settlement,
+} from "@traycer-clients/shared/host-client/host-registration";
 import {
   canonicalHostStaticKey,
-  heldHostPqKey,
   HostKeyPinUnavailableError,
-  hostVerificationCode,
   installHostKeyPinStore,
   sameHostStaticKey,
   type HostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 
-const DATABASE = "traycer-host-key-pins";
+// Older tabs rewrite a key even on an unchanged read, dropping the number.
+const DATABASE = "traycer-host-registrations";
+const LEGACY = "traycer-host-key-pins";
 const RECORDS = "hosts";
 
 /** What the browser remembers of one computer. The second key belongs to the first. */
@@ -19,18 +25,23 @@ interface PinRecord {
   readonly hostId: string;
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
-  /** Only a successful code check can replace a different key known to another tab. */
-  readonly verified: boolean;
+  readonly registrationRevision?: string;
+  readonly pending?: RegistrationHistory["pending"];
 }
 
-interface HostKeyApproval {
-  readonly hostId: string;
-  /** The code `traycer host status` prints on the computer itself. */
-  readonly code: string;
-  /** Whether the sign-in that asked is still the current one. */
-  readonly isCurrent: () => boolean;
-  /** The computer as the account lists it now, or `null` when this person may not approve it. */
-  readonly readHost: () => Promise<HostListItem | null>;
+function history(pin: PinRecord): RegistrationHistory {
+  return {
+    accepted: {
+      publicKey: pin.publicKey,
+      pqPublicKey: pin.pqPublicKey,
+      registrationRevision: pin.registrationRevision,
+    },
+    pending: pin.pending ?? null,
+  };
+}
+
+function floor(pin: PinRecord): string | undefined {
+  return pin.pending?.registrationRevision ?? pin.registrationRevision;
 }
 
 /**
@@ -39,7 +50,13 @@ interface HostKeyApproval {
  */
 export class HostKeyPins implements HostKeyPinStore {
   private writes = 0;
-  private connection: Promise<IDBDatabase> | null = null;
+  private readonly connections = new Map<string, Promise<IDBDatabase>>();
+  // A write may abort after an eligible observation. Keep its number and
+  // both keys as a fence in this tab, never as an accepted pin.
+  private readonly unsaved = new Map<
+    string,
+    RegistrationHistory & { readonly requiresPq: boolean }
+  >();
   private readonly pagePins = new Map<string, PinRecord>();
 
   private constructor(readonly temporary: boolean) {}
@@ -49,7 +66,7 @@ export class HostKeyPins implements HostKeyPinStore {
   static async open(): Promise<HostKeyPins> {
     const pins = new HostKeyPins(false);
     try {
-      await pins.database();
+      await pins.database(DATABASE);
       return pins;
     } catch (error) {
       console.warn(
@@ -72,7 +89,6 @@ export class HostKeyPins implements HostKeyPinStore {
           hostId,
           publicKey: canonicalHostStaticKey(publicKey),
           pqPublicKey: null,
-          verified: false,
         },
     ).catch(refuseUnavailablePin);
     return stored.publicKey;
@@ -119,57 +135,172 @@ export class HostKeyPins implements HostKeyPinStore {
     return `the ${DATABASE} database in this browser's storage`;
   }
 
-  /**
-   * Replaces a computer's keys once the person has typed the code that computer
-   * shows for the new ones. False, with nothing changed, for anything else.
-   */
-  async approve(approval: HostKeyApproval): Promise<boolean> {
-    const { hostId, code, isCurrent } = approval;
-    const incumbent = await this.record(hostId);
-    if (incumbent === null) return false;
-    const offered = await approval.readHost();
-    if (offered === null || !isCurrent()) return false;
-    const pqPublicKey = offered.pqPublicKey ?? null;
-    if (hostVerificationCode(hostId, offered.publicKey, pqPublicKey) !== code) {
-      return false;
-    }
-    if (sameHostStaticKey(hostId, incumbent.publicKey, offered.publicKey)) {
-      return false;
-    }
-    if (pqPublicKey === null && knowsPqKey(incumbent)) return false;
-
-    let replaced = false;
-    await this.update(hostId, (current) => {
-      if (current === null) throw new Error("static host key is not pinned");
-      if (
-        current.publicKey !== incumbent.publicKey ||
-        current.pqPublicKey !== incumbent.pqPublicKey ||
-        !isCurrent()
-      ) {
-        return current;
-      }
-      replaced = true;
-      return {
-        hostId,
-        publicKey: canonicalHostStaticKey(offered.publicKey),
-        pqPublicKey,
-        verified: true,
-      };
-    });
-    return replaced;
-  }
+  readonly registrations: RegistrationStore = {
+    get: (_, id) => {
+      const pin = this.pagePins.get(id);
+      return this.unsaved.get(id) ?? (pin ? history(pin) : null);
+    },
+    legacy: (_, id) => {
+      const pin = this.pagePins.get(id);
+      return pin && !this.unsaved.has(id) && floor(pin) === undefined
+        ? history(pin).accepted
+        : null;
+    },
+    settle: async (_registry, offers, info, committed) => {
+      const receipts = new Map<string, Settlement>();
+      const transitions: string[] = [];
+      await Promise.all(
+        offers.map(async ({ hostId, value, minimum, current }) => {
+          try {
+            const known = this.pagePins.get(hostId);
+            if (!current()) {
+              receipts.set(hostId, { kind: "retired" });
+              return;
+            }
+            // Stop older dials immediately, before even opening the database.
+            // The transaction still checks the other tabs’ durable minimum.
+            const outstanding = this.unsaved.get(hostId);
+            const before = outstanding ?? (known ? history(known) : minimum);
+            const reservation = decideRegistration(before, value);
+            const revision = value.registrationRevision;
+            if (
+              revision !== undefined &&
+              typeof reservation !== "string" &&
+              (!known ||
+                newer(revision, floor(known)) ||
+                known.pending ||
+                known.pqPublicKey !== value.pqPublicKey)
+            ) {
+              this.unsaved.set(hostId, {
+                requiresPq: !!(
+                  outstanding?.requiresPq ||
+                  before?.accepted.pqPublicKey ||
+                  known?.pending ||
+                  value.pqPublicKey
+                ),
+                accepted: before?.accepted ?? value,
+                pending: {
+                  publicKey: value.publicKey,
+                  pqPublicKey: value.pqPublicKey,
+                  registrationRevision: revision,
+                },
+              });
+            }
+            const reserved = this.unsaved.get(hostId);
+            let replaced = false;
+            const saved = await this.update(hostId, (pin) => {
+              if (!current()) {
+                receipts.set(hostId, { kind: "retired" });
+                return pin;
+              }
+              const savedHistory = pin ? history(pin) : minimum;
+              // A released pin predates numbering. It bounds a numbered answer
+              // at zero, but remains usable against an unnumbered service.
+              const prior =
+                savedHistory &&
+                savedHistory.accepted.registrationRevision === undefined &&
+                value.registrationRevision !== undefined
+                  ? {
+                      ...savedHistory,
+                      accepted: {
+                        ...savedHistory.accepted,
+                        registrationRevision: "0",
+                      },
+                    }
+                  : savedHistory;
+              // Neither a failed local write nor a successful write in another
+              // tab can overrule the other at an equal number.
+              const durable = decideRegistration(prior, value);
+              const live = this.unsaved.get(hostId);
+              const observed = decideRegistration(live ?? null, value);
+              if (typeof durable === "string") {
+                if (
+                  !outstanding &&
+                  reserved &&
+                  this.unsaved.get(hostId) === reserved
+                )
+                  this.unsaved.delete(hostId);
+                receipts.set(hostId, { kind: durable });
+                return pin;
+              }
+              if (typeof observed === "string") {
+                receipts.set(hostId, { kind: observed });
+                return pin;
+              }
+              // A failed first write of a second key still rules out a
+              // later static-only replacement, including across a reload.
+              if (
+                revision !== undefined &&
+                value.pqPublicKey === null &&
+                (live?.requiresPq ||
+                  pin?.pending ||
+                  durable.pending ||
+                  observed.pending)
+              ) {
+                receipts.set(hostId, { kind: "missing-key" });
+                if (!pin || !newer(revision, floor(pin))) return pin;
+                return {
+                  ...pin,
+                  pending: {
+                    registrationRevision: revision,
+                    publicKey: value.publicKey,
+                  },
+                };
+              }
+              const next = durable;
+              if (
+                pin &&
+                !next.pending &&
+                !pin.pending &&
+                pin.publicKey === value.publicKey &&
+                pin.pqPublicKey === value.pqPublicKey &&
+                pin.registrationRevision === value.registrationRevision
+              ) {
+                receipts.set(hostId, { kind: "unchanged" });
+                return pin;
+              }
+              replaced =
+                !!pin &&
+                !next.pending &&
+                (pin.publicKey !== value.publicKey ||
+                  (pin.pqPublicKey !== null &&
+                    pin.pqPublicKey !== value.pqPublicKey));
+              receipts.set(hostId, {
+                kind: next.pending ? "missing-key" : "accepted",
+              });
+              return { hostId, ...next.accepted, pending: next.pending };
+            });
+            if (
+              saved &&
+              (!known ||
+                floor(known) !== floor(saved) ||
+                known.publicKey !== saved.publicKey ||
+                known.pqPublicKey !== saved.pqPublicKey ||
+                !!known.pending !== !!saved.pending)
+            )
+              transitions.push(hostId);
+            if (replaced)
+              info(
+                `[host-key-pin] accepted changed key host=${hostId.replace(/[^a-zA-Z0-9_.-]/g, "_")}`,
+              );
+          } catch (cause) {
+            if (this.unsaved.has(hostId)) transitions.push(hostId);
+            receipts.set(hostId, { kind: "save-failed", cause });
+          }
+        }),
+      );
+      committed(transitions);
+      return receipts;
+    },
+  };
 
   private async record(hostId: string): Promise<PinRecord | null> {
     if (this.temporary) return this.pagePins.get(hostId) ?? null;
-    const value: unknown = await this.readRecords((records) =>
+    const value: unknown = await this.readRecords(DATABASE, (records) =>
       records.get(hostId),
     );
     if (value === undefined) {
-      const known = this.pagePins.get(hostId);
-      if (known === undefined) return null;
-      // Storage was cleared under this page. Recheck inside the transaction
-      // before restoring the known pair in case another tab got there first.
-      return this.update(hostId, (current) => current ?? known);
+      return this.update(hostId, (current) => current);
     }
     const pin = this.trustedPin(parseRecord(value));
     this.remember(pin);
@@ -177,29 +308,43 @@ export class HostKeyPins implements HostKeyPinStore {
   }
 
   private remember(pin: PinRecord): void {
-    // Restoring these keys after storage loss must never replay an old
-    // approval over a newer one in another tab.
-    this.pagePins.set(pin.hostId, { ...pin, verified: false });
+    const saved = this.trustedPin(pin);
+    const live = this.unsaved.get(pin.hostId);
+    if (
+      live &&
+      !saved.pending &&
+      (!live.requiresPq || saved.pqPublicKey !== null)
+    ) {
+      const merged = decideRegistration(live, history(saved).accepted);
+      if (typeof merged !== "string" && !merged.pending)
+        this.unsaved.delete(pin.hostId);
+    }
+    this.pagePins.set(pin.hostId, saved);
   }
 
   private trustedPin(stored: PinRecord): PinRecord {
     const known = this.pagePins.get(stored.hostId);
-    if (known === undefined) return stored;
-    // A new tab's first sight in a recreated database cannot supersede ours.
-    if (sameHostStaticKey(stored.hostId, known.publicKey, stored.publicKey)) {
-      // The second key can be added later, never dropped or replaced alone.
-      return known.pqPublicKey === null ||
-        known.pqPublicKey === stored.pqPublicKey
-        ? stored
-        : known;
+    if (!known) return stored;
+    // A read can finish after this tab has seen a newer list. Merge the
+    // complete pair with the same comparison used for an incoming offer.
+    const prior = history(known);
+    const incoming = history(stored);
+    // Compare the active floor, including a pending replacement. The
+    // accepted pair under a pending replacement belongs to an older list.
+    if (incoming.pending) {
+      const decision = decideRegistration(prior, {
+        ...incoming.pending,
+        pqPublicKey: null,
+      });
+      return typeof decision === "string" ? known : stored;
     }
-    if (!stored.verified || (stored.pqPublicKey === null && knowsPqKey(known)))
-      return known;
+    const merged = decideRegistration(prior, incoming.accepted);
+    if (typeof merged === "string" || merged.pending) return known;
     return stored;
   }
 
   private async storedPins(): Promise<Map<string, PinRecord>> {
-    const values: unknown[] = await this.readRecords((records) =>
+    const values: unknown[] = await this.readRecords(DATABASE, (records) =>
       records.getAll(),
     );
     const byHost = new Map(this.pagePins);
@@ -207,13 +352,27 @@ export class HostKeyPins implements HostKeyPinStore {
       const pin = this.trustedPin(parseRecord(value));
       byHost.set(pin.hostId, pin);
     }
+    const initial: unknown[] = await this.readRecords(LEGACY, (records) =>
+      records.getAll(),
+    );
+    for (const row of initial) {
+      if (
+        row &&
+        typeof row === "object" &&
+        "hostId" in row &&
+        typeof row.hostId === "string" &&
+        !byHost.has(row.hostId)
+      )
+        byHost.set(row.hostId, parseRecord(row));
+    }
     return byHost;
   }
 
   private async readRecords<T>(
+    name: string,
     ask: (records: IDBObjectStore) => IDBRequest<T>,
   ): Promise<T> {
-    const database = await this.database();
+    const database = await this.database(name);
     return new Promise((resolve, reject) => {
       const request = ask(
         database.transaction(RECORDS, "readonly").objectStore(RECORDS),
@@ -231,15 +390,30 @@ export class HostKeyPins implements HostKeyPinStore {
   private async update(
     hostId: string,
     change: (current: PinRecord | null) => PinRecord,
-  ): Promise<PinRecord> {
+  ): Promise<PinRecord>;
+  private async update(
+    hostId: string,
+    change: (current: PinRecord | null) => PinRecord | null,
+  ): Promise<PinRecord | null>;
+  private async update(
+    hostId: string,
+    change: (current: PinRecord | null) => PinRecord | null,
+  ): Promise<PinRecord | null> {
     this.writes += 1;
     if (this.temporary) {
-      // No await between reading and writing, including during approval.
+      // No await between reading and writing, even on concurrent opens.
       const next = change(this.pagePins.get(hostId) ?? null);
-      this.remember(next);
+      if (next) this.remember(next);
       return next;
     }
-    const database = await this.database();
+    // Consult the old store only on first use. A legacy outage may
+    // withhold an unimported pair, never a known numbered registration.
+    const legacy: unknown = this.pagePins.has(hostId)
+      ? undefined
+      : await this.readRecords(LEGACY, (records) => records.get(hostId)).catch(
+          () => null,
+        );
+    const database = await this.database(DATABASE);
     return new Promise((resolve, reject) => {
       const transaction = database.transaction(RECORDS, "readwrite");
       const records = transaction.objectStore(RECORDS);
@@ -250,20 +424,19 @@ export class HostKeyPins implements HostKeyPinStore {
             request.result === undefined ? null : parseRecord(request.result);
           const current =
             stored === null
-              ? (this.pagePins.get(hostId) ?? null)
+              ? (this.pagePins.get(hostId) ??
+                (legacy === undefined ? null : parseRecord(legacy)))
               : this.trustedPin(stored);
           const next = change(current);
-          // If two tabs disagree after a reset, only an explicit replacement
-          // may overwrite the other tab's pin, never a background write.
           if (
-            stored === null ||
-            stored === current ||
-            next.publicKey !== current?.publicKey
-          ) {
+            next &&
+            (stored === null ||
+              (next !== current &&
+                (stored === current || newer(floor(next), floor(stored)))))
+          )
             records.put(next);
-          }
           transaction.oncomplete = () => {
-            this.remember(next);
+            if (next) this.remember(next);
             resolve(next);
           };
         } catch (error) {
@@ -275,17 +448,17 @@ export class HostKeyPins implements HostKeyPinStore {
     });
   }
 
-  private database(): Promise<IDBDatabase> {
-    if (this.connection === null) {
-      const connection = openDatabase(() => {
-        this.connection = null;
-      });
-      this.connection = connection;
-      connection.catch(() => {
-        this.connection = null;
-      });
-    }
-    return this.connection;
+  private database(name: string): Promise<IDBDatabase> {
+    const current = this.connections.get(name);
+    if (current) return current;
+    const clear = () => {
+      if (this.connections.get(name) === connection)
+        this.connections.delete(name);
+    };
+    const connection = openDatabase(name, clear);
+    this.connections.set(name, connection);
+    connection.catch(clear);
+    return connection;
   }
 }
 
@@ -295,9 +468,12 @@ function refuseUnavailablePin(cause: unknown): never {
   });
 }
 
-function openDatabase(onClosed: () => void): Promise<IDBDatabase> {
+function openDatabase(
+  name: string,
+  onClosed: () => void,
+): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, 1);
+    const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore(RECORDS, { keyPath: "hostId" });
     };
@@ -323,35 +499,57 @@ function storageError(cause: DOMException | null): Error {
   return new Error("the remembered host keys could not be reached", { cause });
 }
 
-function knowsPqKey(pin: PinRecord): boolean {
-  return (
-    pin.pqPublicKey !== null ||
-    heldHostPqKey(pin.hostId, pin.publicKey) !== null
-  );
-}
-
-/** A record that cannot be read refuses its computer rather than trusting it anew. */
 function parseRecord(value: unknown): PinRecord {
   if (
-    typeof value === "object" &&
-    value !== null &&
-    "hostId" in value &&
-    typeof value.hostId === "string" &&
-    "publicKey" in value &&
-    typeof value.publicKey === "string" &&
-    "pqPublicKey" in value &&
-    (value.pqPublicKey === null || typeof value.pqPublicKey === "string")
-  ) {
-    // A corrupt second key must fail the read, not look like an unpinned key.
-    if (value.pqPublicKey !== null) decodeHostPqPublicKey(value.pqPublicKey);
-    return {
-      hostId: value.hostId,
-      publicKey: value.publicKey,
-      pqPublicKey: value.pqPublicKey,
-      verified: "verified" in value && value.verified === true,
-    };
-  }
-  throw new Error("a remembered host key is invalid");
+    !value ||
+    typeof value !== "object" ||
+    !("hostId" in value) ||
+    typeof value.hostId !== "string" ||
+    !("publicKey" in value) ||
+    typeof value.publicKey !== "string" ||
+    !("pqPublicKey" in value) ||
+    (value.pqPublicKey !== null && typeof value.pqPublicKey !== "string")
+  )
+    throw new Error("a remembered host key is invalid");
+  const hostId = value.hostId;
+  const accepted = registration({
+    hostId,
+    publicKey: value.publicKey,
+    pqPublicKey: value.pqPublicKey,
+    registrationRevision:
+      "registrationRevision" in value
+        ? registrationRevisionSchema
+            .optional()
+            .parse(value.registrationRevision)
+        : undefined,
+  });
+  if (!accepted) throw new Error("a remembered host key is invalid");
+  if (!("pending" in value) || value.pending == null)
+    return { hostId, ...accepted };
+  const pending = value.pending;
+  if (
+    typeof pending !== "object" ||
+    !("registrationRevision" in pending) ||
+    !("publicKey" in pending) ||
+    typeof pending.publicKey !== "string"
+  )
+    throw new Error("invalid pending registration");
+  const revision = registrationRevisionSchema.parse(
+    pending.registrationRevision,
+  );
+  const key = registration({
+    hostId,
+    publicKey: pending.publicKey,
+    pqPublicKey: null,
+    registrationRevision: revision,
+  });
+  if (!key || !newer(revision, accepted.registrationRevision))
+    throw new Error("invalid pending registration");
+  return {
+    hostId,
+    ...accepted,
+    pending: { registrationRevision: revision, publicKey: key.publicKey },
+  };
 }
 
 function pqKeyUnder(
@@ -378,12 +576,11 @@ export async function installHostKeyPins(): Promise<HostKeyPins> {
         cause,
       });
     },
-    onMismatch: (error, displayName) => {
+    onMismatch: (error) => {
       console.error(
         "[host-key-pin] refusing a host whose key changed",
         error.hostId,
       );
-      showHostKeyPinMismatch(error.hostId, displayName);
     },
   });
   return pins;

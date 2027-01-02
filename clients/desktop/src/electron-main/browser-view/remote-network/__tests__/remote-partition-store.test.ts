@@ -1198,19 +1198,42 @@ describe("remote-partition-store", () => {
       return partition;
     }
 
+    it("never starts or advances removal from partial omissions and resets on a raw positive", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      const read = (day: number, complete: boolean, ids: ReadonlySet<string>) =>
+        followListedMachines(
+          "user-a",
+          ids,
+          START + day * THIRTY_DAYS_MS,
+          () => complete,
+        );
+      await read(0, false, NONE_LISTED);
+      await read(1, false, NONE_LISTED);
+      await read(2, true, NONE_LISTED);
+      await read(3, false, NONE_LISTED);
+      await read(4, false, new Set(["host-1"]));
+      await read(5, true, NONE_LISTED);
+      expect(electronState.storageClears).toEqual([]);
+      expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
+      await read(6, true, NONE_LISTED);
+      expect(electronState.storageClears).toEqual([partition]);
+    });
+
+    const completeRead = (
+      userId: string,
+      ids: ReadonlySet<string>,
+      now: number,
+    ) => followListedMachines(userId, ids, now, () => true);
+
     it("removes a profile 30 days after its machine was first missing, and not a moment earlier", async () => {
       const partition = await recordMachine("user-a", "host-1");
 
-      await followListedMachines("user-a", NONE_LISTED, START);
-      await followListedMachines(
-        "user-a",
-        NONE_LISTED,
-        START + THIRTY_DAYS_MS - 1,
-      );
+      await completeRead("user-a", NONE_LISTED, START);
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS - 1);
       expect(electronState.storageClears).toEqual([]);
       expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
 
-      await followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
       expect(electronState.storageClears).toEqual([partition]);
       expect(remotePartitionsOfUser("user-a")).toEqual([]);
     });
@@ -1220,17 +1243,17 @@ describe("remote-partition-store", () => {
       const listed: ReadonlySet<string> = new Set(["host-1"]);
       const DAY_MS = 24 * 60 * 60 * 1_000;
 
-      await followListedMachines("user-a", NONE_LISTED, START);
-      await followListedMachines("user-a", listed, START + 10 * DAY_MS);
-      await followListedMachines("user-a", NONE_LISTED, START + 11 * DAY_MS);
-      await followListedMachines(
+      await completeRead("user-a", NONE_LISTED, START);
+      await completeRead("user-a", listed, START + 10 * DAY_MS);
+      await completeRead("user-a", NONE_LISTED, START + 11 * DAY_MS);
+      await completeRead(
         "user-a",
         NONE_LISTED,
         START + 11 * DAY_MS + THIRTY_DAYS_MS - 1,
       );
       expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
 
-      await followListedMachines(
+      await completeRead(
         "user-a",
         NONE_LISTED,
         START + 11 * DAY_MS + THIRTY_DAYS_MS,
@@ -1242,8 +1265,8 @@ describe("remote-partition-store", () => {
       const own = await recordMachine("user-a", "host-1");
       const other = await recordMachine("user-b", "host-1");
 
-      await followListedMachines("user-a", NONE_LISTED, START);
-      await followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
+      await completeRead("user-a", NONE_LISTED, START);
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
 
       expect(electronState.storageClears).toEqual([own]);
       expect(remotePartitionsOfUser("user-b")).toEqual([other]);
@@ -1251,38 +1274,49 @@ describe("remote-partition-store", () => {
 
     it("keeps the date across a restart", async () => {
       const partition = await recordMachine("user-a", "host-1");
-      await followListedMachines("user-a", NONE_LISTED, START);
+      await completeRead("user-a", NONE_LISTED, START);
 
       await initRemotePartitionStore(browserRemotePartitionsFilePath());
-      await followListedMachines(
-        "user-a",
-        NONE_LISTED,
-        START + THIRTY_DAYS_MS - 1,
-      );
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS - 1);
       expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
-      await followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
 
       expect(remotePartitionsOfUser("user-a")).toEqual([]);
     });
 
+    it("keeps the original deadline when coverage ends before the clear", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      await completeRead("user-a", NONE_LISTED, START);
+      let current = true;
+      setRemotePartitionRemovalHook(async () => {
+        current = false;
+      });
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + THIRTY_DAYS_MS,
+        () => current,
+      );
+      expect(electronState.storageClears).toEqual([]);
+      setRemotePartitionRemovalHook(async () => undefined);
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS + 1);
+      expect(electronState.storageClears).toEqual([partition]);
+    });
+
     it("tries a removal that failed again on the next read", async () => {
       const partition = await recordMachine("user-a", "host-1");
-      await followListedMachines("user-a", NONE_LISTED, START);
+      await completeRead("user-a", NONE_LISTED, START);
       setRemotePartitionRemovalHook(async () => {
         throw new Error("clear failed");
       });
 
       await expect(
-        followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS),
+        completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS),
       ).rejects.toThrow("clear failed");
       expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
 
       setRemotePartitionRemovalHook(async () => undefined);
-      await followListedMachines(
-        "user-a",
-        NONE_LISTED,
-        START + THIRTY_DAYS_MS + 1,
-      );
+      await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS + 1);
 
       expect(remotePartitionsOfUser("user-a")).toEqual([]);
     });
@@ -1348,12 +1382,8 @@ describe("remote-partition-store", () => {
         const partition = await recordMachine("user-a", "host-1");
         await owe();
 
-        await followListedMachines("user-a", NONE_LISTED, START);
-        await followListedMachines(
-          "user-a",
-          NONE_LISTED,
-          START + THIRTY_DAYS_MS,
-        );
+        await completeRead("user-a", NONE_LISTED, START);
+        await completeRead("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
 
         expect(electronState.storageClears).toEqual([partition]);
         expect(remotePartitionEntryFor("user-a", "host-1")).not.toBeNull();
@@ -1365,7 +1395,7 @@ describe("remote-partition-store", () => {
       const partition = await recordMachine("user-a", "host-1");
       await recordMachine("user-a", "host-2");
 
-      await followListedMachines("user-a", new Set(["host-2"]), START);
+      await completeRead("user-a", new Set(["host-2"]), START);
 
       const index = JSON.parse(
         await readFile(browserRemotePartitionsFilePath(), "utf8"),

@@ -1,3 +1,8 @@
+import { observeHostRegistrations } from "@traycer-clients/shared/host-client/host-registration";
+import type {
+  DirectoryResult,
+  HostLookup,
+} from "@traycer-clients/shared/host-client/ordered-directory";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { listActivity } from "@/lib/list-reads";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
@@ -13,15 +18,21 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
+  acceptHostPqKeyForDial,
   applyHostKeyPinsGuarded,
+  directoryRegistrationStore,
   observeHostPqKeySignals,
   sameHostStaticKey,
   type HostPqKeySignal,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import { connectionIdentity } from "@/lib/host/transport-key";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import {
   fetchRemoteHosts,
+  hostRegistryUrl,
+  hostListItemToDirectoryEntry,
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
@@ -33,7 +44,11 @@ import type {
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import type { HostSandboxState } from "@traycer/protocol/host/host-status";
+import { rememberHosts } from "@/lib/host/remembered-hosts";
+import type {
+  HostListItem,
+  HostSandboxState,
+} from "@traycer/protocol/host/host-status";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { lastLocalHostIdKey } from "@/lib/persist";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -45,6 +60,7 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import {
   beginListingRead,
+  type ListingRead,
   installRemoteDialMarks,
 } from "@/lib/perf/remote-connect-marks";
 
@@ -65,10 +81,82 @@ const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 const FAILED_READ_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 
+interface ListingObservation {
+  readonly startedAt: number;
+  readonly timing: ListingRead;
+}
+
+interface DiscoverySnapshot {
+  readonly listedIds: ReadonlySet<string>;
+  readonly covered: boolean;
+  readonly observed: boolean;
+  readonly concluded: boolean;
+  readonly identity: string | null;
+  readonly failed: boolean;
+}
+
 /** What one listing commit asks of the fleet; see `fleetStepFor`. */
 type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
-type DirectoryResult = RemoteHostFetchOutcome & {
+type DirectoryView = Extract<DirectoryResult, { kind: "complete" | "partial" }>;
+
+// Withheld rows have no route, credentials or liveness verdict to reuse.
+function displayOnly(
+  hostId: string,
+  decision: HostLookup,
+  access: number | null,
+): HostDirectoryEntry | null {
+  if (decision.kind !== "withheld" || !decision.display) return null;
+  const { displayName, owner, observedAt } = decision.display;
+  return {
+    hostId,
+    label: displayName ?? hostId,
+    owner,
+    observedAt,
+    ...(access !== null && { access }),
+    withheld: true,
+    kind: "remote",
+    websocketUrl: null,
+    version: null,
+    transportDialability: "not-dialable",
+  };
+}
+
+function projectListing(
+  view: DirectoryView,
+  relay: string,
+  accessOf: (hostId: string, decision: HostLookup) => number | null,
+): HostDirectoryEntry[] {
+  const entries: HostDirectoryEntry[] = [];
+  for (const id of view.ids) {
+    const decision = view.lookup(id);
+    const access = accessOf(id, decision);
+    if (decision.kind === "present") {
+      entries.push({
+        ...hostListItemToDirectoryEntry(decision.row, relay),
+        observedAt: decision.observedAt,
+        ...(access !== null && { access }),
+      });
+    } else {
+      const display = displayOnly(id, decision, access);
+      if (display) entries.push(display);
+    }
+  }
+  return entries;
+}
+
+interface NativeSubscription extends Disposable {
+  readonly probe:
+    | ((
+        era: AuthEra,
+        accept: (view: DirectoryView) => boolean,
+      ) => Promise<boolean>)
+    | null;
+  readonly ready: Promise<void>;
+  pendingRead(era: AuthEra): number | undefined;
+}
+
+type DirectoryAnswer = RemoteHostFetchOutcome & {
   readonly onCommit?: () => void;
 };
 
@@ -80,9 +168,12 @@ export type DirectoryFetcher = (
   era: AuthEra,
   read: DirectoryRead | void,
   independent: true | void,
-) => Promise<DirectoryResult>;
+) => Promise<DirectoryAnswer>;
 
 export interface HostDirectoryServiceOptions {
+  readonly startNative?:
+    | ((directory: HostDirectoryService) => NativeSubscription)
+    | null;
   readonly runnerHost: IRunnerHost;
   /** `null` uses the shared empty listing stub. Tests can inject rows. */
   readonly remoteFetcher: DirectoryFetcher | null;
@@ -164,6 +255,20 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  private readonly startNative: HostDirectoryServiceOptions["startNative"];
+  private native: NativeSubscription | null = null;
+  private nativeTiming: {
+    read: number;
+    era: AuthEra;
+    timing: ListingRead;
+  } | null = null;
+  private publishedNative: {
+    readonly era: AuthEra;
+    readonly read: number;
+  } | null = null;
+  private view: DirectoryView | null = null;
+  private listedIds: ReadonlySet<string> = new Set();
+  private viewNotice: number | undefined;
   /** The computers the last listing showed dialable, for its timing mark. */
   private listedDialable = new Set<string>();
   private stopPqSignals: (() => void) | null = null;
@@ -180,6 +285,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * only before the first emit.
    */
   private lastEmittedSnapshot: readonly HostDirectoryEntry[] | null = null;
+  private lastEmittedDiscovery: DiscoverySnapshot | null = null;
   /**
    * An empty directory means zero hosts only after an actual listing.
    * `signed-out` clears both rows and this flag. A missing bearer while auth
@@ -343,6 +449,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // Installed with the directory: no computer is dialled before it is listed.
     installRemoteDialMarks();
     this.runnerHost = options.runnerHost;
+    this.startNative = options.startNative;
     this.poolEntry = poolHostDirectoryEntry(options.runnerHost.poolBaseUrl);
     this.hasLocalHost = options.runnerHost.hasLocalHost;
     this.lastKnownLocalHostId = this.hasLocalHost
@@ -402,13 +509,26 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.started = true;
-    this.stopPqSignals = observeHostPqKeySignals((signal) => {
-      this.applyPqSignalToCachedRows(signal);
+    const stopPq = observeHostPqKeySignals((signal) => {
+      if (!this.view) this.applyPqSignalToCachedRows(signal);
     });
+    const stopRecords = observeHostRegistrations((store, registry) => {
+      if (
+        this.view &&
+        store === directoryRegistrationStore() &&
+        registry === hostRegistryUrl(this.runnerHost.authnBaseUrl)
+      )
+        this.queueViewCheck();
+    });
+    this.stopPqSignals = () => {
+      stopRecords();
+      stopPq();
+    };
     this.hasObservedRemoteListing = false;
     this.hasConcludedRemoteAttempt = false;
     this.concludedUnderIdentity = null;
     this.concludedAsFailure = false;
+    this.native = this.startNative?.(this) ?? null;
     // Seed before the first refresh. During a reinstall there may be no
     // persisted ID or live snapshot. The shell can still identify the twin
     // from enrollment or, for legacy installs, PID metadata.
@@ -516,7 +636,14 @@ export class HostDirectoryService implements IHostDirectoryService {
     ) {
       return;
     }
-    this.remoteEntries = entries;
+    const listings = this.runnerHost.nativeHostListings;
+    this.remoteEntries = entries.map((entry) => {
+      const access = this.accessUnder(
+        entry.hostId,
+        listings?.registrationOf?.(null, entry.hostId)?.admission,
+      );
+      return access === null ? entry : { ...entry, access };
+    });
     this.rowsAreRemembered = true;
     this.lastCommitIdentity = identity;
     this.emitIfSnapshotChanged();
@@ -527,7 +654,29 @@ export class HostDirectoryService implements IHostDirectoryService {
    * nothing yet: a shell with no local host whose registry has not answered.
    */
   awaitsFirstListing(): boolean {
+    // A partial list can report individual computers even when the
+    // directory cannot count the fleet.
+    if (this.view) return this.lastCommitIdentity !== this.authContextId();
     return !this.hasLocalHost && !this.hasObservedRemoteListing;
+  }
+
+  /** A row can be missing from the UI while still listed or awaiting a
+   * decision from another reader. Legacy shells keep their first-list rule. */
+  hasSettledOmission(hostId: string): boolean {
+    if (!this.view) {
+      if (
+        this.runnerHost.nativeHostListings?.directoryFor &&
+        !this.hasObservedRemoteListing
+      )
+        return false;
+      return !this.awaitsFirstListing();
+    }
+    const identity = this.authContextId();
+    return (
+      identity !== null &&
+      this.lastCommitIdentity === identity &&
+      this.view.lookup(hostId).kind === "absent"
+    );
   }
 
   list(): Promise<readonly HostDirectoryEntry[]> {
@@ -635,9 +784,6 @@ export class HostDirectoryService implements IHostDirectoryService {
     )
       this.emit();
     const inFlight = this.refreshInFlight;
-    // Keyed by the WHOLE era, not just the identity: a request issued before a
-    // same-user rotation is answering for a credential this caller no longer
-    // holds, and joining it is how a caller inherits somebody else's 401.
     if (
       inFlight !== null &&
       inFlight.era.identity === era.identity &&
@@ -822,7 +968,10 @@ export class HostDirectoryService implements IHostDirectoryService {
 
   /** Never lend a speculative answer to an arrival, push or manual refresh. */
   refreshIf(
-    accept: (entries: readonly HostDirectoryEntry[]) => boolean,
+    accept: (
+      entries: readonly HostDirectoryEntry[],
+      published: boolean,
+    ) => boolean,
   ): boolean {
     if (this.probing || this.isRefreshing() || !this.started) return false;
     const era = {
@@ -838,9 +987,19 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.isCurrentEra(era) &&
       order === this.order &&
       version === this.idleHostsReadVersion() &&
-      hasListing(outcome) &&
-      accept(outcome.entries);
-    void this.performRefresh(era, "registry-directory:timer", acceptsProbe)
+      (hasListing(outcome)
+        ? accept(outcome.entries, false)
+        : outcome.kind === "directory" &&
+          accept(this.project(outcome.view), outcome.published));
+    const probe = this.native?.probe;
+    const pending = probe
+      ? probe(era, (view) =>
+          acceptsProbe({ kind: "directory", view, published: false }),
+        ).then((published) => {
+          if (published && this.isCurrentEra(era)) this.afterProbe = true;
+        })
+      : this.performRefresh(era, "registry-directory:timer", acceptsProbe);
+    void pending
       .catch((error: unknown) =>
         appLogger.warn("[host-directory] probe failed", {
           error: describeLogError(error),
@@ -865,7 +1024,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (hostId === POOL_HOST_ID) {
       return this.poolEntry;
     }
-    return this.currentSnapshot().byId.get(hostId) ?? null;
+    return this.currentSnapshot(hostId).byId.get(hostId) ?? null;
   }
 
   private observedPid: number | null = null;
@@ -928,12 +1087,16 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   getLocalEntry(): LocalHostDirectoryEntry | null {
+    return this.localEntry && this.localFor(this.currentRows());
+  }
+
+  private localFor(
+    remote: readonly HostDirectoryEntry[],
+  ): LocalHostDirectoryEntry | null {
     const local = this.localEntry;
     if (local === null) return null;
-    // The process snapshot proves locality; only the registry names its owner.
-    const twin = this.remoteEntries.find(
-      (entry) => entry.hostId === local.hostId,
-    );
+    // The process snapshot proves locality. Only the registry names its owner.
+    const twin = remote.find((entry) => entry.hostId === local.hostId);
     return { ...local, owner: twin?.owner ?? null };
   }
 
@@ -948,6 +1111,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (local !== null) {
       return local;
     }
+    if (this.view && !this.hasSettledFleet()) return null;
     const entries = this.snapshot();
     if (entries.length === 1) {
       return entries[0];
@@ -961,6 +1125,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * no-host guidance even when a missing bearer or failed read hid live hosts.
    */
   getCardinality(): "unknown" | "zero" | "one" | "many" {
+    if (this.view && !this.hasSettledFleet()) return "unknown";
     const total = this.snapshot().length;
     if (total === 0) {
       return this.hasObservedRemoteListing ? "zero" : "unknown";
@@ -983,15 +1148,27 @@ export class HostDirectoryService implements IHostDirectoryService {
    * this deliberately does not offer.
    */
   hasSettledFleet(): boolean {
-    return this.hasObservedRemoteListing;
+    if (!this.view) return this.hasObservedRemoteListing;
+    return (
+      this.lastCommitIdentity === this.authContextId() &&
+      this.view.kind === "complete" &&
+      this.view.enumerate() !== null
+    );
   }
 
-  /**
-   * Read the listing flag and IDs together. Before the registry answers,
-   * local or remembered rows cannot establish which machines exist.
-   */
+  /** IDs already known to this account, including blocked slots and members
+   * awaiting a decision. Only a current row can supply a route. */
   knownHostIds(): readonly string[] | null {
-    if (!this.hasObservedRemoteListing) return null;
+    const rows = this.listedEntries();
+    if (rows === null) return null;
+    const ids = new Set(rows.map((entry) => entry.hostId));
+    for (const id of this.listedIds) ids.add(id);
+    return [...ids];
+  }
+
+  /** Read coverage and rows together before acting on the whole fleet. */
+  completeHostIds(): readonly string[] | null {
+    if (!this.hasSettledFleet()) return null;
     return this.snapshot().map((entry) => entry.hostId);
   }
 
@@ -1003,7 +1180,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * the switch itself. The same array until a row changes.
    */
   listedEntries(): readonly HostDirectoryEntry[] | null {
-    return this.hasObservedRemoteListing &&
+    return (this.view || this.hasObservedRemoteListing) &&
       this.lastCommitIdentity === this.authContextId()
       ? this.snapshot()
       : null;
@@ -1042,6 +1219,88 @@ export class HostDirectoryService implements IHostDirectoryService {
     };
   }
 
+  /**
+   * The admission a connection to the computer `row` names is opened under.
+   * `null` once the listing no longer admits that very row, also when it ended
+   * and the same row came back: ask again, never use its successor. `undefined`
+   * for an unnumbered computer where the shell keeps no admissions, which is
+   * dialed as released.
+   */
+  registrationOf(
+    row: HostDirectoryEntry,
+  ): RemoteRegistration | null | undefined {
+    if (!isRemoteHostDirectoryEntry(row)) return undefined;
+    const listings = this.runnerHost.nativeHostListings;
+    if (!listings?.registrationOf)
+      return row.registrationRevision === undefined ? undefined : null;
+    if (this.view && this.lastCommitIdentity !== this.authContextId())
+      return null;
+    const registration = listings.registrationOf(this.view, row.hostId);
+    if (!registration)
+      return this.view === null && row.registrationRevision === undefined
+        ? undefined
+        : null;
+    const { admission, authority } = registration;
+    const listed = {
+      ...hostListItemToDirectoryEntry(
+        admission.row,
+        this.runnerHost.relayBaseUrl,
+      ),
+      access: this.accessUnder(row.hostId, admission) ?? undefined,
+    };
+    return connectionIdentity(row, authority.userId) ===
+      connectionIdentity(listed, authority.userId) &&
+      (row.registrationRevision !== undefined ||
+        acceptHostPqKeyForDial(row.hostId, row.publicKey, row.pqPublicKey))
+      ? registration
+      : null;
+  }
+
+  private readonly accesses = new Map<
+    string,
+    { readonly stands: () => boolean; readonly id: number }
+  >();
+  private accessCount = 0;
+
+  /**
+   * Whether this app already knows a later registration or key of the computer
+   * than `row` names. The listing that shows it can still be on its way.
+   */
+  hasMovedOn(row: HostDirectoryEntry): boolean {
+    if (!isRemoteHostDirectoryEntry(row)) return false;
+    const store = directoryRegistrationStore();
+    const registry = hostRegistryUrl(this.runnerHost.authnBaseUrl);
+    const held = store?.get(registry, row.hostId);
+    const latest =
+      held?.pending ?? held?.accepted ?? store?.legacy(registry, row.hostId);
+    return (
+      latest !== null &&
+      latest !== undefined &&
+      (latest.registrationRevision !== row.registrationRevision ||
+        (latest.pqPublicKey ?? null) !== row.pqPublicKey ||
+        !sameHostStaticKey(row.hostId, latest.publicKey, row.publicKey))
+    );
+  }
+
+  /**
+   * Names one access to a computer. It changes once that access ended, even
+   * when the same row comes back.
+   */
+  private accessUnder(
+    hostId: string,
+    decision: HostLookup | undefined,
+  ): number | null {
+    const known = this.accesses.get(hostId);
+    if (known?.stands()) return known.id;
+    if (decision?.kind !== "present") return null;
+    this.accessCount += 1;
+    this.accesses.set(hostId, {
+      stands: () => decision.access(),
+      id: this.accessCount,
+    });
+    return this.accessCount;
+  }
+
   private applyPqSignalToCachedRows(signal: HostPqKeySignal): void {
     if (!this.started || this.lastCommitIdentity !== this.authContextId())
       return;
@@ -1068,6 +1327,15 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   dispose(): void {
+    this.native?.dispose();
+    this.native = null;
+    this.nativeTiming = null;
+    this.publishedNative = null;
+    if (this.view) {
+      this.remoteEntries = [];
+      this.hasObservedRemoteListing = false;
+      this.replaceView(null);
+    }
     this.stopPqSignals?.();
     this.stopPqSignals = null;
     if (this.localSubscription !== null) {
@@ -1123,33 +1391,39 @@ export class HostDirectoryService implements IHostDirectoryService {
         return;
       }
       const generation = this.credentialGeneration();
-      void applyHostKeyPinsGuarded(
-        push.response.hosts,
-        () =>
-          this.started &&
-          push.identityKey === this.authContextId() &&
-          generation === this.credentialGeneration(),
-      )
-        .then((pinned) => {
-          if (
-            !this.isStarted() ||
-            push.identityKey !== this.authContextId() ||
-            generation !== this.credentialGeneration()
-          )
-            return;
-          pinned.notify();
-          if (
-            !this.isStarted() ||
-            push.identityKey !== this.authContextId() ||
-            generation !== this.credentialGeneration()
-          )
-            return;
-        })
-        .catch((error: unknown) => {
-          appLogger.warn("[host-directory] could not admit host keys", {
-            error: describeLogError(error),
+      // Main already settled and published native rows. Only the active
+      // account queries (including Settings) still need their poll tick.
+      const native = this.runnerHost.nativeHostListings?.directoryFor?.(
+        push.response,
+      );
+      if (!native)
+        void applyHostKeyPinsGuarded(
+          push.response.hosts,
+          () =>
+            this.started &&
+            push.identityKey === this.authContextId() &&
+            generation === this.credentialGeneration(),
+        )
+          .then((pinned) => {
+            if (
+              !this.isStarted() ||
+              push.identityKey !== this.authContextId() ||
+              generation !== this.credentialGeneration()
+            )
+              return;
+            pinned.notify();
+            if (
+              !this.isStarted() ||
+              push.identityKey !== this.authContextId() ||
+              generation !== this.credentialGeneration()
+            )
+              return;
+          })
+          .catch((error: unknown) => {
+            appLogger.warn("[host-directory] could not admit host keys", {
+              error: describeLogError(error),
+            });
           });
-        });
       if (
         !this.started ||
         push.identityKey !== this.authContextId() ||
@@ -1163,7 +1437,8 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.pushSkippedThrough = this.latestMark;
         return;
       }
-      this.refreshRegistry("ring");
+      if (native) this.onRegistryPollTick?.("ring");
+      else this.refreshRegistry("ring");
     });
     if (subscription === null) {
       return false;
@@ -1264,6 +1539,68 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.wakeReadEventWaiters();
   }
 
+  stageNativeListing(
+    era: AuthEra,
+    read: number,
+    hosts: readonly HostListItem[] | DirectoryView,
+  ): (() => void) | null {
+    if (
+      !this.started ||
+      era.identity === null ||
+      !this.isCurrentEra(era) ||
+      (this.publishedNative !== null && read <= this.publishedNative.read)
+    )
+      return null;
+    const entries =
+      "lookup" in hosts
+        ? this.project(hosts)
+        : hosts.map((item) =>
+            hostListItemToDirectoryEntry(item, this.runnerHost.relayBaseUrl),
+          );
+    this.publishedNative = { era, read };
+    if (!("lookup" in hosts)) rememberHosts(era.identity, hosts);
+    const pending = this.nativeTiming;
+    const timing =
+      pending?.read === read &&
+      pending.era.identity === era.identity &&
+      pending.era.credentialGeneration === era.credentialGeneration
+        ? pending.timing
+        : beginListingRead(null);
+    const staged = this.stageCommittedOutcome(
+      era,
+      { startedAt: read, timing },
+      {
+        kind: "hosts-in-fleet",
+        entries,
+      },
+      "lookup" in hosts ? hosts : null,
+    );
+    return () => {
+      if (
+        !this.started ||
+        this.publishedNative === null ||
+        this.publishedNative.read !== read ||
+        !this.isCurrentEra(era)
+      )
+        return;
+      this.releaseCommittedOutcome("hosts-in-fleet", staged.before);
+    };
+  }
+
+  private isPublishedNativeRead(
+    era: AuthEra,
+    issued: number | undefined,
+  ): boolean {
+    return (
+      issued !== undefined &&
+      this.publishedNative !== null &&
+      this.publishedNative.era.identity === era.identity &&
+      this.publishedNative.era.credentialGeneration ===
+        era.credentialGeneration &&
+      this.publishedNative.read >= issued
+    );
+  }
+
   /**
    * Keep the same account's remote selection bound through transient errors.
    * `signed-out` clears remote rows without establishing an empty listing.
@@ -1278,8 +1615,23 @@ export class HostDirectoryService implements IHostDirectoryService {
     // Pass the era down to the fetcher. Commit checks cannot detect a valid
     // answer fetched with the wrong account's credential.
     const listingRead = beginListingRead(read);
-    const outcome = await this.fetchRemoteOutcome(era, read, !!accept);
+    const request = this.fetchRemoteOutcome(era, read, !!accept);
+    // A refresh may have joined Settings after a newer fleet response arrived.
+    // Compare the start of the underlying request dispatched or joined for this era.
+    const issued = accept
+      ? this.runnerHost.nativeHostListings?.started()
+      : this.trackNativeRead(era, listingRead);
+    const outcome = await request;
+    if (issued !== undefined) await this.native?.ready;
     if (accept && !accept(outcome)) return this.snapshot();
+    const observation = { startedAt: issued ?? startedAt, timing: listingRead };
+    if (outcome.kind === "directory") {
+      if (!this.started || !this.isCurrentEra(era)) return [];
+      this.afterProbe = !!accept;
+      return this.finishNativeRead(era, observation, issued, outcome);
+    }
+    if (outcome.kind === "published" || this.isPublishedNativeRead(era, issued))
+      return this.snapshot();
     if (this.discardsOutcome(era, outcome)) {
       listActivity.count(
         typeof read === "object" ? "registry-directory:ring" : read,
@@ -1295,10 +1647,87 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.scheduleFailedReadRetry();
       return this.retainOrDropAfterFailedRefresh(era);
     }
+    this.afterProbe = !!accept;
+    return this.commitListing(era, observation, outcome, null);
+  }
+
+  private async finishNativeRead(
+    era: AuthEra,
+    observation: ListingObservation,
+    issued: number | undefined,
+    outcome: Extract<RemoteHostFetchOutcome, { kind: "directory" }>,
+  ): Promise<readonly HostDirectoryEntry[]> {
+    const { view, published } = outcome;
+    if (published || this.isPublishedNativeRead(era, issued))
+      return this.directEntries(view, era, observation);
+    if (issued !== undefined) this.publishedNative = { era, read: issued };
+    return this.commitListing(
+      era,
+      observation,
+      { kind: "hosts", entries: this.project(view) },
+      view,
+    );
+  }
+
+  private trackNativeRead(
+    era: AuthEra,
+    timing: ListingRead,
+  ): number | undefined {
+    const read = this.native?.pendingRead(era);
+    if (read !== undefined && this.nativeTiming?.read !== read)
+      this.nativeTiming = { read, era, timing };
+    return read;
+  }
+
+  private replaceView(view: DirectoryView | null): void {
+    this.view?.coverageLost?.removeEventListener("abort", this.queueViewCheck);
+    if (this.viewNotice !== undefined) {
+      window.clearTimeout(this.viewNotice);
+      this.viewNotice = undefined;
+    }
+    this.view = view;
+    // An excluded read can omit an existing member even from its slots.
+    // Notify when that changes, including when the visible rows stay equal.
+    const ids = new Set(view?.ids);
+    if (view) {
+      for (const [id] of view.membership.entries) ids.add(id);
+    }
+    const previous = this.lastEmittedDiscovery?.listedIds;
+    this.listedIds =
+      previous?.size === ids.size &&
+      Array.from(ids).every((id) => previous.has(id))
+        ? previous
+        : ids;
+    view?.coverageLost?.addEventListener("abort", this.queueViewCheck, {
+      once: true,
+    });
+  }
+
+  // Lookup fences a lost admission immediately. Give the same read a chance
+  // to replace its view before notifying about an independent change.
+  private readonly queueViewCheck = (): void => {
+    if (this.viewNotice !== undefined) return;
+    this.viewNotice = window.setTimeout(() => {
+      this.viewNotice = undefined;
+      if (this.hasObservedRemoteListing && !this.hasSettledFleet()) {
+        this.hasObservedRemoteListing = false;
+        this.emit();
+      } else this.emitIfSnapshotChanged();
+    }, 0);
+  };
+
+  private stageCommittedOutcome(
+    era: AuthEra,
+    observation: ListingObservation,
+    outcome: DirectoryAnswer,
+    view: DirectoryView | null,
+  ): {
+    readonly fleetStep: FleetStep;
+    readonly before: DiscoverySnapshot | null;
+  } {
     this.cancelFailedReadRetry();
     this.failedReads = 0;
     this.rowsAreRemembered = false;
-    this.afterProbe = !!accept;
     this.recordCommit(era, outcome.kind === "signed-out");
     // Captured BEFORE the overwrite: this is the only place that holds both
     // sides of a membership transition.
@@ -1309,23 +1738,27 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.remoteEntries = this.keepAnsweredSandboxNotes(
       listed ? [...outcome.entries] : [],
       era.identity,
-      startedAt,
+      observation.startedAt,
+      true,
     );
     outcome.onCommit?.();
-    this.listedDialable = listingRead.finish(
+    this.listedDialable = observation.timing.finish(
       this.listedDialable,
       this.remoteEntries,
       this.lastKnownLocalHostId,
     );
-    // Track both directions. `signed-out` clears rows without a listing, so
-    // keeping the flag would report zero hosts when the count is unknown.
-    const observedBefore = this.hasObservedRemoteListing;
-    // Captured THROUGH the scoping, like the failed arm's: an identity switch
-    // re-arms the answer without any outcome committing, so the raw flag can
-    // sit at `true` across a transition this commit is the conclusion of.
+    // A push can replace a staged read during fleet work or local seeding.
+    // Compare with what listeners saw before staging, even if the pending
+    // read has already set the flags for a confirmed empty list.
+    const before = this.lastEmittedDiscovery;
     const concludedBefore = this.hasConcludedDiscovery();
     const failedBefore = this.hasFailedDiscovery();
-    this.hasObservedRemoteListing = listed;
+    this.replaceView(view);
+    if (view && era.identity !== null)
+      this.runnerHost.nativeHostListings?.save?.(era.identity, view);
+    this.hasObservedRemoteListing =
+      listed &&
+      (!view || (view.kind === "complete" && view.enumerate() !== null));
     const fleetStep = this.fleetStepFor(
       outcome,
       previousRemoteIds,
@@ -1343,35 +1776,77 @@ export class HostDirectoryService implements IHostDirectoryService {
     // already holds does, so it ends the failure itself.
     this.concludedAsFailure =
       this.hasConcludedRemoteAttempt && failedBefore && fleetStep !== "held";
-    const observedChanged = observedBefore !== this.hasObservedRemoteListing;
-    // A directory poll can be the first evidence of a new registration or
-    // removal, including a sandbox whose destruction finished asynchronously.
-    // The authority needs both changes to keep its fleet current.
-    await this.takeFleetStep(era, fleetStep);
-    // Two accounts can have identical empty listings and observed flags.
-    // Compare the scoped conclusion too so the new account gets notified.
-    const concludedChanged = concludedBefore !== this.hasConcludedDiscovery();
-    // A held listing can end failure without changing rows. The card needs
-    // an emit to dismiss it.
-    const failedChanged = failedBefore !== this.hasFailedDiscovery();
-    await this.reseedLocalHostIdIfUnknown();
-    if (observedChanged || concludedChanged || failedChanged) {
-      // Crossing between "unknown" and "zero" changes `getCardinality()`'s
-      // answer while an EMPTY directory stays byte-for-byte identical either
-      // way - so the snapshot compare below would swallow the one emit that
-      // redraws the readiness gate.
+    if (fleetStep === "held") this.settleFleetOnListing();
+    return { fleetStep, before };
+  }
+
+  private releaseCommittedOutcome(
+    outcomeKind: RemoteHostFetchOutcome["kind"],
+    before: DiscoverySnapshot | null,
+  ): void {
+    if (
+      !before ||
+      before.observed !== this.hasObservedRemoteListing ||
+      before.concluded !== this.hasConcludedDiscovery() ||
+      before.identity !== this.concludedUnderIdentity ||
+      before.failed !== this.hasFailedDiscovery()
+    ) {
       this.emit();
     } else {
-      // Avoid app-wide rerenders and refetches on unchanged 60 s polls.
       this.emitIfSnapshotChanged();
     }
     appLogger.debug("[host-directory] refresh complete", {
-      outcome: outcome.kind,
+      outcome: outcomeKind,
       localCount: this.localEntry === null ? 0 : 1,
       remoteCount: this.remoteEntries.length,
       totalCount: this.snapshot().length,
     });
-    return this.snapshot();
+  }
+
+  private async commitListing(
+    era: AuthEra,
+    observation: ListingObservation,
+    outcome: DirectoryAnswer,
+    view: DirectoryView | null,
+  ): Promise<readonly HostDirectoryEntry[]> {
+    const staged = this.stageCommittedOutcome(era, observation, outcome, view);
+    // A directory poll can be the first evidence of a new registration or
+    // removal, including a sandbox whose destruction finished asynchronously.
+    // The authority needs both changes to keep its fleet current.
+    if (staged.fleetStep !== "held") {
+      await this.takeFleetStep(era, staged.fleetStep);
+    }
+    if (this.hasLocalHost) await this.reseedLocalHostIdIfUnknown();
+    if (era.identity !== this.authContextId()) return [];
+    if (!view || this.view === view)
+      this.releaseCommittedOutcome(outcome.kind, staged.before);
+    if (!view) return this.snapshot();
+    // A push or withdrawal can arrive during fleet work or local seeding.
+    return this.started && this.isCurrentEra(era)
+      ? this.directEntries(view, era, observation)
+      : [];
+  }
+
+  private directEntries(
+    view: DirectoryView,
+    era: AuthEra,
+    observation: ListingObservation,
+  ): readonly HostDirectoryEntry[] {
+    const entries = this.keepAnsweredSandboxNotes(
+      this.project(view),
+      era.identity,
+      observation.startedAt,
+      false,
+    );
+    return this.projectSnapshot(entries).entries;
+  }
+
+  private project(view: DirectoryView): HostDirectoryEntry[] {
+    return projectListing(
+      view,
+      this.runnerHost.relayBaseUrl,
+      (hostId, decision) => this.accessUnder(hostId, decision),
+    );
   }
 
   /**
@@ -1445,7 +1920,10 @@ export class HostDirectoryService implements IHostDirectoryService {
   private recordCommit(era: AuthEra, withdraws: boolean): void {
     this.lastCommitCredentialGeneration = era.credentialGeneration;
     this.lastCommitIdentity = era.identity;
-    if (withdraws) this.fleetRequestSequence += 1;
+    if (withdraws) {
+      this.fleetRequestSequence += 1;
+      this.publishedNative = null;
+    }
   }
 
   /**
@@ -1486,9 +1964,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   private async takeFleetStep(era: AuthEra, step: FleetStep): Promise<void> {
-    if (step === "held") {
-      this.settleFleetOnListing();
-    } else if (step === "hold-conclusion") {
+    if (step === "hold-conclusion") {
       await this.requestFleet(era, true);
     } else if (step === "request") {
       void this.requestFleet(era, false);
@@ -1566,10 +2042,14 @@ export class HostDirectoryService implements IHostDirectoryService {
       },
     );
     this.remoteEntries = [];
+    this.replaceView(null);
     this.listedDialable.clear();
     this.rowsAreRemembered = false;
     this.lastCommitIdentity = null;
     this.hasObservedRemoteListing = false;
+    if (this.publishedNative?.era.identity !== era.identity) {
+      this.publishedNative = null;
+    }
     return true;
   }
 
@@ -1632,7 +2112,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     era: AuthEra,
     read: DirectoryRead,
     independent: boolean,
-  ): Promise<DirectoryResult> {
+  ): Promise<DirectoryAnswer> {
     try {
       if (independent) return await this.remoteFetcher(era, read, true);
       if (!this.afterProbe || typeof read !== "object")
@@ -1747,7 +2227,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.answeredSandboxNotes.set(hostId, {
       state,
       identity: this.lastCommitIdentity,
-      order: this.#listingStart,
+      order:
+        this.runnerHost.nativeHostListings?.started() ?? this.#listingStart,
     });
     const next = rewriteAnsweredSandboxEntries(
       this.remoteEntries,
@@ -1769,11 +2250,12 @@ export class HostDirectoryService implements IHostDirectoryService {
     entries: readonly HostDirectoryEntry[],
     identity: string | null,
     startedAt: number,
+    prune: boolean,
   ): readonly HostDirectoryEntry[] {
     let next = entries;
     for (const [hostId, note] of this.answeredSandboxNotes) {
       if (note.order < startedAt || note.identity !== identity) {
-        this.answeredSandboxNotes.delete(hostId);
+        if (prune) this.answeredSandboxNotes.delete(hostId);
         continue;
       }
       next = rewriteAnsweredSandboxEntries(next, hostId, note.state);
@@ -1783,10 +2265,44 @@ export class HostDirectoryService implements IHostDirectoryService {
 
   /** The currently published entries, for synchronous action guards. */
   snapshot(): readonly HostDirectoryEntry[] {
-    return this.currentSnapshot().entries;
+    return this.currentSnapshot(null).entries;
   }
 
-  private currentSnapshot(): {
+  // Recheck the captured admission even between notifications. Never take a
+  // replacement row from a different reader or resurrect a withdrawn owner.
+  private currentRows(): readonly HostDirectoryEntry[] {
+    if (!this.view) return this.remoteEntries;
+    if (this.lastCommitIdentity !== this.authContextId()) {
+      this.remoteEntries = [];
+      this.replaceView(null);
+      this.hasObservedRemoteListing = false;
+      return this.remoteEntries;
+    }
+    let next: HostDirectoryEntry[] | undefined;
+    for (const [i, entry] of this.remoteEntries.entries()) {
+      const result = this.view.lookup(entry.hostId);
+      if (
+        result.kind === "present" ||
+        (result.kind === "withheld" &&
+          result.display &&
+          !isRemoteHostDirectoryEntry(entry))
+      ) {
+        next?.push(entry);
+        continue;
+      }
+      next ??= this.remoteEntries.slice(0, i);
+      const display = displayOnly(
+        entry.hostId,
+        result,
+        this.accessUnder(entry.hostId, result),
+      );
+      if (display) next.push(display);
+    }
+    if (next) this.remoteEntries = next;
+    return this.remoteEntries;
+  }
+
+  private currentSnapshot(hostId: string | null): {
     readonly entries: readonly HostDirectoryEntry[];
     readonly byId: ReadonlyMap<string, HostDirectoryEntry>;
   } {
@@ -1797,16 +2313,30 @@ export class HostDirectoryService implements IHostDirectoryService {
       cached.remote === this.remoteEntries &&
       cached.lastKnownLocalHostId === this.lastKnownLocalHostId
     ) {
-      return cached;
+      // A single-host read only needs its own admission. A snapshot must
+      // recheck every retained row, including the local twin.
+      if (
+        !this.view ||
+        (hostId !== null &&
+          this.lastCommitIdentity === this.authContextId() &&
+          this.view.lookup(hostId).kind === "present") ||
+        this.currentRows() === cached.remote
+      )
+        return cached;
     }
+    this.snapshotCache = this.projectSnapshot(this.currentRows());
+    return this.snapshotCache;
+  }
+
+  private projectSnapshot(remote: readonly HostDirectoryEntry[]) {
     const entries: HostDirectoryEntry[] = [];
     const byId = new Map<string, HostDirectoryEntry>();
-    const local = this.getLocalEntry();
+    const local = this.localFor(remote);
     if (local !== null) {
       entries.push(local);
       byId.set(local.hostId, local);
     }
-    for (const entry of this.remoteEntries) {
+    for (const entry of remote) {
       if (byId.has(entry.hostId)) {
         continue;
       }
@@ -1819,20 +2349,26 @@ export class HostDirectoryService implements IHostDirectoryService {
       entries.push(projected);
       byId.set(entry.hostId, projected);
     }
-    const snapshot = {
+    return {
       local: this.localEntry,
-      remote: this.remoteEntries,
+      remote,
       lastKnownLocalHostId: this.lastKnownLocalHostId,
       entries,
       byId,
     };
-    this.snapshotCache = snapshot;
-    return snapshot;
   }
 
   private emit(): void {
     const snapshot = this.snapshot();
     this.lastEmittedSnapshot = snapshot;
+    this.lastEmittedDiscovery = {
+      listedIds: this.listedIds,
+      covered: this.view?.coverageLost?.aborted === false,
+      observed: this.hasObservedRemoteListing,
+      concluded: this.hasConcludedDiscovery(),
+      identity: this.concludedUnderIdentity,
+      failed: this.hasFailedDiscovery(),
+    };
     for (const listener of this.listeners) {
       listener(snapshot, this.getLocalEntry());
     }
@@ -1852,6 +2388,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   private emitIfSnapshotChanged(): void {
     if (
       this.lastEmittedSnapshot !== null &&
+      this.lastEmittedDiscovery?.listedIds === this.listedIds &&
+      this.lastEmittedDiscovery.covered ===
+        (this.view?.coverageLost?.aborted === false) &&
       hostDirectorySnapshotsEqual(this.lastEmittedSnapshot, this.snapshot())
     ) {
       return;
@@ -1965,6 +2504,8 @@ function bootingLocalEntry(twin: HostDirectoryEntry): LocalHostDirectoryEntry {
   return {
     hostId: twin.hostId,
     label: twin.label,
+    observedAt: twin.observedAt,
+    withheld: twin.withheld,
     kind: "local",
     owner: twin.owner ?? null,
     websocketUrl: null,

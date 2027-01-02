@@ -40,7 +40,8 @@ device-flow loop are `clients/shared/host-client/in-page-runner-host.ts` and
 - A computer's first-seen keys stay in IndexedDB (`src/host-key-pins.ts`) after
   sign-out. If the database cannot open at startup, remember them in this tab
   until reload. A later storage failure must never reset trust. Refuse a
-  changed static key until the person types the code the computer shows.
+  changed key unless the signed-in account lists a newer registration. Read
+  and update the stored number in the same IndexedDB transaction.
 - The sign-in is the slot shared with the dashboard
   (`clients/shared/auth/web-session/`). Never keep a second copy.
 - Anything new kept in browser storage for one person is removed at sign-out:

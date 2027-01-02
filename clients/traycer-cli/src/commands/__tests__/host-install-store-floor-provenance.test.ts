@@ -6,6 +6,7 @@ import { writeRuntimeDependencies } from "../../installer/__tests__/runtime-fixt
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -41,7 +42,11 @@ const serviceCalls = vi.hoisted(() => ({
   install: vi.fn(),
   start: vi.fn(),
   relaunch: vi.fn(),
-  statusState: "stopped" as "stopped" | "running" | "externally-managed",
+  statusState: "stopped" as
+    | "stopped"
+    | "not-installed"
+    | "running"
+    | "externally-managed",
 }));
 vi.mock("../../installer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../installer")>();
@@ -142,6 +147,11 @@ vi.mock("../../service", async (importOriginal) => {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" }),
+      stopForRestart: async () => {
+        serviceCalls.stop();
+        throw new Error("unexpected stop for activation");
+      },
       stop: async (...args: unknown[]) => serviceCalls.stop(...args),
       install: async (...args: unknown[]) => serviceCalls.install(...args),
       start: async (...args: unknown[]) => serviceCalls.start(...args),
@@ -207,8 +217,15 @@ import {
   buildScheduledTaskXml,
   windowsRedefinedTaskXml,
 } from "../../service/platforms/windows";
+import { wellKnownCliBinaryPath } from "../../store/well-known-cli";
 import { cliInstallHomeDir } from "../../store/paths";
 import { serviceLabelFor } from "../../service/label";
+import { ensureHost } from "../../host/ensure";
+import {
+  resolveHostStartTarget,
+  defaultResolveHostStartTargetDeps,
+} from "../host-start";
+import { buildHostUpdateCommand } from "../host-update";
 import { buildHostInstallCommand } from "../host-install";
 
 const ENV = "production";
@@ -623,7 +640,307 @@ async function seedActiveAttempt(): Promise<void> {
   }
 }
 
+function compatibleTarget(): TargetFixture {
+  return {
+    ...settingsPinTarget(),
+    version: INSTALLED_FOR_PIN,
+    sidecar: {
+      ...SETTINGS_PIN_SIDECAR,
+      version: INSTALLED_FOR_PIN,
+      teamCustody: 1,
+    },
+    archiveSha256: INSTALLED_SHA,
+  };
+}
+
+function prepareServiceCli(): void {
+  const cli = wellKnownCliBinaryPath(ENV);
+  mkdirSync(dirname(cli), { recursive: true });
+  writeFileSync(cli, "registered CLI", { mode: 0o755 });
+}
+
+const provisionProgress = vi.fn();
+const ensure = (versionRequest: string, force: boolean) =>
+  ensureHost({
+    runtime: context().runtime,
+    versionRequest,
+    fromPath: null,
+    enableLinger: false,
+    allowSelfInvocation: false,
+    noServiceRegister: false,
+    force,
+    acceptStoreFormatLoss: true,
+    yankLookup: { isVersionYanked: async () => false },
+    keepInstalled: false,
+    onProgress: provisionProgress,
+    beforeMutate: null,
+    beforeLifecycleMutation: null,
+    adoption: undefined,
+    lifecycleOrigin: "terminal",
+  });
+
+describe("team recovery across installation and activation", () => {
+  it.each(["not-installed", "stopped"] as const)(
+    "refuses retained host repair before OS registration or start (%s)",
+    async (status) => {
+      publish(settingsPinTarget());
+      await installRelease(SETTINGS_PIN);
+      writeFileSync(
+        join(hostHome(), "team-recovery.json"),
+        JSON.stringify({ state: { kind: "pending" } }),
+      );
+      serviceCalls.statusState = status;
+      prepareServiceCli();
+      provisionProgress.mockClear();
+      await expect(ensure(SETTINGS_PIN, false)).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+      });
+      expect(provisionProgress).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "repairing host service definition and retrying start",
+        }),
+      );
+      expect(serviceCalls.start).not.toHaveBeenCalled();
+      expect(serviceCalls.install).not.toHaveBeenCalled();
+    },
+  );
+
+  async function holdWithLegacyBackup(): Promise<string> {
+    publish(settingsPinTarget());
+    await installRelease(SETTINGS_PIN);
+    const aside = join(hostHome(), "install.old-123");
+    renameSync(join(hostHome(), "install"), aside);
+    writeFileSync(
+      join(hostHome(), "team-recovery.json"),
+      JSON.stringify({ state: { kind: "pending" } }),
+    );
+    return aside;
+  }
+
+  it("keeps the torn record and held backup until the user sets the damaged install aside", async () => {
+    const aside = await holdWithLegacyBackup();
+    const install = join(hostHome(), "install");
+    mkdirSync(install);
+    const torn = '{"installId":';
+    writeFileSync(join(install, "install.json"), torn);
+    const archive = writeTargetArchive(compatibleTarget());
+    const repair = () =>
+      installCommand("latest", archive, "terminal")(context());
+    await expect(repair()).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
+    expect(readFileSync(join(install, "install.json"), "utf8")).toBe(torn);
+    expect(existsSync(join(aside, "install.json"))).toBe(true);
+    renameSync(install, join(hostHome(), "damaged-install"));
+    await repair();
+    expect((await readHostInstallRecord(ENV))?.runtimeVersion).toBe(
+      INSTALLED_FOR_PIN,
+    );
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it("keeps the skipped backup through three refused installs after restoring a compatible predecessor", async () => {
+    publish(compatibleTarget());
+    await installRelease(INSTALLED_FOR_PIN);
+    const saved = join(hostHome(), "saved");
+    renameSync(join(hostHome(), "install"), saved);
+    const aside = await holdWithLegacyBackup();
+    renameSync(saved, join(hostHome(), "install.old-100"));
+    const record = join(aside, "install.json");
+    const original = readFileSync(record);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(installRelease(SETTINGS_PIN)).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+      });
+      await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
+      expect(readFileSync(record)).toEqual(original);
+    }
+    publish(compatibleTarget());
+    await installRelease(INSTALLED_FOR_PIN);
+    await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it("repairs from a compatible archive past a held legacy backup", async () => {
+    const aside = await holdWithLegacyBackup();
+    await expect(installRelease(SETTINGS_PIN)).rejects.toMatchObject({
+      code: "E_HOST_STORE_FORMAT_FLOOR",
+    });
+    expect(existsSync(join(aside, "install.json"))).toBe(true);
+    publish(compatibleTarget());
+    await installRelease(INSTALLED_FOR_PIN);
+    await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it("refuses an older release through ensure and provision after a failed first boot", async () => {
+    const journal = join(hostHome(), "team-recovery.json");
+    const pending = JSON.stringify({ state: { kind: "pending" } });
+    publish(compatibleTarget());
+    prepareServiceCli();
+    serviceCalls.install.mockImplementationOnce(() => {
+      writeFileSync(journal, pending);
+      throw new Error("first boot failed");
+    });
+    await expect(ensure(INSTALLED_FOR_PIN, true)).resolves.toMatchObject({
+      action: "installed",
+      running: false,
+      postSwapError: "first boot failed",
+    });
+    const installed = await readHostInstallRecord(ENV);
+    if (!installed) throw new Error("missing first install");
+    const sidecar = join(dirname(installed.executablePath), "version.json");
+    const manifest = readFileSync(sidecar);
+    publish(settingsPinTarget());
+    await expect(ensure(SETTINGS_PIN, true)).rejects.toMatchObject({
+      code: "E_HOST_STORE_FORMAT_FLOOR",
+      details: { verdict: "team-custody" },
+    });
+    expect(await readHostInstallRecord(ENV)).toEqual(installed);
+    expect(readFileSync(sidecar)).toEqual(manifest);
+    expect(readFileSync(journal, "utf8")).toBe(pending);
+    expect(serviceCalls.install).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks a journal that becomes pending after placement and before activation", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    const journal = join(hostHome(), "team-recovery.json");
+    copyFileSync(
+      new URL(
+        "../../host/__tests__/fixtures/team-recovery.json",
+        import.meta.url,
+      ),
+      journal,
+    );
+    publish(settingsPinTarget());
+    await installRelease(SETTINGS_PIN);
+    await expectInstalledFromRegistry(SETTINGS_PIN);
+    const installed = await readHostInstallRecord(ENV);
+    if (!installed) throw new Error("missing placed install");
+    // A bytes-only install leaves the previous process serving this home.
+    writeFileSync(
+      join(hostHome(), "pid.json"),
+      JSON.stringify({
+        pid: process.pid,
+        hostId: "test-host",
+        version: INSTALLED_FOR_PIN,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+        startedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    const pending = JSON.stringify({ state: { kind: "pending" } });
+    writeFileSync(journal, pending);
+    const activate = buildHostUpdateCommand({
+      versionRequest: SETTINGS_PIN,
+      allowDowngrade: true,
+      force: true,
+      acceptStoreFormatLoss: true,
+      intent: null,
+      expectAttempt: null,
+      expectGeneration: null,
+      expectSequence: null,
+      ackNonce: null,
+    });
+
+    await expect(activate(context())).rejects.toMatchObject({
+      code: "E_HOST_STORE_FORMAT_FLOOR",
+      details: { verdict: "team-custody" },
+    });
+    expect(serviceCalls.stop).not.toHaveBeenCalled();
+    expect(serviceCalls.relaunch).not.toHaveBeenCalled();
+    expect(downloadStarts).toHaveBeenCalledOnce();
+    expect(await readHostInstallRecord(ENV)).toEqual(installed);
+    expect(readFileSync(installed.executablePath, "utf8")).toBe("target bytes");
+    expect(readFileSync(journal, "utf8")).toBe(pending);
+  });
+});
+
 describe("Desktop Settings compatibility pin over an update attempt", () => {
+  it.each([
+    "explicit",
+    "latest",
+    "local",
+    "desktop-mac",
+    "desktop-service",
+  ] as const)(
+    "protects a pending team recovery before %s replaces the install",
+    async (route) => {
+      await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+      publish(settingsPinTarget());
+      const installed = await readHostInstallRecord(ENV);
+      if (!installed) throw new Error("missing install");
+      const bytes = readFileSync(installed.executablePath);
+      writeFileSync(
+        join(hostHome(), "team-recovery.json"),
+        JSON.stringify({ state: { kind: "pending" } }),
+      );
+      macInstall.enabled = route === "desktop-mac";
+      serviceCalls.statusState = "running";
+      const command = installCommand(
+        route === "latest" || route === "local" ? "latest" : SETTINGS_PIN,
+        route === "local" ? writeTargetArchive(settingsPinTarget()) : null,
+        route === "desktop-mac" || route === "desktop-service"
+          ? route
+          : "terminal",
+      );
+      await expect(command(context())).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+      });
+      expect(serviceCalls.stop).not.toHaveBeenCalled();
+      expect(await readHostInstallRecord(ENV)).toEqual(installed);
+      expect(readFileSync(installed.executablePath)).toEqual(bytes);
+    },
+  );
+
+  it.each(["stop", "swap"] as const)(
+    "keeps the compatible predecessor when recovery starts at %s",
+    async (edge) => {
+      publish(compatibleTarget());
+      await installRelease(INSTALLED_FOR_PIN);
+      publish(settingsPinTarget());
+      serviceCalls.statusState = "running";
+      const hold = () =>
+        writeFileSync(
+          join(hostHome(), "team-recovery.json"),
+          JSON.stringify({ state: { kind: "departing" } }),
+        );
+      if (edge === "stop") serviceCalls.stop.mockImplementationOnce(hold);
+      const progress: CommandContext["progress"] = (info) => {
+        if (edge === "swap" && info.stage === "swap") hold();
+      };
+      await expect(
+        installCommand(
+          SETTINGS_PIN,
+          null,
+          edge === "stop" ? "desktop-service" : "terminal",
+        )({ ...context(), progress }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+        details: { verdict: "team-custody" },
+      });
+      const target = await resolveHostStartTarget(
+        { environment: ENV, cwd: null },
+        defaultResolveHostStartTargetDeps,
+      );
+      expect(target.record.version).toBe(INSTALLED_FOR_PIN);
+      expect(serviceCalls.stop).toHaveBeenCalledTimes(edge === "stop" ? 1 : 0);
+      expect(serviceCalls.relaunch).toHaveBeenCalledTimes(
+        edge === "stop" ? 1 : 0,
+      );
+    },
+  );
+
+  it("allows an older runtime with team recovery while the journal is damaged", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish({
+      ...settingsPinTarget(),
+      sidecar: { ...SETTINGS_PIN_SIDECAR, teamCustody: 1 },
+    });
+    writeFileSync(join(hostHome(), "team-recovery.json"), "{");
+    await installCommand(SETTINGS_PIN, null, "terminal")(context());
+    await expectInstalledFromRegistry(SETTINGS_PIN);
+  });
+
   it("refuses an active attempt and preserves the installed bytes and record", async () => {
     await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
     publish(settingsPinTarget());

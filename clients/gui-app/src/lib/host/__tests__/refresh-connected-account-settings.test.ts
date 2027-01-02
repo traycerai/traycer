@@ -74,6 +74,7 @@ function remoteIdentity(userId: string): RemoteSessionIdentity {
   const hostPublicKey = remoteHost.publicKey;
   const relayAttachUrl = remoteHost.websocketUrl;
   return {
+    context: null,
     ...keylessSessionPq,
     hostId: remoteHost.hostId,
     userId,
@@ -368,6 +369,8 @@ describe("refreshConnectedAccountSettings", () => {
       websocketUrl: localWebsocketUrl,
       publicKey: "",
       pqPublicKey: null,
+      registrationRevision: null,
+      grant: null,
       authnBaseUrl: "",
       authRecovery: "revalidate",
     };

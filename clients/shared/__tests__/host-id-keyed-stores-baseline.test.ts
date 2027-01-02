@@ -156,17 +156,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Host IDs deduplicated during one account departure from streams carrying its jar with removal acknowledgement support. The copied list routes late removals for that account.",
     },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::next":
-    {
-      class: "NOT-AN-ANSWER",
-      reason: "Directory rows (registry), not a host answer",
-    },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::cachedRemote":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
-    },
   "desktop/src/electron-main/browser-sessions/direct-login-removals.ts::assignments":
     {
       class: "NOT-AN-ANSWER",
@@ -178,15 +167,45 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Fallback failures already sent to Sentry, by registration status and error code. A recovery or the host's removal clears them.",
   },
+  "desktop/src/electron-main/host/host-key-pins.ts::receipts": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Results of one desktop pin transaction. Each id gets its own decision for this directory read only.",
+  },
+  "desktop/src/electron-main/host/host-key-pins.ts::registrations": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Local pin history per host id and registry. An authorized directory read orders replacements independently of the host process and the caller.",
+  },
+  "desktop/src/electron-main/host/host-key-pins.ts::writes": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Expected pairs for one file rename. The desktop writer checks each against disk after directory sync before settling waiting offers.",
+  },
+  "desktop/src/electron-main/host/host-key-pins.ts::interruptedPins": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A local pin pair awaiting directory sync after rename. The store drops it on exact readback after sync or when the store closes. No account data or access decision carries across sign-ins.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
     reason:
-      "The local operator's approved code for an interrupted pin file save. Recovery compares the durable key pair and current registry offer with that code before reporting success.",
+      "The code confirmed before an interrupted pin save. Recovery verifies the installed pair against that code and reports success only for the matching offer.",
   },
-  "shared/host-client/host-key-pin.ts::changedStaticKeys": {
+  "shared/host-client/ordered-directory.ts::legacy": {
     class: "NOT-AN-ANSWER",
     reason:
-      "A single directory read records which registry rows failed the local static pin check so Settings can offer verification. The next read computes a fresh set.",
+      "Local pin decisions for one directory read. The reader discards them after applying that response.",
+  },
+  "gui-app/src/lib/host/phone-registrations.ts::result": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "What one save of the phone's own registration record did with each offer. It lives for that one call.",
+  },
+  "gui-app/src/lib/host/phone-registrations.ts::replacements": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computers whose keys one save replaced, for its log line. It lives for that one call.",
   },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
@@ -375,6 +394,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Directory rows (registry rows and the local process row) by host id, not a host answer. It is built with the snapshot from `localEntry`, `remoteEntries` and `lastKnownLocalHostId`, and replaced when any of them is, so it never serves a row the current directory does not hold",
   },
+  "gui-app/src/lib/host/host-directory-service.ts::accesses": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A number for this person's access to a computer, with the directory's own check of whether that access still stands; not a host's answer. An entry is used only while its check passes, and is replaced once it does not",
+  },
   "gui-app/src/lib/host/host-directory-service.ts::answeredSandboxNotes": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -508,6 +532,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-client/host-client.ts::pendingHostScopeSweeps": {
     class: "NOT-AN-ANSWER",
     reason: "Local sweep gating of this client",
+  },
+  "shared/host-client/phone-listings.ts::seeds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Saved registry entries for one login until the first live listing settles their admission",
   },
   "shared/host-client/host-key-pin.ts::pqReadsInFlight": {
     class: "NOT-AN-ANSWER",

@@ -73,6 +73,7 @@ import {
 } from "@/lib/chats/host-older-than-data-refusals";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -2119,7 +2120,7 @@ function useChatSessionRuntime(): ChatSessionRuntime {
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   // The session owns the transport and auth/wake recovery until disposal.
   // Closing it on tile unmount would break sends after a warm reopen.
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const queryClient = useQueryClient();
   const requestContextUserId = useRequestContextUserId(globalClient);
   useEffect(() => {
@@ -2205,7 +2206,7 @@ function useChatSessionBinding(
 ): ChatSessionPeerBinding {
   const { epicId, chatId, hostId, enabled, fatalCloseNotification } = input;
   const backgroundRecovery = input.backgroundRecovery === true;
-  const { servingHostId, hostEntry, expectedRestart } = peer;
+  const { servingHostId, expectedRestart } = peer;
   const {
     authServiceRef,
     hostClientRef,
@@ -2214,6 +2215,7 @@ function useChatSessionBinding(
     queryClient,
     requestContextUserId,
   } = runtime;
+  const hostEntry = useHeldHostEntry(peer.hostEntry, requestContextUserId);
   const fromPool = servingHostId === POOL_HOST_ID;
   const recoveryHandshake = input.poolRecoveryHandshake;
   const expectedOwnerUserId = fromPool ? input.ownerUserId : undefined;

@@ -413,11 +413,12 @@ async function exercise(
             matches[0].hostId === row.hostId,
           "Active guest list changed.",
         );
-        const hosts = (await readTaskHosts(cloud)).filter(
-          (h) => h.hostId === row.hostId,
+        const match = (await readTaskHosts(cloud)).lookup(row.hostId);
+        check(
+          match.kind !== "withheld" || match.reason !== "duplicate",
+          "Ambiguous running host.",
         );
-        check(hosts.length <= 1, "Ambiguous running host.");
-        const host = hosts[0];
+        const host = match.kind === "present" ? match.row : null;
         if (host && host.status.appVersion !== null) {
           check(
             host.kind === "sandbox" && host.status.appVersion === version,

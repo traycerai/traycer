@@ -281,6 +281,7 @@ async function refreshAuthTokenOnceViaHttp(
  */
 export type RotatedTokensOutcome =
   | {
+      readonly takeoverIntentId?: string;
       readonly kind: "ok";
       readonly token: string;
       readonly refreshToken: string;
@@ -322,11 +323,13 @@ export async function readRotatedTokens(
     };
   }
 
-  if (!isRecord(body)) {
+  if (body === null || typeof body !== "object") {
     return { kind: "invalid", readFailure: null };
   }
 
-  const { token, refreshToken } = body;
+  const record = body as Record<string, unknown>;
+  const token = record.token;
+  const refreshToken = record.refreshToken;
   if (
     typeof token !== "string" ||
     token.length === 0 ||
@@ -336,7 +339,16 @@ export async function readRotatedTokens(
     return { kind: "invalid", readFailure: null };
   }
 
-  return { kind: "ok", token, refreshToken };
+  return {
+    kind: "ok",
+    token,
+    refreshToken,
+    ...(typeof record.takeoverIntentId === "string" &&
+      record.takeoverIntentId.length > 0 &&
+      record.takeoverIntentId.length <= 256 && {
+        takeoverIntentId: record.takeoverIntentId,
+      }),
+  };
 }
 
 export function authnApiUrl(authnBaseUrl: string, path: string): string {

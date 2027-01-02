@@ -56,7 +56,8 @@ import {
   type TaskSandboxPlan,
 } from "../../store/task-create-keys";
 import {
-  hostRow,
+  taskHost,
+  taskDirectory,
   SANDBOX_SELECTION,
   TASK_CLOUD_EMAIL,
   taskCloud,
@@ -337,7 +338,7 @@ beforeEach(async () => {
   planMock.mockResolvedValue(PLAN);
   createSandboxMock.mockResolvedValue(acceptedSandbox());
   readyMock.mockResolvedValue(
-    hostRow("host-sbx-1", "sandbox-plan", {
+    taskHost("host-sbx-1", "sandbox-plan", {
       kind: "sandbox",
       sandboxState: "awake",
     }),
@@ -351,7 +352,7 @@ afterEach(async () => {
 
 describe("task create --host", () => {
   it("holds Personal for an unknown payer scope while allowing omission and older computers", async () => {
-    hostsMock.mockResolvedValue([hostRow("host-a", "box", {})]);
+    hostsMock.mockResolvedValue(taskDirectory([taskHost("host-a", "box", {})]));
     openMock.mockResolvedValue(
       placementFor({
         hostId: "host-a",
@@ -388,8 +389,8 @@ describe("task create --host", () => {
       });
   });
   it("uses the named host's default model before creating the Task", async () => {
-    const chosen = hostRow("host-a", "box", {});
-    hostsMock.mockResolvedValue([chosen]);
+    const chosen = taskHost("host-a", "box", {});
+    hostsMock.mockResolvedValue(taskDirectory([chosen]));
     openMock.mockResolvedValue(
       placementFor({
         hostId: "host-a",
@@ -435,9 +436,9 @@ describe("task create --host", () => {
   });
 
   it("places on the exact host id when another row shares the name", async () => {
-    const chosen = hostRow("host-a", "box", {});
-    const twin = hostRow("host-b", "box", {});
-    hostsMock.mockResolvedValue([chosen, twin]);
+    const chosen = taskHost("host-a", "box", {});
+    const twin = taskHost("host-b", "box", {});
+    hostsMock.mockResolvedValue(taskDirectory([chosen, twin]));
     const placement = placementFor({
       hostId: "host-a",
       teamId: null,
@@ -477,10 +478,12 @@ describe("task create --host", () => {
   });
 
   it("refuses an ambiguous name and lists the matching ids", async () => {
-    hostsMock.mockResolvedValue([
-      hostRow("host-a", "box", {}),
-      hostRow("host-b", "box", {}),
-    ]);
+    hostsMock.mockResolvedValue(
+      taskDirectory([
+        taskHost("host-a", "box", {}),
+        taskHost("host-b", "box", {}),
+      ]),
+    );
     const error = await rejection(run({ host: "box" }));
     expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
     expect(error.message).toContain('"host-a"');
@@ -490,7 +493,7 @@ describe("task create --host", () => {
   });
 
   it("refuses an unknown name instead of falling back to this computer", async () => {
-    hostsMock.mockResolvedValue([hostRow("host-a", "box", {})]);
+    hostsMock.mockResolvedValue(taskDirectory([taskHost("host-a", "box", {})]));
     const error = await rejection(run({ host: "missing" }));
     expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
     expect(openMock).not.toHaveBeenCalled();
@@ -498,12 +501,12 @@ describe("task create --host", () => {
   });
 
   it("includes sandboxName when the named computer is a sandbox with a display name", async () => {
-    const named = hostRow("host-sbx-1", "build-box", {
+    const named = taskHost("host-sbx-1", "build-box", {
       kind: "sandbox",
       sandboxState: "awake",
     });
-    hostsMock.mockResolvedValue([named]);
-    const ready = hostRow("host-sbx-1", "build-box", {
+    hostsMock.mockResolvedValue(taskDirectory([named]));
+    const ready = taskHost("host-sbx-1", "build-box", {
       kind: "sandbox",
       sandboxState: "awake",
     });
@@ -518,7 +521,7 @@ describe("task create --host", () => {
     const result = await run({ host: "build-box" });
     expect(readyMock).toHaveBeenCalledWith(
       expect.anything(),
-      "host-sbx-1",
+      named,
       null,
       expect.objectContaining(SANDBOX_SELECTION),
     );
@@ -531,11 +534,11 @@ describe("task create --host", () => {
   });
 
   it("replays a named keyed result offline with the same selector", async () => {
-    const named = hostRow("host-sbx-1", "build-box", {
+    const named = taskHost("host-sbx-1", "build-box", {
       kind: "sandbox",
       sandboxState: "awake",
     });
-    hostsMock.mockResolvedValue([named]);
+    hostsMock.mockResolvedValue(taskDirectory([named]));
     readyMock.mockResolvedValue(named);
     openMock.mockResolvedValue(
       placementFor({
@@ -562,11 +565,11 @@ describe("task create --host", () => {
   });
 
   it("refuses a named keyed replay aimed at a different destination", async () => {
-    const named = hostRow("host-sbx-1", "build-box", {
+    const named = taskHost("host-sbx-1", "build-box", {
       kind: "sandbox",
       sandboxState: "awake",
     });
-    hostsMock.mockResolvedValue([named]);
+    hostsMock.mockResolvedValue(taskDirectory([named]));
     readyMock.mockResolvedValue(named);
     openMock.mockResolvedValue(
       placementFor({
@@ -1665,11 +1668,11 @@ describe("task create --sandbox", () => {
       AUTH.userId,
       "lost-2",
     );
-    const named = hostRow("host-sbx-1", PLAN.name, {
+    const named = taskHost("host-sbx-1", PLAN.name, {
       kind: "sandbox",
       sandboxState: "awake",
     });
-    hostsMock.mockResolvedValue([named]);
+    hostsMock.mockResolvedValue(taskDirectory([named]));
     readyMock.mockResolvedValue(named);
     restoreEpicCreate();
     const recovered = await run({

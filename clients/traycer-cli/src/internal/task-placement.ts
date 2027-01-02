@@ -1,4 +1,9 @@
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  DirectoryIssue,
+  type HostLookup,
+} from "@traycer-clients/shared/host-client/ordered-directory";
+import type { RegistryAuthority } from "@traycer-clients/shared/host-client/host-registration";
+import { createCliLogger } from "../logger";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7,7 +12,7 @@ import {
   hostStreamRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
+
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   readLeaseBearer,
@@ -16,7 +21,8 @@ import {
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   type RemoteHostDirectoryEntry,
-  fetchRegisteredHostsUnpinned,
+  hostRegistryUrl,
+  HOST_LIST_FETCH_TIMEOUT_MS,
   fetchRegisteredHostsUnpinnedWithSignal,
   hostListItemToDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -61,6 +67,7 @@ export const HOST_CONNECT_WAIT_MS = 45_000;
 const HOST_POLL_MS = 1_000;
 
 export interface TaskCloud {
+  readonly authority: RegistryAuthority;
   readonly authnBaseUrl: string;
   readonly user: AuthenticatedUser;
   readonly environment: EnvironmentCloud;
@@ -83,12 +90,19 @@ export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
     auth.token,
   );
   if (signed.user.user.id !== auth.userId) throw signInChanged();
-  const { cloud, synchronize, bindLease, sendTask } =
+  const { cloud, synchronize, bindLease, sendTask, ended } =
     createTaskEnvironmentCloud(signed.auth, auth.token);
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
     user: signed.user,
     environment: cloud,
+    authority: {
+      signal: ended,
+      userId: auth.userId,
+      coverage: "coherent",
+      // The combined GET includes team rows only for accepted members.
+      canAccess: () => !ended.aborted,
+    },
     sendTask,
     synchronize,
     bindLease,
@@ -126,9 +140,14 @@ export function signInChanged() {
   });
 }
 
-export async function readTaskHosts(
-  cloud: TaskCloud,
-): Promise<readonly HostListItem[]> {
+export type TaskHost = Extract<HostLookup, { kind: "present" }>;
+
+export interface TaskDirectory {
+  lookup(id: string): HostLookup;
+  readonly names: ReadonlyArray<readonly [string, string | null]>;
+}
+
+export async function readTaskHosts(cloud: TaskCloud): Promise<TaskDirectory> {
   return readTaskHostsWithin(cloud, null);
 }
 
@@ -147,88 +166,99 @@ class TaskDirectoryRefusal extends CliError {
 async function readTaskHostsWithin(
   cloud: TaskCloud,
   signal: AbortSignal | null,
-): Promise<readonly HostListItem[]> {
+): Promise<TaskDirectory> {
+  const deadline = AbortSignal.timeout(HOST_LIST_FETCH_TIMEOUT_MS);
+  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let sentBearer: string | null = null;
-  const answer = await cloud
-    .sendTask({
-      signal,
-      bearer: null,
-      send: (token) => {
-        sentBearer = token;
-        return signal === null
-          ? fetchRegisteredHostsUnpinned(
-              cloud.authnBaseUrl,
-              token,
-              "cli-placement:user-action",
-            )
-          : fetchRegisteredHostsUnpinnedWithSignal(
-              cloud.authnBaseUrl,
-              token,
-              signal,
-              "cli-placement:user-action",
-            );
-      },
-      isUnauthorized: (result) =>
-        result.kind === "unauthorized" && result.status === 401,
-    })
-    .catch((error: unknown) => {
-      if (signal?.aborted) throw signInUnavailable();
-      throw error;
-    });
-  if (signal?.aborted) throw signInUnavailable();
-  await checkedTaskBearer(cloud);
-  const current = (): boolean => {
-    try {
-      return (
-        !signal?.aborted && sentBearer !== null && cloud.bearer() === sentBearer
-      );
-    } catch {
-      return false;
-    }
-  };
-  if (!current()) {
-    if (signal?.aborted) throw signInUnavailable();
-    await checkedTaskBearer(cloud);
-    throw signInUnavailable();
-  }
-  if (answer.kind === "unauthorized") {
-    if (answer.status === 403) throw new TaskDirectoryRefusal();
-    throw signInChanged();
-  }
-  if (answer.kind === "network-error") {
-    throw cliError({
-      code: CLI_ERROR_CODES.AUTH_NETWORK,
-      message: "traycer: couldn't read your computers. Try again.",
-      details: null,
-      exitCode: 1,
-    });
-  }
-  const admitted = await applyHostKeyPinsGuarded(
-    answer.response.hosts,
-    current,
+  const current = () =>
+    !stop.aborted &&
+    cloud.environment.onOriginSignIn() &&
+    (sentBearer === null || cloud.bearer() === sentBearer);
+  const issue = new DirectoryIssue(
+    hostRegistryUrl(cloud.authnBaseUrl),
+    {
+      authority: cloud.authority,
+      current,
+      info: (line) => createCliLogger(config.environment).info(line, {}),
+    },
+    false,
   );
-  if (!current()) {
-    if (signal?.aborted) throw signInUnavailable();
-    await checkedTaskBearer(cloud);
+  try {
+    for (;;) {
+      const answer = await cloud.sendTask({
+        signal: stop,
+        bearer: null,
+        send: (token) => {
+          sentBearer = token;
+          return fetchRegisteredHostsUnpinnedWithSignal(
+            cloud.authnBaseUrl,
+            token,
+            stop,
+            "cli-placement:user-action",
+            "ordered",
+          );
+        },
+        isUnauthorized: (result) =>
+          result.kind === "unauthorized" && result.status === 401,
+      });
+      const token = await checkedTaskBearer(cloud);
+      if (stop.aborted) throw signInUnavailable();
+      if (answer.kind === "unauthorized") {
+        if (answer.status === 403) throw new TaskDirectoryRefusal();
+        throw signInChanged();
+      }
+      if (answer.kind !== "ok") throw signInUnavailable();
+      if (token !== sentBearer) continue;
+      const rows = answer.response.hosts;
+      const result = await issue.accept(rows);
+      if (
+        result.kind === "failed" ||
+        result.kind === "discarded" ||
+        !issue.current()
+      )
+        throw signInUnavailable();
+      // An unconfirmed rename can rule out a unique match, never grant one.
+      return {
+        lookup: result.lookup,
+        names: rows.map(({ hostId, displayName }) => [hostId, displayName]),
+      };
+    }
+  } catch (error) {
+    if (error instanceof CliError) throw error;
     throw signInUnavailable();
+  } finally {
+    issue.finish();
   }
-  admitted.notify();
-  return admitted.hosts;
 }
 
 export function selectTaskHost(
-  hosts: readonly HostListItem[],
+  hosts: TaskDirectory,
   requested: string,
-): HostListItem {
-  const selected = resolveHostSelector(hosts, requested);
-  if (selected.kind === "missing") {
-    throw cliError({
-      code: CLI_ERROR_CODES.NOT_FOUND,
-      message: "traycer: the requested computer isn't in your computer list.",
-      details: null,
-      exitCode: 1,
-    });
+): TaskHost {
+  const exact = hosts.lookup(requested);
+  if (exact.kind === "present") return exact;
+  const candidates: {
+    hostId: string;
+    displayName: string | null;
+    admission: TaskHost;
+  }[] = [];
+  let uncertain = exact.kind !== "absent";
+  for (const [hostId, name] of hosts.names) {
+    const found = hosts.lookup(hostId);
+    if (found.kind === "present")
+      candidates.push({
+        hostId,
+        displayName: found.row.displayName,
+        admission: found,
+      });
+    else if (
+      name === null ||
+      name === requested ||
+      (found.kind === "withheld" && found.display?.displayName === requested)
+    )
+      uncertain = true;
   }
+  const selected = resolveHostSelector(candidates, requested);
   if (selected.kind === "ambiguous") {
     const ids = selected.hostIds;
     const listedIds = ids.map((id) => JSON.stringify(id)).join(", ");
@@ -239,21 +269,31 @@ export function selectTaskHost(
       exitCode: 1,
     });
   }
-  return selected.host;
+  if (selected.kind === "missing" || uncertain) {
+    throw cliError({
+      code: CLI_ERROR_CODES.NOT_FOUND,
+      message: "traycer: the requested computer isn't in your computer list.",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return selected.host.admission;
 }
 
 export async function waitForTaskHost(
   cloud: TaskCloud,
   hostId: string,
-): Promise<HostListItem> {
+): Promise<TaskHost> {
   const deadline = Date.now() + HOST_CONNECT_WAIT_MS;
   const signal = AbortSignal.timeout(HOST_CONNECT_WAIT_MS);
   while (Date.now() < deadline) {
     try {
-      const row = (await readTaskHostsWithin(cloud, signal)).find(
-        (host) => host.hostId === hostId,
-      );
-      if (row?.status.connectivity === "connectable") return row;
+      const host = (await readTaskHostsWithin(cloud, signal)).lookup(hostId);
+      if (
+        host.kind === "present" &&
+        host.row.status.connectivity === "connectable"
+      )
+        return host;
     } catch (error) {
       if (!(
         error instanceof CliError && error.code === CLI_ERROR_CODES.AUTH_NETWORK
@@ -350,8 +390,9 @@ export function managedLocalTaskPlacement(
 
 export async function openTaskPlacement(
   cloud: TaskCloud,
-  row: HostListItem,
+  admission: TaskHost,
 ): Promise<TaskPlacement> {
+  const { row } = admission;
   const userId = cloud.user.user.id;
   // The directory includes team rows only for accepted team members.
   const teamId = row.owner?.kind === "team" ? row.owner.id : null;
@@ -365,8 +406,18 @@ export async function openTaskPlacement(
     cloud.user.user.email ??
     cloud.user.user.name ??
     cloud.user.user.providerHandle;
-  if (local?.hostId === row.hostId)
-    return localTaskPlacement(local, auth, teamId, createdBy);
+  if (admission.status() !== "current") throw unreachableTaskHost();
+  if (local?.hostId === row.hostId) {
+    const target = localTaskPlacement(local, auth, teamId, createdBy);
+    return {
+      ...target,
+      request: async (method, params, dispatch) => {
+        if (admission.status() !== "current")
+          throw markWroteNoRequest(unreachableTaskHost());
+        return target.request(method, params, dispatch);
+      },
+    };
+  }
 
   const entry = hostListItemToDirectoryEntry(row, config.relayBaseUrl);
   const lifetime = new AbortController();
@@ -374,6 +425,7 @@ export async function openTaskPlacement(
   try {
     cloud.bindLease(signIn.lease);
     await checkedTaskBearer(cloud);
+    if (admission.status() !== "current") throw unreachableTaskHost();
   } catch (error) {
     lifetime.abort();
     signIn.dispose();
@@ -394,6 +446,11 @@ export async function openTaskPlacement(
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
     hostPqPublicKey: entry.pqPublicKey,
+    registration: {
+      registry: hostRegistryUrl(cloud.authnBaseUrl),
+      authority: cloud.authority,
+      admission,
+    },
     mintSignal: lifetime.signal,
     sendGrant: async (token, send, sequence, stillAsked) => {
       try {
@@ -458,7 +515,7 @@ export async function openTaskPlacement(
         const confirmation = new AbortController();
         void ended.then(() => confirmation.abort());
         const signal = AbortSignal.any([lifetime.signal, confirmation.signal]);
-        let hosts: readonly HostListItem[];
+        let hosts: TaskDirectory;
         try {
           hosts = await readTaskHostsWithin(cloud, signal);
         } catch (error) {
@@ -473,12 +530,12 @@ export async function openTaskPlacement(
           }
           throw error;
         }
-        const current = hosts.find((host) => host.hostId === row.hostId);
+        const current = hosts.lookup(row.hostId);
         if (!stillWaiting()) return;
         liveEntry =
-          current === undefined
+          current.kind !== "present"
             ? null
-            : hostListItemToDirectoryEntry(current, config.relayBaseUrl);
+            : hostListItemToDirectoryEntry(current.row, config.relayBaseUrl);
       }, attach),
     door: null,
     showsNobodySignedIn: false,
@@ -531,7 +588,7 @@ export async function openTaskPlacement(
               options,
             ));
       } catch (error) {
-        if (signInLost) {
+        if (signInLost || cloud.authority.signal.aborted) {
           const changed = signInChanged();
           if (
             hostRpcWroteNoRequest(error) ||

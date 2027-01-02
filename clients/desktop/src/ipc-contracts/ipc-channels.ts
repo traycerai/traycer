@@ -35,6 +35,7 @@ export const RunnerHostInvoke = {
   // browser-return deep link uses it). `cancel` aborts the named attempt's loop.
   deviceFlowStart: "runnerHost:auth:deviceFlowStart",
   deviceFlowPollNow: "runnerHost:auth:deviceFlowPollNow",
+  deviceFlowAccepted: "runnerHost:auth:deviceFlowAccepted",
   deviceFlowCancel: "runnerHost:auth:deviceFlowCancel",
   refreshAuthToken: "runnerHost:auth:refreshToken",
   // Credentials-file token store (tech plan §3). `get`/`signIn`/`rotate`/`delete`

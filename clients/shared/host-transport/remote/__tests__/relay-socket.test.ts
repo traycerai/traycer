@@ -72,6 +72,64 @@ function buildHandlers(): FakeHandlers {
   };
 }
 
+it("rejects a retired queued dial when only dialCurrent is supplied", () => {
+  class QueuedSocket extends FakeSocket {
+    admitted = () => true;
+    setDialAdmission(check: () => boolean): void {
+      this.admitted = check;
+    }
+  }
+
+  let current = true;
+  const socket = new QueuedSocket();
+  const relay = new RelaySocket({
+    attachBaseUrl: "wss://relay.test/attach",
+    grantJws: "original",
+    previousLeg: null,
+    resumeClaim: null,
+    webSocketFactory: { create: () => socket },
+    handlers: buildHandlers(),
+    dialCurrent: () => current,
+  });
+  try {
+    expect(socket.admitted()).toBe(true);
+    current = false;
+    expect(socket.admitted()).toBe(false);
+  } finally {
+    relay.close(1000, "test-teardown");
+  }
+});
+
+describe("RelaySocket.sendReauth", () => {
+  it.each(["closed", "withheld", "sent"])(
+    "reports %s as a boolean",
+    (outcome) => {
+      const socket = new FakeSocket();
+      const relay = new RelaySocket({
+        attachBaseUrl: "wss://relay.test/attach",
+        grantJws: "original",
+        previousLeg: null,
+        resumeClaim: null,
+        webSocketFactory: { create: () => socket },
+        handlers: buildHandlers(),
+        permit: ({ kind }) => kind !== "reauth" || outcome !== "withheld",
+      });
+      try {
+        socket.onopen?.({ type: "open" });
+        if (outcome === "closed") relay.close(1000, "done");
+        expect(relay.sendReauth("fresh")).toBe(outcome === "sent");
+        expect(socket.sent).toEqual(
+          outcome === "sent"
+            ? [JSON.stringify({ type: "reauth", grant: "fresh" })]
+            : [],
+        );
+      } finally {
+        relay.close(1000, "test-teardown");
+      }
+    },
+  );
+});
+
 describe("RelaySocket.pokeKeepalive", () => {
   let socket: FakeSocket;
   let factory: IStreamWebSocketFactory;

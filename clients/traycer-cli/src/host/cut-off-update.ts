@@ -62,6 +62,7 @@ export async function restoreInstallOfCutOffUpdate(
           );
           return;
         case "no-aside":
+        case "held":
         case "none-usable":
           logger.warn(
             "Host start found no usable install: the machine went down while an update was replacing it",

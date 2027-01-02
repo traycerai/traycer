@@ -503,7 +503,7 @@ function preOpenCredentialWait(
   endsAt: number | null,
 ): {
   /** Every status the stream reports, so the first `open` is seen. */
-  readonly saw: (status: StreamConnectionStatus) => void;
+  readonly saw: (status: StreamConnectionStatus) => boolean;
   /** Whether this status is waited out rather than ending the command. */
   readonly waits: (
     status: StreamConnectionStatus,
@@ -526,9 +526,11 @@ function preOpenCredentialWait(
   };
   return {
     saw: (status) => {
-      if (status !== "open") return;
-      opened = true;
-      end();
+      if (status === "open") {
+        opened = true;
+        end();
+      }
+      return opened;
     },
     waits: (status, retryCause) => {
       if (
@@ -672,8 +674,20 @@ function runDeleteCommand(
         // Statuses decide; backoff adds nothing here.
         onBackoffEntered: () => {},
         onConnectionStatus: ({ status, reason, retryCause }) => {
-          preOpen.saw(status);
+          const opened = preOpen.saw(status);
           if (status === "connecting" || status === "open") return;
+          if (
+            !opened &&
+            retryCause?.recovery?.reason === "registration_superseded"
+          ) {
+            finish({
+              kind: "settled",
+              deleted: false,
+              declined: null,
+              error: fatalClose(retryCause),
+            });
+            return;
+          }
           if (preOpen.waits(status, retryCause)) return;
           const admissionError = retryCause
             ? localTeamAdmissionCliError(retryCause)

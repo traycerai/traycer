@@ -70,6 +70,10 @@ vi.mock(
   },
 );
 
+const admission = vi.hoisted(() => ({
+  current: null as RemoteRegistration | null,
+}));
+
 vi.mock("@/lib/host/runtime", () => {
   const spine = () => {
     if (globalClientRef.value === null) {
@@ -90,6 +94,12 @@ vi.mock("@/lib/host/runtime", () => {
       return globalClientRef.requester ?? spine();
     },
     useHostBinding: () => ({ hostClient: spine(), hostId: null }),
+    getHostBindingSnapshot: () => ({
+      directory: {
+        registrationOf: (row: HostDirectoryEntry) =>
+          registrationFor(row, admission.current),
+      },
+    }),
   };
 });
 
@@ -112,6 +122,11 @@ import {
   useHostStreamClientBindingFor,
   useHostStreamClientFor,
 } from "@/hooks/host/use-host-stream-client-for";
+import {
+  admittedRegistration,
+  registrationFor,
+} from "@/lib/host/test-support/admitted-registration";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -567,7 +582,7 @@ describe("useHostStreamClientFor", () => {
     expect(closeSpy.mock.contexts[1]).toBe(second);
   });
 
-  it("reopens a sole holder's stream when its remote's owner becomes a team, and leaves a stream another holder shares to the host", () => {
+  it("reopens a sole holder's stream when its remote's owner becomes a team, and never hands on the stream another holder keeps", () => {
     const transportSessions: ControllableSession[] = [];
     const opened: Array<
       CreateRemoteTransportOptions<HostRpcRegistry, HostStreamRpcRegistry>
@@ -623,18 +638,18 @@ describe("useHostStreamClientFor", () => {
     expect(transportSessions[0].closeCalls).toBe(1);
     expect(opened[1]?.hostTokens).toBe(runnerHost.hostTokens);
 
-    // The client cache keys no owner, so a shared stream is ended by the host's close.
     const sibling = renderHook(
       ({ target }) => useHostStreamClientFor(target, null),
       { initialProps: { target: teamEntry } },
     );
     expect(sibling.result.current).toBe(reopened);
     soleSurface.rerender({ target: personalEntry });
-    expect(soleSurface.result.current).toBe(reopened);
-    expect(transportSessions).toHaveLength(2);
+    expect(soleSurface.result.current).not.toBe(reopened);
+    expect(transportSessions).toHaveLength(3);
     expect(transportSessions[1].closeCalls).toBe(0);
 
     soleSurface.unmount();
+    expect(transportSessions[2].closeCalls).toBe(1);
     expect(transportSessions[1].closeCalls).toBe(0);
     sibling.unmount();
     expect(transportSessions[1].closeCalls).toBe(1);
@@ -812,6 +827,7 @@ describe("a live stream on a transient host client", () => {
     globalClientRef.value = null;
     resetHostStreamClientCacheForTest();
     mocks.createRemoteHostTransport.mockReset();
+    admission.current = null;
     useAuthStore.getState().setSignedOut();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -916,6 +932,10 @@ describe("a live stream on a transient host client", () => {
       field: "owner's kind",
       next: { ...TEAM_HOST, owner: { kind: "user", id: teamOwner.id } },
     },
+    {
+      field: "registration",
+      next: { ...TEAM_HOST, registrationRevision: "7" },
+    },
     { field: "public key", next: { ...TEAM_HOST, publicKey: "rotated-key" } },
     {
       field: "relay address",
@@ -925,11 +945,166 @@ describe("a live stream on a transient host client", () => {
   ])("reopens on a new client when the host's $field changes", ({ next }) => {
     const surface = renderSubscriber(TEAM_HOST, false);
 
+    admission.current = admittedRegistration(next);
     surface.rerender({ target: next });
     expect(ledger()).toEqual([RELEASED, LIVE]);
 
     surface.unmount();
     expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it.each([
+    {
+      name: "another owner's",
+      next: { owner: { ...teamOwner, id: "team-b" } },
+    },
+    { name: "an ended access's", next: { access: 2 } },
+    {
+      name: "an earlier registration's",
+      next: { registrationRevision: "8" },
+    },
+  ])("never hands on $name client that a sibling still holds", ({ next }) => {
+    const one = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    const two = { ...one, ...next };
+    admission.current = admittedRegistration(one);
+    const sibling = renderSubscriber(one, false);
+    const surface = renderSubscriber(one, false);
+    surface.result.current?.pin();
+    expect(transports).toHaveLength(1);
+
+    admission.current = admittedRegistration(two);
+    surface.rerender({ target: two });
+    expect(surface.result.current?.client).not.toBe(
+      sibling.result.current?.client,
+    );
+    expect(transports).toHaveLength(2);
+  });
+
+  it("shows no client of an earlier computer, not even in the first render of the new one", () => {
+    const one = { ...TEAM_HOST, registrationRevision: undefined };
+    admission.current = admittedRegistration(one);
+    const rendered: Array<readonly [string, unknown]> = [];
+    const surface = renderHook(
+      ({ target }: { readonly target: RemoteHostDirectoryEntry }) => {
+        const binding = useHostStreamClientBindingFor(target, null);
+        rendered.push([target.hostId, binding?.client ?? null]);
+      },
+      { initialProps: { target: one } },
+    );
+    const before = rendered.at(-1)?.[1];
+    expect(before).not.toBeNull();
+
+    const two = { ...one, hostId: "host-second" };
+    admission.current = admittedRegistration(two);
+    surface.rerender({ target: two });
+
+    const under = rendered.filter(([hostId]) => hostId === "host-second");
+    expect(under[0][1]).toBeNull();
+    expect(under.map(([, client]) => client)).not.toContain(before);
+    expect(under.at(-1)?.[1]).not.toBeNull();
+  });
+
+  it("shows no client of the earlier access, not even in the first render of the new one", () => {
+    const one = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    admission.current = admittedRegistration(one);
+    const rendered: Array<readonly [number | undefined, unknown]> = [];
+    const surface = renderHook(
+      ({ target }: { readonly target: RemoteHostDirectoryEntry }) => {
+        const binding = useHostStreamClientBindingFor(target, null);
+        rendered.push([target.access, binding?.client ?? null]);
+      },
+      { initialProps: { target: one } },
+    );
+    const before = rendered.at(-1)?.[1];
+    expect(before).not.toBeNull();
+
+    const two = { ...one, access: 2 };
+    admission.current = admittedRegistration(two);
+    surface.rerender({ target: two });
+
+    const under = rendered.filter(([access]) => access === 2);
+    expect(under[0][1]).toBeNull();
+    expect(under.map(([, client]) => client)).not.toContain(before);
+    expect(under.at(-1)?.[1]).not.toBeNull();
+  });
+
+  it("asks for the live admission on a cache hit too, and leaves who is attached alone", () => {
+    const one = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    admission.current = admittedRegistration(one);
+    const attached = renderSubscriber(one, false);
+    admission.current = null;
+    expect(renderSubscriber(one, false).result.current).toBeNull();
+    attached.rerender({ target: { ...one, version: "2.1.0" } });
+    expect(attached.result.current).not.toBeNull();
+    expect(ledger()).toEqual([LIVE]);
+  });
+
+  it("rejects a stale render with a different live revision", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7" };
+    admission.current = admittedRegistration({
+      ...numbered,
+      registrationRevision: "12",
+    });
+    renderSubscriber(numbered, false);
+    expect(mocks.createRemoteHostTransport).not.toHaveBeenCalled();
+  });
+
+  it("releases the subscribed stream when access changes while a row is withheld", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    admission.current = admittedRegistration(numbered);
+    const surface = renderSubscriber(numbered, false);
+    const withheld: HostDirectoryEntry = {
+      hostId: numbered.hostId,
+      label: numbered.label,
+      owner: numbered.owner,
+      kind: "remote",
+      withheld: true,
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      access: 1,
+    };
+    admission.current = null;
+    surface.rerender({ target: withheld });
+    expect(ledger()).toEqual([LIVE]);
+    surface.rerender({ target: { ...withheld, access: 2 } });
+    expect(ledger()).toEqual([RELEASED]);
+    expect(surface.result.current).toBeNull();
+  });
+
+  it("keeps a subscribed stream through a display-only listing", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7" };
+    admission.current = admittedRegistration(numbered);
+    const surface = renderSubscriber(numbered, false);
+    expect(ledger()).toEqual([LIVE]);
+    admission.current = null;
+    surface.rerender({
+      target: {
+        hostId: numbered.hostId,
+        label: numbered.label,
+        owner: numbered.owner,
+        kind: "remote",
+        withheld: true,
+        websocketUrl: null,
+        version: null,
+        transportDialability: "not-dialable",
+      },
+    });
+    expect(ledger()).toEqual([LIVE]);
+  });
+
+  it("opens a numbered computer under its live admission, and not without one", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7" };
+    const refused = renderSubscriber(numbered, false);
+    expect(refused.result.current).toBeNull();
+    expect(mocks.createRemoteHostTransport).not.toHaveBeenCalled();
+    refused.unmount();
+
+    admission.current = admittedRegistration(numbered);
+    renderSubscriber(numbered, false);
+    expect(mocks.createRemoteHostTransport).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ registration: admission.current }),
+    );
   });
 
   it("replaces an active keyless binding with a hybrid transport when the directory learns K", () => {

@@ -26,16 +26,10 @@ import {
 import {
   isWithinRelayFuseGrace,
   relayFleetRoute,
-  type HostListFetchResult,
-  type HostRegistryCheck,
-  type HostRegistryResult,
+  type BlockedHost,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  applyHostKeyPinsGuarded,
-  heldHostPqKey,
-  isHostKeyRowAdmitted,
-  observeHostPqKeySignals,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+import { sameHostStaticKey } from "@traycer-clients/shared/host-client/host-key-pin";
+import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostListItem,
@@ -52,13 +46,17 @@ import type {
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import { config } from "../../config";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
-import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
-import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
+import {
+  directoryLogin,
+  readDesktopDirectory,
+  registeredHostList,
+  type DesktopView,
+  type ListTransport,
+} from "../host/registered-host-list";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
 import type {
   IpcDesktopAuthSession,
@@ -178,33 +176,7 @@ export interface DesktopHostFleetSourceOptions {
   readonly authSession: IpcDesktopAuthSession;
   readonly host: IpcHostLifecycle;
   /** `fetchRegisteredHostsUnpinned` in production; a double in tests. */
-  readonly listRegisteredHosts: (
-    authnBaseUrl: string,
-    bearerToken: string,
-    read: ListRead,
-    check: HostRegistryCheck | void,
-  ) => Promise<HostRegistryResult>;
-  /**
-   * Hands the FULL registry rows to whoever needs them for display, once per
-   * adopted read: the rows this port serves after it, every scope merged (see
-   * {@link RegistryScope}), so a push never shows windows a fleet without the
-   * team rows the last bearer read found.
-   *
-   * This is what makes main's cadence serve both consumers from ONE request.
-   * The authority needs ids; every window needs the rows (names, connectivity,
-   * update state) it used to fetch for itself. Rather than stand up a second
-   * poll - the exact duplication connection registry §6 says to collapse -
-   * this port publishes what it has already read, and the two projections
-   * diverge AFTER the single fetch.
-   *
-   * The snapshot half below is deliberately NOT widened to carry these rows:
-   * `HostFleetSnapshot` has no channel for a status DTO, which is invariant 5
-   * enforced by construction, and that stays true.
-   *
-   * Required rather than optional: a composition that forgets it produces an
-   * app whose windows silently stop learning about registry changes, which is
-   * not a failure anything reports.
-   */
+  readonly listRegisteredHosts: ListTransport;
   readonly publishRegistryResponse: (push: RegisteredHostsPush) => void;
   /**
    * This machine's clock, for stamping when a registry read started.
@@ -218,55 +190,6 @@ export interface DesktopHostFleetSourceOptions {
   readonly reportListActivity?: (counts: Record<string, number>) => void;
 }
 
-export type VerificationFleetReadResult =
-  | {
-      readonly kind: "result";
-      readonly result: HostListFetchResult;
-      readonly adoptedInFleetRevision: number | null;
-    }
-  | { readonly kind: "superseded" };
-
-/**
- * Maximum age for claiming a verification-triggered read that already finished
- * right before the renderer's post-verification `listRegisteredHosts` arrived.
- * One-shot and cleared on any newer read or credential change so manual
- * refreshes never receive stale rows.
- */
-const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
-
-/**
- * The authority's fleet port on desktop: WHICH hosts exist and which one is
- * this machine's - and deliberately nothing else.
- *
- * The registry response carries a full status DTO per row (connectivity,
- * viewer reachability, update state). NONE of it is projected here. The
- * snapshot type has no channel for it, so a DTO flip cannot reach a lease
- * verdict by any path - which is invariant 5 ("cloud verdicts are
- * display/bootstrap only") enforced by construction rather than by care.
- *
- * Race rules the contract requires of this port:
- *
- *  - `{localHostId, hosts}` is ONE atomic tuple per snapshot: both are
- *    resolved before anything is published, never composed from two reads.
- *  - `onChanged` delivers the snapshot itself, so subscribe-before-read
- *    cannot lose a change.
- *  - `revision` is process-lifetime monotonic and never resets, including
- *    across sign-out.
- *  - Every snapshot is stamped with the identity generation captured when its
- *    FETCH STARTED, so a late account-A completion is rejected by the engine
- *    however high its revision is.
- *  - Rows are held and ordered PER SCOPE ({@link RegistryScope}). The local
- *    host's push speaks for the personal rows alone and replaces only those;
- *    the user-bearer read is the one reader of the team rows, and speaks for
- *    every row it returns. A push can displace a team row only by
- *    listing that same computer as personal.
- *
- * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
- * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
- * point: this port owns HOW a registry read becomes a fleet snapshot, and the
- * broadcast module owns WHEN one happens and who else hears it. Its ticks
- * go through refresh and follow the same ordering rules.
- */
 export class DesktopHostFleetSource implements HostFleetSource {
   private readonly checks = new ListCheckReader({
     bytes: BASE_TOTAL_BYTES,
@@ -279,135 +202,35 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
-  private registryPublishRevision = 0;
-  /** The registry rows this port serves, held per scope. */
-  private readonly rows: Record<RegistryScope, readonly HostListItem[]> = {
-    personal: [],
-    team: [],
+  private publication: { revision: number; verifiedAt: number | null } = {
+    revision: 0,
+    verifiedAt: null,
   };
-  /** Absence is authoritative only for one current, full bearer answer. */
-  private completeRegistry: {
-    readonly generation: number;
-    readonly hostIds: readonly string[];
-    readonly session: VerifiedDesktopAuthSessionSnapshot;
-  } | null = null;
+  private view: DesktopView | null = null;
+  private rawIds = new Set<string>();
+  private blocked: BlockedHost[] = [];
+  private readonly status = new Map<string, HostListItem>();
+  private observedAt = Number.NEGATIVE_INFINITY;
+  private confirming: Promise<void> | null = null;
   private localHostId: string | null = null;
-  /**
-   * Monotonic refresh sequence (same-identity ordering). The generation stamp
-   * orders completions ACROSS identities; within one identity, two overlapping
-   * refreshes (the 60s poll racing a registration's fire-and-forget refresh)
-   * complete in network order, and adopting the older completion last would
-   * resurrect rows the newer one removed - a deregistered host reappearing in
-   * the authority for up to a full poll interval. Stamped at fetch START,
-   * adopted only if no newer same-generation completion beat it.
-   *
-   * ⚠ ORDERING WITHOUT IN-FLIGHT DEDUPE IS THE DESIGN, NOT A MISSING
-   * OPTIMIZATION. A 60s poll racing a deregistration can cost an extra
-   * fetch. Per-scope watermarks prevent an older completion from undoing
-   * a newer one.
-   *
-   * What coalescing would cost is a correctness property, and it is one this
-   * port has already been bitten by. Callers refresh BECAUSE something
-   * changed - a registration, a deregistration, an identity change. Serving
-   * such a caller from a fetch that started BEFORE the change it is reacting
-   * to returns pre-change data, and the request that would have observed the
-   * change never happens. The seq watermark cannot catch that: the stale
-   * completion genuinely IS the newest completion of the only in-flight fetch,
-   * so the guard agrees with it rather than declining it.
-   *
-   * localIdentitySeq protects an identity changed during the fetch from
-   * being overwritten by its earlier value. No equivalent counter can
-   * recover a row change hidden by a coalesced read.
-   */
   private refreshSeq = 0;
-  /**
-   * Monotonic LOCAL-IDENTITY sequence, and deliberately not the same counter
-   * as `refreshSeq`.
-   *
-   * `this.localHostId` has TWO writers - a full `refresh()`, which reads the
-   * id before its registry fetch and adopts it after, and
-   * `refreshLocalIdentity()`, which reads and adopts with no fetch in between.
-   * `refreshSeq` orders refreshes against each other only, so a local-identity
-   * change that landed DURING a refresh's fetch was published first and then
-   * overwritten by the id that refresh had read before the request: the
-   * authority classified the stale host as local and this machine as remote
-   * until the next host event or the 60s poll.
-   *
-   * Stamped at the moment each read STARTS, so the most recently OBSERVED disk
-   * state wins regardless of completion order, and adopted independently of
-   * the row projection - a refresh whose rows are current may still carry a
-   * superseded id, and only the id is declined.
-   */
   private localIdentitySeq = 0;
   private adoptedLocalIdentitySeq = 0;
   private readonly listeners = new Set<(snapshot: HostFleetSnapshot) => void>();
   private readonly readFailedListeners = new Set<
     (identityGeneration: number) => void
   >();
-  /**
-   * The newest adopted read, PER SCOPE: its `refreshSeq` and its read TIME.
-   *
-   * `refreshSeq` orders answers by when they were REQUESTED here, which is the
-   * right rule for two of this port's own fetches and the wrong one the moment
-   * a second reader appears. A pushed snapshot is handed over when the
-   * subscription opens, and the rows in it were read by the host up to a full
-   * interval earlier: it arrives newest and observed oldest. Ordering on
-   * arrival let it overwrite a poll that had already landed, so a host
-   * deregistered in between came back until the host's next read.
-   *
-   * So adoption is ordered by when the registry was OBSERVED, and both rules
-   * stand: `readAtMs` rejects an older observation, `seq` still rejects an
-   * older request. Advanced only where rows are actually adopted.
-   *
-   * Per scope because the two readers do not read the same rows. One
-   * watermark let whichever reader landed last fence out the other's scope: a
-   * bearer read that went out before a push landed was dropped whole, team
-   * rows included, though no push ever carries one - so while the push ran,
-   * the team rows were whatever the last bearer read to beat every push had
-   * said. Each scope is fenced only by the reads that speak for it.
-   *
-   * NOT reset on an identity change, deliberately. Resetting would re-open the
-   * hole across an account switch - a push carrying rows read in the previous
-   * account's era could win again - and what not resetting costs is bounded
-   * and covered: a newly signed-in account whose host replays a snapshot older
-   * than the last adopted read is declined, and the bearer read serves the
-   * fleet until the host's next read supersedes it.
-   */
-  private readonly watermarks: Record<RegistryScope, ScopeWatermark> = {
-    personal: {
-      seq: 0,
-      readAtMs: Number.NEGATIVE_INFINITY,
-      replayFloorMs: Number.NEGATIVE_INFINITY,
-      generation: null,
-    },
-    team: {
-      seq: 0,
-      readAtMs: Number.NEGATIVE_INFINITY,
-      replayFloorMs: Number.NEGATIVE_INFINITY,
-      generation: null,
-    },
-  };
   private readonly identitySubscription: SelectionSubscription;
   private readonly onHostChange: () => void;
   private readonly onCredentialChange: () => void;
   private lastAuthVerified: boolean;
-  private reissuedForSession: VerifiedDesktopAuthSessionSnapshot | null = null;
-  private pendingVerificationRead: {
-    readonly session: VerifiedDesktopAuthSessionSnapshot;
-    readonly promise: Promise<VerificationFleetReadResult>;
-    readonly settle: (outcome: VerificationFleetReadResult) => void;
-    joined: boolean;
-  } | null = null;
-  private completedVerificationRead: {
-    readonly session: VerifiedDesktopAuthSessionSnapshot;
-    readonly result: Extract<VerificationFleetReadResult, { kind: "result" }>;
-    readonly adoptedAtMs: number;
-  } | null = null;
+  private bearer: string | null;
   private disposed = false;
 
   constructor(options: DesktopHostFleetSourceOptions) {
     this.options = options;
     this.lastAuthVerified = options.authSession.get().verified;
+    this.bearer = options.authSession.get().token;
     this.currentSnapshot = {
       revision: this.revisionCounter,
       identityGeneration: options.identity.current().generation,
@@ -424,11 +247,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // the machine, but its MEMBERSHIP belongs to an account, and the new
       // one has not been read yet. The refresh that follows lands as an
       // ordinary fleet shift.
-      this.rows.personal = [];
-      this.rows.team = [];
-      this.completeRegistry = null;
+      this.clearDirectory();
       this.localHostId = null;
-      this.reissuedForSession = null;
+      this.bearer = this.options.authSession.get().token;
       this.lastAuthVerified = this.options.authSession.get().verified;
       this.publish();
       void this.refresh();
@@ -438,33 +259,20 @@ export class DesktopHostFleetSource implements HostFleetSource {
     };
     this.onCredentialChange = () => {
       this.credentialGeneration++;
+      this.publication.verifiedAt = null;
       this.checks.clear();
       const snapshot = this.options.authSession.get();
-      this.completedVerificationRead = null;
-      if (
-        this.pendingVerificationRead !== null &&
-        this.pendingVerificationRead.session !== snapshot
-      ) {
-        const displaced = this.pendingVerificationRead;
-        this.pendingVerificationRead = null;
-        displaced.settle({ kind: "superseded" });
-      }
-      if (
-        this.completeRegistry !== null &&
-        this.completeRegistry.session !== snapshot
-      ) {
-        this.completeRegistry = null;
-        this.publish();
-      }
-      // Provisional cold launch and offline recovery establish the user
-      // identity as `unverified` first, where the identity-change refresh
-      // declines the registry read. Re-read as soon as verification lands
-      // rather than waiting for the 60s poll.
-      const wasVerified = this.lastAuthVerified;
+      const replaced = !sameSignInSession(this.bearer, snapshot.token);
+      const verified = this.lastAuthVerified;
       this.lastAuthVerified = snapshot.verified;
-      if (!wasVerified && snapshot.verified) {
-        void this.startVerificationRefresh(snapshot);
+      this.bearer = snapshot.token;
+      if (verified && (!snapshot.verified || replaced)) {
+        const hadView = this.view !== null;
+        this.clearDirectory();
+        if (hadView) this.publish();
       }
+      if (snapshot.verified && (!verified || replaced))
+        void this.refresh("desktop-verify:cold-start");
     };
     options.authSession.on("change", this.onCredentialChange);
     options.host.on("change", this.onHostChange);
@@ -496,138 +304,31 @@ export class DesktopHostFleetSource implements HostFleetSource {
     };
   }
 
-  /**
-   * Joins the currently in-flight verification-triggered registry read (or
-   * claims one that just adopted within `VERIFICATION_READ_CLAIM_WINDOW_MS`)
-   * for the exact verified `session` snapshot, returning its pin-admitted
-   * result and whether the fleet already adopted it so the renderer's
-   * post-verification recovery does not issue a duplicate `GET /api/v3/hosts`
-   * or follow-up `refreshHostFleet`. Returns `null` once claimed, superseded,
-   * expired, or when `session` does not match, so later refreshes always fetch
-   * fresh rows.
-   */
-  joinPendingVerificationRead(
-    session: VerifiedDesktopAuthSessionSnapshot,
-  ): Promise<VerificationFleetReadResult> | null {
-    if (this.disposed) return null;
-    if (
-      this.pendingVerificationRead !== null &&
-      this.pendingVerificationRead.session === session
-    ) {
-      this.activity.count("desktop-verify:cold-start", "join", 1);
-      this.pendingVerificationRead.joined = true;
-      return this.pendingVerificationRead.promise;
-    }
-    const completed = this.completedVerificationRead;
-    if (completed === null) return null;
-    if (completed.session !== session) return null;
-    this.completedVerificationRead = null;
-    if (
-      this.options.authSession.get() !== session ||
-      this.completeRegistry === null ||
-      this.completeRegistry.session !== session ||
-      completed.result.adoptedInFleetRevision === null ||
-      completed.result.adoptedInFleetRevision !==
-        this.registryPublishRevision ||
-      this.options.now() - completed.adoptedAtMs >
-        VERIFICATION_READ_CLAIM_WINDOW_MS ||
-      completed.result.result.kind !== "ok" ||
-      !completed.result.result.response.hosts.every((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      )
-    ) {
-      return null;
-    }
-    this.activity.count("desktop-verify:cold-start", "cache", 1);
-    return Promise.resolve(completed.result);
+  private clearDirectory(): void {
+    this.refreshSeq++;
+    this.publication.verifiedAt = null;
+    this.view = null;
+    this.rawIds.clear();
+    this.blocked = [];
+    this.status.clear();
+    this.confirming = null;
   }
 
-  private async startVerificationRefresh(
-    session: VerifiedDesktopAuthSessionSnapshot,
-  ): Promise<void> {
-    if (this.disposed) return;
-    this.reissuedForSession = session;
-    const displaced = this.pendingVerificationRead;
-    this.pendingVerificationRead = null;
-    displaced?.settle({ kind: "superseded" });
-    const joined = Promise.withResolvers<VerificationFleetReadResult>();
-    let settled = false;
-    const pending = {
-      session,
-      promise: joined.promise,
-      settle: (outcome: VerificationFleetReadResult): void => {
-        if (settled) return;
-        settled = true;
-        const wasActive = this.pendingVerificationRead === pending;
-        if (wasActive) {
-          this.pendingVerificationRead = null;
-        }
-        if (
-          !pending.joined &&
-          outcome.kind === "result" &&
-          outcome.adoptedInFleetRevision !== null &&
-          outcome.result.kind === "ok" &&
-          !this.disposed &&
-          this.options.authSession.get() === session &&
-          wasActive
-        ) {
-          this.completedVerificationRead = {
-            session,
-            result: outcome,
-            adoptedAtMs: this.options.now(),
-          };
-        }
-        joined.resolve(outcome);
-      },
-      joined: false,
-    };
-    this.completedVerificationRead = null;
-    this.pendingVerificationRead = pending;
-    try {
-      await this.refreshWith(null, pending.settle);
-    } catch (error: unknown) {
-      this.options.log.warn("[selection-fleet] registry refresh threw", {
-        error: String(error),
-      });
-      pending.settle({
-        kind: "result",
-        result: { kind: "network-error" },
-        adoptedInFleetRevision: null,
-      });
-    } finally {
-      if (this.pendingVerificationRead === pending) {
-        this.pendingVerificationRead = null;
-      }
-      pending.settle({ kind: "superseded" });
-    }
+  confirmsAbsent(id: string): boolean {
+    return (
+      this.view?.kind === "complete" &&
+      !!this.view.enumerate() &&
+      this.view.lookup(id).kind === "absent"
+    );
   }
 
-  /**
-   * Re-reads this machine's identity and the account's registry rows, then
-   * publishes the result. A failed registry read keeps known membership
-   * and can still publish the local identity read from disk.
-   *
-   * Refresh must never reject. Contain thrown reads here so they cannot escape
-   * a background refresh or turn a successful operation into a failed renderer
-   * invoke.
-   *
-   * Failing to refresh costs one stale cycle, which the next identity change,
-   * local-host change or explicit call re-reads anyway. The outcome says which
-   * happened, for the one caller that acts on it (the renderer's directory,
-   * through the `refreshFleet` invoke); a throw is `unavailable`.
-   */
   async refresh(trigger: ListRead | void): Promise<FleetRefreshOutcome> {
-    if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null, null, trigger);
+      return await this.refreshWith(
+        trigger ?? "desktop-fleet:reconcile",
+        false,
+      );
     } catch (error: unknown) {
-      // WARN, not debug: this is now the single place a thrown refresh is
-      // reported anywhere in the process, so it must not be the quiet level.
-      // Contained must never decay into invisible.
       this.options.log.warn("[selection-fleet] registry refresh threw", {
         error: String(error),
       });
@@ -635,575 +336,255 @@ export class DesktopHostFleetSource implements HostFleetSource {
     }
   }
 
-  /**
-   * The same adoption, for rows this process did not fetch.
-   *
-   * The local host reads `GET /api/v3/hosts` for its own reasons and can push
-   * the answer (`local-host-inventory-subscription.ts`), which is one fewer
-   * read of the same lease. What arrives is a registry RESPONSE, identical in
-   * shape and provenance to the one `listRegisteredHosts` returns - so it goes
-   * through the same path rather than a second, subtly different one: the same
-   * identity generation captured before the local-identity read, the same
-   * `refreshSeq` ordering against a poll that may be in flight, the same
-   * signed-out and unverified branches, the same publish-then-adopt order.
-   *
-   * The subscription forwards only personal inventory. A push replaces the
-   * personal rows and leaves team rows to the account poll.
-   *
-   * TOTAL, like {@link refresh}: its caller is a stream callback with nobody
-   * to reject to.
-   */
+  // An inventory is a status hint. It cannot add, remove or change the
+  // owner or registration of a computer, even an apparently local one.
   async acceptPushedRows(read: PushedRegistryRead): Promise<void> {
-    if (this.disposed) return;
-    try {
-      await this.adoptRegistryResponse(read);
-    } catch (error: unknown) {
-      this.options.log.warn("[selection-fleet] pushed registry adopt threw", {
-        error: String(error),
-      });
+    const { generation } = this.options.identity.current();
+    if (
+      this.disposed ||
+      read.openedAtGeneration !== generation ||
+      read.readAtMs < this.observedAt
+    )
+      return;
+    if (!directoryLogin(this.options.authSession))
+      return this.refreshLocalIdentity();
+    let confirm = false;
+    let updated = false;
+    const groups = Map.groupBy(read.response.hosts, (row) => row.hostId);
+    for (const [id, group] of groups) {
+      const admission = this.view?.lookup(id);
+      const hint = group[0];
+      if (
+        group.length !== 1 ||
+        admission?.kind !== "present" ||
+        !sameInventoryRow(admission.row, hint)
+      ) {
+        confirm = true;
+        continue;
+      }
+      this.status.set(id, { ...admission.row, status: hint.status });
+      updated = true;
     }
+    if (updated) {
+      this.observedAt = read.readAtMs;
+      this.publishListing(generation);
+    }
+    if (
+      !confirm ||
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    if (!this.confirming) {
+      const pending = this.refreshWith("desktop-fleet:reconcile", true)
+        .then(
+          () => undefined,
+          () =>
+            this.options.log.warn(
+              "[selection-fleet] inventory confirmation failed",
+              {},
+            ),
+        )
+        .finally(() => {
+          if (this.confirming === pending) this.confirming = null;
+        });
+      this.confirming = pending;
+    }
+    await this.confirming;
   }
 
-  private async adoptRegistryResponse(read: PushedRegistryRead): Promise<void> {
-    await this.refreshWith(read, null);
-  }
-
-  /**
-   * One refresh, from a response this call fetches (`pushed === null`) or one
-   * the local host already read for us.
-   *
-   * The two share everything but the fetch, and that is the point: every race
-   * rule this port has - the generation captured before the local-identity
-   * read, `refreshSeq` ordering a push against a poll in flight, the
-   * signed-out and unverified branches, publishing before adopting - is a rule
-   * about ADOPTING registry rows, not about who read them.
-   */
   private async refreshWith(
-    pushed: PushedRegistryRead | null,
-    verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
-    trigger: ListRead | void,
+    read: ListRead,
+    unbased: boolean,
   ): Promise<FleetRefreshOutcome> {
-    if (pushed === null) {
-      this.completedVerificationRead = null;
-      if (verificationSink === null && this.pendingVerificationRead !== null) {
-        const displaced = this.pendingVerificationRead;
-        this.pendingVerificationRead = null;
-        displaced.settle({ kind: "superseded" });
-      }
+    if (this.disposed) return { kind: "superseded" };
+    const { identityKey, generation } = this.options.identity.current();
+    const seq = ++this.refreshSeq;
+    const identitySeq = ++this.localIdentitySeq;
+    const { authSession } = this.options;
+    const session = authSession.get();
+    if (!session.token) {
+      this.clearDirectory();
+      this.adoptedLocalIdentitySeq = identitySeq;
+      this.localHostId = null;
+      this.publish();
+      return { kind: "published" };
     }
-    // Stamped at fetch START (contract: "the generation this snapshot was
-    // FETCHED under"), so a completion that lands after an account switch is
-    // recognisably stale. The identity KEY is captured in the same read for
-    // the same reason: it is the account stamp the renderer push is fenced on,
-    // and reading it again after the await would name whoever is signed in
-    // when the response happens to land.
-    const identity = this.options.identity.current();
-    const generation = identity.generation;
-    if (pushed !== null && pushed.openedAtGeneration !== generation) {
-      // Rows read for an account this process has left. Checked BEFORE the
-      // await, so nothing about them is published, adopted, or even read from
-      // disk on their behalf: the generation this port would otherwise stamp
-      // them with is the CURRENT one, which is exactly the mis-attribution.
-      this.options.log.debug(
-        "[selection-fleet] dropped a push from a retired identity",
-        {
-          openedAtGeneration: pushed.openedAtGeneration,
-          generation,
-        },
-      );
-      return { kind: "superseded" };
-    }
-    this.refreshSeq += 1;
-    const seq = this.refreshSeq;
-    // The time the registry was OBSERVED, which is what adoption is ordered
-    // on. A fetch of our own is stamped HERE - at its start, before the await
-    // - so it is the moment this process went to look, not the moment the
-    // answer happened to land. A push brings the host's own read time with it.
-    const readAtMs = pushed === null ? this.options.now() : pushed.readAtMs;
-    // ONE read of the snapshot, not two: `token` and `verified` are committed
-    // together and a second `get()` could straddle a revoke, spending a bearer
-    // this snapshot had already disowned.
-    const authSnapshot = this.options.authSession.get();
-    const bearerToken = authSnapshot.token;
-    const isAuthorized = (): boolean => {
-      const live = this.options.authSession.get();
-      return (
-        live.verified &&
-        live.token !== null &&
-        (pushed !== null || live === authSnapshot)
-      );
-    };
-    if (bearerToken === null) {
-      // Signed out: the account fleet is empty, and the local host is not
-      // addressable without a credential context either. Stamped like any
-      // other observation so it supersedes an identity read still in flight,
-      // rather than being overwritten by one that started before the sign-out.
-      this.localIdentitySeq += 1;
-      // `readAtMs` here is this observation's own time, not a registry read's:
-      // signing out is a fact about the account learned right now, and it must
-      // supersede any read that observed the fleet before it - in every scope.
-      this.applyFetched(
-        generation,
-        seq,
-        this.localIdentitySeq,
-        null,
-        { personal: [], team: [] },
-        readAtMs,
-        null,
-        false,
-        null,
-      );
-      return this.fleetOutcome(generation, REGISTRY_SCOPES, null);
-    }
-    // Stamped BEFORE the read, so ordering follows what each read OBSERVED.
-    this.localIdentitySeq += 1;
-    const identitySeq = this.localIdentitySeq;
+    const login = directoryLogin(authSession);
     const localHostId = await this.readLocalHostId();
-    if (!authSnapshot.verified || !isAuthorized()) {
-      // `revokeVerification` deliberately keeps `status: "signed-in"` and the
-      // token - flattening either would sign sibling windows out - so a
-      // revoked bearer is indistinguishable from a live one by the `!== null`
-      // test above, and this poll runs every 60s. Unverified means authn has
-      // rejected the refresh credential, so the account registry is exactly
-      // what this bearer may no longer speak to; spending it here would keep
-      // asking the cloud for account membership with a credential the
-      // renderer has already withdrawn, and could still be answered when only
-      // the refresh half was rejected.
-      //
-      // The LOCAL host is kept, by the same rule the two failure arms below
-      // apply: it was read from disk, it is real and dialable whatever the
-      // registry says, and the offline plane is precisely what an unverified
-      // session still needs. Membership rows wait for a verified fetch; local
-      // usability does not. `browser-view-ipc.ts` gates its own cloud read on
-      // this flag the same way.
-      this.options.log.debug("[selection-fleet] unverified session", {
-        generation,
-      });
+    const active = () =>
+      !this.disposed &&
+      generation === this.options.identity.current().generation;
+    if (!active()) return { kind: "superseded" };
+    if (!login) {
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
-      if (pushed === null && authSnapshot.verified && !isAuthorized()) {
-        this.reissueIfInitialDiscoveryPending(generation);
-      }
       return { kind: "unavailable" };
     }
-    if (pushed !== null) {
-      // The host has already made the read this branch would make. It arrives
-      // with no `kind` to check because a snapshot IS the host's successful
-      // read - a host that could not read sends nothing, and a host serving
-      // rows it could not refresh marks them stale, which the subscription
-      // forwards anyway: they are still the freshest personal rows anyone has.
-      // It speaks for the personal scope alone (see `RegistryScope`).
-      const response = pushed.response;
-      await this.publishAndAdopt(
-        identity,
-        generation,
-        seq,
-        identitySeq,
-        localHostId,
-        scopeRows(response, PUSH_SCOPES),
-        readAtMs,
-        false,
-        isAuthorized,
-        null,
-        null,
-      );
-      return this.fleetOutcome(
-        generation,
-        PUSH_SCOPES,
-        isAuthorized() ? null : seq,
-      );
-    }
-    const read =
-      trigger ??
-      (verificationSink
-        ? "desktop-verify:cold-start"
-        : "desktop-fleet:reconcile");
-    // A pending newer read does not supersede this one. Recovery is owed
-    // while either scope can still accept the original observation.
     const current = () =>
-      !this.disposed &&
-      isAuthorized() &&
-      generation === this.options.identity.current().generation &&
-      REGISTRY_SCOPES.some((scope) => {
-        const mark = this.watermarks[scope];
-        return (
-          seq >= mark.seq &&
-          readAtMs >= readTimeFence(mark, { generation, bearer: true }, true)
-        );
-      });
-    let result: HostRegistryResult;
-    try {
-      result = await this.options.listRegisteredHosts(
-        this.options.authnBaseUrl,
-        bearerToken,
-        read,
-        identity.identityKey === null
+      active() && !login.authority.signal.aborted && seq === this.refreshSeq;
+    const superseded = (): FleetRefreshOutcome => {
+      // Losing cloud verification does not sign this machine out.
+      const now = authSession.get();
+      if (!now.verified && now.token === session.token)
+        this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
+      return active() && this.view && !login.authority.signal.aborted
+        ? { kind: "published" }
+        : { kind: "superseded" };
+    };
+    if (!current()) return superseded();
+    login.coverageLost = (revision) => {
+      if (!active() || login.authority.signal.aborted) return;
+      this.publication.verifiedAt = null;
+      if (this.currentSnapshot.registryComplete) this.publish();
+      if (!active() || login.authority.signal.aborted) return;
+      this.broadcast({ identityKey, coverageLost: revision });
+    };
+    const readAtMs = this.options.now();
+    const blocked: BlockedHost[] = [];
+    const rawIds = new Set<string>();
+    let published = 0;
+    const result = await readDesktopDirectory({
+      login,
+      caller: this,
+      current,
+      read,
+      blocked,
+      rawIds,
+      service: this.options.authnBaseUrl,
+      transport: this.options.listRegisteredHosts,
+      check:
+        unbased || !identityKey
           ? undefined
           : {
               reader: this.checks,
-              // Local identity I/O may reverse the order of HTTP dispatch.
               order: seq,
+              current,
               authority: [
                 "bearer",
-                identity.identityKey,
+                identityKey,
                 generation,
                 this.credentialGeneration,
               ],
-              current,
               fallback: (reason) => {
                 this.activity.count(read, `fallback-${reason}`, 1);
                 listVolume.note("hosts", "fallbacks");
               },
             },
-      );
-    } catch (error: unknown) {
-      // The cloud read failing must not cost the LOCAL host: its identity was
-      // already read from disk, and it is real and dialable whatever the
-      // registry says. Adopt-and-publish it before letting the error reach
-      // `refresh`'s containment, or a machine with a flaky network boots into
-      // "No host is available" for up to a full poll interval (60s) - the
-      // membership rows can wait for the next successful fetch, local
-      // usability cannot.
-      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
-      if (isAuthorized()) {
-        this.notifyReadFailed(generation, seq);
-      } else {
-        this.reissueIfInitialDiscoveryPending(generation);
-      }
-      throw error;
-    }
-    if (result.discarded) {
-      if (!isAuthorized()) this.reissueIfInitialDiscoveryPending(generation);
+      changed: (view) => {
+        if (!current()) return;
+        if (identitySeq >= this.adoptedLocalIdentitySeq) {
+          this.localHostId = localHostId;
+          this.adoptedLocalIdentitySeq = identitySeq;
+        }
+        if (readAtMs >= this.observedAt) this.status.clear();
+        this.observedAt = Math.max(readAtMs, this.observedAt);
+        this.view = view;
+        this.rawIds = new Set(rawIds);
+        this.blocked = [...blocked];
+        published = this.publication.revision + 1;
+        this.publishListing(generation);
+      },
+    });
+    if (!current() || result.kind === "discarded") {
       this.activity.count(read, "discard", 1);
-      return this.fleetOutcome(
-        generation,
-        REGISTRY_SCOPES,
-        isAuthorized() ? null : seq,
-      );
+      return superseded();
     }
-    if (result.kind !== "ok") {
-      this.options.log.debug("[selection-fleet] registry fetch failed", {
-        kind: result.kind,
-      });
-      // Same rule as the thrown arm above: a refused registry read keeps the
-      // known rows AND still adopts this machine's own identity.
+    if (result.kind === "failed") {
+      if (result.cause instanceof Error)
+        this.options.log.warn("[selection-fleet] registry refresh threw", {});
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
-      if (isAuthorized()) {
-        this.notifyReadFailed(generation, seq);
-        verificationSink?.({
-          kind: "result",
-          result,
-          adoptedInFleetRevision: null,
-        });
-      } else {
-        this.reissueIfInitialDiscoveryPending(generation);
-      }
+      for (const listener of [...this.readFailedListeners])
+        if (current()) listener(generation);
       return { kind: "unavailable" };
     }
-    try {
-      const adopted = await this.publishAndAdopt(
-        identity,
-        generation,
-        seq,
-        identitySeq,
-        localHostId,
-        scopeRows(result.response, REGISTRY_SCOPES),
-        readAtMs,
-        true,
-        isAuthorized,
-        authSnapshot,
-        verificationSink,
-      );
-      if (!adopted) this.activity.count(read, "discard", 1);
-      else {
-        // A push can win one scope during pinning or publication. Only the
-        // two watermarks from this very read authorize a combined base.
-        if (
-          REGISTRY_SCOPES.every((scope) => this.watermarks[scope].seq === seq)
-        )
-          result.candidate?.commit();
-        listVolume.note("hosts", "accepted");
-      }
-    } finally {
-      result.candidate?.discard();
-    }
-    return this.fleetOutcome(
-      generation,
-      REGISTRY_SCOPES,
-      isAuthorized() ? null : seq,
-    );
-  }
-
-  /**
-   * Published before the id projection is adopted. A completed read for a
-   * retired identity is dropped before key admission or publication.
-   *
-   * Both fences run per scope, and a read is published when ANY scope it
-   * speaks for is admitted. What a current-identity publish carries is the
-   * merged fleet the adoption is about to serve - the admitted scopes from
-   * this read, every other scope as held - so windows and the authority see
-   * one fleet.
-   */
-  private async publishAndAdopt(
-    identity: { readonly identityKey: string | null },
-    generation: number,
-    seq: number,
-    identitySeq: number,
-    localHostId: string | null,
-    scoped: ScopedRows,
-    readAtMs: number,
-    bearer: boolean,
-    isAuthorized: () => boolean,
-    authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
-    verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
-  ): Promise<boolean> {
+    // The live view can retain rows from earlier reads. Only the verification
+    // answer itself can serve the first window, and only once it has settled.
+    const live = this.view;
     if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
+      read === "desktop-verify:cold-start" &&
+      live &&
+      published === this.publication.revision &&
+      session === authSession.get() &&
+      Array.from(live.ids).length === rawIds.size &&
+      Array.from(rawIds).every((id) => {
+        const own = result.lookup(id);
+        const shown = live.lookup(id);
+        return (
+          own.kind === "present" &&
+          shown.kind === "present" &&
+          own.row === shown.row
+        );
+      })
     )
-      return false;
-    if (!isAuthorized()) {
-      if (bearer) this.reissueIfInitialDiscoveryPending(generation);
-      return false;
-    }
-    const isCurrent = (): boolean =>
-      !this.disposed &&
-      generation === this.options.identity.current().generation &&
-      isAuthorized();
-    const isScopeCurrent = (scope: RegistryScope): boolean =>
-      isCurrent() &&
-      this.admitScope(scope, scoped, true, seq, readAtMs, {
-        generation,
-        bearer,
-      }) !== null;
-    const current = isCurrent();
-    let admitted: ScopedRows = {
-      personal: this.admitScope("personal", scoped, current, seq, readAtMs, {
-        generation,
-        bearer,
-      }),
-      team: this.admitScope("team", scoped, current, seq, readAtMs, {
-        generation,
-        bearer,
-      }),
-    };
-    if (admitted.personal === null && admitted.team === null) {
-      return false;
-    }
-    const personal =
-      admitted.personal === null
-        ? null
-        : await applyHostKeyPinsGuarded(admitted.personal, () =>
-            isScopeCurrent("personal"),
-          );
-    if (!isCurrent()) {
-      if (bearer && !isAuthorized())
-        this.reissueIfInitialDiscoveryPending(generation);
-      return false;
-    }
-    const team =
-      admitted.team === null
-        ? null
-        : await applyHostKeyPinsGuarded(admitted.team, () =>
-            isScopeCurrent("team"),
-          );
-    if (!isCurrent()) {
-      if (bearer && !isAuthorized())
-        this.reissueIfInitialDiscoveryPending(generation);
-      return false;
-    }
-    if (isScopeCurrent("personal")) personal?.notify();
-    if (!isCurrent()) {
-      if (bearer && !isAuthorized())
-        this.reissueIfInitialDiscoveryPending(generation);
-      return false;
-    }
-    if (isScopeCurrent("team")) team?.notify();
-    if (!isCurrent()) {
-      if (bearer && !isAuthorized())
-        this.reissueIfInitialDiscoveryPending(generation);
-      return false;
-    }
-    const stillCurrent = isCurrent();
-    admitted = {
-      personal: this.admitScope(
-        "personal",
-        { personal: personal?.hosts ?? null, team: team?.hosts ?? null },
-        stillCurrent,
-        seq,
-        readAtMs,
-        { generation, bearer },
-      ),
-      team: this.admitScope(
-        "team",
-        { personal: personal?.hosts ?? null, team: team?.hosts ?? null },
-        stillCurrent,
-        seq,
-        readAtMs,
-        { generation, bearer },
-      ),
-    };
-    if (admitted.personal === null && admitted.team === null) {
-      return false;
-    }
-    if (stillCurrent) {
-      admitted = {
-        personal: this.admitScope("personal", admitted, true, seq, readAtMs, {
-          generation,
-          bearer,
-        }),
-        team: this.admitScope("team", admitted, true, seq, readAtMs, {
-          generation,
-          bearer,
-        }),
-      };
-      if (admitted.personal === null && admitted.team === null) {
-        return false;
-      }
-    }
-    const heldKeys = new Map<HostListItem, string | null>();
-    // A synchronous publication callback may learn or fence a key. Keep the
-    // per-row lookup cache only while the shared pin state is unchanged.
-    const stopObserving = observeHostPqKeySignals(() => heldKeys.clear());
+      this.publication.verifiedAt = this.options.now();
+    return { kind: "published" };
+  }
+
+  claimVerifiedFleet() {
+    const publication = this.publication;
+    if (publication.verifiedAt === null) return null;
+    const age = this.options.now() - publication.verifiedAt;
+    publication.verifiedAt = null;
+    if (age < 0 || age > 2_000 || !directoryLogin(this.options.authSession))
+      return null;
+    const listing = this.listing();
+    if (
+      !listing ||
+      publication !== this.publication ||
+      listing.response.hosts.length !== this.rawIds.size
+    )
+      return null;
+    return { ...listing, adoptedInFleetRevision: publication.revision };
+  }
+
+  private listing() {
+    if (!this.view) return null;
+    const listing = registeredHostList(this.view, this.blocked);
+    listing.response.hosts = listing.response.hosts.map((row) => {
+      const hint = this.status.get(row.hostId);
+      return hint &&
+        sameInventoryRow(row, hint) &&
+        row.registrationRevision === hint.registrationRevision
+        ? { ...row, status: hint.status }
+        : row;
+    });
+    return listing;
+  }
+
+  private broadcast(push: RegisteredHostsPush): void {
     try {
-      this.pruneUntrustedRows(heldKeys);
-      admitted = {
-        personal:
-          admitted.personal === null ? null : admittedRows(admitted.personal),
-        team: admitted.team === null ? null : admittedRows(admitted.team),
-      };
-      const publishedHosts = stillCurrent
-        ? this.mergedHosts(admitted)
-        : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
-      this.registryPublishRevision += 1;
-      const fleetRevision = this.registryPublishRevision;
-      this.options.publishRegistryResponse({
-        identityKey: identity.identityKey,
-        response: { hosts: publishedHosts },
-        fleetRevision,
-      });
-      if (!isCurrent()) {
-        if (bearer && !isAuthorized())
-          this.reissueIfInitialDiscoveryPending(generation);
-        return false;
-      }
-      this.pruneUntrustedRows(heldKeys);
-      admitted = {
-        personal:
-          admitted.personal === null ? null : admittedRows(admitted.personal),
-        team: admitted.team === null ? null : admittedRows(admitted.team),
-      };
-      const adopted = this.applyFetched(
-        generation,
-        seq,
-        identitySeq,
-        localHostId,
-        admitted,
-        readAtMs,
-        scoped,
-        bearer,
-        heldKeys,
+      this.options.publishRegistryResponse(push);
+    } catch {
+      this.options.log.warn(
+        "[selection-fleet] registry publication failed",
+        {},
       );
-      if (verificationSink !== null && authSnapshot !== null) {
-        const adoptedInFleet =
-          this.completeRegistry !== null &&
-          this.completeRegistry.session === authSnapshot &&
-          this.registryPublishRevision === fleetRevision;
-        verificationSink({
-          kind: "result",
-          result: {
-            kind: "ok",
-            response: registeredHostList({
-              hosts: this.mergedHosts(admitted),
-              // Never describe a row from a superseded scope as blocked.
-              offered: [
-                ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
-                ...(admitted.team === null ? [] : (scoped.team ?? [])),
-              ],
-              changedStaticKeys: new Set([
-                ...(personal?.changedStaticKeys ?? []),
-                ...(team?.changedStaticKeys ?? []),
-              ]),
-              userId: authSnapshot.profile?.userId,
-              staging: config.environment === "staging",
-            }),
-          },
-          adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
-        });
-      }
-      return adopted;
-    } finally {
-      stopObserving();
     }
   }
 
-  /**
-   * This read's rows for `scope`, or null when it does not speak for the
-   * scope or a newer read of the scope has already been adopted.
-   *
-   * The read-time fence is {@link readTimeFence}: a push is held to every
-   * mark, the cross-account replay floor included; a bearer read for the
-   * current identity only to marks that identity's own adoptions set.
-   */
-  private admitScope(
-    scope: RegistryScope,
-    scoped: ScopedRows,
-    currentIdentity: boolean,
-    seq: number,
-    readAtMs: number,
-    read: { readonly generation: number; readonly bearer: boolean },
-  ): readonly HostListItem[] | null {
-    const rows = scoped[scope];
-    if (rows === null) return null;
-    const watermark = this.watermarks[scope];
-    if (readAtMs < readTimeFence(watermark, read, currentIdentity)) {
-      // An answer that observed the scope EARLIER than one already adopted.
-      // Declined before the publish, not just before the adoption: the renderer
-      // push is the display half of the same fact, and showing windows a fleet
-      // the authority has refused is the same bug with a different surface.
-      this.options.log.debug(
-        "[selection-fleet] dropped an older registry read",
-        {
-          scope,
-          readAtMs,
-          adopted: watermark.readAtMs,
-        },
-      );
-      return null;
-    }
-    if (currentIdentity && seq < watermark.seq) {
-      // Same-identity ordering, applied to the PUBLISH as well as the
-      // adoption. `applyFetched` has always declined an older request, but it
-      // declines it after `publishAndAdopt` has already told every window what
-      // that request found - and read-time ordering made that reachable: a
-      // poll that STARTED before a push's read completes after it, passes the
-      // read-time check (it did observe the registry later), publishes its
-      // rows, and is then refused on seq. Windows would be showing a fleet the
-      // authority had just rejected.
-      //
-      // Check sequence numbers within the current identity. publishAndAdopt
-      // rejects a changed generation before publishing.
-      this.options.log.debug(
-        "[selection-fleet] dropped a superseded registry read before publish",
-        {
-          scope,
-          seq,
-          adopted: watermark.seq,
-        },
-      );
-      return null;
-    }
-    return rows;
+  private publishListing(generation: number): void {
+    const listing = this.listing();
+    if (!listing) return;
+    const revision = this.publication.revision + 1;
+    this.publication = { revision, verifiedAt: null };
+    this.broadcast({
+      identityKey: this.options.identity.current().identityKey,
+      ...listing,
+      fleetRevision: revision,
+    });
+    if (
+      !this.disposed &&
+      revision === this.publication.revision &&
+      generation === this.options.identity.current().generation
+    )
+      this.publish();
   }
 
   dispose(): void {
     this.checks.clear();
     this.activity.close();
     this.disposed = true;
-    const displaced = this.pendingVerificationRead;
-    this.pendingVerificationRead = null;
-    this.completedVerificationRead = null;
-    displaced?.settle({ kind: "superseded" });
-    this.reissuedForSession = null;
+    this.clearDirectory();
     this.identitySubscription.dispose();
     this.options.authSession.off("change", this.onCredentialChange);
     this.options.host.off("change", this.onHostChange);
@@ -1211,52 +592,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.readFailedListeners.clear();
   }
 
-  private hasAdoptedFleetFor(generation: number): boolean {
-    return (
-      this.watermarks.personal.generation === generation &&
-      this.watermarks.team.generation === generation
-    );
-  }
-
-  /**
-   * When a verified bearer rotates mid-flight during initial discovery, the
-   * superseded read is rightly discarded, leaving no second read scheduled
-   * until the 60s poll. Re-issue once for the live verified session while this
-   * generation still has no adopted fleet.
-   */
-  private reissueIfInitialDiscoveryPending(generation: number): void {
-    if (this.disposed) return;
-    if (generation !== this.options.identity.current().generation) return;
-    if (this.hasAdoptedFleetFor(generation)) return;
-    const live = this.options.authSession.get();
-    if (!live.verified || live.token === null) return;
-    if (this.reissuedForSession === live) return;
-    this.reissuedForSession = live;
-    void this.startVerificationRefresh(live);
-  }
-
-  private notifyReadFailed(generation: number, seq: number): void {
-    if (this.disposed) return;
-    if (generation !== this.options.identity.current().generation) return;
-    if (seq < this.watermarks.personal.seq || seq < this.watermarks.team.seq) {
-      return;
-    }
-    for (const listener of Array.from(this.readFailedListeners)) {
-      listener(generation);
-    }
-  }
-
-  /**
-   * pid.json moved: re-resolve local identity, keep the known rows.
-   *
-   * The generation is captured BEFORE the disk read for the same reason
-   * `refresh` captures it before the fetch. Without it, a read that started
-   * under account A and completed after a sign-out wrote A's local host into
-   * the cache and published it stamped with the CURRENT generation - so the
-   * engine's identity guard, which only inspects the stamp, admitted account
-   * A's machine into account B's fleet. That also contradicted the signed-out
-   * branch of `refresh`, which publishes `localHostId: null`.
-   */
   private async refreshLocalIdentity(): Promise<void> {
     if (this.disposed) return;
     const generation = this.options.identity.current().generation;
@@ -1298,7 +633,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation, null);
+    this.publish();
   }
 
   /**
@@ -1320,7 +655,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation, null);
+    this.publish();
   }
 
   private readLocalHostId(): Promise<string | null> {
@@ -1339,198 +674,38 @@ export class DesktopHostFleetSource implements HostFleetSource {
     });
   }
 
-  private applyFetched(
-    generation: number,
-    seq: number,
-    identitySeq: number,
-    localHostId: string | null,
-    scoped: ScopedRows,
-    readAtMs: number,
-    observed: ScopedRows | null,
-    bearer: boolean,
-    heldKeys: Map<HostListItem, string | null> | null,
-  ): boolean {
-    if (this.disposed) return false;
-    if (generation !== this.options.identity.current().generation) {
-      // A late completion for a RETIRED identity. It is still published -
-      // stamped with the generation it was fetched under, which is exactly
-      // what lets the engine reject it - but it is NOT adopted as this port's
-      // membership. Adopting it would be the subtle half of the bug: a later
-      // local-host republish would carry the old account's rows under the
-      // CURRENT generation and sail straight past the engine's guard.
-      this.publishSnapshot(
-        generation,
-        localHostId,
-        projectFleetRows(
-          [...(scoped.personal ?? []), ...(scoped.team ?? [])],
-          this.options.now(),
-        ),
-      );
-      return false;
-    }
-    // Same-identity ordering (see `refreshSeq`), per scope: a scope whose
-    // newer completion was adopted while this one awaited is declined, so an
-    // older response landing last cannot resurrect rows the newer one
-    // removed. Ordered AFTER the generation branch above on purpose: a
-    // retired identity's stale-stamped publish is a contract of its own.
-    const adopting = REGISTRY_SCOPES.filter(
-      (scope) => scoped[scope] !== null && seq >= this.watermarks[scope].seq,
-    );
-    if (adopting.length === 0) {
-      this.options.log.debug("[selection-fleet] dropped a superseded refresh", {
-        seq,
-      });
-      return false;
-    }
-    this.completedVerificationRead = null;
-    // A device push is only a personal-scope observation, even when it is
-    // fresh. It cannot combine with an older team answer to prove absence.
-    // Only one bearer read adopted for both scopes establishes completeness.
-    this.completeRegistry =
-      bearer &&
-      seq === this.refreshSeq &&
-      adopting.length === REGISTRY_SCOPES.length &&
-      observed?.personal !== null &&
-      observed?.personal !== undefined &&
-      observed.team !== null
-        ? {
-            generation,
-            session: this.options.authSession.get(),
-            hostIds: [...observed.personal, ...observed.team].map(
-              (row) => row.hostId,
-            ),
-          }
-        : null;
-    for (const scope of adopting) {
-      const watermark = this.watermarks[scope];
-      watermark.seq = seq;
-      // Advanced HERE and nowhere else: the watermark means "the newest read
-      // whose rows are the ones this port is serving for the scope", so a
-      // completion declined above - or one that never reached this method -
-      // must not raise it and lock out the read that should win.
-      if (watermark.generation === generation) {
-        watermark.readAtMs = Math.max(watermark.readAtMs, readAtMs);
-      } else {
-        watermark.replayFloorMs = Math.max(
-          watermark.replayFloorMs,
-          watermark.readAtMs,
-        );
-        watermark.readAtMs = readAtMs;
-      }
-      watermark.generation = generation;
-      this.rows[scope] = scoped[scope] ?? [];
-    }
-    // The ID is fenced SEPARATELY from the rows: this refresh's row projection
-    // can be the current one while the id it read before the fetch has since
-    // been superseded by a local-identity change. Adopting the tuple wholesale
-    // is what let the stale id win.
-    if (identitySeq >= this.adoptedLocalIdentitySeq) {
-      this.adoptedLocalIdentitySeq = identitySeq;
-      this.localHostId = localHostId;
-    } else {
-      this.options.log.debug("[selection-fleet] kept a newer local identity", {
-        identitySeq,
-        adopted: this.adoptedLocalIdentitySeq,
-      });
-    }
-    this.publishAt(generation, heldKeys);
-    return true;
-  }
-
-  /**
-   * What a read did to the authority's fleet, decided from the fleet rather
-   * than from whether this read was the one adopted.
-   *
-   * A disposed source, or a retired identity: nothing current came of it,
-   * `superseded`. Otherwise `published` exactly when every scope the read
-   * spoke for is serving rows adopted under this generation - by this read,
-   * or by a newer read of the same identity that won the scope - so a partial
-   * adoption with one scope still on another identity's marks is not
-   * `published`. Anything less is `unavailable`, and the caller keeps its
-   * obligation to re-ask. Generation alone is not proof: the seq and
-   * read-time fences outlive an identity change while the rows are cleared.
-   * When the credential was withdrawn, `minSeq` also prevents an earlier
-   * answer under that same identity from acknowledging this discarded read.
-   */
-  private fleetOutcome(
-    generation: number,
-    scopes: readonly RegistryScope[],
-    minSeq: number | null,
-  ): FleetRefreshOutcome {
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    ) {
-      return { kind: "superseded" };
-    }
-    return scopes.every(
-      (scope) =>
-        this.watermarks[scope].generation === generation &&
-        (minSeq === null || this.watermarks[scope].seq >= minSeq),
-    )
-      ? { kind: "published" }
-      : { kind: "unavailable" };
-  }
-
-  // A personal push can overlap a team poll for the same computer. Keep
-  // both observations so the team row reappears when the push omits it.
-  private mergedHosts(admitted: ScopedRows | null): HostListItem[] {
-    const personal = admitted?.personal ?? this.rows.personal;
-    const team = admitted?.team ?? this.rows.team;
-    const ids = new Set(personal.map((row) => row.hostId));
-    return [...personal, ...team.filter((row) => !ids.has(row.hostId))];
-  }
-
-  /** Publishes under the generation that is current right now. */
   private publish(): void {
-    this.publishAt(this.options.identity.current().generation, null);
-  }
-
-  private publishAt(
-    generation: number,
-    heldKeys: Map<HostListItem, string | null> | null,
-  ): void {
-    this.pruneUntrustedRows(heldKeys ?? new Map());
-    this.publishSnapshot(
-      generation,
-      this.localHostId,
-      projectFleetRows(this.mergedHosts(null), this.options.now()),
-    );
-  }
-
-  private pruneUntrustedRows(heldKeys: Map<HostListItem, string | null>): void {
-    this.rows.personal = retainedRows(this.rows.personal, heldKeys);
-    this.rows.team = retainedRows(this.rows.team, heldKeys);
-  }
-
-  private publishSnapshot(
-    generation: number,
-    localHostId: string | null,
-    rows: readonly FleetRow[],
-  ): void {
-    this.revisionCounter += 1;
+    const listing = this.listing();
     this.currentSnapshot = {
-      revision: this.revisionCounter,
-      identityGeneration: generation,
-      localHostId,
-      hosts: composeFleetEntries(localHostId, rows),
-      registryComplete: this.completeRegistry?.generation === generation,
-      registryHostIds:
-        generation === this.options.identity.current().generation
-          ? (this.completeRegistry?.hostIds ?? [])
-          : [],
+      revision: ++this.revisionCounter,
+      identityGeneration: this.options.identity.current().generation,
+      localHostId: this.localHostId,
+      hosts: composeFleetEntries(
+        this.localHostId,
+        projectFleetRows(listing?.response.hosts ?? [], this.options.now()),
+      ),
+      registryComplete:
+        this.view?.kind === "complete" && !!this.view.enumerate(),
+      registryHostIds: [...this.rawIds],
     };
-    for (const listener of Array.from(this.listeners)) {
-      listener(this.currentSnapshot);
-    }
+    for (const listener of [...this.listeners]) listener(this.currentSnapshot);
   }
 }
 
-/**
- * The engine excludes sandboxes and team-owned remote computers from
- * automatic selection. A team-owned local computer can still serve.
- * The route ranks eligible candidates.
- */
+function sameInventoryRow(row: HostListItem, hint: HostListItem): boolean {
+  return (
+    row.owner?.kind === "user" &&
+    hint.owner?.kind === "user" &&
+    row.owner.id === hint.owner.id &&
+    row.kind === hint.kind &&
+    row.createdAt === hint.createdAt &&
+    sameHostStaticKey(row.hostId, row.publicKey, hint.publicKey) &&
+    row.pqPublicKey === hint.pqPublicKey &&
+    (hint.registrationRevision === undefined ||
+      hint.registrationRevision === row.registrationRevision)
+  );
+}
+
 interface FleetRow {
   readonly hostId: string;
   readonly sandbox: boolean;
@@ -1545,7 +720,7 @@ function projectFleetRows(
   return rows.map((row) => ({
     hostId: row.hostId,
     sandbox: row.kind === "sandbox",
-    teamOwned: registryScopeOf(row) === "team",
+    teamOwned: row.owner?.kind === "team",
     route: relayFleetRoute(
       row.status.connectivity,
       isWithinRelayFuseGrace(row.status, nowMs),
@@ -1553,136 +728,6 @@ function projectFleetRows(
   }));
 }
 
-/**
- * Which reader may speak for a registry row, read off the row's own
- * `owner.kind` (both readers ask with `include=owner`).
- *
- * The local subscription forwards personal inventory only. The bearer
- * read covers all teams the person belongs to, so it alone can replace
- * the team rows. A row with no `owner` counts as personal.
- */
-type RegistryScope = "personal" | "team";
-
-function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
-  return rows.filter((row) =>
-    isHostKeyRowAdmitted(row.hostId, row.publicKey, row.pqPublicKey ?? null),
-  );
-}
-
-function retainedRows(
-  rows: readonly HostListItem[],
-  heldKeys: Map<HostListItem, string | null>,
-): HostListItem[] {
-  return rows.flatMap((row) => {
-    let matching: string | null = null;
-    if (row.pqPublicKey == null) {
-      if (!heldKeys.has(row)) {
-        heldKeys.set(row, heldHostPqKey(row.hostId, row.publicKey));
-      }
-      matching = heldKeys.get(row) ?? null;
-    }
-    const candidate =
-      matching === null ? row : { ...row, pqPublicKey: matching };
-    return isHostKeyRowAdmitted(
-      candidate.hostId,
-      candidate.publicKey,
-      candidate.pqPublicKey ?? null,
-    )
-      ? [candidate]
-      : [];
-  });
-}
-
-const REGISTRY_SCOPES: readonly RegistryScope[] = ["personal", "team"];
-const PUSH_SCOPES: readonly RegistryScope[] = ["personal"];
-
-function registryScopeOf(row: HostListItem): RegistryScope {
-  return row.owner?.kind === "team" ? "team" : "personal";
-}
-
-/**
- * The read time a read must not be older than to be admitted for a scope.
- *
- * A BEARER read issued under the current identity is held only to the marks
- * that identity's own adoptions set (`readAtMs` once the scope serves its
- * generation, nothing before): this process made it with this identity's
- * credential, so it is this identity's answer whatever the wall clock says,
- * and a mark from an account the user has left (a clock that stepped back)
- * must not decline it - or freeze the reads after it. A PUSH, and any read
- * issued under an earlier identity, is held to every mark, the cross-account
- * replay floor included: that is the reason the marks outlive the switch.
- */
-function readTimeFence(
-  watermark: ScopeWatermark,
-  read: { readonly generation: number; readonly bearer: boolean },
-  currentIdentity: boolean,
-): number {
-  if (read.bearer && currentIdentity) {
-    return watermark.generation === read.generation
-      ? watermark.readAtMs
-      : Number.NEGATIVE_INFINITY;
-  }
-  return Math.max(watermark.readAtMs, watermark.replayFloorMs);
-}
-
-/** One read's rows per scope; null for a scope the read does not speak for. */
-type ScopedRows = Readonly<
-  Record<RegistryScope, readonly HostListItem[] | null>
->;
-
-interface ScopeWatermark {
-  seq: number;
-  /** The newest read time adopted for this scope under `generation`. */
-  readAtMs: number;
-  /**
-   * The newest read time adopted for this scope under any EARLIER
-   * generation: the cross-account replay floor. It fences pushes only - a host
-   * snapshot read in a departed account's era must not win after a switch -
-   * and never the current identity's own bearer reads, whose ordering is
-   * `readAtMs` alone. Kept apart so a clock that stepped back across a switch
-   * freezes neither: B's later reads order against B's own adopted time.
-   */
-  replayFloorMs: number;
-  /**
-   * The identity generation whose read this scope's served rows were adopted
-   * under, or null before any adoption. The two fences above outlive an
-   * identity change while the rows do not, so only this says whether the
-   * scope is serving the CURRENT identity's rows.
-   */
-  generation: number | null;
-}
-
-/**
- * Splits a response by scope. A scope outside `speaksFor` is null, and its
- * rows are dropped rather than adopted: a push row that claimed a team would
- * still be the host's word for something only the bearer read may say.
- */
-function scopeRows(
-  response: HostListResponse,
-  speaksFor: readonly RegistryScope[],
-): ScopedRows {
-  const personal: HostListItem[] = [];
-  const team: HostListItem[] = [];
-  for (const row of response.hosts) {
-    if (registryScopeOf(row) === "team") team.push(row);
-    else personal.push(row);
-  }
-  return {
-    personal: speaksFor.includes("personal") ? personal : null,
-    team: speaksFor.includes("team") ? team : null,
-  };
-}
-
-/**
- * The atomic membership tuple. The local host is SYNTHESIZED when this machine
- * has a durable identity the registry response does not list: it is real and
- * dialable over the local socket whatever the cloud says, and omitting it
- * would hide the one candidate D8 wants first. Sorted so a server-side
- * reordering is not mistaken for a membership change.
- *
- * Takes its inputs as arguments rather than reading the port's cache, so a
- * stale-generation completion can be published verbatim without touching it.
- */
 function composeFleetEntries(
   localHostId: string | null,
   rows: readonly FleetRow[],

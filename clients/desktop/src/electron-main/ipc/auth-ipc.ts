@@ -1,3 +1,8 @@
+import type { IpcMainInvokeEvent } from "electron";
+import { z } from "zod";
+import { hostOwnerPrincipalSchema } from "@traycer/protocol/host/host-status";
+import { captureDirectorySession } from "@traycer-clients/shared/host-client/ordered-directory";
+import { HostDelivery, hostDocument } from "./host-delivery";
 import { duringHostPolicyWrite } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
@@ -81,13 +86,25 @@ import {
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
-import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
-import { verifyDesktopHostKey } from "../host/host-key-pins";
-import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
-  applyHostKeyPinsGuarded,
-  isHostKeyRowAdmitted,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+  watchKeyReview,
+  directoryLogin,
+  readDesktopDirectory,
+  registeredHostList,
+  releasedList,
+} from "../host/registered-host-list";
+import { verifyDesktopHostKey } from "../host/host-key-pins";
+import {
+  fetchRegisteredHostsUnpinned,
+  hostRegistryUrl,
+  type BlockedHost,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import {
+  CLIENT_CAPABILITY_HOST_RECOVERY,
+  registrationRevisionSchema,
+} from "@traycer/protocol/framework/host-registration";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -191,12 +208,31 @@ function hostIdsOf(value: unknown): readonly string[] {
   });
 }
 
+const remoteBinding = z
+  .object({
+    registry: z.string(),
+    owner: hostOwnerPrincipalSchema.nullable(),
+    publicKey: z.string(),
+    pqPublicKey: z.string().nullable(),
+    registrationRevision: registrationRevisionSchema.optional(),
+  })
+  .strict();
+
 function ownerOf(value: unknown, context: string): HostTokenObtainOwner {
   if (typeof value !== "object" || value === null)
     throw new Error(`${context} requires an object argument`);
   const observed: unknown = Reflect.get(value, "observed");
   if (observed !== null) assertString(observed, `${context}.observed`);
-  return { observed };
+  const remote: unknown = Reflect.get(value, "remote");
+  if (remote === undefined) return { observed };
+  const { registrationRevision, ...pair } = remoteBinding.parse(remote);
+  return {
+    observed,
+    remote:
+      registrationRevision === undefined
+        ? pair
+        : { ...pair, registrationRevision },
+  };
 }
 
 function obtainOwnerOf(value: unknown): HostTokenObtainOwner | null {
@@ -219,6 +255,35 @@ function hostTokenOf(value: unknown): HostToken {
  */
 function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
+  function windowSession(
+    event: IpcMainInvokeEvent,
+    userId: string,
+    hostId: string,
+    ask: HostTokenObtainOwner | null,
+  ) {
+    if (!ask?.remote) return undefined;
+    const origin = hostDocument(event);
+    const login = directoryLogin(bridge.authSession);
+    const registry = hostRegistryUrl(bridge.options.authnBaseUrl);
+    if (
+      !origin ||
+      !login ||
+      login.authority.userId !== userId ||
+      ask.remote.registry !== registry
+    )
+      return () => false;
+    const admitted = captureDirectorySession(
+      login.authority,
+      registry,
+      hostId,
+      ask.remote,
+    );
+    const current = () =>
+      hostDocument(event) === origin &&
+      processReleasedHosts.currentInstance(hostId).observed === ask.observed &&
+      admitted();
+    return Object.assign(current, { mayPublish: current, origin });
+  }
   const readSignedInUser = async (): Promise<string | null> =>
     (await bridge.authTokenStore.get())?.user.id ?? null;
   let revision = 0;
@@ -346,6 +411,15 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       if (replacing !== null)
         assertString(replacing, "hostTokensObtain.replaces");
       const asked = obtainOwnerOf(owner);
+      const sessionCurrent = windowSession(_event, userId, hostId, asked);
+      const superseded = (): HostTokenObtainReply => ({
+        outcome: { kind: "superseded" },
+        held: false,
+        recorded: false,
+        signIn: null,
+        era: tokens.era(userId),
+      });
+      if (sessionCurrent?.() === false) return superseded();
       // A renewal (fresh, no owner) of a token main has since replaced, by
       // its own renewal or another window's: the newer one is the answer, and
       // nothing is minted again for a token no longer held.
@@ -377,12 +451,14 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
                     : {
                         signal: null,
                         owner: mintOwner,
+                        sessionCurrent,
                         // Main's own observation, read at the write.
                         observedNow: () =>
                           processReleasedHosts.currentInstance(hostId).observed,
                       },
                 );
       } catch (cause) {
+        if (sessionCurrent?.() === false) return superseded();
         // A mint main's source failed and recorded as unavailable (a token it
         // could not save): the window is told what main recorded, so an
         // earlier refusal stops standing there too. Any other throw rejects.
@@ -399,6 +475,7 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
           era: tokens.era(userId),
         };
       }
+      if (sessionCurrent?.() === false) return superseded();
       // The window installs a token only if it is the one main holds now.
       const held =
         outcome.kind === "ok" &&
@@ -454,22 +531,24 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       assertString(userId, "hostTokensAdopt.userId");
       assertString(hostId, "hostTokensAdopt.hostId");
       assertNumber(expectedEra, "hostTokensAdopt.expectedEra");
-      const { observed } = ownerOf(owner, "hostTokensAdopt.owner");
-      // What main can know of the window's attempt: the host process it was
-      // for, compared with the one main observes now, in the step that writes.
-      // A host main never observes (reached only through the relay) reads
-      // `null` on both sides for life, so there only the era and the order
-      // apply. Whether the window retired the attempt for another reason main
-      // cannot see; the token is still this person's for this process and era.
-      const kept = await tokens.adopt(
-        userId,
-        hostId,
-        hostTokenOf(token),
-        expectedEra,
-        () =>
-          processReleasedHosts.currentInstance(hostId).observed === observed,
-      );
-      return { kept, era: tokens.era(userId) };
+      const asked = ownerOf(owner, "hostTokensAdopt.owner");
+      const sessionCurrent = windowSession(_event, userId, hostId, asked);
+      const kept =
+        sessionCurrent?.() !== false &&
+        (await tokens.adopt(
+          userId,
+          hostId,
+          hostTokenOf(token),
+          expectedEra,
+          sessionCurrent ??
+            (() =>
+              processReleasedHosts.currentInstance(hostId).observed ===
+              asked.observed),
+        ));
+      return {
+        kept: kept && sessionCurrent?.() !== false,
+        era: tokens.era(userId),
+      };
     },
   );
   bridge.handleInvoke(
@@ -488,14 +567,21 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   // else. Tokens and era are read in one step, after the table is read.
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensSnapshot,
-    async (): Promise<HostTokenSnapshotReply> => {
+    async (_event, capability: unknown): Promise<HostTokenSnapshotReply> => {
+      const support = capability === "session" ? { guarded: true } : {};
       await tokens.whenLoaded();
       const userId = (await bridge.authTokenStore.get())?.user.id ?? null;
       if (userId === null)
-        return { userId, era: NO_ISSUED_HOST_TOKEN_ERA, tokens: [] };
+        return {
+          ...support,
+          userId,
+          era: NO_ISSUED_HOST_TOKEN_ERA,
+          tokens: [],
+        };
       return {
         userId,
         era: tokens.era(userId),
+        ...support,
         tokens: Array.from(tokens.heldFor(userId), ([hostId, token]) => ({
           hostId,
           token,
@@ -504,14 +590,18 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     },
   );
   bridge.disposeFns.push(
-    tokens.subscribe(({ userId, hostId, replaced }) => {
-      bridge.fanOut(RunnerHostEvent.hostTokensChange, {
+    tokens.subscribe(({ userId, hostId, replaced, origin }) => {
+      const change = {
         userId,
         hostId,
         token: tokens.current(userId, hostId),
         era: tokens.era(userId),
         replaced,
-      });
+      };
+      bridge.fanOut(
+        RunnerHostEvent.hostTokensChange,
+        origin ? HostDelivery.except(change, origin) : change,
+      );
     }),
   );
   if (tokens.sessionScoped === true && tokens.forgetSession !== undefined) {
@@ -1388,52 +1478,73 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.verifyHostKey,
-    async (_event, hostId: unknown, code: unknown) => {
+    async (event, hostId: unknown, code: unknown) => {
       assertString(hostId, "verifyHostKey.hostId");
       assertString(code, "verifyHostKey.code");
       const session = bridge.authSession.get();
       const { token, profile } = session;
       if (!session.verified || token === null || profile === null) return false;
+      const frame = hostDocument(event);
+      const login = directoryLogin(bridge.authSession);
+      if (!login || !frame) return false;
+      const current = () =>
+        bridge.authSession.get() === session &&
+        hostDocument(event) === frame &&
+        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
+          null;
+      if (!current()) return false;
+      const review = watchKeyReview(login, hostId, code);
       return verifyDesktopHostKey({
         hostId,
         code,
-        isCurrent: () => bridge.authSession.get() === session,
+        isCurrent: () => current() && review.current(),
         readHost: async () => {
-          const result = await fetchRegisteredHostsUnpinned(
-            bridge.options.authnBaseUrl,
-            token,
-            "desktop-verify:user-action",
-          );
-          if (result.kind !== "ok") return null;
-          const matches = result.response.hosts.filter(
-            (row) => row.hostId === hostId,
-          );
-          const host = matches[0];
-          return matches.length === 1 &&
-            host !== undefined &&
-            host.owner?.kind === "user" &&
-            host.owner.id === profile.userId
-            ? host
-            : null;
+          // A number first seen during confirmation must enter the same
+          // ordered history as a background refresh, even if review stops.
+          const blocked: BlockedHost[] = [];
+          let rows: readonly HostListItem[] = [];
+          const result = await readDesktopDirectory({
+            service: bridge.options.authnBaseUrl,
+            login,
+            caller: frame,
+            current,
+            read: "desktop-verify:user-action",
+            blocked,
+            rawIds: new Set(),
+            changed: null,
+            check: undefined,
+            transport: async (...args) => {
+              const answer = await fetchRegisteredHostsUnpinned(...args);
+              if (answer.kind === "ok") rows = answer.response.hosts;
+              return answer;
+            },
+          });
+          if (
+            !current() ||
+            (result.kind !== "complete" && result.kind !== "partial")
+          )
+            return null;
+          const decision = result.lookup(hostId);
+          if (
+            decision.kind !== "withheld" ||
+            decision.reason !== "conflict" ||
+            !blocked.some((row) => row.hostId === hostId && row.canVerify)
+          )
+            return null;
+          const matches = rows.filter((row) => row.hostId === hostId);
+          return matches.length === 1 ? (matches[0] ?? null) : null;
         },
-      });
+      }).finally(review.dispose);
     },
   );
 
-  // The renderer may read independently of the fleet poll. Its own accepted
-  // raw answer is the only base for that path, never the joined pinned rows.
-  const windowChecks = new ListCheckReader({
-    bytes: BASE_TOTAL_BYTES,
-    count: BASE_COUNT,
-  });
+  let windowChecks = new WeakMap<object, ListCheckReader>();
   const activity = new ListReadActivity((counts) =>
     log.info("[list reads]", counts),
   );
-  let generation = 0;
   let disposed = false;
   const retireChecks = () => {
-    generation++;
-    windowChecks.clear();
+    windowChecks = new WeakMap();
   };
   bridge.disposeFns.push(() => {
     disposed = true;
@@ -1441,130 +1552,103 @@ export function registerAuthIpc(
     activity.close();
   });
 
-  const readWindowHosts = async (
-    bearerToken: string,
-    read: unknown,
-  ): Promise<DesktopHostListFetchResult> => {
-    // Run in main so renderer-origin CORS does not block authn-v3's
-    // `GET /api/v3/hosts` (Remote Host Support §7).
-    const session = bridge.authSession.get();
-    if (!session.verified || session.token !== bearerToken)
-      return { kind: "network-error" };
-    const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
-    if (joined !== null) {
-      const joinedOutcome = await joined;
-      if (bridge.authSession.get() !== session) {
-        return { kind: "network-error" };
-      }
-      if (joinedOutcome.kind === "result") {
-        if (joinedOutcome.result.kind !== "ok") {
-          return read === "arrival"
-            ? { ...joinedOutcome.result, joined: true }
-            : joinedOutcome.result;
-        }
-        const admittedHosts = joinedOutcome.result.response.hosts.filter(
-          (host) =>
-            isHostKeyRowAdmitted(
-              host.hostId,
-              host.publicKey,
-              host.pqPublicKey ?? null,
-            ),
-        );
-        const allStillAdmitted =
-          admittedHosts.length === joinedOutcome.result.response.hosts.length;
-        return {
-          kind: "ok",
-          response: {
-            ...joinedOutcome.result.response,
-            hosts: admittedHosts,
-          },
-          ...(read === "arrival" ? { joined: true as const } : {}),
-          ...(joinedOutcome.adoptedInFleetRevision !== null && allStillAdmitted
-            ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
-            : {}),
-        };
-      }
-    }
-    const label =
-      read === "arrival"
-        ? "registry-directory:ring"
-        : isListRead(read)
-          ? read
-          : "desktop-window:user-action";
-    const isCurrent = () => !disposed && bridge.authSession.get() === session;
-    const result = await fetchRegisteredHostsUnpinned(
-      bridge.options.authnBaseUrl,
-      bearerToken,
-      label,
-      session.profile
-        ? {
-            reader: windowChecks,
-            // A newer window can publish the shared base without answering
-            // this renderer's request. Its recovery still needs its own GET.
-            deliverSuperseded: true,
-            authority: ["bearer", session.profile.userId, generation],
-            current: isCurrent,
-            fallback: (reason) => {
-              activity.count(label, `fallback-${reason}`, 1);
-              listVolume.note("hosts", "fallbacks");
-            },
-          }
-        : undefined,
-    );
-    try {
-      if (!isCurrent()) return { kind: "network-error" };
-      if (result.kind !== "ok") return result;
-      const admitted = await applyHostKeyPinsGuarded(
-        result.response.hosts,
-        isCurrent,
-      );
-      if (!isCurrent()) return { kind: "network-error" };
-      admitted.notify();
-      if (!isCurrent()) return { kind: "network-error" };
-      result.candidate?.commit();
-      listVolume.note("hosts", "accepted");
-      const hosts = admitted.hosts.filter((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      );
-      return {
-        kind: "ok",
-        response: registeredHostList({
-          hosts,
-          offered: result.response.hosts,
-          changedStaticKeys: admitted.changedStaticKeys,
-          userId: session.profile?.userId,
-          staging: config.environment === "staging",
-        }),
-      };
-    } finally {
-      result.candidate?.discard();
-    }
-  };
-
-  // Only speculative reads share the slot. Each ordinary window refresh
-  // still gets its own answer, including conditional-read recovery.
-  const arrivals = new WeakMap<object, Promise<DesktopHostListFetchResult>>();
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown, read: unknown) => {
+    async (
+      event,
+      bearerToken: unknown,
+      read: unknown,
+      capability: unknown,
+    ): Promise<DesktopHostListFetchResult> => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
-      if (read !== "arrival") return readWindowHosts(bearerToken, read);
-      const session = bridge.authSession.get();
-      if (!session.verified || session.token !== bearerToken)
+      const frame = hostDocument(event);
+      const login = directoryLogin(bridge.authSession);
+      if (!frame || !login || bearerToken !== login.credential().bearer)
         return { kind: "network-error" };
-      const pending = arrivals.get(session);
-      if (pending) return { ...(await pending), joined: true as const };
-      const request = readWindowHosts(bearerToken, read);
-      arrivals.set(session, request);
-      try {
-        return await request;
-      } finally {
-        arrivals.delete(session);
+      const current = () =>
+        !disposed &&
+        !login.authority.signal.aborted &&
+        frame !== null &&
+        hostDocument(event) === frame &&
+        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
+          null;
+      if (!current()) return { kind: "network-error", discarded: true };
+      if (
+        read === undefined ||
+        read === "registry-directory:cold-start" ||
+        read === "registry-query:cold-start" ||
+        read === "registry-query:retry" ||
+        read === "desktop-verify:cold-start"
+      ) {
+        const claim = bridge.claimVerifiedFleet();
+        if (claim)
+          return capability === CLIENT_CAPABILITY_HOST_RECOVERY
+            ? { kind: "ok", ...claim, identityKey: login.authority.userId }
+            : {
+                kind: "ok",
+                response: releasedList(claim.response),
+                adoptedInFleetRevision: claim.adoptedInFleetRevision,
+              };
       }
+      const reader =
+        windowChecks.get(frame) ??
+        new ListCheckReader({ bytes: BASE_TOTAL_BYTES, count: BASE_COUNT });
+      windowChecks.set(frame, reader);
+      const label =
+        read === "arrival"
+          ? "registry-directory:ring"
+          : isListRead(read)
+            ? read
+            : "desktop-window:user-action";
+      const blocked: BlockedHost[] = [];
+      const result = await readDesktopDirectory({
+        login,
+        caller: frame,
+        current,
+        read: label,
+        blocked,
+        rawIds: new Set(),
+        service: bridge.options.authnBaseUrl,
+        changed: null,
+        transport: fetchRegisteredHostsUnpinned,
+        check: {
+          reader,
+          authority: ["bearer", login.authority.userId],
+          current: () => current() && windowChecks.get(frame) === reader,
+          fallback: (reason) => {
+            activity.count(label, `fallback-${reason}`, 1);
+            listVolume.note("hosts", "fallbacks");
+          },
+        },
+      });
+      if (!current() || result.kind === "discarded")
+        return { kind: "network-error", discarded: true };
+      if (result.kind === "failed") {
+        const error = result.cause;
+        if (
+          error &&
+          typeof error === "object" &&
+          "kind" in error &&
+          error.kind === "unauthorized"
+        ) {
+          const status = "status" in error ? error.status : null;
+          return {
+            kind: "unauthorized",
+            ...(status === 401 || status === 403 ? { status } : {}),
+          };
+        }
+        return { kind: "network-error" };
+      }
+      const listing = registeredHostList(result, blocked);
+      for (const row of listing.response.blockedHosts ?? []) {
+        if (row.canVerify)
+          bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, {
+            hostId: row.hostId,
+          });
+      }
+      return capability === CLIENT_CAPABILITY_HOST_RECOVERY
+        ? { kind: "ok", ...listing }
+        : { kind: "ok", response: releasedList(listing.response) };
     },
   );
 

@@ -5,7 +5,9 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   openDurableStreamTransport,
   type AttributableDurableStreamTransport,
+  type NewHostKeys,
 } from "@/lib/host/durable-stream-transport";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { settleSharedSessionAttempt } from "@/hooks/host/use-host-stream-client-for";
 import {
@@ -25,9 +27,9 @@ import {
  * created the session. This is why the chat/terminal acquire effects do NOT
  * need these in their dependency arrays: a stale capture is impossible.
  */
-export function useDurableStreamTransportFactory(): (
-  hostId: string,
-) => AttributableDurableStreamTransport {
+export function useDurableStreamTransportFactory(
+  onNewKeys: NewHostKeys,
+): (hostId: string) => AttributableDurableStreamTransport {
   const directory = useHostDirectory();
   const globalClient = useHostClient();
   const runnerHost = useRunnerHost();
@@ -36,58 +38,70 @@ export function useDurableStreamTransportFactory(): (
   useEffect(() => {
     liveRef.current = { directory, globalClient, runnerHost, auth };
   });
-  return useCallback((hostId: string) => {
-    const target = liveRef.current.directory.findById(hostId);
-    if (target === null) {
-      // The durable session registries only invoke this opener once their own
-      // readiness gate (`hostStreamTransportKeyFor`) has already confirmed a
-      // dialable directory entry for `hostId` exists — an absent entry here
-      // would mean that gate and the directory disagreed, which is a bug in
-      // the caller, not a runtime condition to degrade gracefully from.
-      throw new Error(`No directory entry for host ${hostId}`);
-    }
-    const userId = liveRef.current.globalClient.getRequestContextUserId();
-    if (userId === null) {
-      // Same gate as above (`hostStreamTransportKeyFor`) also confirms a
-      // bound user before this opener runs - a null here is likewise a
-      // caller-gate bug, not a runtime condition to degrade from.
-      throw new Error(`No signed-in user for host ${hostId}`);
-    }
-    return openDurableStreamTransport({
-      target,
-      userId,
-      endpoint: () =>
-        dialableHostEndpoint(liveRef.current.directory.findById(hostId)),
-      hostVersion: () =>
-        liveRef.current.directory.findById(hostId)?.version ?? null,
-      bearer: () =>
-        liveRef.current.globalClient.getRequestContext()?.credentials ?? null,
-      auth: liveRef.current.auth,
-      runnerHost: liveRef.current.runnerHost,
-      subscribeBearerRotation: (onRotation) =>
-        liveRef.current.globalClient.onBearerRotated(onRotation),
-      subscribeCloudVerdictChange: (onChange) =>
-        liveRef.current.globalClient.onCloudVerdictChanged(onChange),
-      // Fires on any directory change; `openDurableStreamTransport` filters it
-      // down to a genuine endpoint MOVE for THIS `hostId` before re-dialing,
-      // so a host restart / re-provision reconnects the session at once
-      // instead of waiting out the pong timeout on a half-open socket.
-      subscribeEndpointChange: (onChange) => {
-        const subscription = liveRef.current.directory.onChange(onChange);
-        return () => subscription.dispose();
-      },
-      // Recovery evidence targets THIS tab's host, not the effective one: a
-      // tab's queries are keyed by its own `hostId`, and only this transport
-      // heartbeats that host when it is not the current selection. The member
-      // names no host because `hostId` is captured at open time; the kind is
-      // the transport's, passed through untouched.
-      notifyRecoveredForNamedHost: (kind) =>
-        liveRef.current.globalClient.notifyHostAvailabilityRecovered(
-          hostId,
-          kind,
-        ),
-    });
-  }, []);
+  return useCallback(
+    (hostId: string) => {
+      const target = liveRef.current.directory.findById(hostId);
+      if (target === null) {
+        // The durable session registries only invoke this opener once their own
+        // readiness gate (`hostStreamTransportKeyFor`) has already confirmed a
+        // dialable directory entry for `hostId` exists — an absent entry here
+        // would mean that gate and the directory disagreed, which is a bug in
+        // the caller, not a runtime condition to degrade gracefully from.
+        throw new Error(`No directory entry for host ${hostId}`);
+      }
+      const userId = liveRef.current.globalClient.getRequestContextUserId();
+      if (userId === null) {
+        // Same gate as above (`hostStreamTransportKeyFor`) also confirms a
+        // bound user before this opener runs - a null here is likewise a
+        // caller-gate bug, not a runtime condition to degrade from.
+        throw new Error(`No signed-in user for host ${hostId}`);
+      }
+      return openDurableStreamTransport({
+        target,
+        userId,
+        onNewKeys,
+        endpoint: () =>
+          dialableHostEndpoint(liveRef.current.directory.findById(hostId)),
+        row: () => liveRef.current.directory.findById(hostId),
+        signedInUserId: () =>
+          liveRef.current.globalClient.getRequestContextUserId(),
+        isAdmitted: (row) => {
+          const directory: IHostDirectoryService = liveRef.current.directory;
+          return (
+            directory.registrationOf?.(row) !== null &&
+            !directory.hasMovedOn?.(row)
+          );
+        },
+        bearer: () =>
+          liveRef.current.globalClient.getRequestContext()?.credentials ?? null,
+        auth: liveRef.current.auth,
+        runnerHost: liveRef.current.runnerHost,
+        subscribeBearerRotation: (onRotation) =>
+          liveRef.current.globalClient.onBearerRotated(onRotation),
+        subscribeCloudVerdictChange: (onChange) =>
+          liveRef.current.globalClient.onCloudVerdictChanged(onChange),
+        // Fires on any directory change; `openDurableStreamTransport` filters it
+        // down to a genuine endpoint MOVE for THIS `hostId` before re-dialing,
+        // so a host restart / re-provision reconnects the session at once
+        // instead of waiting out the pong timeout on a half-open socket.
+        subscribeEndpointChange: (onChange) => {
+          const subscription = liveRef.current.directory.onChange(onChange);
+          return () => subscription.dispose();
+        },
+        // Recovery evidence targets THIS tab's host, not the effective one: a
+        // tab's queries are keyed by its own `hostId`, and only this transport
+        // heartbeats that host when it is not the current selection. The member
+        // names no host because `hostId` is captured at open time; the kind is
+        // the transport's, passed through untouched.
+        notifyRecoveredForNamedHost: (kind) =>
+          liveRef.current.globalClient.notifyHostAvailabilityRecovered(
+            hostId,
+            kind,
+          ),
+      });
+    },
+    [onNewKeys],
+  );
 }
 
 /**

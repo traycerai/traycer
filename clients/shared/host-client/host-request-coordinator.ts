@@ -1,3 +1,9 @@
+import { anyAbortSignal } from "../auth/request-abort";
+import {
+  hostWithdrawal,
+  withHostWithdrawal,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { HOST_BINDING_DISPLACED } from "./host-binding-authority-error";
 import {
   getLatestContract,
   type VersionedRpcRegistry,
@@ -508,8 +514,8 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     // Only a dispatched job needs listeners. Joined and discarded submissions
     // never attach, and the job's finally releases even long-lived sources.
     const combined = combineAbortSignals(
+      job.authority.abortSignal,
       [
-        job.authority.abortSignal,
         job.lifetimes?.context,
         this.disposalController.signal,
         job.controller.signal,
@@ -742,13 +748,15 @@ function removeFromArray<Value>(values: Value[], value: Value): void {
 }
 
 function combineAbortSignals(
-  signals: readonly (AbortSignal | undefined)[],
+  binding: AbortSignal,
+  cancellations: readonly (AbortSignal | undefined)[],
   dispatch: AbortSignal | undefined,
 ): {
   readonly signal: AbortSignal;
   dispose(): void;
 } {
   const controller = new AbortController();
+  const signals = [binding, ...cancellations];
   // A cancelled transport may stay pending until its deadline. Once a
   // source wins, the others no longer need to retain this job's listeners.
   function dispose(): void {
@@ -758,14 +766,23 @@ function combineAbortSignals(
     }
   }
   function abort(): void {
+    // AbortSignal keeps the first reason. Preserve later cancellation
+    // independently when a route change is the first thing to stop dispatch.
+    const withdrawal = hostWithdrawal(binding);
+    if (binding.reason === HOST_BINDING_DISPLACED && withdrawal) {
+      const remaining = [withdrawal, ...cancellations, dispatch].filter(
+        (signal) => signal !== undefined,
+      );
+      withHostWithdrawal(controller.signal, anyAbortSignal(remaining));
+    }
+    dispose();
+    // A queued caller can receive the reason directly. Keep its AbortError.
     controller.abort();
-    dispose();
   }
-  // Only dispatch cancellation carries the caller's reason. Authority and
-  // job cancellation use AbortError and win if both were already aborted.
+  // Dispatch cancellation carries the caller's own reason.
   function abortDispatch(): void {
-    controller.abort(dispatch?.reason);
     dispose();
+    controller.abort(dispatch?.reason);
   }
   for (const signal of signals) {
     if (signal === undefined) continue;

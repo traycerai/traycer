@@ -15,7 +15,11 @@ import {
   staleWriteWireFieldSchema,
   type EnvironmentStaleWrite,
 } from "./environment-stale-write";
-import { doorReasonWireFieldSchema } from "./door-reason";
+import {
+  doorReasonWireFieldSchema,
+  hostRecoveryObservationSchema,
+  type HostRecoveryObservation,
+} from "./door-reason";
 import { lazySchema } from "./lazy-schema";
 
 /**
@@ -229,6 +233,10 @@ export const CLIENT_CAPABILITY_FINAL_STOP = "host.finalStop/1";
 /** Retryable close carrying evidence of this process's final clean stop. */
 export const HOST_STOPPING_FATAL_CODE = "HOST_STOPPING";
 
+const hostRecoveryObservationWireFieldSchema = lazySchema(() =>
+  hostRecoveryObservationSchema.optional(),
+);
+
 const hostInstanceIdSchema = lazySchema(() => z.string().min(1).max(64));
 
 /** Opaque ID of one host process, sent on the session's successful OPEN_ACK. */
@@ -336,6 +344,7 @@ export type FatalErrorDetails = {
   readonly clientCompatibilityRequirement?: ClientCompatibilityRequirement;
   /** One of `HOST_DOOR_REASONS`, read through `readDoorReason`. Additive and optional. */
   readonly doorReason?: string;
+  readonly recovery?: HostRecoveryObservation;
   /**
    * Why Traycer cloud could not open a task, on its `EPIC_NOT_FOUND`. Additive
    * and optional: an older pool omits it and an older client strips it, and
@@ -521,6 +530,7 @@ export type HostResponseFrame = {
     readonly restartIntent?: HostRestartIntent;
     /** As {@link FatalErrorDetails.doorReason}; a malformed value fails the frame and ends the session. */
     readonly doorReason?: string;
+    readonly recovery?: HostRecoveryObservation;
   } | null;
 };
 
@@ -641,6 +651,7 @@ export const fatalErrorDetailsSchema = z.object({
   clientCompatibilityRequirement:
     clientCompatibilityRequirementSchema.optional(),
   doorReason: doorReasonWireFieldSchema,
+  recovery: hostRecoveryObservationWireFieldSchema,
   taskUnavailable: z
     .enum(["not-in-cloud", "old-format", "capacity", "needs-newer-app"])
     .optional(),
@@ -742,6 +753,7 @@ export const hostResponseErrorSchema = z.object({
   staleWrite: staleWriteWireFieldSchema,
   retryable: z.boolean().optional(),
   doorReason: doorReasonWireFieldSchema,
+  recovery: hostRecoveryObservationWireFieldSchema,
   restartIntent: z
     .unknown()
     .transform((value) => {

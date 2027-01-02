@@ -140,7 +140,7 @@ const RUNNING_SANDBOX_ENTRIES = {
 };
 const mockHostDirectoryListeners = new Set<() => void>();
 export const MOCK_HOST_DIRECTORY = {
-  awaitsFirstListing: () => false,
+  hasSettledOmission: () => true,
   refresh: () => Promise.resolve(),
   list: () => {
     if (!hostDirectoryTestState.listAnswers) {

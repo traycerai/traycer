@@ -1,3 +1,4 @@
+import { publishRegistrations } from "../ipc/host-delivery";
 import { automaticUpdatePermission } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
@@ -264,10 +265,7 @@ import {
   browserRemotePartitionsFilePath,
   initRemotePartitionStore,
 } from "../browser-view/remote-network/remote-partition-store";
-import {
-  installDesktopHostKeyPins,
-  setHostKeyPinMismatchEmitter,
-} from "../host/host-key-pins";
+import { installDesktopHostKeyPins } from "../host/host-key-pins";
 import {
   installCertificateErrorHandler,
   setPendingCertificateEmitter,
@@ -1384,6 +1382,14 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       }
     },
   });
+  bridge.disposeFns.push(
+    publishRegistrations((delivery) =>
+      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, delivery),
+    ),
+    observeHostPqKeySignals((signal) => {
+      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
+    }),
+  );
   bridge.install();
   bridge.warmBearerKeys();
   registerConnectorAttemptIpc(
@@ -1469,14 +1475,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   setPendingCertificateEmitter((entry) => {
     bridge.fanOut(RunnerHostEvent.certificateErrorPending, entry);
   });
-  setHostKeyPinMismatchEmitter((entry) => {
-    bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
-  });
-  bridge.disposeFns.push(
-    observeHostPqKeySignals((signal) => {
-      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
-    }),
-  );
   installScreenMonitor((reason, topology) => {
     bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });

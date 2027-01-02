@@ -118,6 +118,24 @@ export function createDesktopHostTokenSource(
   // the newer of the two. Kept beside `apply`'s order because a change may
   // remove the pair, which no token order covers.
   const delivered = new Set<string>();
+  let guarded: boolean | undefined;
+  let probing: Promise<void> | undefined;
+  // A failed initial read says nothing about main's capabilities. Retry only
+  // for a numbered request. Changes since startup own the mirror now.
+  function probeGuard() {
+    probing ??= Promise.resolve()
+      .then(() => bridge.snapshot())
+      .then(
+        (reply) => {
+          guarded = reply.guarded === true;
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        probing = undefined;
+      });
+    return probing;
+  }
   let isLoaded = false;
   bridge.subscribe((change) => {
     if (!isLoaded) delivered.add(keyOf(change.userId, change.hostId));
@@ -137,6 +155,7 @@ export function createDesktopHostTokenSource(
     .then(() => bridge.snapshot())
     .then(
       (reply) => {
+        guarded = reply.guarded === true;
         const userId = reply.userId;
         if (userId === null) return;
         for (const { hostId, token } of reply.tokens)
@@ -167,11 +186,30 @@ export function createDesktopHostTokenSource(
       }
       return held;
     },
-    obtain: async (userId, hostId, fresh, { owner }) => {
+    obtain: async (userId, hostId, fresh, { owner, sessionCurrent }) => {
       // Its place in the order, before any wait.
       const started = records.start();
       const era = eraOf(userId);
       if (era === NO_ISSUED_HOST_TOKEN_ERA) return { kind: "superseded" };
+      const remote = sessionCurrent?.remote;
+      const wanted = () =>
+        !sessionCurrent || (sessionCurrent() && eraOf(userId) === era);
+      // Settle the initial mirror before dispatch. A late snapshot of our
+      // own write would otherwise bypass the check on the invoke reply.
+      if (sessionCurrent && !isLoaded) await loaded;
+      if (
+        owner &&
+        remote?.registrationRevision !== undefined &&
+        guarded === undefined &&
+        wanted()
+      )
+        await probeGuard();
+      if (
+        !wanted() ||
+        (remote &&
+          (!owner || (!guarded && remote.registrationRevision !== undefined)))
+      )
+        return { kind: "superseded" };
       // The token this copy held as it asked: the one the ask replaces.
       const replaces = current(userId, hostId)?.token ?? null;
       // Main keeps each observed process's mints apart by this value, read now.
@@ -180,15 +218,19 @@ export function createDesktopHostTokenSource(
         hostId,
         fresh,
         era,
-        owner === null ? null : { observed: owner.observed },
+        owner === null
+          ? null
+          : { observed: owner.observed, ...(remote ? { remote } : {}) },
         replaces,
       );
       learn(userId, reply.era);
-      if (!stillIn(userId, era, reply.era)) return { kind: "superseded" };
+      if (!stillIn(userId, era, reply.era) || !wanted())
+        return { kind: "superseded" };
       // Only the token main holds now: a mint main declined to write is
       // never taken in.
       if (reply.outcome.kind === "ok" && reply.held)
         apply(userId, hostId, reply.outcome.token, reply.era, replaces);
+      if (!wanted()) return { kind: "superseded" };
       // Only what main kept as how the ask ended, under the sign-in main
       // still holds: main mints with its own sign-in and judges a refusal by
       // it, so the record carries that sign-in's key and is read only while
@@ -237,18 +279,27 @@ export function createDesktopHostTokenSource(
     },
     adopt: async (userId, hostId, token, era, stillWanted) => {
       if (era === NO_ISSUED_HOST_TOKEN_ERA) return false;
-      // Main writes it: asked in the step that sends it there, the last this
-      // window can check before main's write. Main checks the host process
-      // this window observes for the host id now against its own, at the write.
-      if (!stillWanted()) return false;
+      const observed = processReleasedHosts.currentInstance(hostId).observed;
+      const remote = stillWanted.remote;
+      if (remote && !isLoaded) await loaded;
+      const wanted = () => stillWanted() && (!remote || eraOf(userId) === era);
+      if (
+        remote?.registrationRevision !== undefined &&
+        guarded === undefined &&
+        wanted()
+      )
+        await probeGuard();
+      if (!wanted() || (!guarded && remote?.registrationRevision !== undefined))
+        return false;
       const reply = await bridge.adopt(userId, hostId, token, era, {
-        observed: processReleasedHosts.currentInstance(hostId).observed,
+        observed,
+        ...(remote ? { remote } : {}),
       });
       learn(userId, reply.era);
-      // Taken in only if main wrote it and this window still wants it.
-      const kept = reply.kept && stillIn(userId, era, reply.era);
-      if (kept && stillWanted()) apply(userId, hostId, token, era, null);
-      return kept;
+      if (!reply.kept || !stillIn(userId, era, reply.era) || !wanted())
+        return false;
+      apply(userId, hostId, token, era, null);
+      return !remote || wanted();
     },
     forgetUser: async (userId) => {
       const started = reported.get(userId);

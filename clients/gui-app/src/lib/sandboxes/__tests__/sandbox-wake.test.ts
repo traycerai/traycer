@@ -1,3 +1,4 @@
+import { ScopedRegisteredHosts } from "@/lib/host/scoped-registered-hosts";
 import { ringCloudRecoveryHolds } from "@/hooks/host/use-cloud-recovery-ring";
 import * as remote from "@traycer-clients/shared/host-transport/remote/index";
 import {
@@ -990,6 +991,32 @@ describe("wakeSandboxOnPick picker wake terms", () => {
     expect(mocks.toastError.mock.calls).toEqual([
       ["Couldn't wake this sandbox", { description: "Try again in a moment." }],
     ]);
+  });
+
+  it("does not use a withdrawn registry owner to confirm a pick's payer", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    signInForWakeTerms();
+    const entry = sandboxHostEntry(HOST_ID, { id: "team-new", name: "New" });
+    const item = {
+      ...sandboxHostListItemFixture(HOST_ID, "suspended", false),
+      owner: { kind: "team" as const, id: "team-old", name: "Old" },
+    };
+    binding.directory.findById.mockReturnValue(entry);
+    const pick = { ...sandboxOptionWithEntry("suspended", false, entry), item };
+    const registry = new ScopedRegisteredHosts(
+      { hosts: [item] },
+      { lookup: () => ({ kind: "withdrawn" }) },
+    );
+    queryClient.setQueryData(
+      authQueryKeys.registeredHosts(binding.auth, WAKE_TERMS_VIEWER),
+      registry,
+    );
+    scriptListUntilVerb(binding, "suspended");
+    const wake = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
+    await settleWake();
+    expect((await wake)?.kind).toBe("failed");
+    expectWakeTermsRetry(binding);
   });
 
   it("sends the verb when the pick's wake terms still match the live row", async () => {

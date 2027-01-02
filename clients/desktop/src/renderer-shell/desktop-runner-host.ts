@@ -5,10 +5,9 @@ import type {
   RemoteMcpLoginResult,
 } from "@traycer/protocol/host/mcp-remote-login";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import {
-  applyHostPqKeySignal,
-  type HostPqKeySignal,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostPqKeySignal } from "../ipc-contracts/platform-types";
+import { applyMainSignal } from "./start-with-host-pq-signals";
+import { DesktopListings } from "./desktop-listings";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -1036,6 +1035,9 @@ export interface DesktopWindowsBridge {
     ): Promise<DesktopAuthSessionSetResult>;
     /** See `AuthSessionBridgeSurface.revoke` in the preload. */
     revoke(rejectedToken: string): Promise<void>;
+    onVerificationRevoked?(
+      handler: (token: string, revocation: "user-epoch" | null) => void,
+    ): { dispose(): void };
     onChange(handler: (snapshot: DesktopAuthSessionSnapshot) => void): {
       dispose: () => void;
     };
@@ -1143,7 +1145,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     { readonly fence: number; readonly revision: number }
   >();
   private adoptedListingFenceSeq = 0;
+  private readonly registryHandlers = new Set<
+    (push: RegisteredHostsChange) => void
+  >();
   private latestFleetRevision = 0;
+  readonly nativeHostListings: DesktopListings;
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
@@ -1153,6 +1159,7 @@ export class DesktopRunnerHost implements IRunnerHost {
       this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
+    this.nativeHostListings = new DesktopListings(this.authnBaseUrl);
     this.relayBaseUrl = options.bridge.relayBaseUrl;
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
     const webAppBaseUrl = options.bridge.webAppBaseUrl ?? "";
@@ -1167,24 +1174,33 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.bridgeSubscriptions.push(
       this.platform.hostKeyPin.onPqSignal((signal) => {
         this.adoptedListingFenceSeq += 1;
-        applyHostPqKeySignal(signal);
+        applyMainSignal(signal);
       }),
       toDisposable(
-        this.windows.authSession.onChange(() => {
+        this.windows.authSession.onChange((session) => {
+          this.nativeHostListings.change(session);
           this.adoptedListingFenceSeq += 1;
         }),
       ),
       toDisposable(
         this.bridge.onRegisteredHostsChange((push) => {
-          if (
-            typeof push.fleetRevision === "number" &&
-            push.fleetRevision > this.latestFleetRevision
-          ) {
-            this.latestFleetRevision = push.fleetRevision;
-          }
+          const response = this.publishFleet(push);
+          if ("coverageLost" in push || (push.directory && !response)) return;
+          for (const handler of this.registryHandlers)
+            handler({
+              identityKey: push.identityKey,
+              response: response ?? push.response,
+            });
         }),
       ),
     );
+    const revocation = this.windows.authSession.onVerificationRevoked?.(
+      (token) => {
+        if (this.nativeHostListings.revoke(token))
+          this.adoptedListingFenceSeq++;
+      },
+    );
+    if (revocation) this.bridgeSubscriptions.push(toDisposable(revocation));
     const badgeApp = options.bridge.platform.app;
     this.appIconBadge = {
       countSource: "bell",
@@ -1380,14 +1396,12 @@ export class DesktopRunnerHost implements IRunnerHost {
   onRegisteredHostsChange(
     handler: (push: RegisteredHostsChange) => void,
   ): Disposable | null {
-    return toDisposable(
-      this.bridge.onRegisteredHostsChange((push) => {
-        handler({
-          identityKey: push.identityKey,
-          response: push.response,
-        });
-      }),
-    );
+    this.registryHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.registryHandlers.delete(handler);
+      },
+    };
   }
 
   openMicrophoneSettings(): Promise<void> {
@@ -1430,10 +1444,19 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
+  private publishFleet(push: RegisteredHostsPush) {
+    if (push.fleetRevision !== undefined) {
+      if (push.fleetRevision <= this.latestFleetRevision) return;
+      this.latestFleetRevision = push.fleetRevision;
+    }
+    return this.nativeHostListings.publish(push);
+  }
+
   async listRegisteredHosts(
     bearerToken: string,
     read: DirectoryRead | void,
   ): Promise<HostListFetchResult> {
+    const signal = this.nativeHostListings.begin(bearerToken);
     const fence = this.adoptedListingFenceSeq;
     const result = await this.bridge.listRegisteredHosts(
       bearerToken,
@@ -1442,6 +1465,20 @@ export class DesktopRunnerHost implements IRunnerHost {
     if (typeof read === "object" && "joined" in result && result.joined)
       read.joined();
     if (result.kind !== "ok") return result;
+    if (result.directory) {
+      if (signal.aborted) return { kind: "network-error" };
+      this.nativeHostListings.attach(result.response, result.directory, signal);
+      // A new document may have missed the push it is now acknowledging.
+      if (result.identityKey && result.adoptedInFleetRevision !== undefined) {
+        this.publishFleet({
+          identityKey: result.identityKey,
+          response: result.response,
+          directory: result.directory,
+          fleetRevision: result.adoptedInFleetRevision,
+        });
+        if (signal.aborted) return { kind: "network-error" };
+      }
+    }
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
         fence,
@@ -1996,6 +2033,8 @@ export class DesktopRunnerHost implements IRunnerHost {
       const subscription = this.bridgeSubscriptions.pop();
       subscription?.dispose();
     }
+    this.nativeHostListings.clear();
+    this.registryHandlers.clear();
     this.localHostHandlers.clear();
     this.systemResumedHandlers.clear();
   }

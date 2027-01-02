@@ -21,7 +21,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => ({ verifyHostKey: vi.fn() }),
+  useRunnerHostOrNull: () => null,
 }));
 
 const EMPTY_LIST: SandboxListFetchResult = {
@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("useRefreshHostDirectoryOnOpen", () => {
-  it("shows Verify key on the picker read even while Settings has a fresh list", async () => {
+  it("shows a blocked computer on the picker read even while Settings has a fresh list", async () => {
     const { binding, queryClient, wrapper } = setup();
     const refused: RegisteredHostList = {
       hosts: [],
@@ -72,7 +72,7 @@ describe("useRefreshHostDirectoryOnOpen", () => {
         {
           hostId: "remote",
           displayName: "Linux",
-          canVerify: true,
+          canVerify: false,
           staging: false,
         },
       ],
@@ -89,9 +89,7 @@ describe("useRefreshHostDirectoryOnOpen", () => {
     expect(auth.fetchRegisteredHosts).not.toHaveBeenCalled();
 
     renderHook(() => useRefreshHostDirectoryOnOpen(true), { wrapper });
-    expect(
-      await screen.findByRole("button", { name: "Verify key" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Linux" })).toBeTruthy();
   });
 
   it("reads the directory and the sandbox list each time it opens", async () => {

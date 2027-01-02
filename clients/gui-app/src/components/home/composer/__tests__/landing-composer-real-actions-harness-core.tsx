@@ -722,7 +722,7 @@ vi.mock(
 vi.mock("@/lib/host", () => {
   const directory = {
     getLocalHostId: () => null,
-    awaitsFirstListing: () => false,
+    hasSettledOmission: () => true,
     knownHostIds: () => [],
     refresh: vi.fn(),
     refreshAfterJoinedMiss: () => undefined,

@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
@@ -46,16 +47,19 @@ export function useSimulatorSessionsForHost(args: {
 }): SimulatorSessionsState {
   const { hostId, epicId } = args;
   const hostClient = useHostClientForHostId(hostId);
-  const hostEntry = useHostDirectoryEntry(hostId ?? UNKNOWN_HOST_PLACEHOLDER);
   const methodSupport = useHostMethodSupport(hostId, "simulator.list");
   const requestContextUserId = useRequestContextUserId(hostClient);
+  const hostEntry = useHeldHostEntry(
+    useHostDirectoryEntry(hostId ?? UNKNOWN_HOST_PLACEHOLDER),
+    requestContextUserId,
+  );
   const transportReady =
     hostStreamTransportKeyFor(hostEntry, requestContextUserId) !== null;
   const identityKey = remoteAwareOwnerIdentityKey(
     hostEntry,
     requestContextUserId,
   );
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const ownerKey =
     hostId === null || identityKey === null
       ? null

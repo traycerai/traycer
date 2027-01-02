@@ -1,3 +1,8 @@
+import {
+  memoryRegistrations,
+  observeHostRegistrations,
+} from "@traycer-clients/shared/host-client/host-registration";
+import type { HostPqKeySignal as MainSignal } from "../../ipc-contracts/platform-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -127,6 +132,7 @@ async function firstUnaryDial(
     identity: { userId: "person-1" },
   };
   const transport = createRemoteHostTransport({
+    registration: undefined,
     clientIdentity: TEST_CLIENT_IDENTITY,
     opensReleasedWay: () => false,
     confirmRowBeforeSignIn: null,
@@ -190,18 +196,18 @@ function mainSnapshotOf(
 }
 
 function pqBridge() {
-  const handlers = new Set<(signal: HostPqKeySignal) => void>();
-  const snapshot = Promise.withResolvers<readonly HostPqKeySignal[]>();
+  const handlers = new Set<(signal: MainSignal) => void>();
+  const snapshot = Promise.withResolvers<readonly MainSignal[]>();
   return {
     bridge: {
-      onPqSignal: (handler: (signal: HostPqKeySignal) => void) => {
+      onPqSignal: (handler: (signal: MainSignal) => void) => {
         handlers.add(handler);
         return { dispose: () => void handlers.delete(handler) };
       },
       snapshotPqSignals: () => snapshot.promise,
     },
     answerSnapshot: snapshot.resolve,
-    emit: (signal: HostPqKeySignal): void => {
+    emit: (signal: MainSignal): void => {
       for (const handler of handlers) handler(signal);
     },
     listenerCount: () => handlers.size,
@@ -223,6 +229,53 @@ describe("startWithHostPqSignals", () => {
   afterEach(() => {
     retireAllRemoteSessions();
     clearHostKeyPinStore();
+  });
+
+  it("applies a registration once across startup overlap and publishes a revision change with identical keys", async () => {
+    const main = pqBridge();
+    const registry = "https://authn.test/api/v3/hosts";
+    const hostId = "office";
+    const row = registryRow(hostId, hex(echoRelay().hostStaticPublicKey), null);
+    const update = (sequence: number) => ({
+      kind: "registrations" as const,
+      changes: [
+        {
+          kind: "registration" as const,
+          registry,
+          hostId,
+          sequence,
+          history: {
+            accepted: {
+              publicKey: row.publicKey,
+              pqPublicKey: null,
+              registrationRevision: String(sequence),
+            },
+            pending: null,
+          },
+        },
+      ],
+    });
+    const seen: string[] = [];
+    const stop = observeHostRegistrations((store) => {
+      const revision = store.get(registry, hostId)?.accepted
+        .registrationRevision;
+      if (revision) seen.push(revision);
+    });
+    try {
+      const running = startWithHostPqSignals(main.bridge, async () => {
+        expect(
+          memoryRegistrations.get(registry, hostId)?.accepted
+            .registrationRevision,
+        ).toBe("2");
+      });
+      main.emit(update(1));
+      main.emit(update(2));
+      main.answerSnapshot([update(1)]);
+      await running;
+      expect(seen).toEqual(["1", "2"]);
+    } finally {
+      stop();
+    }
   });
 
   describe.each(["in the snapshot", "live, before the snapshot"] as const)(

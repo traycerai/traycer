@@ -13,7 +13,25 @@
  * a request using the wrong credential.
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
+import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { DesktopListings } from "../../../../../desktop/src/renderer-shell/desktop-listings";
+import {
+  type DesktopView,
+  readDesktopDirectory,
+  registeredHostList,
+} from "../../../../../desktop/src/electron-main/host/registered-host-list";
+vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
+  log: { info: vi.fn() },
+}));
+vi.mock("../../../../../desktop/src/config", () => ({
+  config: { environment: "staging" },
+}));
 import {
   afterEach,
   beforeEach,
@@ -30,12 +48,24 @@ import {
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  hostUnavailability,
+  hostRegistryUrl,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   AuthenticatedUser,
   SubscriptionStatus,
 } from "@traycer/protocol/auth";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { registeredHost } from "../test-support/listed-computer-entries";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  DirectoryIssue,
+  type DirectoryResult,
+} from "@traycer-clients/shared/host-client/ordered-directory";
+import type {
+  HostListResponse,
+  HostListItem,
+} from "@traycer/protocol/host/host-status";
 import {
   authenticatedUserResponseRecordV200,
   authRecordRegistry,
@@ -50,11 +80,16 @@ import {
   sentFramesOfKind,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  LocalHostSnapshot,
+  NativeHostListings,
+  RegisteredHostsChange,
+} from "@traycer-clients/shared/platform/runner-host";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import {
+  type AuthBoundHostDirectoryOptions,
   createAuthBoundHostDirectory,
   seedRememberedHosts,
 } from "@/lib/host/auth-bound-host-directory";
@@ -318,16 +353,29 @@ interface Composition {
   }>;
 }
 
+const settings = vi.hoisted<{ value: Composition | null }>(() => ({
+  value: null,
+}));
+vi.mock("@/lib/host", () => ({ useHostBinding: () => settings.value }));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
+}));
+
+vi.mock("@/hooks/environment/use-environment-host-names", () => ({
+  useEnvironmentHostNames: () => () => null,
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
+}));
+
 const built: Composition[] = [];
 
-/**
- * The production composition, minus React. `createAuthBoundHostDirectory` is
- * the same call `HostRuntimeProvider` makes, so the identity accessor, the
- * credential-generation accessor and the default remote fetcher under test
- * here are the ones the app runs.
- */
 function buildComposition(hasLocalHost: boolean | undefined): Composition {
-  const runnerHost = new MockRunnerHost({
+  return compose(makeRunner(hasLocalHost), () => Promise.resolve(null), null);
+}
+
+function makeRunner(hasLocalHost: boolean | undefined) {
+  return new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: AUTHN_BASE_URL,
     localHost: null,
@@ -336,13 +384,26 @@ function buildComposition(hasLocalHost: boolean | undefined): Composition {
     hasLocalHost,
     traycerCli: undefined,
   });
+}
+
+/**
+ * The production composition, minus React. `createAuthBoundHostDirectory` is
+ * the same call `HostRuntimeProvider` makes, so the identity accessor, the
+ * credential-generation accessor and the default remote fetcher under test
+ * here are the ones the app runs.
+ */
+function compose(
+  runnerHost: MockRunnerHost,
+  localHostIdSeeder: () => Promise<string | null>,
+  onRegistryPollTick: AuthBoundHostDirectoryOptions["onRegistryPollTick"],
+): Composition {
   const auth = new AuthService({ runnerHost });
   const directory = createAuthBoundHostDirectory({
     auth,
     runnerHost,
     remoteFetcher: null,
-    localHostIdSeeder: () => Promise.resolve(null),
-    onRegistryPollTick: null,
+    localHostIdSeeder,
+    onRegistryPollTick,
   });
   let requestSeq = 0;
   const hostTokenRenewals: Composition["hostTokenRenewals"] = [];
@@ -433,6 +494,710 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     useAuthStore.getState().setSignedOut();
     restoreFetch();
     restoreFetch = () => undefined;
+  });
+
+  async function orderedWindow(
+    mode: "local" | "remote" | "settings" | "coherent",
+  ) {
+    restoreFetch = installFetch(hostsEndpoint().handler);
+    onTestFinished(clearHostKeyPinStore);
+    const lifetime = new AbortController();
+    const authority = {
+      userId: "user-a",
+      ...(mode === "settings" || mode === "coherent"
+        ? { coverage: "coherent" as const }
+        : {}),
+      signal: lifetime.signal,
+      canAccess: () => true,
+    };
+    const views = new WeakMap<
+      HostListResponse,
+      Extract<DirectoryResult, { kind: "partial" | "complete" }>
+    >();
+    let serial = 0;
+    let live: { read: number; response: HostListResponse } | null = null;
+    let stage: () => (() => void) | null = () => null;
+    const listings: NativeHostListings = {
+      current: () => live,
+      started: () => serial,
+      subscribe(listener) {
+        stage = listener;
+        listener()?.();
+        return () => {
+          stage = () => null;
+        };
+      },
+      directoryFor: (response) => views.get(response),
+      registrationOf: (view, hostId) => {
+        const admission = view && "lookup" in view ? view.lookup(hostId) : null;
+        return admission?.kind === "present"
+          ? { registry: hostRegistryUrl(AUTHN_BASE_URL), authority, admission }
+          : null;
+      },
+    };
+    const runner = Object.assign(makeRunner(mode === "local"), {
+      nativeHostListings: listings,
+    });
+    async function answer(label: string) {
+      const item = {
+        ...registeredHost,
+        owner: { kind: "user" as const, id: authority.userId },
+        ...(mode === "settings" ? {} : { registrationRevision: "7" }),
+        pqPublicKey: null,
+        displayName: label,
+      };
+      return listing([item]);
+    }
+    async function listing(rows: HostListItem[]) {
+      const issue = new DirectoryIssue(
+        hostRegistryUrl(AUTHN_BASE_URL),
+        {
+          authority,
+          current: () => true,
+          info: () => {},
+        },
+        false,
+      );
+      try {
+        const view = await issue.accept(rows);
+        if (view.kind !== "complete" && view.kind !== "partial")
+          throw new Error(view.kind);
+        const response = {
+          hosts: rows.map((item) => {
+            const decision = view.lookup(item.hostId);
+            if (decision.kind !== "present") throw new Error(decision.kind);
+            return decision.row;
+          }),
+        };
+        views.set(response, view);
+        return response;
+      } finally {
+        issue.finish();
+      }
+    }
+    const initial = await answer("Initial");
+    const read = vi
+      .spyOn(runner, "listRegisteredHosts")
+      .mockImplementation(() => {
+        ++serial;
+        return Promise.resolve({ kind: "ok", response: initial });
+      });
+    const seed = vi.fn<() => Promise<string | null>>().mockResolvedValue(null);
+    const tick = vi.fn<(reason: string) => void>();
+    const listeners = new Set<(change: RegisteredHostsChange) => void>();
+    runner.onRegisteredHostsChange = (listener) => {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    };
+    const composition = compose(runner, seed, tick);
+    await startSignedInAs(composition, TOKEN_A, authority.userId);
+    await vi.waitFor(() =>
+      expect(composition.directory.isRefreshing()).toBe(false),
+    );
+    read.mockClear();
+    const wait = () => {
+      const pending = Promise.withResolvers<HostListResponse>();
+      read.mockImplementationOnce(async () => {
+        ++serial;
+        return { kind: "ok", response: await pending.promise };
+      });
+      return pending.resolve;
+    };
+    const publish = (response: HostListResponse) => {
+      live = { read: ++serial, response };
+      stage()?.();
+    };
+    const ring = (response: HostListResponse) => {
+      for (const listener of listeners)
+        listener({ identityKey: authority.userId, response });
+    };
+    return {
+      ...composition,
+      lifetime,
+      read,
+      answer,
+      listing,
+      wait,
+      publish,
+      seed,
+      ring,
+      tick,
+    };
+  }
+
+  it.each([
+    ["removal", "before"],
+    ["transfer", "before"],
+    ["rejoin", "before"],
+    ["continuous", "before"],
+    ["removal", "after"],
+    ["transfer", "after"],
+    ["rejoin", "after"],
+  ])(
+    "guards Settings and picker rows on %s %s delivery",
+    async (change, when) => {
+      const { openSettingsRows, watchOwner } =
+        await import("../test-support/settings-rows");
+      const { readHostOptions } =
+        await import("@/components/settings/host-scope/read-host-options");
+      const session = await orderedWindow("settings");
+      const {
+        auth,
+        runtime,
+        runnerHost,
+        directory,
+        listing,
+        wait,
+        publish,
+        ring,
+        tick,
+        read,
+      } = session;
+      const binding = {
+        auth,
+        runtime,
+        hostClient: runtime.hostClient,
+        directory,
+        hostId: null,
+      };
+      settings.value = session;
+      const finish = wait();
+      const panel = openSettingsRows();
+      try {
+        let done: Promise<void> | undefined;
+        tick.mockImplementation(() => {
+          done = panel.tick();
+        });
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        const user = { kind: "user" as const, id: "user-a" };
+        const x = {
+          ...registeredHost,
+          owner: user,
+          displayName: "Original",
+          pqPublicKey: null,
+        };
+        const z = { ...x, hostId: "neighbor", displayName: "Neighbor" };
+        const old = await listing([x, z]);
+        let watch;
+        if (when === "after") {
+          finish(old);
+          await panel.screen.findByText(/Original/);
+          if (change === "transfer") {
+            watch = watchOwner(panel.client, x.hostId);
+            onTestFinished(watch.close);
+          }
+          const { recordAnsweredDestroyState } =
+            await import("@/hooks/sandboxes/record-answered-destroy-state");
+          const { sandboxSummaryFixture } =
+            await import("@/hooks/sandboxes/__tests__/sandbox-fixtures");
+          recordAnsweredDestroyState(
+            panel.client,
+            null,
+            sandboxSummaryFixture({ hostId: z.hostId, state: "destroying" }),
+            () => true,
+          );
+        }
+        if (change === "rejoin") await listing([z]);
+        const next = {
+          ...x,
+          displayName: "Current",
+          owner:
+            change === "transfer"
+              ? { kind: "team" as const, id: "team", name: "Team" }
+              : user,
+        };
+        const push = await listing(change === "removal" ? [z] : [next, z]);
+        publish(push);
+        if (when === "before") {
+          ring(push);
+          finish(old);
+          await done;
+          expect(tick).toHaveBeenCalledTimes(1);
+        }
+        await panel.screen.findByText(/Neighbor/);
+        const continuous = change === "continuous";
+        await vi.waitFor(() =>
+          expect(Boolean(panel.screen.queryByText(/Original/))).toBe(
+            continuous,
+          ),
+        );
+        const options = readHostOptions({
+          binding,
+          queryClient: panel.client,
+          runnerHost,
+          nowMs: NOW,
+        });
+        expect(
+          options.find((option) => option.hostId === x.hostId)?.item
+            ?.displayName,
+        ).toBe(continuous ? "Original" : undefined);
+        expect(
+          options.find((option) => option.hostId === z.hostId)?.item,
+        ).toMatchObject({
+          displayName: "Neighbor",
+          ...(when === "after" ? { sandboxState: "destroying" } : {}),
+        });
+        if (watch) expect(watch.stale()).toBe(true);
+        expect(old.hosts).toEqual([x, z]);
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally {
+        panel.close();
+        settings.value = null;
+      }
+    },
+  );
+
+  it("ticks Settings only on the matching shell push without another directory read", async () => {
+    const { directory, answer, read, publish, ring, tick } =
+      await orderedWindow("remote");
+    const response = await answer("Fleet");
+    publish(response);
+    expect(directory.snapshot()).toMatchObject([{ label: "Fleet" }]);
+    expect(tick).not.toHaveBeenCalled();
+    ring(response);
+    expect(tick.mock.calls).toEqual([["ring"]]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("gives a row from before the access ended no registration, also once the same one is listed again", async () => {
+    const { directory, answer, listing, publish, lifetime } =
+      await orderedWindow("coherent");
+    const listed = () => {
+      const row = directory.findById(registeredHost.hostId);
+      if (row === null) throw new Error("the computer is not listed");
+      return row;
+    };
+    publish(await answer("Fleet"));
+    const before = listed();
+    const opened = directory.registrationOf(before);
+    expect(opened?.admission.access()).toBe(true);
+
+    publish(await listing([]));
+    expect(opened?.admission.access()).toBe(false);
+    publish(await answer("Fleet"));
+
+    expect(listed().access).not.toBe(before.access);
+    expect(directory.registrationOf(listed())?.admission.access()).toBe(true);
+    expect(directory.registrationOf(before)).toBeNull();
+    lifetime.abort();
+  });
+
+  it("connects under the listing it shows, never a direct answer's or a withdrawn one", async () => {
+    const { directory, answer, wait, publish, lifetime } =
+      await orderedWindow("remote");
+    const resolve = wait();
+    const direct = directory.refresh();
+    const original = await answer("Direct");
+    publish(await answer("Fleet"));
+    resolve(original);
+    await direct;
+    const row = directory.findById(registeredHost.hostId);
+    if (!row || !isRemoteHostDirectoryEntry(row))
+      throw new Error("expected the listed row");
+    const registration = directory.registrationOf(row);
+    expect(registration?.admission.row.displayName).toBe("Fleet");
+    for (const stale of [
+      { ...row, registrationRevision: "6" },
+      { ...row, publicKey: staticKeyHex("other") },
+      { ...row, pqPublicKey: pqKeyWire("other") },
+      { ...row, websocketUrl: "wss://elsewhere.invalid" },
+      { ...row, owner: { kind: "team" as const, id: "team", name: "Team" } },
+    ])
+      expect(directory.registrationOf(stale)).toBeNull();
+    lifetime.abort();
+    expect(registration?.admission.access()).toBe(false);
+    expect(directory.registrationOf(row)).toBeNull();
+  });
+
+  it("returns the direct answer while a newer partial push stays in the directory", async () => {
+    const { directory, answer, wait, publish, lifetime, read } =
+      await orderedWindow("remote");
+    const resolve = wait();
+    const direct = directory.refresh();
+    expect(read).toHaveBeenCalledTimes(1);
+    const original = await answer("Direct");
+    publish(await answer("Fleet"));
+    resolve(original);
+    expect(await direct).toMatchObject([{ label: "Direct" }]);
+    expect(await directory.list()).toMatchObject([{ label: "Fleet" }]);
+    expect(directory.getCardinality()).toBe("unknown");
+    lifetime.abort();
+    expect(await directory.list()).toEqual([]);
+  });
+
+  async function desktopWindow(local: boolean, initial: HostListItem[]) {
+    restoreFetch = installFetch(hostsEndpoint().handler);
+    onTestFinished(clearHostKeyPinStore);
+    const signal = new AbortController().signal;
+    const login = {
+      authority: {
+        userId: "user-a",
+        coverage: "coherent" as const,
+        signal,
+        canAccess: () => true,
+      },
+      credential: () => ({ bearer: TOKEN_A, signal }),
+    };
+    const caller = {};
+    const listings = new DesktopListings(AUTHN_BASE_URL);
+    const runner = Object.assign(makeRunner(local), {
+      nativeHostListings: listings,
+    });
+    let rows = initial;
+    const transport = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        response: { hosts: rows },
+      }),
+    );
+    const windowViews: DesktopView[] = [];
+    const outcomes: string[] = [];
+    const read = async (document: object) => {
+      const blocked: BlockedHost[] = [];
+      const result = await readDesktopDirectory({
+        service: AUTHN_BASE_URL,
+        login,
+        caller: document,
+        read: "registry-directory:user-action",
+        check: undefined,
+        transport,
+        current: () => true,
+        changed: null,
+        blocked,
+        rawIds: new Set(),
+      });
+      outcomes.push(result.kind);
+      return result.kind === "complete" || result.kind === "partial"
+        ? structuredClone(registeredHostList(result, blocked))
+        : null;
+    };
+    vi.spyOn(runner, "listRegisteredHosts").mockImplementation(
+      async (bearer) => {
+        const started = listings.begin(bearer);
+        const delivery = await read(caller);
+        if (!delivery) return { kind: "network-error" };
+        const { response, directory } = delivery;
+        listings.attach(response, directory, started);
+        const view = listings.directoryFor(response);
+        if (view) windowViews.push(view);
+        return { kind: "ok", response };
+      },
+    );
+    const seed = vi.fn<() => Promise<string | null>>().mockResolvedValue(null);
+    const session = compose(runner, seed, null);
+    await startSignedInAs(session, TOKEN_A, login.authority.userId);
+    await vi.waitFor(() =>
+      expect(session.directory.isRefreshing()).toBe(false),
+    );
+    transport.mockClear();
+    outcomes.length = 0;
+    return {
+      ...session,
+      seed,
+      transport,
+      outcomes,
+      windowViews,
+      listings,
+      read,
+      answer: (next: HostListItem[]) => {
+        rows = next;
+      },
+    };
+  }
+
+  const office = {
+    ...registeredHost,
+    owner: { kind: "user" as const, id: "user-a" },
+    pqPublicKey: null,
+    displayName: "Old",
+  };
+
+  it("keeps a transferred computer known while recognizing removal beside a blocked row", async () => {
+    const { renderHook } = await import("@testing-library/react");
+    const { useHostGone } =
+      await import("@/hooks/chats/use-chat-move-destinations");
+    const { useHistoryComputers } =
+      await import("@/components/epics/use-history-computers");
+    const { useOpenConnectComputer } =
+      await import("@/hooks/host/use-open-connect-computer");
+    const { useAddHostDialogStore } =
+      await import("@/stores/settings/add-host-dialog-store");
+    const moved = { ...office, hostId: "moved" };
+    const removed = { ...office, hostId: "host-0123abcdef" };
+    const blocked = { ...office, hostId: "blocked", publicKey: "invalid" };
+    const session = await desktopWindow(false, [office, moved, removed]);
+    const { directory, answer, auth } = session;
+    answer([office, moved, blocked]);
+    await directory.refresh();
+    answer([
+      office,
+      { ...moved, owner: { kind: "team", id: "team", name: "Team" } },
+      blocked,
+    ]);
+    await auth.fetchRegisteredHosts(
+      auth.currentAuthEra(),
+      "registry-query:user-action",
+    );
+    const visible = directory.snapshot();
+    expect(visible.map((row) => row.hostId)).toEqual([office.hostId]);
+
+    settings.value = session;
+    const hook = renderHook(() => ({
+      gone: useHostGone(removed.hostId),
+      history: useHistoryComputers(visible, [moved.hostId, removed.hostId]),
+      connect: useOpenConnectComputer(),
+    }));
+    try {
+      const { gone, history, connect } = hook.result.current;
+      expect(gone).toBe(true);
+      expect(history(removed.hostId)).toEqual({
+        name: "Removed …abcdef",
+        removed: true,
+      });
+      expect(history(moved.hostId).removed).toBe(false);
+      connect();
+      expect(new Set(useAddHostDialogStore.getState().knownHostIds)).toEqual(
+        new Set([office.hostId, moved.hostId, blocked.hostId]),
+      );
+    } finally {
+      hook.unmount();
+      useAddHostDialogStore.getState().closeDialog();
+      settings.value = null;
+    }
+  });
+
+  it.each([false, true])(
+    "settles an omitted computer beside a blocked one (previously listed %s)",
+    async (seen) => {
+      const c = { ...office, hostId: "removed" };
+      const x = { ...office, hostId: "blocked", publicKey: "invalid" };
+      const { directory, answer, windowViews } = await desktopWindow(
+        false,
+        seen ? [office, c] : [office, x],
+      );
+      if (seen) {
+        expect(windowViews.at(-1)?.lookup(c.hostId).kind).toBe("present");
+        answer([office, x]);
+        await directory.refresh();
+      }
+      const view = windowViews.at(-1);
+      expect(view?.kind).toBe("partial");
+      expect(view?.membership.entries.map(([id]) => id)).toEqual([
+        office.hostId,
+      ]);
+      expect(directory.hasSettledFleet()).toBe(false);
+      expect(directory.hasSettledOmission(x.hostId)).toBe(false);
+      expect(directory.hasSettledOmission(c.hostId)).toBe(true);
+    },
+  );
+
+  it("waits through a contested omission and an excluded read until the member is removed", async () => {
+    const c = { ...office, hostId: "pending" };
+    const x = { ...office, hostId: "blocked", publicKey: "invalid" };
+    const { directory, transport, read, answer, windowViews } =
+      await desktopWindow(false, [office, c]);
+    answer([office, x]);
+    const hold = () => {
+      const gate = Promise.withResolvers<never>();
+      transport.mockReturnValueOnce(gate.promise);
+      const pending = read({});
+      return async () => {
+        gate.reject(new Error("offline"));
+        await pending;
+      };
+    };
+    const release = hold();
+    await directory.refresh();
+    expect(windowViews.at(-1)?.lookup(c.hostId).kind).toBe("withheld");
+    expect(directory.hasSettledOmission(c.hostId)).toBe(false);
+    await release();
+
+    // A different reader owns the correction. This window has no slot for C.
+    const releaseCorrection = hold();
+    await directory.refresh();
+    const excluded = windowViews.at(-1);
+    expect(Array.from(excluded?.ids ?? [])).not.toContain(c.hostId);
+    expect(excluded?.membership.entries.some(([id]) => id === c.hostId)).toBe(
+      true,
+    );
+    expect(directory.hasSettledOmission(c.hostId)).toBe(false);
+    expect(directory.knownHostIds()).toContain(c.hostId);
+    await releaseCorrection();
+    const changed = vi.fn();
+    const subscription = directory.onChange(changed);
+    onTestFinished(() => subscription.dispose());
+    await directory.refresh();
+    expect(directory.hasSettledOmission(c.hostId)).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces a changed omission on a partial list with identical visible rows", async () => {
+    const x = { ...office, hostId: "blocked", publicKey: "invalid" };
+    const { directory, answer, windowViews } = await desktopWindow(false, [
+      office,
+      x,
+    ]);
+    const changes = vi.fn();
+    const subscription = directory.onChange(changes);
+    onTestFinished(() => subscription.dispose());
+    answer([office, x, { ...x, hostId: "removed" }]);
+    await directory.refresh();
+    expect(directory.snapshot().map((row) => row.hostId)).toEqual([
+      office.hostId,
+    ]);
+    expect(windowViews.at(-1)?.lookup("removed").kind).toBe("withheld");
+    expect(changes).toHaveBeenCalledTimes(1);
+    await directory.refresh();
+    expect(changes).toHaveBeenCalledTimes(1);
+    answer([office, x]);
+    await directory.refresh();
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(directory.hasSettledOmission("removed")).toBe(true);
+  });
+
+  it.each(["directory", "Settings"])(
+    "shares one desktop picker read with %s first",
+    async (first) => {
+      const { directory, auth, transport, outcomes, answer, listings } =
+        await desktopWindow(false, [office]);
+      answer([{ ...office, displayName: "New" }]);
+      const settingsRead = () =>
+        auth.fetchRegisteredHosts(
+          auth.currentAuthEra(),
+          "registry-query:user-action",
+        );
+      const earlier =
+        first === "directory" ? directory.refresh() : settingsRead();
+      const later =
+        first === "directory" ? settingsRead() : directory.refresh();
+      const results = await Promise.allSettled([earlier, later]);
+      expect(outcomes).toEqual(["complete"]);
+      expect(transport).toHaveBeenCalledTimes(1);
+      const response = results[first === "directory" ? 1 : 0];
+      if (
+        response.status !== "fulfilled" ||
+        !response.value ||
+        !("hosts" in response.value)
+      )
+        throw new Error("Settings did not receive the picker response");
+      expect(
+        listings.directoryFor(response.value)?.lookup(office.hostId),
+      ).toMatchObject({ kind: "present", row: { displayName: "New" } });
+      expect(results[first === "directory" ? 0 : 1]).toMatchObject({
+        status: "fulfilled",
+        value: [{ label: "New" }],
+      });
+      expect(directory.snapshot()).toMatchObject([{ label: "New" }]);
+      expect(directory.hasFailedDiscovery()).toBe(false);
+    },
+  );
+
+  it("ends desktop discovery on a partial answer without assuming complete coverage", async () => {
+    const offline: HostListItem = {
+      ...office,
+      hostId: "offline-pc",
+      status: {
+        ...office.status,
+        connectivity: "offline",
+        lastSeenAt: "2026-01-01T00:00:00Z",
+      },
+    };
+    const { directory, answer, outcomes } = await desktopWindow(false, [
+      office,
+      offline,
+    ]);
+    answer([{ ...office, publicKey: "bb".repeat(32) }, offline]);
+    for (let n = 0; n < 3; n++) {
+      await directory.refresh();
+      expect(outcomes[n]).toBe("partial");
+      expect(directory.getCardinality()).toBe("unknown");
+      expect(directory.hasSettledFleet()).toBe(false);
+      expect(directory.awaitsFirstListing()).toBe(false);
+      const verdict = (hostId: string) =>
+        hostDirectoryVerdict({
+          hostId,
+          directory: directory.snapshot(),
+          directoryLoading: false,
+          hasReadySession: false,
+          poolRestartExpected: false,
+          listingUnsettled: !directory.hasSettledOmission(hostId),
+        }).status;
+      expect([
+        verdict(offline.hostId),
+        verdict("removed"),
+        verdict(office.hostId),
+      ]).toEqual(["unreachable", "unreachable", "checking"]);
+    }
+  });
+
+  it("returns a destroy answer received during a native listing", async () => {
+    const sandbox = {
+      ...office,
+      kind: "sandbox" as const,
+      sandboxState: "awake" as const,
+      sandboxFrozen: false,
+    };
+    const { directory, seed } = await desktopWindow(true, [sandbox]);
+    const entered = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<string | null>();
+    seed.mockImplementationOnce(() => {
+      entered.resolve();
+      return done.promise;
+    });
+    const direct = directory.refresh();
+    await entered.promise;
+    directory.noteAnsweredSandboxState(sandbox.hostId, "destroying");
+    done.resolve(null);
+    expect(
+      (await direct).find((row) => row.hostId === sandbox.hostId),
+    ).toMatchObject({ sandbox: { state: "destroying" } });
+  });
+
+  it("announces desktop zero when a fleet push takes over during local seeding", async () => {
+    const { directory, listings, seed, read, answer } = await desktopWindow(
+      true,
+      [],
+    );
+    expect(directory.getCardinality()).toBe("zero");
+    const counts: string[] = [];
+    directory.onChange(() => counts.push(directory.getCardinality()));
+    answer([office]);
+    const other = await read({});
+    if (!other) throw new Error("missing independent answer");
+    listings.attach(other.response, other.directory, listings.begin(TOKEN_A));
+    answer([]);
+    await vi.waitFor(() => expect(counts).toEqual(["unknown"]));
+    const entered = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<string | null>();
+    seed.mockImplementationOnce(() => {
+      entered.resolve();
+      return done.promise;
+    });
+    const direct = directory.refresh();
+    await entered.promise;
+    const fleet = await read({});
+    if (!fleet) throw new Error("missing fleet listing");
+    listings.publish({ identityKey: "user-a", ...fleet });
+    done.resolve(null);
+    await direct;
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    expect(counts).toEqual(["unknown", "zero"]);
+  });
+
+  it("drops a direct answer that loses access during local identity seeding", async () => {
+    const { directory, lifetime, seed } = await orderedWindow("local");
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<string | null>();
+    seed.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const direct = directory.refresh();
+    await started.promise;
+    lifetime.abort();
+    pending.resolve(null);
+    expect(await direct).toEqual([]);
+    expect(directory.snapshot()).toEqual([]);
   });
 
   it("issues the mandatory A→B refresh with B's bearer, and commits B's hosts", async () => {

@@ -1,3 +1,7 @@
+import { registeredHost } from "../test-support/listed-computer-entries";
+import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { hostRegistryUrl } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
@@ -332,6 +336,85 @@ it("waits for the first listing when selection publishes the fleet over remember
   }
 });
 
+it("watches an admitted computer before the list can establish absence", async () => {
+  const directory = createDirectory(() =>
+    Promise.resolve({ kind: "not-asked" }),
+  );
+  await directory.start();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([SANDBOX, OTHER_SANDBOX]).sandboxes,
+    kernel,
+    directory,
+  );
+  const owner = { kind: "user", id: "user-1" } as const;
+  const issue = new DirectoryIssue(
+    hostRegistryUrl("https://authn.traycer.invalid"),
+    {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: () => {},
+    },
+    false,
+  );
+  try {
+    const view = await issue.accept([
+      {
+        ...registeredHost,
+        status: remoteEntry(SANDBOX, null).remoteStatus,
+        owner,
+        hostId: SANDBOX,
+        pqPublicKey: null,
+        registrationRevision: "7",
+      },
+    ]);
+    if (view.kind !== "partial") throw new Error(view.kind);
+    directory.stageNativeListing(
+      { identity: owner.id, credentialGeneration: 0 },
+      1,
+      view,
+    )?.();
+    expect(directory.completeHostIds()).toBeNull();
+    expect(sessions.acquired).toEqual([SANDBOX]);
+  } finally {
+    issue.finish();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+    clearHostKeyPinStore();
+  }
+});
+
+it("watches a computer on a new session once the access it watched under ended", async () => {
+  const row = { ...remoteEntry(SANDBOX, null), access: 1 };
+  const rows = { current: [row] };
+  const directory = createDirectory(() =>
+    Promise.resolve({ kind: "hosts", entries: rows.current }),
+  );
+  await directory.start();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([SANDBOX]).sandboxes,
+    kernel,
+    directory,
+  );
+  try {
+    expect(sessions.acquired).toEqual([SANDBOX]);
+    rows.current = [{ ...row, access: 2 }];
+    await directory.refresh();
+    expect(sessions.released).toEqual([SANDBOX]);
+    expect(sessions.acquired).toEqual([SANDBOX, SANDBOX]);
+  } finally {
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+  }
+});
+
 describe("the return watch and awake sandboxes with a chat open", () => {
   it("dials one the selection does not name once on mount, and keeps the session once ready", () => {
     const awake = createAwake([SANDBOX]);
@@ -546,6 +629,7 @@ describe("an idle, reachable fleet", () => {
         const attachBaseUrl = "wss://relay.test/attach";
         const view = acquireRemoteSession(
           {
+            context: null,
             hostId,
             userId: "user-1",
             authEpoch: "lease",

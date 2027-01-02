@@ -497,6 +497,7 @@ const FIXTURE_AUTH_EPOCH = "lease-fixture-1";
 
 function remoteIdentity(publicKey: string): RemoteSessionIdentity {
   return {
+    context: null,
     ...keylessSessionPq,
     hostId: "remote-host-a",
     userId: FIXTURE_USER_ID,
@@ -528,6 +529,7 @@ function installRemoteTransport(sessionsByKey: {
     }) => {
       const session = acquireRemoteSession(
         {
+          context: null,
           ...keylessSessionPq,
           hostId: options.hostId,
           userId: options.userId,
@@ -592,6 +594,7 @@ function installRemoteTransportSequence(
     }) => {
       const session = acquireRemoteSession(
         {
+          context: null,
           ...keylessSessionPq,
           hostId: options.hostId,
           userId: options.userId,
@@ -1444,52 +1447,107 @@ describe("HostStreamProvider", () => {
     });
   });
 
-  it("re-dials the SAME client once when its remote's owner changes, and not on an unchanged row or a rename", () => {
-    installRemoteTransport({ "pubkey-a": fakeRemoteSession() });
-    const reconnectSpy = vi.spyOn(RemoteStreamClient.prototype, "reconnectAll");
+  it("keeps its client through a rename and a withheld row, and takes a new one for another owner or access", () => {
+    installRemoteTransportSequence([
+      closingRemoteSession(),
+      closingRemoteSession(),
+      closingRemoteSession(),
+    ]);
     const personal: RemoteHostDirectoryEntry = {
       ...remoteTarget("pubkey-a"),
-      owner: { kind: "user", id: "user-a" },
-    };
-    const team: RemoteHostDirectoryEntry = {
-      ...personal,
       owner: { kind: "team", id: "team-a", name: "Alpha" },
+      access: 1,
     };
     const directory = new TestHostDirectory();
     directory.publishUnannounced([personal]);
     const client = buildClient(directory);
     installDirectory(directory);
     pointWindowAt(client, "remote-host-a");
-
     const { result } = renderHook(() => useWsStreamClient(), { wrapper });
     const first = result.current;
     expect(first).toBeInstanceOf(RemoteStreamClient);
-    expect(reconnectSpy).not.toHaveBeenCalled();
+    const list = (row: HostDirectoryEntry) =>
+      act(() => {
+        directory.publish([row]);
+      });
 
-    // Only the owner moves: the client is kept, and its stream re-dials so the host judges the new owner.
-    act(() => {
-      directory.publish([team]);
-    });
-    expect(result.current).toBe(first);
-    expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(1);
-    expect(reconnectSpy).toHaveBeenCalledTimes(1);
-    expect(reconnectSpy).toHaveBeenCalledWith("host-endpoint-change", {
-      probeFirst: false,
-      wakeProbe: null,
-    });
-
-    act(() => {
-      directory.publish([{ ...team }]);
-    });
-    const renamed: RemoteHostDirectoryEntry = {
-      ...team,
+    list({
+      ...personal,
       owner: { kind: "team", id: "team-a", name: "Alpha renamed" },
-    };
-    act(() => {
-      directory.publish([renamed]);
     });
     expect(result.current).toBe(first);
-    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+
+    list({
+      hostId: personal.hostId,
+      label: personal.label,
+      kind: "remote",
+      owner: personal.owner,
+      access: 1,
+      withheld: true,
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+    });
+    expect(result.current).toBe(first);
+    expect(first?.isClosed()).toBe(false);
+    list(personal);
+    expect(result.current).toBe(first);
+
+    list({ ...personal, access: 2 });
+    const second = result.current;
+    expect(second?.isClosed()).toBe(false);
+    expect(second).not.toBe(first);
+    list({
+      ...personal,
+      access: 2,
+      owner: { kind: "team", id: "team-b", name: "Beta" },
+    });
+    expect(result.current?.isClosed()).toBe(false);
+    expect(result.current).not.toBe(second);
+  });
+
+  it("opens its stream again when it closed while the directory withheld the computer, and the same row is back", () => {
+    const sessions = [closingRemoteSession(), closingRemoteSession()];
+    installRemoteTransportSequence(sessions);
+    const row: RemoteHostDirectoryEntry = {
+      ...remoteTarget("pubkey-withheld-row"),
+      access: 1,
+    };
+    const directory = new TestHostDirectory();
+    directory.publishUnannounced([row]);
+    installDirectory(directory);
+    pointWindowAt(buildClient(directory), "remote-host-a");
+    const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+    const first = result.current;
+    expect(first?.isClosed()).toBe(false);
+
+    act(() => {
+      directory.publish([
+        {
+          hostId: row.hostId,
+          label: row.label,
+          kind: "remote",
+          owner: row.owner,
+          access: 1,
+          withheld: true,
+          websocketUrl: null,
+          version: null,
+          transportDialability: "not-dialable",
+        },
+      ]);
+    });
+    act(() => {
+      sessions[0].close();
+    });
+    expect(first?.isClosed()).toBe(true);
+    expect(result.current).toBeNull();
+    expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      directory.publish([row]);
+    });
+    expect(result.current?.isClosed()).toBe(false);
+    expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(2);
   });
 
   describe("a browser tab on the window's own remote host", () => {
@@ -1575,7 +1633,7 @@ describe("HostStreamProvider", () => {
       expect(tab.redialIfWaiting).toHaveBeenCalledWith("host-version-change");
     });
 
-    it("still redials the session when the host changes owner", () => {
+    it("ends the stream and opens another when the host changes owner", () => {
       const tab = mountTab("22".repeat(32));
 
       tab.publish({
@@ -1583,9 +1641,6 @@ describe("HostStreamProvider", () => {
         owner: { kind: "team", id: "team-a", name: "A" },
       });
 
-      expect(tab.forceReconnect).toHaveBeenCalledExactlyOnceWith(
-        "host-endpoint-change",
-      );
       expect(tab.streams.map((stream) => stream.closed)).toEqual([true, false]);
     });
   });

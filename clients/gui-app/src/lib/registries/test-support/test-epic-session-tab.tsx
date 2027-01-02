@@ -37,7 +37,7 @@ import { hasActiveTestSelectionAuthority } from "@/lib/host/test-support/selecti
  * no mocks mirrors the store onto itself.
  */
 function TestEpicSessionHookEnvironment(): ReactNode {
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const effectiveHostId = useEffectiveHostId();
   const attached = useSelectionAuthorityAttached();
   const authService = useAuthService();

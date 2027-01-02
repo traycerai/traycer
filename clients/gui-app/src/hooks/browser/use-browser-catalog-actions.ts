@@ -34,7 +34,7 @@ export function useBrowserCatalogActions(epicId: string) {
   const userId = useRequestContextUserId(client);
   const localHostId = useReactiveLocalHostId();
   const runner = useRunnerHost();
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const navigateNested = useEpicNestedFocusNavigation();
   const findOwner = useCallback(
     (hostId: string) => {

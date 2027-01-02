@@ -456,6 +456,8 @@ export function hostDirectoryEntryEquals(
     // this module cannot see.
     sameRemoteKeyIdentity(a, b) &&
     hostOwnerKeyOf(a) === hostOwnerKeyOf(b) &&
+    // Nothing on screen differs, yet a connection from before ended with it.
+    a.access === b.access &&
     remoteAppVersionOf(a) === remoteAppVersionOf(b) &&
     remoteUpdateStateOf(a) === remoteUpdateStateOf(b) &&
     // A sandbox's lifecycle moves with its connectivity mostly, not always (a
@@ -487,6 +489,26 @@ function hostOwnerKeyOf(entry: HostDirectoryEntry): string | null {
   ]);
 }
 
+/**
+ * Whose computer a row is and this person's access to it. A connection opened
+ * under another one is given up; what is open on it stays. `null` where a row
+ * says neither, as for a local computer.
+ *
+ * Only for as long as the app runs: the access counts from its start. Anything
+ * that is saved names the owner instead.
+ */
+export function hostGrantKey(entry: HostDirectoryEntry | null): string | null {
+  // By kind: a withheld row still says whose it is.
+  if (entry?.kind !== "remote") return null;
+  const { owner, access } = entry;
+  if (!owner && access === undefined) return null;
+  return JSON.stringify([
+    owner?.kind ?? null,
+    owner?.id ?? null,
+    access ?? null,
+  ]);
+}
+
 /** Identical keys need no decoding; keys written differently can still agree. */
 function sameRemoteKeyIdentity(
   a: HostDirectoryEntry,
@@ -495,18 +517,28 @@ function sameRemoteKeyIdentity(
   if (
     isRemoteHostDirectoryEntry(a) &&
     isRemoteHostDirectoryEntry(b) &&
+    a.registrationRevision === b.registrationRevision &&
     a.publicKey === b.publicKey &&
     a.pqPublicKey === b.pqPublicKey
   ) {
     return true;
   }
-  return remoteKeyIdentityOf(a) === remoteKeyIdentityOf(b);
+  return remoteRegistrationIdentity(a) === remoteRegistrationIdentity(b);
 }
 
-function remoteKeyIdentityOf(entry: HostDirectoryEntry): string | null {
-  return isRemoteHostDirectoryEntry(entry)
-    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
-    : null;
+/** A re-enrollment can return to identical bytes between observations. */
+export function remoteRegistrationIdentity(
+  entry: HostDirectoryEntry,
+): string | null {
+  if (!isRemoteHostDirectoryEntry(entry)) return null;
+  const keys = admittedHostKeyIdentity(
+    entry.hostId,
+    entry.publicKey,
+    entry.pqPublicKey,
+  );
+  return entry.registrationRevision === undefined
+    ? keys
+    : entry.registrationRevision + ":" + keys;
 }
 
 function sandboxStateKeyOf(entry: HostDirectoryEntry): string | null {

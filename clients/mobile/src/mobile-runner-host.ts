@@ -1,3 +1,4 @@
+import { appLogger } from "@/lib/logger";
 import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { nativeEnvironmentTransport } from "./native-environment-transport";
 import { signRs256WithWebCrypto } from "@traycer-clients/shared/auth/google-token-exchange";
@@ -145,6 +146,7 @@ export interface MobileRunnerHostOptions {
    * out of this module's web-safe dependency set.
    */
   readonly authSheet: MobileAuthSheet | null;
+  readonly savedHosts: InPageRunnerHostOptions["savedHosts"];
   /** The dev stack's own fleet, or `null` for the account's registry list. */
   readonly fleetHostIds: InPageRunnerHostOptions["fleetHostIds"];
   /**
@@ -327,6 +329,8 @@ export class MobileRunnerHost extends InPageRunnerHost implements IRunnerHost {
           timezone,
         ),
       fleetHostIds: options.fleetHostIds,
+      savedHosts: options.savedHosts,
+      info: (line) => appLogger.info(line, {}),
       blockedHosts: null,
       listReads: {
         fleet: "phone-fleet:reconcile",
@@ -361,7 +365,7 @@ export class MobileRunnerHost extends InPageRunnerHost implements IRunnerHost {
       const version = tokenStore.credentialVersion();
       if (version === observedCredentialVersion) return;
       observedCredentialVersion = version;
-      this.listChecks.clear();
+      this.invalidateListings();
       const snapshot = this.selectionFleet.snapshot();
       if (snapshot.registryComplete === true) {
         this.selectionFleet.publishRegistry(
@@ -664,6 +668,11 @@ class MobileTokenStore implements ITokenStore {
 
   credentialVersion(): number {
     return this.committedCredentialVersion;
+  }
+
+  signedIn(): { readonly userId: string; readonly bearer: string } | null {
+    const held = this.resolvedCredential;
+    return held && { userId: held.user.id, bearer: held.token };
   }
 
   matches(userId: string | null, bearer: string): boolean {

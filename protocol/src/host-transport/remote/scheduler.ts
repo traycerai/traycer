@@ -38,6 +38,8 @@ interface QueuedSource {
 export interface PrioritySchedulerOptions {
   /** The local carrier has no relay pacer and shares bulk fairly by stream. */
   readonly localCarrier?: true;
+  /** Defer the first REQUEST or SUBSCRIBE debit until commitment. */
+  readonly reserveStart?: (frame: EncodeMuxFrameInput) => boolean;
   /**
    * Serialized wire write (encode → Noise-encrypt → socket.send). It reports
    * the bytes it sends through `reportSent`: more than the frame was paced for
@@ -191,6 +193,9 @@ export class PriorityScheduler {
    * Serialize and resend the gap before either queue, without appending
    * to the ledger again. Resends count against relay pacing but spend no
    * extra bulk credit because the peer grants once per unique frame.
+   *
+   * REQUEST and SUBSCRIBE pay at commitment. An established stream has
+   * already paid at pull, even for a held send.
    *
    * After the last write resolves, end the pause and run onDrained before
    * queued work. An empty gap drains synchronously unless the pump is busy.
@@ -348,14 +353,20 @@ export class PriorityScheduler {
           ? this.pullLocalBulk()
           : this.pullFromQueue(this.bulk, this.interactive);
       if (bulk !== null) {
-        this.bulkCredits -= 1;
-        this.bulkWindow?.noteSent(
-          bulk.frame.binary?.byteLength ?? bulk.pacedBytes,
-        );
+        if (!this.options.reserveStart?.(bulk.frame))
+          this.spendBulkCredit(
+            bulk.frame.binary?.byteLength ?? bulk.pacedBytes,
+          );
         return bulk;
       }
     }
     return null;
+  }
+
+  /** A reserved start holds the only writer until it commits or is discarded. */
+  spendBulkCredit(bytes: number): void {
+    this.bulkCredits -= 1;
+    this.bulkWindow?.noteSent(bytes);
   }
 
   /** Serve one chunk per stream while preserving each stream's message order. */

@@ -14,6 +14,10 @@ import {
   callHostRpcWithDispatch,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
+import {
+  taskDirectory,
+  taskHost,
+} from "../../internal/__tests__/task-cloud-test-support";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
@@ -969,9 +973,13 @@ describe("Traycer billing profiles", () => {
         ],
       },
     });
-    cloud.hosts.mockResolvedValue([
-      { hostId: "host-a", owner: { kind: "team", id: "a" } },
-    ]);
+    cloud.hosts.mockResolvedValue(
+      taskDirectory([
+        taskHost("host-a", null, {
+          owner: { kind: "team", id: "a", name: "Team A" },
+        }),
+      ]),
+    );
   });
   it.each([
     {
@@ -1100,9 +1108,13 @@ describe("Traycer billing profiles", () => {
       native: null,
       traycerProfileScope: "owner-team",
     });
-    cloud.hosts.mockResolvedValue([
-      { hostId: "host-b", owner: { kind: "team", id: "b" } },
-    ]);
+    cloud.hosts.mockResolvedValue(
+      taskDirectory([
+        taskHost("host-b", null, {
+          owner: { kind: "team", id: "b", name: "Team B" },
+        }),
+      ]),
+    );
     const ctx = makeCtx();
     await expect(
       buildProfileListCommand({ provider: "traycer" })(ctx),

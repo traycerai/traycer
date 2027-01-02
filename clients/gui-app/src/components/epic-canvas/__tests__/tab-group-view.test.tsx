@@ -1,3 +1,7 @@
+import { startColdDirectory } from "@/lib/host/test-support/cold-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import * as reach from "@/hooks/agent/use-host-reachability";
+import * as reading from "@/hooks/host/use-host-directory-reading";
 import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -548,6 +552,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
   };
 });
 
+let coldView:
+  | import("@/lib/host/host-directory-service").HostDirectoryService
+  | null = null;
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
@@ -557,13 +564,15 @@ vi.mock("@/lib/host", async (importOriginal) => {
       canvasCloneWire === null
         ? actual.useHostClient()
         : canvasCloneWire.requester,
-    useHostBinding: () =>
-      canvasCloneWire === null
+    useHostBinding: () => {
+      if (coldView) return { directory: coldView };
+      return canvasCloneWire === null
         ? actual.useHostBinding()
         : {
             directory: canvasCloneWire.directory,
             hostClient: canvasCloneWire.spine,
-          },
+          };
+    },
     useHostDirectory: () =>
       canvasCloneWire === null
         ? actual.useHostDirectory()
@@ -3423,6 +3432,51 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
       expect(stripped.requestCompletions()).toHaveLength(1);
     },
   );
+
+  it("substitutes the saved chat and locks its tab when another computer is blocked", async () => {
+    testState.sessionHostId = "host-B";
+    const { directory } = await startColdDirectory("host-B", "blocked");
+    coldView = directory;
+    const actual = await vi.importActual<
+      typeof import("@/hooks/agent/use-host-reachability")
+    >("@/hooks/agent/use-host-reachability");
+    const read = vi
+      .spyOn(reading, "useHostDirectoryReading")
+      .mockReturnValue({ entries: directory.snapshot(), loading: false });
+    const original = reach.useHostReachability;
+    const verdict = vi.spyOn(reach, "useHostReachability");
+    try {
+      const owner = renderHook(() => actual.useHostReachability(CHAT.hostId));
+      const status = owner.result.current;
+      owner.unmount();
+      coldView = null;
+      verdict.mockImplementation((id) =>
+        id === CHAT.hostId ? status : original(id),
+      );
+      seedCanvas([CHAT], CHAT.instanceId);
+      const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`,
+          ),
+        ).not.toBeNull();
+        expect(
+          container.querySelector(
+            `[data-testid="tab-live-chat-lock-${CHAT.instanceId}"]`,
+          ),
+        ).not.toBeNull();
+      });
+      expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
+    } finally {
+      coldView = null;
+      cleanup();
+      verdict.mockRestore();
+      read.mockRestore();
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
+  });
 
   it("renders the published copy instead of the live chat body, and leaves the offline-host banner to the copy tile", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);

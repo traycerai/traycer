@@ -1,5 +1,7 @@
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import { hostDocument, registrationSnapshot } from "./host-delivery";
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "../../ipc-contracts/platform-types";
 import { snapshotHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { captureWindowRegion } from "../app/window-capture";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
@@ -130,8 +132,19 @@ export function registerPlatformIpc(
     "handleInvoke" | "resolveSenderWindowId" | "authSession"
   >,
 ): void {
-  bridge.handleInvoke(RunnerHostInvoke.hostPqKeySignalsSnapshot, () =>
-    snapshotHostPqKeySignals(),
+  bridge.handleInvoke(
+    RunnerHostInvoke.hostPqKeySignalsSnapshot,
+    (event, capability) => {
+      const signals = snapshotHostPqKeySignals();
+      if (capability !== CLIENT_CAPABILITY_HOST_RECOVERY) return signals;
+      const document = hostDocument(event);
+      if (!document) return [];
+      document.recovery = true;
+      return [
+        ...signals,
+        { kind: "registrations", changes: registrationSnapshot() },
+      ];
+    },
   );
   bridge.handleInvoke(
     RunnerHostInvoke.rendererCrashPersist,

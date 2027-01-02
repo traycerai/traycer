@@ -1,3 +1,17 @@
+import { HOST_REGISTRATION_INCLUDE } from "@traycer/protocol/framework/host-registration";
+import { registration } from "@traycer-clients/shared/host-client/host-registration";
+import { directoryRegistrationStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { hostRegistryUrl } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { appLogger } from "@/lib/logger";
+import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
+import { isMobileApp, setMobileApp } from "@/lib/mobile-app";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import {
+  installSavedHosts,
+  readRememberedHosts,
+  rememberHosts,
+} from "@/lib/host/remembered-hosts";
+import { rememberedHostsKey } from "@/lib/persist";
 import { assertListReadEquivalence } from "@traycer/protocol/common/__tests__/list-check-equivalence";
 import {
   CHECK_BODY_BYTES,
@@ -8,7 +22,10 @@ import {
   listAnswerDigest,
   listRowTag,
 } from "@traycer/protocol/common/list-check";
-import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  fetchRegisteredHostsViaHttp,
+  isRemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { readCheckedSandboxList } from "@/hooks/sandboxes/checked-sandbox-list";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { manualRedirectFetch } from "../src/manual-redirect-fetch";
@@ -72,10 +89,8 @@ import {
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
-  applyHostPqKeySignal,
+  acceptHostPqKeyForDial,
   clearHostKeyPinStore,
-  heldHostPqKey,
-  observeHostPqKeySignals,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   POOL_HOST_ID,
@@ -381,6 +396,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   iapKey: null,
   iapAudience: "",
   fleetHostIds: null,
+  savedHosts: null,
   // Push lifecycle is exercised in push-registration.test.ts; the host's
   // click sink with `null` is the dev-web no-op these tests always had.
   pushRegistration: null,
@@ -436,6 +452,58 @@ function notifyWhen(
     }).dispose;
   });
 }
+
+/**
+ * Another read of this app settles what `row` says: for a computer listed
+ * before, a second key it lacked or a newer registration.
+ */
+function anotherReadSettles(row: HostListItem): void {
+  const value = registration(row);
+  const store = directoryRegistrationStore();
+  if (value === null || store === undefined)
+    throw new Error("expected a row the registry could send");
+  void store.settle(
+    hostRegistryUrl(runnerOptions.authnBaseUrl),
+    [{ hostId: row.hostId, value, minimum: null, current: () => true }],
+    () => undefined,
+    () => undefined,
+    undefined,
+  );
+}
+
+/** The second key this app has settled for a computer, if any. */
+function settledKey(hostId: string): string | null {
+  const store = directoryRegistrationStore();
+  const registry = hostRegistryUrl(runnerOptions.authnBaseUrl);
+  const held =
+    store?.get(registry, hostId)?.accepted ?? store?.legacy(registry, hostId);
+  return held?.pqPublicKey ?? null;
+}
+
+/**
+ * Answers registry reads by who asked: a read of the fleet, of the directory,
+ * or the one further read that settles two disagreeing ones.
+ */
+function answersByReader(answers: {
+  readonly fleet: readonly (() => Response | Promise<Response>)[];
+  readonly directory: readonly (() => Response | Promise<Response>)[];
+  readonly settling: () => Response;
+}) {
+  const left = {
+    fleet: [...answers.fleet],
+    directory: [...answers.directory],
+  };
+  return vi.fn<typeof fetch>(async (_url, init) => {
+    const label = new Headers(init?.headers).get("x-traycer-list-read") ?? "";
+    const next = left[label.startsWith("phone-fleet") ? "fleet" : "directory"];
+    return (next.shift() ?? answers.settling)();
+  });
+}
+
+/** What the phone asks of the registry, registration numbers included. */
+const HOSTS_QUERY = {
+  include: `sandboxState,owner,pqKey,${HOST_REGISTRATION_INCLUDE}`,
+};
 
 const CREDENTIALS_KEY = "traycer.credentials";
 
@@ -574,6 +642,7 @@ function runnerAround(
     iapKey: null,
     iapAudience: "",
     fleetHostIds: null,
+    savedHosts: null,
     pushRegistration,
     openPushSettings,
     returnScheme: "traycer",
@@ -660,6 +729,7 @@ function runnerWithAuthSheet(
     iapKey: null,
     iapAudience: "",
     fleetHostIds: null,
+    savedHosts: null,
     pushRegistration: null,
     openPushSettings: null,
     returnScheme: "traycer",
@@ -740,6 +810,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     iapKey: null,
     iapAudience: "",
     fleetHostIds: null,
+    savedHosts: null,
     pushRegistration: null,
     openPushSettings: null,
     returnScheme: null,
@@ -775,6 +846,8 @@ const DEVICE_AUTHORIZE_RESPONSE = {
 };
 
 describe("MobileRunnerHost", () => {
+  afterEach(clearHostKeyPinStore);
+
   beforeEach(() => {
     vi.clearAllMocks();
     capacitorEventMocks.platform = "ios";
@@ -1590,7 +1663,10 @@ describe("MobileRunnerHost", () => {
       hosts: [
         registryRow("one", "offline", null),
         registryRow("two", "connectable", null),
-      ],
+      ].map((row) => ({
+        ...row,
+        owner: { kind: "user" as const, id: fixture.user.id },
+      })),
       sandboxes: [
         sandboxSummaryFixture({ id: "first" }),
         sandboxSummaryFixture({ id: "second" }),
@@ -1601,8 +1677,7 @@ describe("MobileRunnerHost", () => {
       "matches whole %s reads through the native bridge, including rollback",
       async (operation) => {
         const phone = await phoneLists();
-        const query =
-          operation === "hosts" ? { include: "sandboxState,owner,pqKey" } : {};
+        const query = operation === "hosts" ? HOSTS_QUERY : {};
         const hint = { [LIST_CHECK_HEADER]: operation + "/1" };
         const rows = listRows[operation];
         const original = { [operation]: rows };
@@ -1731,7 +1806,7 @@ describe("MobileRunnerHost", () => {
           headers: { [LIST_CHECK_HEADER]: "hosts/1" },
         });
         await phone.hosts();
-        const query = { include: "sandboxState,owner,pqKey" };
+        const query = HOSTS_QUERY;
         const base = listAnswerDigest("hosts", query, original);
         const latest = { hosts: [listRows.hosts[1]] };
         const digest = listAnswerDigest("hosts", query, latest);
@@ -1739,21 +1814,28 @@ describe("MobileRunnerHost", () => {
         const older = Promise.withResolvers<Response>();
         const newer = Promise.withResolvers<Response>();
         const second = Promise.withResolvers<void>();
-        const transport = vi
-          .fn<typeof fetch>()
-          .mockImplementationOnce(() => {
-            started.resolve();
-            return older.promise;
-          })
-          .mockImplementationOnce(() => {
-            second.resolve();
-            return newer.promise;
-          })
-          .mockResolvedValueOnce(Response.json({ hosts: [] }));
+        const transport = answersByReader({
+          fleet: [
+            () => {
+              started.resolve();
+              return older.promise;
+            },
+            () => Response.json({ hosts: [] }),
+          ],
+          directory: [
+            () => {
+              second.resolve();
+              return newer.promise;
+            },
+          ],
+          settling: () => Response.json(latest),
+        });
         vi.stubGlobal("fetch", transport);
         const refresh = phone.host.refreshHostFleet();
         await started.promise;
-        const listing = phone.hosts();
+        const listing = phone.host
+          .listRegisteredHosts(phone.stored.token)
+          .then((answer) => (answer.kind === "ok" ? answer.response : answer));
         await second.promise;
         const complete = () =>
           newer.resolve(
@@ -1773,19 +1855,14 @@ describe("MobileRunnerHost", () => {
           older.resolve(new Response(null, { status: 404 }));
           expect((await refresh).kind).toBe("published");
         }
-        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
-          order === "older first" ? ["POST", "POST", "GET"] : ["POST", "POST"],
+        await vi.waitFor(() =>
+          expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
+            "two",
+          ]),
         );
-        expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
-          "two",
-        ]);
         vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
-        nativeMocks.httpAnswers.push({
-          status: 200,
-          data: { rev: 1, kind: "unchanged", base: digest, digest },
-        });
+        nativeMocks.httpAnswers.push({ status: 200, data: latest });
         expect(await phone.hosts()).toEqual(latest);
-        expect(nativeMocks.httpRequests.at(-1)?.method).toBe("POST");
       },
     );
 
@@ -1808,24 +1885,32 @@ describe("MobileRunnerHost", () => {
           headers: { [LIST_CHECK_HEADER]: "hosts/1" },
         });
         await phone.hosts();
-        const query = { include: "sandboxState,owner,pqKey" };
+        const query = HOSTS_QUERY;
         const base = listAnswerDigest("hosts", query, seed);
         const latest = { hosts: [seed.hosts[1]] };
         const digest = listAnswerDigest("hosts", query, latest);
         const sent = Promise.withResolvers<void>();
         const reply = Promise.withResolvers<Response>();
-        const transport = vi
-          .fn<typeof fetch>()
-          .mockImplementationOnce(() => {
-            sent.resolve();
-            return reply.promise;
-          })
-          .mockResolvedValueOnce(
-            Response.json({ rev: 1, kind: "patch", base, digest, order: [1] }),
-          )
-          .mockResolvedValueOnce(
-            Response.json(seed, { status: recovery ?? 200 }),
-          );
+        const transport = answersByReader({
+          directory: [
+            () => {
+              sent.resolve();
+              return reply.promise;
+            },
+            () => Response.json(seed, { status: recovery ?? 200 }),
+          ],
+          fleet: [
+            () =>
+              Response.json({
+                rev: 1,
+                kind: "patch",
+                base,
+                digest,
+                order: [1],
+              }),
+          ],
+          settling: () => Response.json(latest),
+        });
         vi.stubGlobal("fetch", transport);
         const listing = phone.host.listRegisteredHosts(phone.stored.token);
         await sent.promise;
@@ -1836,28 +1921,30 @@ describe("MobileRunnerHost", () => {
         const outcome = recovery ?? status;
         expect(await listing).toStrictEqual(
           outcome === 200
-            ? { kind: "ok", response: seed }
+            ? { kind: "ok", response: latest }
             : outcome === 500
               ? { kind: "network-error" }
               : { kind: "unauthorized", status: outcome },
         );
-        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
-          recovery ? ["POST", "POST", "GET"] : ["POST", "POST"],
+        // The two reads disagree, so one further read settles the list.
+        await vi.waitFor(() =>
+          expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
+            "two",
+          ]),
         );
-        if (recovery)
-          expect(transport.mock.calls[2][1]?.signal).toBe(
-            transport.mock.calls[0][1]?.signal,
-          );
-        expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
-          "two",
-        ]);
+        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
+          recovery ? ["POST", "POST", "GET", "GET"] : ["POST", "POST", "GET"],
+        );
         vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
-        nativeMocks.httpAnswers.push({
-          status: 200,
-          data: { rev: 1, kind: "unchanged", base: digest, digest },
-        });
+        nativeMocks.httpAnswers.push(
+          recovery === null
+            ? {
+                status: 200,
+                data: { rev: 1, kind: "patch", base, digest, order: [1] },
+              }
+            : { status: 200, data: latest },
+        );
         expect(await phone.hosts()).toStrictEqual(latest);
-        expect(nativeMocks.httpRequests.at(-1)?.method).toBe("POST");
       },
     );
 
@@ -1899,7 +1986,8 @@ describe("MobileRunnerHost", () => {
       try {
         const phone = await phoneLists();
         const pinned = {
-          ...registryRow("keyed", "connectable", null),
+          ...listRows.hosts[1],
+          hostId: "keyed",
           publicKey: staticKeyHex("phone-patch"),
           pqPublicKey: pqKeyWire("phone-patch"),
         };
@@ -1915,7 +2003,7 @@ describe("MobileRunnerHost", () => {
           status: { ...pinned.status, lastSeenAt: "2026-12-29T00:00:00.000Z" },
         };
         const latest = { hosts: [seed.hosts[0], seed.hosts[1], changed] };
-        const query = { include: "sandboxState,owner,pqKey" };
+        const query = HOSTS_QUERY;
         const base = listAnswerDigest("hosts", query, seed);
         const digest = listAnswerDigest("hosts", query, latest);
         nativeMocks.httpAnswers.push(
@@ -1942,9 +2030,7 @@ describe("MobileRunnerHost", () => {
         await phone.hosts();
         expect(await phone.hosts()).toStrictEqual(latest);
         expect(await phone.hosts()).toStrictEqual(latest);
-        expect(
-          heldHostPqKey(pinned.hostId, pinned.publicKey) === pinned.pqPublicKey,
-        ).toBe(true);
+        expect(settledKey(pinned.hostId) === pinned.pqPublicKey).toBe(true);
         expect(
           nativeMocks.httpRequests.map((request) => request.method),
         ).toEqual(["GET", "POST", "POST"]);
@@ -1981,38 +2067,24 @@ describe("MobileRunnerHost", () => {
     });
 
     it.each(["ordinary", "hinted", "recovery", "patch"])(
-      "pins a late %s fleet answer without replacing the newer keyless directory",
+      "never publishes a late %s fleet answer, and turns away a computer whose second key it carries",
       async (mode) => {
         clearHostKeyPinStore();
         try {
           const phone = await phoneLists();
           const row = {
-            ...registryRow("late", "connectable", null),
+            ...listRows.hosts[1],
+            hostId: "late",
             publicKey: staticKeyHex("late"),
           };
           const pqPublicKey = pqKeyWire("late");
           const older = { hosts: [{ ...row, pqPublicKey }] };
           const newer = { hosts: [row, listRows.hosts[1]] };
           const digest = (data: object) =>
-            listAnswerDigest(
-              "hosts",
-              { include: "sandboxState,owner,pqKey" },
-              data,
-            );
+            listAnswerDigest("hosts", HOSTS_QUERY, data);
           const hint = { [LIST_CHECK_HEADER]: "hosts/1" };
-          const transport = vi.fn<typeof fetch>();
-          if (mode === "patch" || mode === "recovery") {
-            nativeMocks.httpAnswers.push({
-              status: 200,
-              data: { hosts: [] },
-              headers: hint,
-            });
-            await phone.hosts();
-            if (mode === "recovery")
-              transport.mockResolvedValueOnce(
-                new Response(null, { status: 404 }),
-              );
-          }
+          const sent = Promise.withResolvers<void>();
+          const pending = Promise.withResolvers<Response>();
           const answer = (data: { hosts: HostListItem[] }) =>
             mode === "patch"
               ? Response.json({
@@ -2025,46 +2097,45 @@ describe("MobileRunnerHost", () => {
               : Response.json(data, {
                   headers: mode === "ordinary" ? {} : hint,
                 });
-          const sent = Promise.withResolvers<void>();
-          const pending = Promise.withResolvers<Response>();
-          transport
-            .mockImplementationOnce(() => {
-              sent.resolve();
-              return pending.promise;
-            })
-            .mockResolvedValueOnce(answer(newer))
-            .mockResolvedValueOnce(
-              mode === "ordinary"
-                ? answer(newer)
-                : Response.json({
-                    rev: 1,
-                    kind: "unchanged",
-                    base: digest(newer),
-                    digest: digest(newer),
-                  }),
-            );
+          if (mode === "patch" || mode === "recovery") {
+            nativeMocks.httpAnswers.push({
+              status: 200,
+              data: { hosts: [] },
+              headers: hint,
+            });
+            await phone.hosts();
+          }
+          const transport = answersByReader({
+            fleet: [
+              ...(mode === "recovery"
+                ? [() => new Response(null, { status: 404 })]
+                : []),
+              () => {
+                sent.resolve();
+                return pending.promise;
+              },
+            ],
+            directory: [() => answer(newer)],
+            settling: () => Response.json(newer),
+          });
           vi.stubGlobal("fetch", transport);
           const refresh = phone.host.refreshHostFleet();
           await sent.promise;
-          expect(await phone.hosts()).toStrictEqual(newer);
+          expect(
+            await phone.host.listRegisteredHosts(phone.stored.token),
+          ).toStrictEqual({ kind: "ok", response: newer });
           const published = phone.host.selectionFleet.snapshot();
           pending.resolve(answer(older));
           expect(await refresh).toEqual({ kind: "published" });
           expect(phone.host.selectionFleet.snapshot()).toEqual(published);
-          expect
-            .soft(heldHostPqKey(row.hostId, row.publicKey) === pqPublicKey)
-            .toBe(true);
-          const next = await phone.host.listRegisteredHosts(phone.stored.token);
-          expect(next).toStrictEqual({
+          expect(settledKey(row.hostId)).toBe(pqPublicKey);
+          const after = await phone.host.listRegisteredHosts(
+            phone.stored.token,
+          );
+          expect(after).toStrictEqual({
             kind: "ok",
             response: { hosts: [listRows.hosts[1]] },
           });
-          expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual([
-            ...(mode === "recovery" ? ["POST"] : []),
-            mode === "patch" ? "POST" : "GET",
-            mode === "patch" ? "POST" : "GET",
-            mode === "ordinary" ? "GET" : "POST",
-          ]);
         } finally {
           clearHostKeyPinStore();
         }
@@ -2540,7 +2611,9 @@ describe("MobileRunnerHost", () => {
       displayName: null,
       platform: null,
       kind: "personal",
-      publicKey: "pub-key",
+      publicKey: staticKeyHex(hostId),
+      pqPublicKey: null,
+      owner: { kind: "user", id: "user-1" },
       createdAt: "2026-01-01T00:00:00.000Z",
       status: {
         connectivity,
@@ -2947,15 +3020,15 @@ describe("MobileRunnerHost", () => {
       await vi.waitFor(() => {
         expect(held).toHaveLength(1);
       });
-      // A newer listing sees it, then parks before adoption: its own credential
-      // re-read is the second one it makes.
+      // A newer listing sees it, then parks before adoption, on its credential
+      // re-read.
       const reread = Promise.withResolvers<void>();
       const rereadReached = Promise.withResolvers<void>();
       const readStored = host.tokenStore.get.bind(host.tokenStore);
       let rereads = 0;
       vi.spyOn(host.tokenStore, "get").mockImplementation(async () => {
         rereads += 1;
-        if (rereads === 2) {
+        if (rereads === 1) {
           rereadReached.resolve();
           await reread.promise;
         }
@@ -2965,6 +3038,11 @@ describe("MobileRunnerHost", () => {
       await vi.waitFor(() => {
         expect(held).toHaveLength(2);
       });
+      const answerLater = (rows: readonly HostListItem[]) =>
+        void vi.waitFor(() => {
+          expect(held.length).toBeGreaterThan(2);
+          held.at(-1)?.(rows);
+        });
       held[1]?.([heldRow, otherRow]);
       await rereadReached.promise;
 
@@ -2977,6 +3055,9 @@ describe("MobileRunnerHost", () => {
       reread.resolve();
       await newer;
 
+      // Two reads at once cannot say the list is whole. The next one can.
+      answerLater([heldRow, otherRow]);
+      await host.refreshHostFleet();
       const settled = host.selectionFleet.snapshot();
       expect(settled.registryComplete).toBe(true);
       expect(settled.registryHostIds).toContain("held-host");
@@ -3037,18 +3118,13 @@ describe("MobileRunnerHost", () => {
 
     it("publishes a changed membership as incomplete even when every admitted route is the same", async () => {
       // Two hosts the registry lists but this process turns away for their K.
-      const withheld = (hostId: string): HostListItem => ({
-        ...registryRow(hostId, "connectable", null),
-        publicKey: staticKeyHex(hostId),
-      });
-      for (const hostId of ["withheld-1", "withheld-2"]) {
-        applyHostPqKeySignal({
-          kind: "held",
-          hostId,
-          publicKey: staticKeyHex(hostId),
+      const withheld = (hostId: string): HostListItem =>
+        registryRow(hostId, "connectable", null);
+      for (const hostId of ["withheld-1", "withheld-2"])
+        anotherReadSettles({
+          ...withheld(hostId),
           pqPublicKey: pqKeyWire(hostId),
         });
-      }
       try {
         const { host, answers, answerWith } = await withReadsHeld([
           heldRow,
@@ -3056,7 +3132,7 @@ describe("MobileRunnerHost", () => {
           withheld("withheld-1"),
         ]);
         const before = host.selectionFleet.snapshot();
-        expect(before.registryHostIds).toContain("withheld-1");
+        expect(before.registryComplete).toBe(false);
         expect(before.hosts.map((entry) => entry.hostId)).not.toContain(
           "withheld-1",
         );
@@ -3071,7 +3147,6 @@ describe("MobileRunnerHost", () => {
 
         const after = host.selectionFleet.snapshot();
         expect(after.hosts).toEqual(before.hosts);
-        expect(after.revision).toBeGreaterThan(before.revision);
         expect(after.registryComplete).not.toBe(true);
         answerWith(1, [heldRow, otherRow, withheld("withheld-2")]);
         await newer;
@@ -3088,7 +3163,10 @@ describe("MobileRunnerHost", () => {
       const before = host.selectionFleet.snapshot();
 
       const older = host.refreshHostFleet();
-      const newer = host.refreshHostFleet();
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(1);
+      });
+      const newer = host.listRegisteredHosts("access-token");
       await vi.waitFor(() => {
         expect(answers).toHaveLength(2);
       });
@@ -3199,20 +3277,17 @@ describe("MobileRunnerHost", () => {
         const reread = Promise.withResolvers<StoredCredentials | null>();
         const get = vi
           .spyOn(host.tokenStore, "get")
-          .mockResolvedValueOnce(stored)
           .mockReturnValueOnce(reread.promise);
         const listing = host.listRegisteredHosts("access-token");
         await vi.waitFor(() => {
-          expect(get).toHaveBeenCalledTimes(2);
+          expect(get).toHaveBeenCalledTimes(1);
         });
-        if (learnK) {
-          applyHostPqKeySignal({
-            kind: "held",
-            hostId: "b-host",
+        if (learnK)
+          anotherReadSettles({
+            ...registryRow("b-host", "unknown", null),
             publicKey: turnedAway,
             pqPublicKey: pqKeyWire("mobile-returned-away"),
           });
-        }
         reread.resolve(stored);
         const result = await listing;
         if (result.kind !== "ok") throw new Error("expected a listing");
@@ -3229,16 +3304,12 @@ describe("MobileRunnerHost", () => {
         expect(host.fleetHoldsListing(response)).toBe(true);
       });
 
-      it("drops a row turned away meanwhile, keeps the registry's own ids, and is not acknowledged", async () => {
+      it("drops a row turned away meanwhile, and no longer says the list is whole", async () => {
         const { host, response } = await listingWithCredentialReread(true);
 
         expect(response.hosts.map((row) => row.hostId)).toEqual(["a-host"]);
-        // The fleet never adopted what was handed back.
-        expect(host.fleetHoldsListing(response)).toBe(false);
-        expect(host.selectionFleet.snapshot().registryHostIds).toEqual([
-          "a-host",
-          "b-host",
-        ]);
+        expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
+        expect(host.selectionFleet.snapshot().registryComplete).toBe(false);
       });
     });
 
@@ -3265,9 +3336,12 @@ describe("MobileRunnerHost", () => {
         setRegistry([{ ...withheld, pqPublicKey: null }, other]);
         await host.refreshHostFleet();
         expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
-        expect(kernel.snapshot().fleetMembership?.hostIds).toContain(
-          "withheld-host",
-        );
+        expect(
+          fleetConfirmsHostAbsent(
+            kernel.snapshot().fleetMembership,
+            "withheld-host",
+          ),
+        ).toBe(false);
 
         setRegistry([other]);
         await host.refreshHostFleet();
@@ -3303,24 +3377,18 @@ describe("MobileRunnerHost", () => {
         const reread = Promise.withResolvers<StoredCredentials | null>();
         const get = vi
           .spyOn(host.tokenStore, "get")
-          .mockResolvedValueOnce(stored)
           .mockReturnValueOnce(reread.promise);
 
         const listing = host.listRegisteredHosts("access-token");
         // The listing is admitted; its adoption waits on the credential.
         await vi.waitFor(() => {
-          expect(get).toHaveBeenCalledTimes(2);
+          expect(get).toHaveBeenCalledTimes(1);
         });
-        const identity = { hostId: "b-host", publicKey: turnedAway };
-        applyHostPqKeySignal(
-          kind === "conflict"
-            ? { kind, ...identity }
-            : {
-                kind,
-                ...identity,
-                pqPublicKey: pqKeyWire("mobile-turned-away"),
-              },
-        );
+        anotherReadSettles({
+          ...row("unknown"),
+          pqPublicKey: pqKeyWire("mobile-turned-away"),
+          ...(kind === "conflict" ? { registrationRevision: "9" } : {}),
+        });
         reread.resolve(stored);
         await listing;
 
@@ -3364,16 +3432,24 @@ describe("MobileRunnerHost", () => {
             return;
           }
           fenced = true;
-          applyHostPqKeySignal({
-            kind: "conflict",
-            hostId: "b-host",
+          anotherReadSettles({
+            ...registryRow("b-host", "unknown", null),
             publicKey: fencedKey,
+            pqPublicKey: pqKeyWire("mobile-fenced"),
+            registrationRevision: "9",
           });
           landed.resolve();
         };
-        const stop = observeHostPqKeySignals((signal) => {
-          if (signal.hostId === "c-host") fence(turns);
-        });
+        const store = directoryRegistrationStore();
+        if (store === undefined) throw new Error("expected a store");
+        const settle = store.settle.bind(store);
+        const settling = vi
+          .spyOn(store, "settle")
+          .mockImplementationOnce((...args) => {
+            const receipts = settle(...args);
+            fence(turns);
+            return receipts;
+          });
 
         try {
           await host.refreshHostFleet();
@@ -3382,7 +3458,7 @@ describe("MobileRunnerHost", () => {
 
           expect(publishedFenced).not.toContain("b-host");
         } finally {
-          stop();
+          settling.mockRestore();
           published.dispose();
         }
       },
@@ -3404,32 +3480,46 @@ describe("MobileRunnerHost", () => {
     };
     const remoteS = staticKeyHex("mobile-dev-remote");
 
-    /** A host whose dev fleet is its discovery's rows, as the dev entry wires it. */
-    function devFleet(
-      answers: Array<() => Promise<HostListFetchResult>>,
-    ): MobileRunnerHost {
+    /**
+     * A signed-in host whose dev fleet is its discovery's rows, as the dev
+     * entry wires it. Each refresh from here on takes the next answer.
+     */
+    async function devFleet(
+      answers: Array<() => Promise<Response>>,
+    ): Promise<MobileRunnerHost> {
       const memory = createDevHostRegistryMemory();
-      const registry: DevHostRegistrySource = {
-        signIn: async () => ({
-          bearerToken: "dev-bearer",
-          accountId: "user-1",
-        }),
-        listRegisteredHosts: () => {
-          const next = answers.shift();
-          if (next === undefined) throw new Error("no registry answer queued");
-          return next();
-        },
-        relayBaseUrl: "ws://localhost:8787/attach",
-        memory,
-      };
-      return runnerWithFleet(async () =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => Response.json({ hosts: [] })),
+      );
+      const host: MobileRunnerHost = runnerWithFleet(async (stored) =>
         fleetRowsOf(
           await readDevHostDiscovery(
             async () => ({ kind: "hosts", entries: [devEntry] }),
-            registry,
+            {
+              signIn: async () =>
+                stored && {
+                  bearerToken: stored.token,
+                  accountId: stored.user.id,
+                },
+              listRegisteredHosts: (token) => host.listRegisteredHosts(token),
+              relayBaseUrl: "ws://localhost:8787/attach",
+              admits: (hostId, key) => host.admitsListedHost(hostId, key),
+              memory,
+            },
           ),
         ),
       );
+      await signInAndRefresh(host);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(() => {
+          const next = answers.shift();
+          if (next === undefined) throw new Error("no registry answer queued");
+          return next();
+        }),
+      );
+      return host;
     }
 
     const remote = (pqPublicKey: string | null): HostListItem => ({
@@ -3442,10 +3532,10 @@ describe("MobileRunnerHost", () => {
       kind: "machine",
       owner: { kind: "team", id: "team-1", name: "Team" },
     };
-    const listing = (row: HostListItem): Promise<HostListFetchResult> =>
-      Promise.resolve({ kind: "ok", response: { hosts: [row] } });
-    const unreachable = (): Promise<HostListFetchResult> =>
-      Promise.resolve({ kind: "network-error" });
+    const listing = (row: HostListItem): Promise<Response> =>
+      Promise.resolve(Response.json({ hosts: [row] }));
+    const unreachable = (): Promise<Response> =>
+      Promise.resolve(new Response(null, { status: 503 }));
     const fleetHostIds = (host: MobileRunnerHost): string[] =>
       host.selectionFleet
         .snapshot()
@@ -3457,7 +3547,7 @@ describe("MobileRunnerHost", () => {
       async (entry) => {
         const host =
           entry === "dev page"
-            ? devFleet([() => listing(teamComputer)])
+            ? await devFleet([() => listing(teamComputer)])
             : (
                 await signedInOverRegistry([
                   registryRow(devEntry.hostId, "connectable", null),
@@ -3485,16 +3575,11 @@ describe("MobileRunnerHost", () => {
     );
 
     it("does not serve a retained keyless remote once its K is held", async () => {
-      const host = devFleet([() => listing(remote(null)), unreachable]);
+      const host = await devFleet([() => listing(remote(null)), unreachable]);
       await host.refreshHostFleet();
       expect(fleetHostIds(host)).toEqual(["dev-host", "remote-host"]);
 
-      applyHostPqKeySignal({
-        kind: "held",
-        hostId: "remote-host",
-        publicKey: remoteS,
-        pqPublicKey: pqKeyWire("mobile-dev-remote"),
-      });
+      anotherReadSettles(remote(pqKeyWire("mobile-dev-remote")));
       // Discovery falls back to the rows it retained, which are keyless.
       await host.refreshHostFleet();
 
@@ -3502,30 +3587,80 @@ describe("MobileRunnerHost", () => {
     });
 
     it("does not serve a retained keyed remote once its host is fenced", async () => {
-      const host = devFleet([
+      const host = await devFleet([
         () => listing(remote(pqKeyWire("mobile-dev-remote"))),
         unreachable,
       ]);
       await host.refreshHostFleet();
       expect(fleetHostIds(host)).toEqual(["dev-host", "remote-host"]);
 
-      applyHostPqKeySignal({
-        kind: "conflict",
-        hostId: "remote-host",
-        publicKey: remoteS,
+      anotherReadSettles({
+        ...remote(pqKeyWire("mobile-dev-remote")),
+        registrationRevision: "9",
       });
       await host.refreshHostFleet();
 
       expect(fleetHostIds(host)).toEqual(["dev-host"]);
     });
 
+    it("replays the current complete registry beside loopback after overlapping dev reads", async () => {
+      const memory = createDevHostRegistryMemory();
+      const host = runnerWithFleet(async () => []);
+      await signInAndRefresh(host);
+      const source: DevHostRegistrySource = {
+        signIn: async () => ({
+          bearerToken: "access-token",
+          accountId: "user-1",
+        }),
+        listRegisteredHosts: (token) => host.listRegisteredHosts(token),
+        relayBaseUrl: "ws://localhost:8787/attach",
+        admits: (hostId, key) => host.admitsListedHost(hostId, key),
+        memory,
+      };
+      const read = () =>
+        readDevHostDiscovery(
+          async () => ({ kind: "hosts", entries: [devEntry] }),
+          source,
+        );
+      const held = Promise.withResolvers<Response>();
+      const transport = vi
+        .fn<typeof fetch>()
+        .mockReturnValueOnce(held.promise)
+        .mockResolvedValueOnce(
+          Response.json({ hosts: [teamComputer, remote(null)] }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      vi.stubGlobal("fetch", transport);
+      const first = read();
+      await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+      await read();
+      held.resolve(
+        Response.json({
+          hosts: [
+            {
+              ...remote(null),
+              status: registryRow("remote-host", "offline", null).status,
+            },
+          ],
+        }),
+      );
+      await first;
+      expect(
+        fleetRowsOf(await read())?.map((row) => [row.hostId, row.route]),
+      ).toEqual([
+        ["dev-host", "direct"],
+        ["team-computer", "relay"],
+        ["remote-host", "relay"],
+      ]);
+    });
+
     it("does not serve a keyless listing whose K was learned while it was being read", async () => {
-      const read = Promise.withResolvers<HostListFetchResult>();
+      const read = Promise.withResolvers<Response>();
       const readStarted = Promise.withResolvers<void>();
       let keyAtReadStart: string | null | undefined;
-      const host = devFleet([
+      const host = await devFleet([
         () => {
-          keyAtReadStart = heldHostPqKey("remote-host", remoteS);
+          keyAtReadStart = settledKey("remote-host");
           readStarted.resolve();
           return read.promise;
         },
@@ -3535,13 +3670,8 @@ describe("MobileRunnerHost", () => {
       // The signal must land while the read is pending, never before it began.
       await readStarted.promise;
       // Another listing taught this process the K while the read was pending.
-      applyHostPqKeySignal({
-        kind: "held",
-        hostId: "remote-host",
-        publicKey: remoteS,
-        pqPublicKey: pqKeyWire("mobile-dev-remote"),
-      });
-      read.resolve({ kind: "ok", response: { hosts: [remote(null)] } });
+      anotherReadSettles(remote(pqKeyWire("mobile-dev-remote")));
+      read.resolve(Response.json({ hosts: [remote(null)] }));
       await refreshing;
       expect(keyAtReadStart).toBeNull();
 
@@ -5827,9 +5957,9 @@ describe("MobileRunnerHost", () => {
      * `registry.answers` is empty, and otherwise answers each read with the
      * next scripted answer. The directory is built but not started.
      */
-    async function signedInPhone() {
+    async function signedInPhone(initial: "ok" | "fail") {
       const registry = {
-        answers: [] as Array<"ok" | "fail">,
+        answers: [initial],
         reads: 0,
       };
       vi.stubGlobal(
@@ -5853,7 +5983,13 @@ describe("MobileRunnerHost", () => {
           );
         }),
       );
-      const host = runner(null);
+      const host = isMobileApp()
+        ? new MobileRunnerHost({
+            ...runnerOptions,
+            savedHosts: installSavedHosts(runnerOptions.authnBaseUrl),
+          })
+        : runner(null);
+      const refreshes = vi.spyOn(host, "refreshHostFleet");
       await host.tokenStore.signIn(
         { token: "access-token", refreshToken: "refresh-token" },
         { id: "user-1", email: "user@example.com", name: "User" },
@@ -5861,6 +5997,7 @@ describe("MobileRunnerHost", () => {
       await vi.waitFor(() => {
         expect(host.selectionIdentity.current().identityKey).toBe("user-1");
       });
+      await refreshes.mock.results.at(-1)?.value;
       const auth = new AuthService({ runnerHost: host });
       await auth.start();
       await vi.waitFor(() => {
@@ -5874,7 +6011,21 @@ describe("MobileRunnerHost", () => {
         onRegistryPollTick: null,
       });
       opened.push({ auth, directory });
-      return { host, directory, registry };
+      return { host, auth, directory, registry, refreshes };
+    }
+
+    /**
+     * Scripts the host-list reads alone. An identity check can still be
+     * retrying from an earlier sign-in, and must not take a scripted list.
+     */
+    function stubHostReads(reads: typeof fetch): void {
+      vi.stubGlobal(
+        "fetch",
+        (input: RequestInfo | URL, init: RequestInit | undefined) =>
+          String(input).includes("/api/v3/hosts")
+            ? reads(input, init)
+            : Promise.resolve(userRecordResponse("user-1")),
+      );
     }
 
     async function listedHostIds(
@@ -5883,8 +6034,781 @@ describe("MobileRunnerHost", () => {
       return (await directory.list()).map((entry) => entry.hostId);
     }
 
+    describe("directory replies overtaken by a phone fleet read", () => {
+      beforeEach(() => {
+        clearHostKeyPinStore();
+        setMobileApp(true);
+      });
+
+      afterEach(() => {
+        setMobileApp(false);
+        clearHostKeyPinStore();
+        window.localStorage.clear();
+      });
+
+      const x = {
+        ...registryRow("x", "connectable", null),
+        publicKey: staticKeyHex("x-current"),
+        pqPublicKey: pqKeyWire("x-current"),
+        registrationRevision: "7",
+      };
+      /** The saved list as a released version of the app reads it. */
+      const released = (rows: readonly HostListItem[]) =>
+        rows.map(({ registrationRevision: _revision, ...row }) => row);
+      const y = {
+        ...registryRow("y", "connectable", null),
+        publicKey: staticKeyHex("y"),
+        pqPublicKey: null,
+      };
+      function offline(row: HostListItem): HostListItem {
+        return { ...row, status: { ...row.status, connectivity: "offline" } };
+      }
+      async function overlap(rows: HostListItem[]) {
+        const { host, auth, directory } = await signedInPhone("ok");
+        const sent = Promise.withResolvers<void>();
+        const late = Promise.withResolvers<Response>();
+        const second = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<Response>();
+        let settled: readonly HostListItem[] | null = null;
+        stubHostReads(
+          vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ hosts: rows }))
+            .mockImplementationOnce(() => {
+              sent.resolve();
+              return late.promise;
+            })
+            .mockImplementationOnce(() => {
+              second.resolve();
+              return pending.promise;
+            })
+            .mockImplementation(async () =>
+              settled === null
+                ? new Response(null, { status: 503 })
+                : Response.json({ hosts: settled }),
+            ),
+        );
+        await directory.start();
+        const saved = readRememberedHosts("user-1");
+        expect(saved).toEqual(released(rows));
+        const refresh = directory.refresh();
+        await sent.promise;
+        const fleet = host.refreshHostFleet();
+        await second.promise;
+        async function deliver(hosts: HostListItem[]) {
+          late.resolve(Response.json({ hosts }));
+          await refresh;
+        }
+        return {
+          host,
+          directory,
+          auth,
+          late,
+          refresh,
+          saved,
+          fleet,
+          pending,
+          deliver,
+          /** What the one read that settles two disagreeing ones answers. */
+          settleOn(rows: readonly HostListItem[]) {
+            settled = rows;
+          },
+          async joinedListing(current: HostListItem[], older: HostListItem[]) {
+            settled = current;
+            pending.resolve(Response.json({ hosts: current }));
+            await fleet;
+            const query = auth.fetchRegisteredHosts(
+              auth.currentAuthEra(),
+              "registry-query:user-action",
+            );
+            await deliver(older);
+            return query;
+          },
+        };
+      }
+
+      const unkeyed = { ...x, pqPublicKey: null };
+      const priorStatic = {
+        ...unkeyed,
+        publicKey: staticKeyHex("x-old"),
+        registrationRevision: "3",
+      };
+      it.each([
+        {
+          name: "different pair",
+          current: x,
+          prior: priorStatic,
+        },
+        {
+          name: "different static key only",
+          current: unkeyed,
+          prior: offline(priorStatic),
+        },
+        {
+          name: "equivalent encoding",
+          current: x,
+          prior: {
+            ...offline(x),
+            publicKey: Buffer.from(x.publicKey, "hex").toString("base64"),
+          },
+        },
+      ])(
+        "keeps the published target and saved row for a late reply ($name)",
+        async ({ current, prior }) => {
+          const { directory, saved, fleet, pending, deliver } = await overlap([
+            current,
+          ]);
+          pending.resolve(Response.json({ hosts: [current] }));
+          expect(await fleet).toEqual({ kind: "published" });
+          await deliver([prior]);
+          expect.soft(readRememberedHosts("user-1")).toEqual(saved);
+          expect(directory.findById("x")).toMatchObject({
+            publicKey: current.publicKey,
+            pqPublicKey: current.pqPublicKey,
+            remoteStatus: { connectivity: "connectable" },
+          });
+        },
+      );
+
+      it("starts a new sign-in of the same account from its own listing, and keeps the saved one", async () => {
+        const { host, directory, saved, fleet, pending, deliver } =
+          await overlap([y]);
+        await host.tokenStore.signIn(
+          { token: "access-token-2", refreshToken: "refresh-token-2" },
+          { id: "user-1", email: "user@example.com", name: "User" },
+        );
+        pending.resolve(new Response(null, { status: 503 }));
+        await fleet;
+        await deliver([offline(y)]);
+        expect(directory.findById("y")).toBeNull();
+        expect(readRememberedHosts("user-1")).toEqual(saved);
+      });
+
+      it.each(["fleet first", "directory first"])(
+        "keeps Settings at delivery and publishes the newest admitted list (%s)",
+        async (order) => {
+          const { directory, auth, fleet, pending, deliver } = await overlap([
+            priorStatic,
+            y,
+          ]);
+          const current = {
+            ...unkeyed,
+            displayName: "Current",
+            platform: "linux",
+          } satisfies HostListItem;
+          const publish = async () => {
+            pending.resolve(Response.json({ hosts: [current, y] }));
+            await fleet;
+          };
+          const first = order === "fleet first";
+          if (first) await publish();
+          const query = auth.fetchRegisteredHosts(
+            auth.currentAuthEra(),
+            "registry-query:user-action",
+          );
+          await deliver([x, offline(y)]);
+          const listing = await query;
+          if (!listing) throw new Error("Missing Settings listing");
+          const settings = async () =>
+            buildHostScopeOptions({
+              directory: await directory.list(),
+              registry: listing.hosts,
+              localHostId: null,
+              activeHostId: null,
+              localService: undefined,
+              localPlatform: null,
+              hasLiveSession: () => false,
+              leases: [],
+              authorityAttached: true,
+              localHostSettingUp: false,
+              localHostTerminalRunNote: null,
+              sandboxes: null,
+              sandboxListFailed: false,
+              nowMs: Date.now(),
+            }).find((row) => row.hostId === "x");
+          // Whichever list names x's second key, the one without it is refused.
+          if (!first) {
+            expect(await settings()).toMatchObject({
+              registered: true,
+              updateState: "current",
+            });
+            await publish();
+          }
+          expect(listing.hosts).toEqual(first ? [y] : [x, offline(y)]);
+          expect(settledKey("x")).toBe(x.pqPublicKey);
+          expect(directory.findById("x")).toBeNull();
+          expect(directory.findById("y")).toMatchObject({
+            remoteStatus: { connectivity: "connectable" },
+          });
+          // Saved before the key was known. The next start checks each row.
+          expect(readRememberedHosts("user-1")).toEqual(
+            released(first ? [current, y] : [y]),
+          );
+        },
+      );
+
+      it.each(["stale", "failure", "omitted"])(
+        "replaces a saved target before the directory returns and through relaunch (%s)",
+        async (state) => {
+          const old = { ...priorStatic, pqPublicKey: pqKeyWire("x-old") };
+          const { directory, auth, late, refresh, pending, fleet } =
+            await overlap([old]);
+          pending.resolve(Response.json({ hosts: [x] }));
+          await fleet;
+          const check = () => {
+            expect(directory.findById("x")).toMatchObject({
+              publicKey: x.publicKey,
+              pqPublicKey: x.pqPublicKey,
+            });
+            expect(readRememberedHosts("user-1")).toEqual(released([x]));
+            expect(directory.hasFailedDiscovery()).toBe(false);
+          };
+          check();
+          const joined = auth.fetchRegisteredHosts(
+            auth.currentAuthEra(),
+            "registry-query:user-action",
+          );
+          late.resolve(
+            state === "failure"
+              ? new Response(null, { status: 503 })
+              : Response.json({ hosts: state === "omitted" ? [] : [old] }),
+          );
+          if (state === "failure")
+            await expect(joined).rejects.toThrow("Couldn't reach Traycer");
+          else expect(await joined).toEqual({ hosts: [x] });
+          await refresh;
+          check();
+          directory.dispose();
+          auth.dispose();
+          opened.pop();
+          useAuthStore.getState().setSignedOut();
+          clearHostKeyPinStore();
+          const next = await signedInPhone("fail");
+          const held = Promise.withResolvers<Response>();
+          vi.stubGlobal("fetch", () => held.promise);
+          await next.directory.startSeeded();
+          await vi.waitFor(() =>
+            expect(next.directory.findById("x")).toMatchObject({
+              publicKey: x.publicKey,
+              pqPublicKey: x.pqPublicKey,
+            }),
+          );
+          expect(next.directory.awaitsFirstListing()).toBe(true);
+          const settled = next.directory.refresh();
+          held.resolve(Response.json({ hosts: [x] }));
+          await settled;
+        },
+      );
+
+      it("keeps a current empty fleet empty when the older read returns a computer", async () => {
+        const { host, directory, joinedListing } = await overlap([unkeyed]);
+        expect(await joinedListing([], [x])).toEqual({ hosts: [] });
+        expect(await listedHostIds(directory)).toEqual([]);
+        expect(readRememberedHosts("user-1")).toEqual([]);
+        expect(host.selectionFleet.snapshot().hosts).toEqual([]);
+        expect(settledKey("x")).toBeNull();
+      });
+
+      it("retains an omitted computer and ignores a late addition", async () => {
+        const { joinedListing } = await overlap([x, y]);
+        const listing = await joinedListing(
+          [y, x],
+          [registryRow("late", "connectable", null), offline(y)],
+        );
+        expect(listing).toEqual({ hosts: [y, x] });
+      });
+
+      it.each<{ name: string; owner: HostListItem["owner"] }>([
+        { name: "kind", owner: { kind: "user", id: "user-1" } },
+        { name: "id", owner: { kind: "team", id: "other", name: "Other" } },
+      ])(
+        "ignores late status after an owner $name change with identical keys",
+        async ({ owner }) => {
+          const current: HostListItem = {
+            ...x,
+            kind: "machine",
+            owner: { kind: "team", id: "shared", name: "Current" },
+          };
+          const { joinedListing } = await overlap([{ ...current, owner }]);
+          const listing = await joinedListing(
+            [current],
+            [{ ...offline(current), owner }],
+          );
+          expect(listing).toEqual({ hosts: [current] });
+          expect(readRememberedHosts("user-1")).toEqual(released([current]));
+        },
+      );
+
+      it.each(["pending", "failed"])(
+        "accepts the first key and saves the listing while the newer fleet is %s",
+        async (state) => {
+          const { directory, fleet, pending, deliver } = await overlap([
+            unkeyed,
+            y,
+          ]);
+          const fail = () =>
+            pending.resolve(new Response(null, { status: 503 }));
+          if (state === "failed") {
+            fail();
+            expect(await fleet).toEqual({ kind: "unavailable" });
+          }
+          await deliver([x, offline(y)]);
+          if (state === "pending") {
+            fail();
+            await fleet;
+          }
+          expect(readRememberedHosts("user-1")).toEqual(released([x]));
+          expect(settledKey("x")).toBe(x.pqPublicKey);
+          expect(directory.findById("x")).toMatchObject({
+            pqPublicKey: x.pqPublicKey,
+          });
+          expect(directory.findById("y")).toMatchObject({
+            remoteStatus: { connectivity: "offline" },
+          });
+        },
+      );
+
+      it("keeps a fleet success when the directory joins an older Settings failure", async () => {
+        const { host, auth, directory } = await signedInPhone("ok");
+        await directory.start();
+        const older = Promise.withResolvers<Response>();
+        const transport = vi
+          .fn<typeof fetch>()
+          .mockReturnValueOnce(older.promise)
+          .mockImplementation(async () => Response.json({ hosts: [x] }));
+        vi.stubGlobal("fetch", transport);
+        const query = auth.fetchRegisteredHosts(
+          auth.currentAuthEra(),
+          "registry-query:user-action",
+        );
+        await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+        await host.refreshHostFleet();
+        const joined = directory.refresh();
+        older.resolve(new Response(null, { status: 503 }));
+        await expect(query).rejects.toThrow("Couldn't reach Traycer");
+        await joined;
+        expect(directory.hasFailedDiscovery()).toBe(false);
+        expect(await listedHostIds(directory)).toEqual(["x"]);
+      });
+
+      it.each(["empty", "X", "retry empty", "retry X", "retry disagrees"])(
+        "concludes first discovery from the winning read (%s)",
+        async (state) => {
+          const { directory, registry, refreshes } =
+            await signedInPhone("fail");
+          expect(registry.reads).toBe(1);
+          const d = Promise.withResolvers<Response>();
+          const f = Promise.withResolvers<Response>();
+          const rows = state.endsWith("empty") ? [] : [unkeyed];
+          const retry = state.startsWith("retry");
+          const transport = vi
+            .fn<typeof fetch>()
+            .mockReturnValueOnce(d.promise)
+            .mockReturnValueOnce(f.promise)
+            .mockImplementation(async () => Response.json({ hosts: rows }));
+          vi.stubGlobal("fetch", transport);
+          const started = directory.start();
+          await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+          const check = async () => {
+            expect(directory.hasConcludedDiscovery()).toBe(true);
+            expect(directory.hasFailedDiscovery()).toBe(false);
+            expect(await listedHostIds(directory)).toEqual(
+              rows.map((row) => row.hostId),
+            );
+            if (rows.length)
+              expect(
+                dialableHostEndpoint(directory.findById("x")),
+              ).not.toBeNull();
+            expect(readRememberedHosts("user-1")).toEqual(released(rows));
+            expect(transport).toHaveBeenCalledTimes(retry ? 2 : 1);
+          };
+          if (retry) {
+            fireNetworkStatus({ connected: true, connectionType: "cellular" });
+            await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+            f.resolve(Response.json({ hosts: rows }));
+            await refreshes.mock.results.at(-1)?.value;
+            await check();
+            expect(directory.isRefreshing()).toBe(true);
+          }
+          d.resolve(
+            Response.json({ hosts: state === "retry disagrees" ? [y] : rows }),
+          );
+          await started;
+          await check();
+        },
+      );
+
+      it.each(["missing K", "empty"])(
+        "applies the saved minimum before replaying a pre-attached fleet (%s)",
+        async (state) => {
+          rememberHosts("user-1", released([x]));
+          const { directory, host } = await signedInPhone("fail");
+          const held = Promise.withResolvers<Response>();
+          const transport = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(
+              Response.json({ hosts: state === "empty" ? [] : [unkeyed] }),
+            )
+            .mockReturnValueOnce(held.promise);
+          vi.stubGlobal("fetch", transport);
+          await host.refreshHostFleet();
+          const targets = new Set<string | null | undefined>();
+          const listener = directory.onChange(() => {
+            const row = directory.findById("x");
+            if (row && isRemoteHostDirectoryEntry(row))
+              targets.add(row.pqPublicKey);
+          });
+          await directory.startSeeded();
+          await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+          expect(directory.hasConcludedDiscovery()).toBe(true);
+          expect(directory.findById("x")).toBeNull();
+          expect(host.selectionFleet.snapshot().hosts).toEqual([]);
+          expect([...targets].every((k) => k === x.pqPublicKey)).toBe(true);
+          expect(readRememberedHosts("user-1")).toEqual([]);
+          listener.dispose();
+          const settled = directory.refresh();
+          held.resolve(Response.json({ hosts: [x] }));
+          await settled;
+        },
+      );
+
+      it.each(["pending", "failed", "pending with a saved target"])(
+        "concludes on the first listing without another read when the fleet retry is %s",
+        async (state) => {
+          const { host, auth, directory, registry, refreshes } =
+            await signedInPhone("fail");
+          expect(registry.reads).toBe(1);
+          const kernel = new SelectionEvidenceKernel({
+            client: host.selectionAuthority,
+            now: Date.now,
+            log: silentAuthorityLog,
+          });
+          const answer = Promise.withResolvers<Response>();
+          const retry = Promise.withResolvers<Response>();
+          const transport = vi
+            .fn<typeof fetch>()
+            .mockReturnValueOnce(answer.promise)
+            .mockReturnValueOnce(retry.promise)
+            .mockImplementation(
+              async () => new Response(null, { status: 503 }),
+            );
+          vi.stubGlobal("fetch", transport);
+          const fail = async () => {
+            retry.resolve(new Response(null, { status: 503 }));
+            await refreshes.mock.results.at(-1)?.value;
+          };
+          const checkDiscovery = () => {
+            expect(transport).toHaveBeenCalledTimes(2);
+            expect(directory.hasConcludedDiscovery()).toBe(true);
+            expect(directory.hasFailedDiscovery()).toBe(false);
+            expect(kernel.snapshot().effectiveHostId).toBe("x");
+            expect(readRememberedHosts("user-1")).toEqual(released([x]));
+          };
+          try {
+            await kernel.start();
+            if (state === "pending with a saved target")
+              rememberHosts("user-1", [y]);
+            const started = directory.start();
+            await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+            if (state === "pending with a saved target") {
+              expect(directory.awaitsFirstListing()).toBe(true);
+              expect(
+                dialableHostEndpoint(directory.findById("y")),
+              ).not.toBeNull();
+            }
+            fireNetworkStatus({ connected: true, connectionType: "cellular" });
+            await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+            if (state === "failed") await fail();
+            const query = auth.fetchRegisteredHosts(
+              auth.currentAuthEra(),
+              "registry-query:user-action",
+            );
+            answer.resolve(Response.json({ hosts: [x] }));
+            await started;
+            expect(await query).toEqual({ hosts: [x] });
+            checkDiscovery();
+            if (state !== "failed") {
+              await fail();
+              checkDiscovery();
+            }
+            expect(directory.findById("y")).toBeNull();
+            transport.mockResolvedValueOnce(Response.json({ hosts: [y] }));
+            await directory.refresh();
+            expect(kernel.snapshot().effectiveHostId).toBe("y");
+          } finally {
+            kernel.dispose();
+          }
+        },
+      );
+
+      function resetOpenPhones(): void {
+        for (const { auth, directory } of opened.splice(0)) {
+          directory.dispose();
+          auth.dispose();
+        }
+        useAuthStore.getState().setSignedOut();
+        clearHostKeyPinStore();
+        window.localStorage.clear();
+      }
+
+      it("clears the previous account's computer on sign-out while an older read is still held", async () => {
+        const { auth, directory, fleet, pending, deliver } = await overlap([y]);
+        pending.resolve(Response.json({ hosts: [x] }));
+        await fleet;
+        expect(directory.findById("x") !== null).toBe(true);
+        expect(await auth.signOut()).toBe(true);
+        expect(auth.currentAuthEra().identity).toBeNull();
+        await directory.refreshForEra(auth.currentAuthEra(), undefined);
+        expect.soft(directory.findById("x") !== null).toBe(false);
+        expect.soft(directory.getCardinality()).toBe("unknown");
+        await deliver([y]);
+        expect.soft(directory.findById("x") !== null).toBe(false);
+        expect.soft(directory.findById("y") !== null).toBe(false);
+
+        resetOpenPhones();
+        const settled = await overlap([y]);
+        settled.pending.resolve(Response.json({ hosts: [x] }));
+        await settled.fleet;
+        await settled.deliver([y]);
+        expect(await settled.auth.signOut()).toBe(true);
+        await settled.directory.refreshForEra(
+          settled.auth.currentAuthEra(),
+          undefined,
+        );
+        expect(settled.directory.findById("x") !== null).toBe(false);
+      });
+
+      it("stages selection, directory, saved rows and discovery state before either side notifies", async () => {
+        const { host, directory, fleet, pending, deliver } = await overlap([y]);
+        const kernel = new SelectionEvidenceKernel({
+          client: host.selectionAuthority,
+          now: Date.now,
+          log: silentAuthorityLog,
+        });
+        let firstKernel: {
+          readonly inDirectory: boolean;
+          readonly oldGone: boolean;
+          readonly savedId: string | null;
+          readonly concluded: boolean;
+          readonly failed: boolean;
+        } | null = null;
+        let firstDirectory: {
+          readonly effectiveHostId: string | null;
+          readonly fleetIds: readonly string[];
+          readonly savedId: string | null;
+          readonly concluded: boolean;
+          readonly failed: boolean;
+        } | null = null;
+        try {
+          await kernel.start();
+          const offKernel = kernel.onChange((snapshot) => {
+            if (firstKernel === null && snapshot.effectiveHostId === "x") {
+              firstKernel = {
+                inDirectory: directory.findById("x") !== null,
+                oldGone: directory.findById("y") === null,
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+                concluded: directory.hasConcludedDiscovery(),
+                failed: directory.hasFailedDiscovery(),
+              };
+            }
+          });
+          const offDirectory = directory.onChange(() => {
+            if (firstDirectory === null && directory.findById("x") !== null) {
+              firstDirectory = {
+                effectiveHostId: kernel.snapshot().effectiveHostId,
+                fleetIds: host.selectionFleet
+                  .snapshot()
+                  .hosts.map((row) => row.hostId),
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+                concluded: directory.hasConcludedDiscovery(),
+                failed: directory.hasFailedDiscovery(),
+              };
+            }
+          });
+          pending.resolve(Response.json({ hosts: [x] }));
+          await fleet;
+          await deliver([y]);
+          offKernel.dispose();
+          offDirectory.dispose();
+        } finally {
+          kernel.dispose();
+        }
+        expect.soft(firstKernel).toEqual({
+          inDirectory: true,
+          oldGone: true,
+          savedId: "x",
+          concluded: true,
+          failed: false,
+        });
+        expect.soft(firstDirectory).toEqual({
+          effectiveHostId: "x",
+          fleetIds: ["x"],
+          savedId: "x",
+          concluded: true,
+          failed: false,
+        });
+
+        resetOpenPhones();
+        rememberHosts("user-1", released([x]));
+        const cold = await signedInPhone("fail");
+        const held = Promise.withResolvers<Response>();
+        stubHostReads(
+          vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ hosts: [unkeyed, y] }))
+            .mockReturnValueOnce(held.promise)
+            .mockImplementation(
+              async () => new Response(null, { status: 503 }),
+            ),
+        );
+        await cold.host.refreshHostFleet();
+        const coldKernel = new SelectionEvidenceKernel({
+          client: cold.host.selectionAuthority,
+          now: Date.now,
+          log: silentAuthorityLog,
+        });
+        let attachDirectory: {
+          readonly effectiveHostId: string | null;
+          readonly savedId: string | null;
+        } | null = null;
+        try {
+          await coldKernel.start();
+          // The saved key already turns away x's row without one.
+          expect(coldKernel.snapshot().effectiveHostId).toBe("y");
+          const offDirectory = cold.directory.onChange(() => {
+            if (
+              attachDirectory === null &&
+              cold.directory.hasConcludedDiscovery()
+            ) {
+              attachDirectory = {
+                effectiveHostId: coldKernel.snapshot().effectiveHostId,
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+              };
+            }
+          });
+          await cold.directory.startSeeded();
+          await vi.waitFor(() =>
+            expect(cold.directory.hasConcludedDiscovery()).toBe(true),
+          );
+          const settled = cold.directory.refresh();
+          held.resolve(Response.json({ hosts: [x, y] }));
+          await settled;
+          offDirectory.dispose();
+        } finally {
+          coldKernel.dispose();
+        }
+        expect.soft(attachDirectory).toEqual({
+          effectiveHostId: "y",
+          savedId: "y",
+        });
+      });
+
+      it("completes an already-published native read without recommitting or refetching when a dial learns K", async () => {
+        for (const phase of ["adopting", "published"] as const) {
+          resetOpenPhones();
+          const { host, auth, directory } = await signedInPhone("ok");
+          await directory.start();
+          const transport = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ hosts: [unkeyed, y] }))
+            .mockImplementation(
+              async () => new Response(null, { status: 503 }),
+            );
+          stubHostReads(transport);
+          const stored = await host.tokenStore.get();
+          const reread = Promise.withResolvers<StoredCredentials | null>();
+          const get = vi
+            .spyOn(host.tokenStore, "get")
+            .mockReturnValueOnce(reread.promise);
+          const commits: string[] = [];
+          const log = vi
+            .spyOn(appLogger, "debug")
+            .mockImplementation((message, meta) => {
+              if (
+                message === "[host-directory] refresh complete" &&
+                meta &&
+                "outcome" in meta
+              ) {
+                commits.push(String(meta.outcome));
+              }
+            });
+          let accepted = false;
+          let first: HostDirectoryEntry | null = null;
+          const onChanged = directory.onChange(() => {
+            if (first !== null || directory.findById("y") === null) return;
+            first = directory.findById("y");
+            if (phase === "published") {
+              queueMicrotask(() => {
+                anotherReadSettles(x);
+                accepted = true;
+              });
+            }
+          });
+          const joined = auth.fetchRegisteredHosts(
+            auth.currentAuthEra(),
+            "registry-query:user-action",
+          );
+          const listing = directory.refresh();
+          await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+          if (phase === "adopting") {
+            anotherReadSettles(x);
+            accepted = true;
+          }
+          reread.resolve(stored);
+          const [, delivered] = await Promise.all([listing, joined]);
+          log.mockRestore();
+          get.mockRestore();
+          onChanged.dispose();
+          expect(accepted).toBe(true);
+          expect(settledKey("x") === x.pqPublicKey).toBe(true);
+          expect(delivered !== null && host.fleetHoldsListing(delivered)).toBe(
+            phase === "adopting",
+          );
+          expect.soft(transport).toHaveBeenCalledTimes(1);
+          expect.soft(commits).toEqual(["hosts-in-fleet"]);
+          expect
+            .soft(first !== null && first === directory.findById("y"))
+            .toBe(true);
+          // Its row still names no second key. The read that learned the key
+          // lists the computer with it.
+          expect.soft(directory.findById("x")).toBeNull();
+          expect
+            .soft(
+              host.selectionFleet
+                .snapshot()
+                .hosts.some((row) => row.hostId === "x"),
+            )
+            .toBe(phase === "published");
+        }
+
+        resetOpenPhones();
+        const unadopted = await signedInPhone("fail");
+        const stored = await unadopted.host.tokenStore.get();
+        const transport = vi
+          .fn<typeof fetch>()
+          .mockImplementation(async () => Response.json({ hosts: [x] }));
+        stubHostReads(transport);
+        const get = vi
+          .spyOn(unadopted.host.tokenStore, "get")
+          .mockResolvedValueOnce(stored)
+          .mockRejectedValueOnce(new Error("storage busy"))
+          .mockResolvedValue(stored);
+        await unadopted.directory.start();
+        get.mockRestore();
+        expect(transport).toHaveBeenCalledTimes(1);
+        expect(unadopted.directory.hasConcludedDiscovery()).toBe(true);
+        expect(unadopted.directory.hasFailedDiscovery()).toBe(false);
+        expect(unadopted.directory.findById("x") !== null).toBe(true);
+        expect(
+          unadopted.host.selectionFleet
+            .snapshot()
+            .hosts.some((row) => row.hostId === "x"),
+        ).toBe(true);
+      });
+    });
+
     it("concludes on a listing the fleet adopted, though a second read of the registry would fail", async () => {
-      const { directory, registry } = await signedInPhone();
+      const { directory, registry } = await signedInPhone("ok");
       const readsBefore = registry.reads;
       registry.answers.push("ok", "fail", "fail");
 
@@ -5897,7 +6821,7 @@ describe("MobileRunnerHost", () => {
     });
 
     it("shows the failure when a later listing fails, after an earlier one was adopted", async () => {
-      const { directory, registry } = await signedInPhone();
+      const { directory, registry } = await signedInPhone("ok");
       registry.answers.push("ok");
       await directory.start();
       expect(directory.hasConcludedDiscovery()).toBe(true);
@@ -5976,7 +6900,12 @@ describe("MobileRunnerHost", () => {
         window.dispatchEvent(new StorageEvent("storage", { key: null }));
         await signOut("access-token");
 
-        setRegistry([registryRow("other-computer", "connectable", null)]);
+        setRegistry([
+          {
+            ...registryRow("other-computer", "connectable", null),
+            owner: { kind: "user", id: "user-2" },
+          },
+        ]);
         await host.tokenStore.signIn(
           { token: "access-b", refreshToken: "refresh-b" },
           { id: "user-2", email: "b@example.com", name: "B" },

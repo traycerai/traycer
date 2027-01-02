@@ -7,8 +7,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { insecureConnectionToast } from "@/lib/toast/channels";
-import { showHostKeyPinMismatch } from "@/lib/toast/show-host-key-pin-mismatch";
+import {
+  hostKeyPinMismatchToast,
+  insecureConnectionToast,
+} from "@/lib/toast/channels";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
@@ -28,8 +30,10 @@ export function HostTrustAlertBridge(): null {
   useEffect(() => {
     const bridge = resolveHostTrustBridge(runnerHost);
     if (bridge === null) return;
-    const pin = bridge.hostKeyPin.onMismatch((entry) => {
-      showHostKeyPinMismatch(entry.hostId, null);
+    const pin = bridge.hostKeyPin?.onMismatch((entry) => {
+      hostKeyPinMismatchToast(entry.hostId).warning(
+        `Connection blocked because the key for ${entry.hostId} changed. Open Settings → Hosts to review it.`,
+      );
     });
     // Servers are refused one by one, so an open toast gains each new one and a
     // closed toast never comes back.
@@ -51,7 +55,7 @@ export function HostTrustAlertBridge(): null {
       });
     });
     return () => {
-      pin.dispose();
+      pin?.dispose();
       cert.dispose();
     };
   }, [runnerHost]);
@@ -118,7 +122,7 @@ interface Disposable {
 }
 
 interface HostTrustBridge {
-  readonly hostKeyPin: {
+  readonly hostKeyPin: null | {
     onMismatch(handler: (entry: HostKeyPinMismatchAlert) => void): Disposable;
   };
   readonly certTrust: {
@@ -148,8 +152,11 @@ function resolveHostTrustBridge(runnerHost: unknown): HostTrustBridge | null {
   if (!isRecord(platform)) return null;
   const hostKeyPin = platform.hostKeyPin;
   const certTrust = platform.certTrust;
-  if (!isHostKeyPinSurface(hostKeyPin) || !isCertTrustSurface(certTrust)) {
+  if (!isCertTrustSurface(certTrust)) {
     return null;
   }
-  return { hostKeyPin, certTrust };
+  return {
+    hostKeyPin: isHostKeyPinSurface(hostKeyPin) ? hostKeyPin : null,
+    certTrust,
+  };
 }

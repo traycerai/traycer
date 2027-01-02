@@ -14,6 +14,7 @@ import {
 } from "@/lib/dom/document-visibility";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClient } from "@/lib/host";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { isWebApp } from "@/lib/mobile-app";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
@@ -107,13 +108,16 @@ export interface UseTerminalSessionHandleArgs {
 export function useTerminalSessionHandle(
   args: UseTerminalSessionHandleArgs,
 ): TerminalSessionStoreHandle | null {
-  const hostEntry = useHostDirectoryEntry(args.hostId);
   const globalClient = useHostClient();
   const requestContextUserId = useRequestContextUserId(globalClient);
+  const hostEntry = useHeldHostEntry(
+    useHostDirectoryEntry(args.hostId),
+    requestContextUserId,
+  );
   // The store owns transport and auth/wake recovery through the warm
   // linger window. Closing on tile unmount would strand a revived session
   // with a closed socket. Dispose closes it instead.
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const queryClient = useQueryClient();
   // A terminal stays mounted behind the tile, the task or the page in front of
   // it. Several browser tabs often hold the same one, so on the website only

@@ -1,3 +1,4 @@
+import { verifiedDirectory } from "./browser-sessions-stream-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 vi.mock(
@@ -1446,6 +1447,73 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
   });
 
+  it.each([false, true])(
+    "retries an interrupted invalidation once after renewal (renew again=%s)",
+    async (renewAgain) => {
+      const id = "remote-host-1";
+      const list = vi.fn(async () =>
+        hostListResultForOwner(id, PERSONAL_OWNER),
+      );
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        login: verifiedDirectory("user-1", () => "test-bearer"),
+        listRegisteredHosts: list,
+        now: () => 1000000,
+      });
+      expect(await directory.resolve(id)).not.toBeNull();
+      directory.invalidate(id);
+      const interrupted = directory.resolve(id);
+      directory.reset(true);
+      await interrupted;
+      const before = list.mock.calls.length;
+      await directory.resolve("other");
+      expect(list).toHaveBeenCalledTimes(before);
+      const retry = directory.resolve(id);
+      if (renewAgain) {
+        directory.reset(true);
+        expect(await retry).toBeNull();
+        expect(await directory.resolve(id)).toBeNull();
+      } else expect(await retry).not.toBeNull();
+      await directory.resolve("other");
+      expect(list).toHaveBeenCalledTimes(before + 1);
+    },
+  );
+
+  it("opens again when the cached row is withdrawn before the attach", async () => {
+    const hostId = "remote-host-1";
+    let owner: HostOwnerPrincipal = PERSONAL_OWNER;
+    const listRegisteredHosts = vi.fn(
+      (_authnBaseUrl: string, _bearer: string): Promise<HostListFetchResult> =>
+        Promise.resolve(hostListResultForOwner(hostId, owner)),
+    );
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      login: verifiedDirectory("user-1", () => "test-bearer"),
+      listRegisteredHosts,
+      now: () => 1_000_000,
+    });
+    await directory.resolve(hostId);
+
+    registry.dispose();
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      directory,
+    });
+    registry.open("window-1", { ...OPEN_REQUEST, hostId });
+    directory.invalidate(hostId);
+    await directory.resolve(hostId);
+    expect(directory.peek(hostId)).not.toBeNull();
+    const previous = harness.clients.at(-1)?.sessions.at(-1);
+    registry.open("window-1", { ...OPEN_REQUEST, hostId });
+    await settle();
+    expect(harness.clients.at(-1)?.sessions.at(-1)).not.toBe(previous);
+    expect(harness.clients.at(-1)?.sessions.at(-1)?.closed).toBe(false);
+  });
+
   it("retires a jar stream when a trusted refresh changes its owner", async () => {
     const hostId = "remote-host-1";
     let owner: HostOwnerPrincipal = PERSONAL_OWNER;
@@ -1457,7 +1525,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "test-bearer",
+      login: verifiedDirectory("user-1", () => "test-bearer"),
       listRegisteredHosts,
       now: () => 1_000_000,
     });
@@ -1529,7 +1597,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "test-bearer",
+      login: verifiedDirectory("user-1", () => "test-bearer"),
       listRegisteredHosts,
       now: () => 1_000_000,
     });
@@ -1571,17 +1639,22 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.closedTransports).toEqual([0]);
   });
 
-  it("reopens after same-user bearer rotation clears the trusted owner cache", async () => {
+  it("keeps the stream across renewal and retires it on a new login by the same user", async () => {
     const hostId = "remote-host-1";
     const listRegisteredHosts = vi.fn(
       (_authnBaseUrl: string, _bearer: string): Promise<HostListFetchResult> =>
         Promise.resolve(hostListResultForOwner(hostId, PERSONAL_OWNER)),
     );
+    const token = (familyId: string, serial: number) =>
+      "test." +
+      Buffer.from(JSON.stringify({ familyId, serial })).toString("base64url") +
+      ".test";
+    let bearer = token("a", 1);
     const directory = createBrowserSessionsHostDirectory({
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "test-bearer",
+      login: verifiedDirectory("user-1", () => bearer),
       listRegisteredHosts,
       now: () => 1_000_000,
     });
@@ -1602,6 +1675,14 @@ describe("the browser.sessions jar plane lives in main", () => {
     firstSession.emit(observedProfileFrame(), null);
     expect(harness.jar.observed).toHaveLength(1);
 
+    bearer = token("a", 2);
+    harness.rotateBearer();
+    expect(harness.closedTransports).toEqual([]);
+    expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
+    firstSession.emit(observedProfileFrame(), null);
+    expect(harness.jar.observed).toHaveLength(2);
+
+    bearer = token("b", 1);
     const refreshedClientPromise = harness.nextClient();
     harness.rotateBearer();
 
@@ -1615,10 +1696,10 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(listRegisteredHosts).toHaveBeenCalledTimes(2);
 
     firstSession.emit(observedProfileFrame(), null);
-    expect(harness.jar.observed).toHaveLength(1);
+    expect(harness.jar.observed).toHaveLength(2);
 
     refreshedSession.emit(observedProfileFrame(), null);
-    expect(harness.jar.observed).toHaveLength(2);
+    expect(harness.jar.observed).toHaveLength(3);
   });
 
   it("sends a cookie delta from main and fans it out to no renderer", async () => {
@@ -3993,6 +4074,36 @@ async function openStreamWithVersion(
 }
 
 describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
+  it("retires a jar stream and its pending attestation on a revision-only change", async () => {
+    const harness = createRegistryHarness();
+    const id = "remote-registration";
+    const first = { ...personalRemoteEntry(id), registrationRevision: "7" };
+    let row = first;
+    harness.publishDirectoryEntry(id, row);
+    harness.resolveHost = async () => row;
+    const pending = deferred<typeof DESKTOP_IDENTITY_FIXTURE | null>();
+    harness.jar.port.attestDesktopIdentity = () => pending.promise;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const prior = await openStreamWithVersion(
+      harness,
+      registry,
+      "window",
+      id,
+      7,
+    );
+    emitLegacyIdentityChallenge(prior, "old");
+    row = { ...first, registrationRevision: "12" };
+    harness.publishDirectoryEntry(id, row);
+    pending.resolve(DESKTOP_IDENTITY_FIXTURE);
+    await settle();
+    expect(prior.closed).toBe(true);
+    expect(prior.framesOfKind("desktopIdentityAttest")).toEqual([]);
+    harness.publishDirectoryEntry(id, row);
+    await settle();
+    expect(harness.clients).toHaveLength(2);
+    expect(harness.clients[1]?.sessions[0]?.closed).toBe(false);
+    registry.dispose();
+  });
   it("opens a personal remote stream and sends remoteDesktopLifecycleReady without a local host", async () => {
     const harness = createRegistryHarness();
     const remoteHostId = "remote-host-no-local";

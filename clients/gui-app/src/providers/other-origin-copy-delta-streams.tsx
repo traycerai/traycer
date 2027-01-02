@@ -1,3 +1,4 @@
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { canServePersonalNotifications } from "@/lib/notifications/notification-computer";
 import {
   useEffect,
@@ -116,10 +117,13 @@ function OtherOriginCopyDeltaStream(props: {
   const { hostId } = props;
   const reachable = useHostReachability(hostId).status === "reachable";
   const dead = useHostLease(hostId)?.status === "dead";
-  const entry = useHostDirectoryEntryForHostId(hostId);
   const streamAuth = useStreamAuthRevalidator();
   const hostClient = useHostClient();
   const requestContextUserId = useRequestContextUserId(hostClient);
+  const entry = useHeldHostEntry(
+    useHostDirectoryEntryForHostId(hostId),
+    requestContextUserId,
+  );
   // The binding is this host's only while its owner identity is the one this
   // entry demands: a replacement arrives a commit after the entry moves
   // (the notification host's stream reads it the same way).

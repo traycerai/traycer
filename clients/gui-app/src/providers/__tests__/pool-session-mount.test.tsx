@@ -224,6 +224,7 @@ function acquireFakePoolSession(closedState: {
   const { session, redialReasons } = buildFakePoolSession(closedState);
   const handle = acquireRemoteSession(
     {
+      context: null,
       hostId: POOL_HOST_ID,
       userId: "pool-user",
       hostPublicKey: "",
@@ -322,6 +323,7 @@ describe("<PoolSessionMount />", () => {
 
     const runtimeMessenger = buildRuntimeHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
+      registrationOf: () => undefined,
       resolveTarget: (hostId) =>
         hostId === poolEntry.hostId ? poolEntry : null,
       confirmRowBeforeSignIn: () => Promise.resolve(),

@@ -2496,6 +2496,28 @@ describe("RemoteSession host-leg resume", () => {
       expect(host.requestMethods).toEqual([]);
     });
 
+    it("retains keyed retry safety only for the active seal at timeout", async () => {
+      const { host, session } = await readyFixture({
+        ...LIVE,
+        advertiseIdempotencyKey: true,
+      });
+      const seal = holdNextSeal();
+      const active = track(callWithKey(session, "active"));
+      await until(() => seal.reached());
+      const queued = track(callWithKey(session, "queued"));
+      await step(UNARY_RESPONSE_MS);
+      seal.release();
+      await step(0);
+      expect(active.error).toMatchObject({ replaySafetyFromKey: true });
+      expect(queued.error).toMatchObject({ replaySafetyFromKey: false });
+      expect(
+        host.clientFrames.filter(
+          (f) =>
+            f.type === MuxFrameType.REQUEST || f.type === MuxFrameType.CLOSE,
+        ),
+      ).toEqual([]);
+    });
+
     it("reads a frame that is still being sealed as sealed when the budget expires", async () => {
       const fixture = await readyFixture(LIVE);
       const { session } = fixture;

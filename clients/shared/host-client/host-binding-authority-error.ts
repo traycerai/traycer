@@ -7,3 +7,6 @@ export class StaleHostBindingAuthorityError extends Error {
     this.name = "StaleHostBindingAuthorityError";
   }
 }
+
+/** Only stops dispatch. A later withdrawal can still end delivery. */
+export const HOST_BINDING_DISPLACED = "host-binding-replaced";

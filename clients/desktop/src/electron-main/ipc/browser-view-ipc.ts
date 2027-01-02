@@ -1,3 +1,4 @@
+import { directoryLogin } from "../host/registered-host-list";
 import { DirectLoginRemovals } from "../browser-sessions/direct-login-removals";
 import { registerRemoteMcpLogin } from "./remote-mcp-login";
 import { showOpenDialog } from "../app/open-dialog";
@@ -1193,9 +1194,8 @@ export function registerBrowserViewIpc(
         version: snapshot.version,
       };
     },
-    bearerToken: () => jarPlanePrincipal()?.token ?? null,
-    listRegisteredHosts: (url, token) =>
-      fetchRegisteredHostsUnpinned(url, token, "desktop-browser:user-action"),
+    login: () => directoryLogin(bridge.authSession),
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
   const signInBearer = mainSignInBearer(jarPlanePrincipal);
@@ -1602,13 +1602,18 @@ export function registerBrowserViewIpc(
       return;
     }
     followedListing = listed;
-    void followListedMachines(userId, listed, Date.now()).catch(
-      (error: unknown) => {
-        log.warn("[remote-network] following the listed machines failed", {
-          error: describeLogError(error),
-        });
-      },
-    );
+    void followListedMachines(
+      userId,
+      listed,
+      Date.now(),
+      () =>
+        jarPlanePrincipal()?.userId === userId &&
+        browserSessionsDirectory.hasCompleteListing(listed),
+    ).catch((error: unknown) => {
+      log.warn("[remote-network] following the listed machines failed", {
+        error: describeLogError(error),
+      });
+    });
   };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {

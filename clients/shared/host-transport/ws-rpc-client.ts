@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
 import { mintLocalSessionGrant } from "./create-local-open-auth";
 import { responseTimeoutMessage } from "./transport-config";
 import {
@@ -92,6 +93,7 @@ import {
 } from "./host-messenger";
 import {
   asHostAnswer,
+  personalRecoveryRefusal,
   instanceDoor,
   type HostDoorObserver,
   type InstanceDoor,
@@ -210,6 +212,7 @@ const SUSPENSION_OVERSHOOT_TOLERANCE_MS = 1_000;
  * know.
  */
 const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
+  CLIENT_CAPABILITY_HOST_RECOVERY,
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
@@ -224,6 +227,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
  * bearer the one-shot request does not send.
  */
 const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
+  CLIENT_CAPABILITY_HOST_RECOVERY,
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
@@ -870,6 +874,12 @@ export class WsRpcClient<
           releasedBeforeClaim,
         );
       } catch (cause) {
+        if (
+          cause instanceof HostRpcError &&
+          cause.fatalDetails &&
+          personalRecoveryRefusal(cause.fatalDetails)
+        )
+          throw cause;
         if (registrationRetries > 0 && options.authority.abortSignal.aborted)
           throw cause;
         if (
@@ -1962,6 +1972,11 @@ export class WsRpcClient<
         // The memory and the door drop it themselves; `live` gates what this
         // client plans and what it writes to stores keyed by host id.
         const live = this.releasedHosts.isCurrent(instance);
+        if (personalRecoveryRefusal(ackFrame.details)) {
+          if (!live) throw noHostTokenError(requestId, method);
+          this.door?.refused(ackFrame.details, instance);
+          throw openingFatalError(ackFrame, requestId, method);
+        }
         const reason = readDoorReason(ackFrame.details.doorReason);
         if (probe) {
           if (live)

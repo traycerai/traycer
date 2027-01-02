@@ -11,7 +11,9 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { hostGrantKey } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import {
   heldHostTokenBearerFor,
   hostTokenBearerFor,
@@ -19,6 +21,7 @@ import {
   type HostTokenAccess,
 } from "@traycer-clients/shared/auth/host-token-lease";
 import {
+  localHostDoorObserver,
   appHostDoorObserver,
   noteHostTokenRefusal,
 } from "@/lib/host/host-door-observer";
@@ -130,6 +133,10 @@ export interface BuildRawHostMessengerForTargetParams<
    * redials on its own after the row has moved on.
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
+  /** See `HostDirectoryService.registrationOf`. `null` is not dialed. */
+  readonly registrationOf: (
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   /**
    * Waited on before a remote attach whose open would carry the sign-in
    * (`confirmRowWhenHidden`): `resolveTarget`'s row is current only while the
@@ -216,6 +223,8 @@ export function buildRawHostMessengerForTarget<
       // WsRpcClient path below - that would skip the Noise transport entirely.
       return null;
     }
+    const registration = params.registrationOf(params.target);
+    if (registration === null) return null;
 
     const remoteTransport = createRemoteHostTransport<
       Registry,
@@ -227,6 +236,7 @@ export function buildRawHostMessengerForTarget<
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
+      registration,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {
@@ -288,7 +298,7 @@ export function buildRawHostMessengerForTarget<
       // no-dispatch attestation when the client's timer wins that race.
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
-      doorFor: appHostDoorObserver,
+      doorFor: localHostDoorObserver,
       showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(params.hostTokens),
@@ -324,6 +334,10 @@ export interface BuildRuntimeHostMessengerParams<
    * Look them up for relay selection and the Noise-NK handshake.
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
+  /** See `BuildRawHostMessengerForTargetParams.registrationOf`. */
+  readonly registrationOf: (
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   /** See `BuildRawHostMessengerForTargetParams.confirmRowBeforeSignIn`. */
   readonly confirmRowBeforeSignIn: (
     attach: RowConfirmationAttach,
@@ -435,6 +449,9 @@ class RuntimeHostMessenger<
 > implements IHostMessenger<Registry> {
   private readonly registry: Registry;
   private readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
+  private readonly registrationOf: (
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   private readonly confirmRowBeforeSignIn: (
     attach: RowConfirmationAttach,
   ) => Promise<unknown>;
@@ -498,6 +515,7 @@ class RuntimeHostMessenger<
   constructor(params: BuildRuntimeHostMessengerParams<Registry>) {
     this.registry = params.registry;
     this.resolveTarget = params.resolveTarget;
+    this.registrationOf = params.registrationOf;
     this.confirmRowBeforeSignIn = params.confirmRowBeforeSignIn;
     this.auth = params.auth;
     this.authnBaseUrl = params.authnBaseUrl;
@@ -537,7 +555,7 @@ class RuntimeHostMessenger<
       // Same post-`openAck` attestation grace as the standalone builder above.
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
-      doorFor: appHostDoorObserver,
+      doorFor: localHostDoorObserver,
       showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(this.hostTokens),
@@ -604,34 +622,16 @@ class RuntimeHostMessenger<
     }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
-      if (
-        isRemoteHostDirectoryEntry(target) &&
-        !acceptHostPqKeyForDial(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        )
-      ) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostRpcError({
-              code: "RPC_ERROR",
-              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-              requestId: this.requestId(),
-              method,
-              fatalDetails: null,
-            }),
-          ),
-        );
-      }
       return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-          requestId: this.requestId(),
-          method,
-          fatalDetails: null,
-        }),
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
       );
     }
     return remoteMessenger.request(method, params, options);
@@ -698,34 +698,16 @@ class RuntimeHostMessenger<
     }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
-      if (
-        isRemoteHostDirectoryEntry(target) &&
-        !acceptHostPqKeyForDial(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        )
-      ) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostRpcError({
-              code: "RPC_ERROR",
-              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-              requestId: this.requestId(),
-              method,
-              fatalDetails: null,
-            }),
-          ),
-        );
-      }
       return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-          requestId: this.requestId(),
-          method,
-          fatalDetails: null,
-        }),
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
       );
     }
     return remoteMessenger.requestWithResponseTimeout(
@@ -836,6 +818,7 @@ class RuntimeHostMessenger<
     const built = buildRawHostMessengerForTarget({
       target,
       resolveTarget: this.resolveTarget,
+      registrationOf: this.registrationOf,
       confirmRowBeforeSignIn: this.confirmRowBeforeSignIn,
       userId,
       registry: this.registry,
@@ -1199,14 +1182,15 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     return null;
   }
   // Exclude status so polling alone won't replace a healthy binding.
-  // An ownership change replaces the binding, but each dial checks
-  // sign-in eligibility against the current row.
+  // Another registration, owner or access replaces the binding, but each dial
+  // checks sign-in eligibility against the current row.
   return [
     entry.hostId,
     entry.websocketUrl,
     entry.version ?? "",
     admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
-    entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
+    entry.registrationRevision ?? "",
+    hostGrantKey(entry) ?? "",
   ].join(TRANSPORT_KEY_SEPARATOR);
 }
 

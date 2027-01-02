@@ -1117,19 +1117,26 @@ export function retireRemotePartitionRemoval(
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
-  return runSerialized(() => removeNow(select, () => false));
+  return runSerialized(async () => {
+    await removeNow(
+      select,
+      () => false,
+      () => true,
+    );
+  });
 }
 
 /**
- * A complete read of `userId`'s machines named `listed`. The saved browser
- * profile of a machine that such reads have lacked for
- * {@link GONE_MACHINE_AFTER_MS} is removed. What its home was still to forget
+ * Even a partial listing resets the clock for every named machine. Only
+ * current complete reads can establish a machine has been missing for
+ * {@link GONE_MACHINE_AFTER_MS}. What its home was still to forget
  * stays recorded, for a machine that comes back after all.
  */
 export function followListedMachines(
   userId: string,
   listed: ReadonlySet<string>,
   now: number,
+  complete: () => boolean,
 ): Promise<void> {
   const save = async (waiting: ReadonlyMap<string, number>): Promise<void> => {
     if (missingStore === null) {
@@ -1143,20 +1150,26 @@ export function followListedMachines(
   return runSerialized(async () => {
     const waiting = new Map<string, number>();
     const gone = new Set<string>();
+    const covered = complete();
     for (const { partition, ...entry } of persisted) {
       const since = missingSince.get(partition);
-      if (entry.userId !== userId) {
+      if (entry.userId === userId && listed.has(entry.hostId)) continue;
+      if (entry.userId !== userId || !covered) {
         if (since !== undefined) waiting.set(partition, since);
-      } else if (!listed.has(entry.hostId)) {
+      } else {
         waiting.set(partition, since ?? now);
         if (now - (since ?? now) >= GONE_MACHINE_AFTER_MS) gone.add(partition);
       }
     }
     await save(waiting);
-    if (gone.size === 0) return;
-    await removeNow((entry) => gone.has(entry.partition), owesHomeRemoval);
+    if (gone.size === 0 || !complete()) return;
+    const removed = await removeNow(
+      (entry) => gone.has(entry.partition),
+      owesHomeRemoval,
+      complete,
+    );
     await save(
-      new Map([...waiting].filter(([partition]) => !gone.has(partition))),
+      new Map([...waiting].filter(([partition]) => !removed.has(partition))),
     );
   });
 }
@@ -1174,7 +1187,8 @@ function owesHomeRemoval(entry: RemotePartitionEntry): boolean {
 async function removeNow(
   select: (entry: RemotePartitionEntry) => boolean,
   keepsRow: (entry: RemotePartitionEntry) => boolean,
-): Promise<void> {
+  current: () => boolean,
+): Promise<ReadonlySet<string>> {
   const sweep = owedSweep;
   const untracked = sweep === null ? [] : await untrackedPersistedPartitions();
   const chosen = [
@@ -1185,10 +1199,12 @@ async function removeNow(
   let failure: { readonly error: unknown } | null = null;
   const removed = new Set<string>();
   for (const entry of chosen) {
+    if (!current()) break;
     const inMemoryEntry = !isPersistedRemotePartition(entry.partition);
     if (inMemoryEntry) inMemoryOwingClear.add(entry.partition);
     try {
       await beforeRemove(entry.partition);
+      if (!current()) break;
       const partitionSession = session.fromPartition(entry.partition);
       await partitionSession.clearStorageData();
       await partitionSession.clearCache();
@@ -1246,6 +1262,7 @@ async function removeNow(
     });
   }
   if (failure !== null) throw failure.error;
+  return removed;
 }
 
 /** `null` when the directories cannot be listed, so no sweep is settled blind. */

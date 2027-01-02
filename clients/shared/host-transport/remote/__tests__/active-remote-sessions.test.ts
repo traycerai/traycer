@@ -267,6 +267,7 @@ let nextHostId = 0;
 function freshIdentity(): RemoteSessionIdentity {
   nextHostId += 1;
   return {
+    context: null,
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
     hostPublicKey: staticKeyHex(`host-${nextHostId}`),
@@ -747,6 +748,59 @@ describe("acquireRemoteSession", () => {
 
     heldView.close();
     hybridView.close();
+    expireLinger();
+  });
+
+  it("keeps attached work on the keyless session beside the new one at a first post-quantum key, until the keyless leg drops", () => {
+    const status = { value: "current" as "current" | "first-k" };
+    const context = {
+      registry: "https://authn.invalid",
+      store: undefined,
+      authority: {
+        userId: "user-first-k",
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      owner: { kind: "user" as const, id: "user-first-k" },
+      registrationRevision: "7",
+      access: () => true,
+    };
+    const classical: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      context: { ...context, status: () => status.value },
+    };
+    const hybrid: RemoteSessionIdentity = {
+      ...classical,
+      hostPqPublicKey: pqKeyWire("first-k"),
+      context: { ...context, status: () => "current" },
+    };
+    const [classicalSession, hybridSession] = [fakeSession(), fakeSession()];
+    classicalSession.ready = true;
+    hybridSession.suite = NOISE_SUITE_V2;
+    hybridSession.ready = true;
+    const held = acquireRemoteSession(
+      classical,
+      ELIGIBLE_POLICY,
+      () => classicalSession,
+    );
+    status.value = "first-k";
+    const next = acquireRemoteSession(
+      hybrid,
+      ELIGIBLE_POLICY,
+      () => hybridSession,
+    );
+    expect(classicalSession.closeCalls).toBe(0);
+    expect(held.isIdentityCurrent()).toBe(true);
+    expect(next.isIdentityCurrent()).toBe(true);
+
+    classicalSession.ready = false;
+    expect(held.isIdentityCurrent()).toBe(false);
+    expect(next.isIdentityCurrent()).toBe(true);
+    held.close();
+    expireLinger();
+    expect(classicalSession.closeCalls).toBe(1);
+    expect(hybridSession.closeCalls).toBe(0);
+    next.close();
     expireLinger();
   });
 
@@ -1578,15 +1632,11 @@ describe("auth-recovery policy is part of the session identity", () => {
     expect(heldSession.closeCalls).toBe(1);
     expect(hasReadyRemoteSession(held.hostId)).toBe(false);
 
-    // The holder's later release must still be safe: `release` finds its
-    // captured entry displaced from the map (`entriesByKey.get(key) !==
-    // entry`) and calls `close()` again there - a second call is fine
-    // because the REAL `IRemoteSession.close()` is idempotent ("Idempotent
-    // when the session was already closed"), even though this fake
-    // double-counts every call it receives. What matters is that release
-    // does not throw and does not resurrect the entry.
+    // Retirement already closed this entry. Count calls before the real
+    // session's idempotence could mask a second close on release.
     expect(() => heldView.close()).not.toThrow();
-    expect(heldSession.closeCalls).toBe(2);
+    expect(heldSession.closeCalls).toBe(1);
+    expect(hasReadyRemoteSession(held.hostId)).toBe(false);
   });
 
   it("retains local-host sessions when cloud-verdict loss retires remote entries", () => {

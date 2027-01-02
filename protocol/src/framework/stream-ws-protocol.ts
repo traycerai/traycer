@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { teamRecoveryPendingSchema } from "./door-reason";
+import { lazySchema } from "./lazy-schema";
 import {
   connectionManifestSchema,
   schemaVersionSchema,
@@ -276,6 +278,8 @@ export type HostStreamOpenAckFrame = {
    * null as missing could trigger an unsolicited OTP challenge.
    */
   readonly hostCredentialState: HostCredentialState | null;
+  /** A pending team recovery keeps the legacy team-unavailable state and suppresses provisioning. */
+  readonly recovery?: z.infer<typeof teamRecoveryPendingSchema>;
 };
 
 /** Fatal error from the host (auth or compat rejection). */
@@ -328,15 +332,21 @@ export const clientStreamFatalErrorFrameSchema = z.object({
   details: fatalErrorDetailsSchema,
 });
 
-export const hostStreamOpenAckFrameSchema = z.object({
-  kind: z.literal("openAck"),
-  manifest: connectionManifestSchema,
-  hostInstanceId: hostInstanceIdWireFieldSchema,
-  // For older hosts, absent capabilities mean none and absent credential
-  // state must never prompt provisioning.
-  capabilities: z.array(z.string()).default([]),
-  hostCredentialState: hostCredentialStateSchema.nullable().default(null),
-});
+export const hostStreamOpenAckFrameSchema = z
+  .object({
+    kind: z.literal("openAck"),
+    manifest: connectionManifestSchema,
+    hostInstanceId: hostInstanceIdWireFieldSchema,
+    // Absent capabilities mean none. Missing state must never prompt provisioning.
+    capabilities: z.array(z.string()).default([]),
+    hostCredentialState: hostCredentialStateSchema.nullable().default(null),
+    recovery: lazySchema(() => teamRecoveryPendingSchema.optional()),
+  })
+  .refine(
+    (ack) =>
+      ack.recovery === undefined ||
+      ack.hostCredentialState === "team-unavailable",
+  );
 
 export const hostStreamFatalErrorFrameSchema = z.object({
   kind: z.literal("fatalError"),

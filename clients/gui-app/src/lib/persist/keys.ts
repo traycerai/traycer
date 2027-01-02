@@ -165,8 +165,26 @@ export const lastLocalHostIdKey = (): string =>
 
 // The account's computers as last listed, for a shell with no local host
 // (remembered-hosts.ts). Scoped: the rows are one account's.
+export const rememberedHostsKeyPrefix = (): string =>
+  `${persistKey("remembered-hosts")}:`;
+
 export const rememberedHostsKey = (identity: string): string =>
-  scopedPersistKey("remembered-hosts", scopeBucket(identity));
+  `${rememberedHostsKeyPrefix()}${scopeBucket(identity)}`;
+
+// Authority and display data belong to the account. A registration minimum
+// belongs to the device and survives account retirement.
+export const phoneTargetsKey = (identity: string): string =>
+  scopedPersistKey("phone-targets-v1", scopeBucket(identity));
+
+export const phoneRegistrationKey = (
+  registry: string,
+  hostId: string,
+): string =>
+  scopedPersistKey(
+    "phone-registration-v1",
+    encodeURIComponent(registry),
+    encodeURIComponent(hostId),
+  );
 
 // The installed mobile app's window identity (browser-tab-identity.ts).
 // The app installation keeps one window ID across sign-ins.

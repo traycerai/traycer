@@ -6,8 +6,8 @@ import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * The directory omits computers with changed keys. Have the registry query
- * join the same read so Settings can show them for verification immediately.
+ * The directory omits refused computers. Have the registry query
+ * join the same read so Settings can show those refusals immediately.
  * The sandbox list supplies each sandbox's state. Never cancel a pending read.
  */
 export function useRefreshHostDirectoryOnOpen(open: boolean): void {

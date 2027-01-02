@@ -5467,6 +5467,7 @@ describe("RemoteSession wake", () => {
     // the view's ownership guard: a client whose consumer has released must
     // not be able to hurry a session it no longer holds.
     const identity: RemoteSessionIdentity = {
+      context: null,
       hostId: "host-reconnect-all-sweep",
       userId: "user-1",
       hostPublicKey: staticKeyHex("reconnect-all-sweep"),
@@ -7112,6 +7113,54 @@ describe("local multiplexed RemoteSession transport", () => {
       session.close();
     }
     expect(lifecycle).toContain("ended-2");
+  });
+
+  it("reports a personal pause before planning a local mux probe retry", async () => {
+    const fixture = createAdmissionFixture();
+    const details = {
+      code: "UNAUTHORIZED",
+      reason: "refused",
+      doorReason: "not_admitted",
+      retryable: false,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      recovery: { reason: "registration_superseded" },
+    };
+    const opened = Promise.withResolvers<unknown>();
+    const factory = createAdmissionSocketFactory(
+      (socket, open) => {
+        queueMicrotask(() => {
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({ kind: "fatalError", details }),
+          });
+          opened.resolve(open);
+        });
+      },
+      () => undefined,
+      () => undefined,
+    );
+    const session = createAdmissionSession(
+      fixture,
+      new FakeRelayHost(),
+      new MutableBearerLease("relay-credential", "user-1"),
+      factory,
+      (...args) => fixture.admission.prepareOpen(...args),
+    );
+    const stream = new RemoteStreamClient(session).subscribe(
+      "cursor.subscribe",
+      { cursor: null },
+    );
+    try {
+      session.start();
+      expect(await opened.promise).toMatchObject({
+        capabilities: expect.arrayContaining(["hostRecovery.v1"]),
+      });
+      expect(fixture.refusals).toEqual([details]);
+    } finally {
+      stream.close();
+      session.close();
+    }
   });
 
   it("uses LocalStreamAdmission for an owner invitation through the real local session", async () => {
