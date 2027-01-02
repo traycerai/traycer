@@ -561,6 +561,8 @@ async function refuseEveryOpenBare(
       socket.fireFrame(releasedRefusalWith(reason));
     }
   }
+  if (!command.settled)
+    throw new Error("command did not settle after refusing every OPEN");
 }
 
 /** A current team host's host-only token, held and unexpired: the first OPEN carries it and no mint starts. */

@@ -256,6 +256,8 @@ async function refuseEveryOpen(
     }
     await vi.advanceTimersByTimeAsync(WAIT_STEP_MS);
   }
+  if (!finished.value)
+    throw new Error("RPC did not settle after refusing every OPEN");
 }
 
 function run(refusal: Record<string, unknown>): Promise<unknown> {
