@@ -6,6 +6,7 @@ import type {
   ToJSONSchemaParams,
 } from "zod/v4/core";
 import {
+  batchJsonSchemas,
   removeCanonicalJsonSchemaStamp,
   withCanonicalJsonSchemaOverride,
 } from "./surface-build";
@@ -213,6 +214,24 @@ export function toUnknownKeyTree(schema: z.ZodType): unknown {
  */
 export function toStreamFieldJsonSchemaText(schema: z.ZodType): string {
   return JSON.stringify(toCanonicalJsonSchema(schema, {}));
+}
+
+/** Render even fields used only on minors, so an unrepresentable one still fails validation. */
+export function toStreamFieldJsonSchemaTexts(
+  fields: ReadonlySet<z.ZodType>,
+): Map<z.ZodType, string> {
+  const batch = batchJsonSchemas([...fields], "output");
+  const texts = new Map<z.ZodType, string>();
+  for (const field of fields) {
+    const document = batch?.get(field);
+    if (document === undefined) {
+      texts.set(field, toStreamFieldJsonSchemaText(field));
+    } else {
+      removeCanonicalJsonSchemaStamp(document);
+      texts.set(field, JSON.stringify(document));
+    }
+  }
+  return texts;
 }
 
 type UnknownKeySchemaNode = {
@@ -1553,24 +1572,32 @@ function findNodeAdditivityViolation(
     // violation instead of a misleading "dropped variant".
     const previousInputArms = inputVariants(previousInput);
     const nextInputArms = inputVariants(nextInput);
+    // Most minors preserve arm order. Try the aligned pair first and
+    // remember strict matches for the reverse (no growth) check.
+    const matched = new Set<number>();
     for (const [index, previousVariant] of previousNode.variants.entries()) {
       // Each arm carries its OWN unknown-key behaviour: a mixed union (one
       // strict arm, one stripping arm) must reject growth of the strict arm
       // while still allowing growth of the stripping one.
       const previousArmInput = previousInputArms[index] ?? null;
-      const survives = nextNode.variants.some(
-        (nextVariant, nextIndex) =>
-          findNodeAdditivityViolation(
-            previousVariant,
-            nextVariant,
-            path,
-            mode,
-            previousArmInput,
-            nextInputArms[nextIndex] ?? null,
-            allowUnionArmReplacement,
-          ) === null,
-      );
-      if (survives) continue;
+      const matches = (nextIndex: number): boolean =>
+        findNodeAdditivityViolation(
+          previousVariant,
+          nextNode.variants[nextIndex],
+          path,
+          mode,
+          previousArmInput,
+          nextInputArms[nextIndex] ?? null,
+          allowUnionArmReplacement,
+        ) === null;
+      const match =
+        index < nextNode.variants.length && matches(index)
+          ? index
+          : nextNode.variants.findIndex((_, i) => i !== index && matches(i));
+      if (match !== -1) {
+        matched.add(match);
+        continue;
+      }
       if (mode === "no-value-growth") {
         const lenientIndex = nextNode.variants.findIndex(
           (nextVariant, nextIndex) =>
@@ -1651,6 +1678,7 @@ function findNodeAdditivityViolation(
     }
     if (mode === "no-value-growth") {
       for (const [nextIndex, nextVariant] of nextNode.variants.entries()) {
+        if (matched.has(nextIndex)) continue;
         // Probe in the SAME mode as the survival loop. Under "lenient" a
         // new arm that differs from an old one only by value growth would
         // count as "having a predecessor" and escape the gate - e.g.

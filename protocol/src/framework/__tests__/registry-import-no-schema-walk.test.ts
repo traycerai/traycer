@@ -46,6 +46,9 @@ vi.mock(
       toJsonSchemaFingerprint: vi.fn(original.toJsonSchemaFingerprint),
       toUnknownKeyTree: vi.fn(original.toUnknownKeyTree),
       toStreamFieldJsonSchemaText: vi.fn(original.toStreamFieldJsonSchemaText),
+      toStreamFieldJsonSchemaTexts: vi.fn(
+        original.toStreamFieldJsonSchemaTexts,
+      ),
       findAdditivityViolation: vi.fn(original.findAdditivityViolation),
       findAdditivityViolationAllowingUnionArmReplacement: vi.fn(
         original.findAdditivityViolationAllowingUnionArmReplacement,
@@ -64,6 +67,7 @@ type FingerprintSpies = {
   readonly toJsonSchemaFingerprint: FingerprintSpy;
   readonly toUnknownKeyTree: FingerprintSpy;
   readonly toStreamFieldJsonSchemaText: FingerprintSpy;
+  readonly toStreamFieldJsonSchemaTexts: FingerprintSpy;
   readonly findAdditivityViolation: FingerprintSpy;
   readonly findAdditivityViolationAllowingUnionArmReplacement: FingerprintSpy;
   readonly findBreakingChange: FingerprintSpy;
@@ -78,6 +82,9 @@ async function loadFingerprintSpies(): Promise<FingerprintSpies> {
     toStreamFieldJsonSchemaText: vi.mocked(
       fingerprint.toStreamFieldJsonSchemaText,
     ),
+    toStreamFieldJsonSchemaTexts: vi.mocked(
+      fingerprint.toStreamFieldJsonSchemaTexts,
+    ),
     findAdditivityViolation: vi.mocked(fingerprint.findAdditivityViolation),
     findAdditivityViolationAllowingUnionArmReplacement: vi.mocked(
       fingerprint.findAdditivityViolationAllowingUnionArmReplacement,
@@ -90,6 +97,7 @@ function clearSpies(spies: FingerprintSpies): void {
   spies.toJsonSchemaFingerprint.mockClear();
   spies.toUnknownKeyTree.mockClear();
   spies.toStreamFieldJsonSchemaText.mockClear();
+  spies.toStreamFieldJsonSchemaTexts.mockClear();
   spies.findAdditivityViolation.mockClear();
   spies.findAdditivityViolationAllowingUnionArmReplacement.mockClear();
   spies.findBreakingChange.mockClear();
@@ -99,6 +107,7 @@ function expectEveryCounterZero(spies: FingerprintSpies): void {
   expect(spies.toJsonSchemaFingerprint.mock.calls.length).toBe(0);
   expect(spies.toUnknownKeyTree.mock.calls.length).toBe(0);
   expect(spies.toStreamFieldJsonSchemaText.mock.calls.length).toBe(0);
+  expect(spies.toStreamFieldJsonSchemaTexts.mock.calls.length).toBe(0);
   expect(spies.findAdditivityViolation.mock.calls.length).toBe(0);
   expect(
     spies.findAdditivityViolationAllowingUnionArmReplacement.mock.calls.length,
@@ -123,13 +132,13 @@ describe("importing a registry module walks no schema", () => {
     expect(spies.toUnknownKeyTree.mock.calls.length).toBeGreaterThan(0);
 
     const streamCallsBefore =
-      spies.toStreamFieldJsonSchemaText.mock.calls.length;
+      spies.toStreamFieldJsonSchemaTexts.mock.calls.length;
     validateVersionedStreamRpcRegistry({
       "epic.subscribe": mod.hostStreamRpcRegistry["epic.subscribe"],
     });
-    expect(spies.toStreamFieldJsonSchemaText.mock.calls.length).toBeGreaterThan(
-      streamCallsBefore,
-    );
+    expect(
+      spies.toStreamFieldJsonSchemaTexts.mock.calls.length,
+    ).toBeGreaterThan(streamCallsBefore);
   });
 
   it("host/index: import is silent; full validators walk the seam", async () => {
@@ -144,13 +153,13 @@ describe("importing a registry module walks no schema", () => {
     });
     expect(spies.toJsonSchemaFingerprint.mock.calls.length).toBeGreaterThan(0);
     const streamCallsBefore =
-      spies.toStreamFieldJsonSchemaText.mock.calls.length;
+      spies.toStreamFieldJsonSchemaTexts.mock.calls.length;
     validateVersionedStreamRpcRegistry({
       "epic.subscribe": mod.hostStreamRpcRegistry["epic.subscribe"],
     });
-    expect(spies.toStreamFieldJsonSchemaText.mock.calls.length).toBeGreaterThan(
-      streamCallsBefore,
-    );
+    expect(
+      spies.toStreamFieldJsonSchemaTexts.mock.calls.length,
+    ).toBeGreaterThan(streamCallsBefore);
   });
 
   it("persistence/registry: import is silent; full validator walks the seam", async () => {
@@ -202,9 +211,13 @@ describe("importing a registry module walks no schema", () => {
 
 describe("toStreamFieldJsonSchemaText", () => {
   it("matches JSON.stringify(toCanonicalJsonSchema(schema, {})) for representative schemas", async () => {
-    const { toStreamFieldJsonSchemaText } =
+    const { toStreamFieldJsonSchemaText, toStreamFieldJsonSchemaTexts } =
       await import("@traycer/protocol/framework/json-schema-fingerprint");
+    const recursive = z.json();
     const schemas: readonly z.ZodType[] = [
+      recursive,
+      z.object({ data: recursive }),
+      z.array(recursive),
       z.object({ id: z.string() }),
       z.string(),
       z.array(z.number()),
@@ -213,10 +226,11 @@ describe("toStreamFieldJsonSchemaText", () => {
         z.object({ kind: z.literal("pong") }),
       ]),
     ];
+    const texts = toStreamFieldJsonSchemaTexts(new Set(schemas));
     for (const schema of schemas) {
-      expect(toStreamFieldJsonSchemaText(schema)).toBe(
-        JSON.stringify(toCanonicalJsonSchema(schema, {})),
-      );
+      const expected = JSON.stringify(toCanonicalJsonSchema(schema, {}));
+      expect(toStreamFieldJsonSchemaText(schema)).toBe(expected);
+      expect(texts.get(schema)).toBe(expected);
     }
   });
 });

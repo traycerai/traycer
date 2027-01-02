@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToJSONSchemaParams } from "zod/v4/core";
+import type { ToJSONSchemaContext, ToJSONSchemaParams } from "zod/v4/core";
 import type { UncheckedVersionedRpcRegistry } from "@traycer/protocol/framework/versioned-rpc-types";
 import type { UncheckedVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 
@@ -160,23 +160,162 @@ export function withCanonicalJsonSchemaOverride(
   };
 }
 
-function sortKeysDeep(value: unknown): unknown {
+function sortKeysDeep(value: unknown, memo: Map<object, unknown>): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (memo.has(value)) return memo.get(value);
   if (Array.isArray(value)) {
-    return value.map(sortKeysDeep);
-  }
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(record).sort()) {
-      sorted[key] = sortKeysDeep(record[key]);
-    }
+    const sorted = value.map((item) => sortKeysDeep(item, memo));
+    memo.set(value, sorted);
     return sorted;
   }
-  return value;
+  const record = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    if (key !== CANONICAL_STAMP) sorted[key] = sortKeysDeep(record[key], memo);
+  }
+  memo.set(value, sorted);
+  return sorted;
 }
 
 /**
- * Canonicalized JSON Schema for one zod schema, or an `$unavailable` sentinel
+ * Zod visits each schema once and counts every incoming edge, even from
+ * wrappers that disappear when refs are flattened. Walk the definition on
+ * its own. An extra edge into any of its descendants could make another
+ * root enter the cycle there, changing which schema Zod extracts. Only the
+ * definition itself may have extra edges from outside.
+ */
+function hasSingleEntry(context: ToJSONSchemaContext): boolean {
+  for (const [definition, seen] of context.seen) {
+    if (seen.defId !== "__schema0") continue;
+    const isolated = z.core.initializeContext({
+      processors: context.processors,
+      io: context.io,
+      unrepresentable: context.unrepresentable,
+    });
+    z.core.processSchema(definition, isolated);
+    for (const [child, entry] of isolated.seen) {
+      if (child === definition) continue;
+      if (
+        !Number.isSafeInteger(entry.count) ||
+        entry.count < 1 ||
+        entry.count !== context.seen.get(child)?.count
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Give Zod one graph to visit for all the roots of a method. The synthetic
+ * object is only a container. Keep its properties in the override, before
+ * Zod's final JSON round trip would expand every shared subtree into copies.
+ */
+export function batchJsonSchemas(
+  roots: readonly z.ZodType[],
+  io: "input" | "output",
+): Map<z.ZodType, Record<string, unknown>> | null {
+  if (roots.length < 2 || typeof z.core?.processSchema !== "function")
+    return null;
+  const shape = Object.fromEntries(roots.map((schema, i) => [i, schema]));
+  const container = z.object(shape);
+  let properties: unknown;
+  let standalone = false;
+  try {
+    // Keep Zod's traversal context until we have checked the cycle entries.
+    // Classic schemas supply their own processors. Older trees without the
+    // core API or a required processor use the standalone converter.
+    const traversal = z.core.initializeContext({
+      processors: {},
+      ...withCanonicalJsonSchemaOverride({
+        io,
+        unrepresentable: io === "input" ? "any" : "throw",
+        override(context) {
+          // Metadata can supply its own ids, references or non-JSON values.
+          // Leave those to Zod's independent finalization.
+          if (
+            z.globalRegistry.has(context.zodSchema) ||
+            context.zodSchema._zod.toJSONSchema !== undefined
+          )
+            standalone = true;
+          // A catch value can be a Date or another caller-owned object.
+          // Never strip a stamp from it or bypass its JSON conversion.
+          if (
+            context.zodSchema._zod.def.type === "catch" &&
+            "default" in context.jsonSchema
+          ) {
+            const encoded = JSON.stringify({
+              default: context.jsonSchema.default,
+            });
+            const cloned: { default?: unknown } = JSON.parse(encoded);
+            if ("default" in cloned)
+              context.jsonSchema.default = cloned.default;
+            else delete context.jsonSchema.default;
+          }
+          if (context.zodSchema === container) {
+            properties = context.jsonSchema.properties;
+            delete context.jsonSchema.properties;
+          }
+        },
+      }),
+    });
+    z.core.processSchema(container, traversal);
+    z.core.extractDefs(traversal, container);
+    const batch = asRecord(z.core.finalize(traversal, container));
+    const members = asRecord(properties);
+    if (standalone || !batch || !members || batch["definitions"] !== undefined)
+      return null;
+
+    // Generated definition numbers belong to the document. Only a single
+    // shared recursive definition can keep its original number in every
+    // document that references it. Otherwise render the roots separately.
+    const defs = asRecord(batch["$defs"]);
+    if (
+      defs &&
+      (Object.keys(defs).length !== 1 ||
+        !("__schema0" in defs) ||
+        !hasSingleEntry(traversal))
+    )
+      return null;
+    const references = new Map<object, boolean>();
+    // Only Zod's own schema nodes can refer to the definition. A default
+    // value can contain the very same $ref string as ordinary data.
+    if (defs) {
+      for (const { schema } of traversal.seen.values()) {
+        if (schema.$ref === "#/$defs/__schema0") references.set(schema, true);
+      }
+    }
+    function usesDefinition(value: unknown): boolean {
+      if (!value || typeof value !== "object") return false;
+      const known = references.get(value);
+      if (known !== undefined) return known;
+      const uses = Object.values(value).some(usesDefinition);
+      references.set(value, uses);
+      return uses;
+    }
+    const result = new Map<z.ZodType, Record<string, unknown>>();
+    for (const [index, schema] of roots.entries()) {
+      const member = asRecord(members[index]);
+      // A recursive root refers to itself as "#" when emitted alone.
+      if (!member || "$ref" in member) continue;
+      const document: Record<string, unknown> = {
+        $schema: batch["$schema"],
+        ...member,
+      };
+      if (defs && usesDefinition(member)) document["$defs"] = defs;
+      result.set(schema, document);
+    }
+    return result;
+  } catch {
+    // The individual conversions retain each slot's own error or sentinel.
+    return null;
+  }
+}
+
+/**
+ * Stamped JSON Schema for one zod schema, or an `$unavailable` sentinel
  * when the tree's zod cannot represent it (old zod without `toJSONSchema`, or
  * a schema kind the converter rejects). The sentinel keeps Layer-1 handshake
  * checking fully functional against trees whose schemas cannot be dumped.
@@ -189,18 +328,28 @@ function serializeSchema(schema: z.ZodType): unknown {
     return { $unavailable: "zod.toJSONSchema is not available in this tree" };
   }
   try {
-    // `io: "input"` - wire compatibility is about what a receiver ACCEPTS.
-    const converted = (
-      converter as (s: z.ZodType, opts: ToJSONSchemaParams) => unknown
-    )(
+    // Wire compatibility concerns what a receiver accepts.
+    return (converter as (s: z.ZodType, opts: ToJSONSchemaParams) => unknown)(
       schema,
       withCanonicalJsonSchemaOverride({ unrepresentable: "any", io: "input" }),
     );
-    removeCanonicalJsonSchemaStamp(converted);
-    return sortKeysDeep(converted);
   } catch (error) {
     return { $unavailable: `toJSONSchema failed: ${String(error)}` };
   }
+}
+
+function serializeSchemas(
+  schemas: readonly z.ZodType[],
+): Map<z.ZodType, unknown> {
+  const unique = [...new Set(schemas)];
+  const batch = batchJsonSchemas(unique, "input");
+  const memo = new Map<object, unknown>();
+  return new Map(
+    unique.map((schema) => [
+      schema,
+      sortKeysDeep(batch?.get(schema) ?? serializeSchema(schema), memo),
+    ]),
+  );
 }
 
 function numberKeys(record: Readonly<Record<number, unknown>>): number[] {
@@ -234,12 +383,12 @@ function buildMethodSurface(
       }
     >
   >,
-  schemaSlots: (contract: object) => Readonly<Record<string, unknown>>,
+  schemaSlots: (contract: object) => Record<string, z.ZodType>,
 ): SurfaceMethod {
   const majorKeys = numberKeys(majors);
   const highestMajor = majorKeys[majorKeys.length - 1];
   const majorLines: Record<string, SurfaceMajorLine> = {};
-  const schemas: Record<string, Readonly<Record<string, unknown>>> = {};
+  const slots: Record<string, Record<string, z.ZodType>> = {};
 
   for (const major of majorKeys) {
     const line = majors[major];
@@ -250,9 +399,20 @@ function buildMethodSurface(
       downgradeTargets: line.downgradeTargets,
     };
     for (const minor of installedMinors) {
-      schemas[surfaceVersionKey(major, minor)] = schemaSlots(
+      slots[surfaceVersionKey(major, minor)] = schemaSlots(
         line.versions[minor].contract,
       );
+    }
+  }
+
+  const serialized = serializeSchemas(
+    Object.values(slots).flatMap((slot) => Object.values(slot)),
+  );
+  const schemas: Record<string, Record<string, unknown>> = {};
+  for (const [version, slot] of Object.entries(slots)) {
+    schemas[version] = {};
+    for (const [name, schema] of Object.entries(slot)) {
+      schemas[version][name] = serialized.get(schema);
     }
   }
 
@@ -342,8 +502,8 @@ export function buildProtocolSurface(args: {
     const surface = buildMethodSurface(majors, (contract) => {
       const carrier = contract as UnarySchemaCarrier;
       return {
-        request: serializeSchema(carrier.requestSchema),
-        response: serializeSchema(carrier.responseSchema),
+        request: carrier.requestSchema,
+        response: carrier.responseSchema,
       };
     });
     if (unaryFloorMethods.has(method)) {
@@ -380,9 +540,9 @@ export function buildProtocolSurface(args: {
     stream[method] = buildMethodSurface(majors, (contract) => {
       const carrier = contract as StreamSchemaCarrier;
       return {
-        openRequest: serializeSchema(carrier.openRequestSchema),
-        serverFrame: serializeSchema(carrier.serverFrameSchema),
-        clientFrame: serializeSchema(carrier.clientFrameSchema),
+        openRequest: carrier.openRequestSchema,
+        serverFrame: carrier.serverFrameSchema,
+        clientFrame: carrier.clientFrameSchema,
       };
     });
   }

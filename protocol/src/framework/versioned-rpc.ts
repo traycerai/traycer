@@ -465,6 +465,15 @@ function assertSchemaCompatibility(
   registry: UncheckedVersionedRpcRegistry,
 ): void {
   const schemas = toJsonSchemas(registry);
+  // Adjacent comparisons share the middle version. Input trees describe
+  // unknown-key handling and are distinct from the output fingerprints.
+  const inputs = new Map<z.ZodType, unknown>();
+  function inputOf(schema: z.ZodType): unknown {
+    if (!inputs.has(schema)) {
+      inputs.set(schema, toUnknownKeyTree(schema));
+    }
+    return inputs.get(schema);
+  }
 
   for (const method in registry) {
     const methodRegistry = registry[method];
@@ -508,16 +517,16 @@ function assertSchemaCompatibility(
         // Requests stay lenient on value growth: only a caller that opts
         // into a new capability on its own call hits the projection
         // refusal, which is the designed DOWNGRADE_UNSUPPORTED arm.
-        const previousRequestInput = toUnknownKeyTree(
+        const previousRequestInput = inputOf(
           line.versions[previousMinor].contract.requestSchema,
         );
-        const previousResponseInput = toUnknownKeyTree(
+        const previousResponseInput = inputOf(
           line.versions[previousMinor].contract.responseSchema,
         );
-        const currentRequestInput = toUnknownKeyTree(
+        const currentRequestInput = inputOf(
           line.versions[currentMinor].contract.requestSchema,
         );
-        const currentResponseInput = toUnknownKeyTree(
+        const currentResponseInput = inputOf(
           line.versions[currentMinor].contract.responseSchema,
         );
         const requestViolation = findAdditivityViolation(
@@ -601,14 +610,14 @@ function assertSchemaCompatibility(
       const requestBreak = findBreakingChange(
         previousLatest.request,
         currentLatest.request,
-        toUnknownKeyTree(previousLatestContract.requestSchema),
-        toUnknownKeyTree(currentLatestContract.requestSchema),
+        inputOf(previousLatestContract.requestSchema),
+        inputOf(currentLatestContract.requestSchema),
       );
       const responseBreak = findBreakingChange(
         previousLatest.response,
         currentLatest.response,
-        toUnknownKeyTree(previousLatestContract.responseSchema),
-        toUnknownKeyTree(currentLatestContract.responseSchema),
+        inputOf(previousLatestContract.responseSchema),
+        inputOf(currentLatestContract.responseSchema),
       );
 
       const currentFirstMinor = getLowestInstalledNumber(currentLine.versions);
