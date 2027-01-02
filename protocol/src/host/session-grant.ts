@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-// Client support is separate from the receiving host’s current capability report.
-export const ENVIRONMENT_STANDING_HEADER = "x-traycer-environment-standing";
+export { ENVIRONMENT_STANDING_HEADER } from "./session-grant-header";
 
 /**
  * Mirrors `POST /api/v3/hosts/:hostId/session-grant`'s answer verbatim: a local open's

@@ -2,7 +2,7 @@ import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ReactNode } from "react";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -21,7 +21,8 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { botSettingsDialog } from "@/components/late-parts";
+import { BotSettingsWindow } from "@/components/task-bots/bot-settings-window";
 import {
   createServer,
   type Server,
@@ -455,9 +456,9 @@ export function mountScenario(scenario: Scenario): Mounted {
         state.openTabOrder.includes(props.tabId),
     );
     return (
-      <BotSettingsDialogMount
+      <BotSettingsWindow
         epicId={props.epicId}
-        usageActive={props.enabled ? active : undefined}
+        usageActive={props.enabled ? active : false}
       />
     );
   }
@@ -529,6 +530,8 @@ export function mountScenario(scenario: Scenario): Mounted {
 }
 
 let viewerBefore: AuthContextMetadata | null = null;
+
+beforeAll(() => botSettingsDialog.preload());
 
 beforeEach(() => {
   session.generation = 0;

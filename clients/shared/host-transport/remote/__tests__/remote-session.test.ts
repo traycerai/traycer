@@ -9101,7 +9101,7 @@ describe("RemoteSession body compression is gated on the host's openAck advert (
   );
 
   it(
-    "the `open` frame itself is never compressed, whichever way the host advertises - it is the one frame that must stay readable by a host of any vintage",
+    "the `open` frame goes out plain to a host not known to read a compressed one, whatever that host advertises",
     async () => {
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_BODY_COMPRESSION];
@@ -9115,6 +9115,42 @@ describe("RemoteSession body compression is gated on the host's openAck advert (
         session.start();
         await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
         expect(relay.clientFrames.some((f) => f.compressed)).toBe(false);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "compresses the `open` for a host known to read it, and sends the next one plain when no answer came",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.stallOpens = true;
+      const lease = new MutableBearerLease("a".repeat(8192), "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        hostReadsCompressedOpen: () => true,
+      });
+      const opens = () =>
+        relay.clientFrames
+          .filter((frame) => frame.type === MuxFrameType.OPEN)
+          .map((frame) => frame.compressed);
+      try {
+        session.start();
+        await vi.waitFor(() => expect(opens()).toEqual([true]), WAIT);
+        await relay.waitForOpenCount(1);
+
+        relay.stallOpens = false;
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(opens()).toEqual([true, false]), WAIT);
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        relay.dropCurrentConnection();
+        await vi.waitFor(
+          () => expect(opens()).toEqual([true, false, true]),
+          WAIT,
+        );
       } finally {
         session.close();
       }

@@ -121,7 +121,7 @@ import {
 import { LandingTerminalDirectoryPicker } from "./landing-terminal-directory-picker";
 import { LandingTerminalTile } from "./landing-terminal-tile";
 import { AutomationTerminalPane } from "./automation-terminal-pane";
-import { LandingBrowserTile } from "./landing-browser-tile";
+import { DeferredLandingBrowserTile } from "./deferred-landing-browser-tile";
 import {
   isLandingBrowserHostWatched,
   landingBrowserWatchedHostIds,
@@ -2820,7 +2820,7 @@ function LandingTerminalPanelBody(props: {
               )}
             >
               {tab.kind === "browser" ? (
-                <LandingBrowserTile
+                <DeferredLandingBrowserTile
                   landingPageId={props.landingPageId}
                   tab={tab}
                   active={tab.instanceId === visibleInstanceId}

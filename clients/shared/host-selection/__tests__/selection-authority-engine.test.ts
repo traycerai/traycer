@@ -83,7 +83,12 @@ function liveSession(
   hostId: string,
   sessionId: string,
 ): LiveSessionAnnouncement {
-  return { hostId, sessionId, transportKind: "remote-relay" };
+  return {
+    hostId,
+    sessionId,
+    transportKind: "remote-relay",
+    hostInstanceId: null,
+  };
 }
 
 function dialOutcome(
@@ -159,6 +164,7 @@ function sessionEvidence(
     sessionId,
     transition,
     transportKind: "remote-relay",
+    hostInstanceId: null,
     at,
   };
 }
@@ -953,6 +959,87 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
       authority.dispose();
     },
   );
+
+  it("a session announced before its host answered counts after a final stop only once the answer names a new instance", () => {
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+    });
+    const { engine } = authority;
+    const attach = engine.attach(
+      "A",
+      attachRequest(engine.allocateAttachSeq("A"), []),
+    );
+    if (!attach.ok) throw new Error("expected the window to attach");
+    const establish = (
+      sessionId: string,
+      hostInstanceId: string | undefined,
+    ): string | undefined => {
+      engine.ingestEvidence("A", attach.incarnationId, {
+        kind: "session",
+        hostId: "H",
+        sessionId,
+        transition: "established",
+        transportKind: "remote-relay",
+        ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+        at: 1,
+      });
+      return findLease(engine.snapshot().leases, "H")?.status;
+    };
+    expect(establish("early", undefined)).toBe("ready");
+    expect(establish("early", "instance-a")).toBe("ready");
+    engine.ingestEvidence("A", attach.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "instance-a",
+      at: 2,
+    });
+    // The stop reaches the session by the name its host gave it.
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    expect(establish("next", undefined)).toBe("dead");
+    expect(establish("next", "instance-b")).toBe("ready");
+    authority.dispose();
+  });
+
+  it("a session announced before its host answered leaves what is known against the host", () => {
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+    });
+    const { engine } = authority;
+    const attach = engine.attach(
+      "A",
+      attachRequest(engine.allocateAttachSeq("A"), []),
+    );
+    if (!attach.ok) throw new Error("expected the window to attach");
+    const ingest = (report: SelectionEvidenceReport): void =>
+      engine.ingestEvidence("A", attach.incarnationId, report);
+    // Each try opens, is announced, and is then refused by the host.
+    for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+      const session = {
+        kind: "session",
+        hostId: "H",
+        sessionId: `early-${i}`,
+        transportKind: "remote-relay",
+        at: i,
+      } as const;
+      ingest({ ...session, transition: "established" });
+      ingest({ ...session, transition: "lost" });
+      ingest(dialRefusal("H", `early-${i}`, i));
+    }
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    authority.dispose();
+  });
 
   it("SEAM: two windows contributing one refusal each is the same evidence as one window contributing two", () => {
     const clock = createFakeAuthorityClock(0);
@@ -8866,7 +8953,7 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
         const { kernel } = wake;
         // Before the sleep: the pool is open and computer R has departed.
         kernel.sessionEstablished("pool", "pool-1", "remote-relay", undefined);
-        kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
+        kernel.sessionEstablished("R", "r-1", "remote-relay", null);
         kernel.sessionLost("R", "r-1", "remote-relay");
         for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
           kernel.reportDialRefusal(
@@ -8887,7 +8974,7 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
         // After the wake: the pool's socket is gone and redials, and R is back.
         const reopenR = (): void => {
           computerReopenedAt = wake.authority.clock.now();
-          kernel.sessionEstablished("R", "r-2", "remote-relay", undefined);
+          kernel.sessionEstablished("R", "r-2", "remote-relay", null);
         };
         const reopenPool = (): void => {
           kernel.sessionLost("pool", "pool-1", "remote-relay");
@@ -8932,7 +9019,7 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
     try {
       const { kernel } = wake;
       kernel.sessionEstablished("pool", "pool-1", "remote-relay", undefined);
-      kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
+      kernel.sessionEstablished("R", "r-1", "remote-relay", null);
       await wake.flush();
       expect(wake.peers()).toBe(ROUTE_R);
 
@@ -8961,7 +9048,7 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
         seen.push(wake.peers());
       }
       await wake.advance(12_000 - elapsed);
-      kernel.sessionEstablished("R", "r-2", "remote-relay", undefined);
+      kernel.sessionEstablished("R", "r-2", "remote-relay", null);
       await wake.flush();
       seen.push(wake.peers());
       for (let step = 0; step < 40; step += 1) {

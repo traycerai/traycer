@@ -1,4 +1,8 @@
-import { FirstChatSurface, CalmChatWait } from "../first-chat-wait";
+import {
+  FirstChatSurface,
+  CalmChatWait,
+  ChatWaitLine,
+} from "../first-chat-wait";
 import { useGuardedComposerFocus } from "./use-guarded-composer-focus";
 import { useFirstChatHidden } from "../first-chat-pending";
 /**
@@ -367,17 +371,28 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   // boundary's own presentation-loss blur (scoped to ITS container) never
   // reaches a focused descendant here. Reuse the same protocol directly
   // rather than reimplementing it.
+  //
+  // A record that moves from one pane's slot to another's has none for one
+  // commit. It is shown again within the same task, and a person who types in
+  // it keeps typing.
   useEffect(() => {
     if (visible) return;
-    const element = elementRef.current;
-    const active = document.activeElement;
-    if (
-      element !== null &&
-      active instanceof HTMLElement &&
-      element.contains(active)
-    ) {
-      runPresentationLossBlur(() => active.blur());
-    }
+    let hidden = true;
+    queueMicrotask(() => {
+      if (!hidden) return;
+      const element = elementRef.current;
+      const active = document.activeElement;
+      if (
+        element !== null &&
+        active instanceof HTMLElement &&
+        element.contains(active)
+      ) {
+        runPresentationLossBlur(() => active.blur());
+      }
+    });
+    return () => {
+      hidden = false;
+    };
   }, [visible]);
 
   const guarded = heldReadOnly(environment, opening === null, composing);
@@ -608,7 +623,11 @@ const HostedTileRecordBody = memo(function HostedTileRecordBody(
         <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
           <Suspense fallback={<CalmChatWait />}>
             <TranscriptShownContext
-              value={opening === null ? null : liveTranscriptListener}
+              value={
+                opening === null || opening.returning !== null
+                  ? null
+                  : liveTranscriptListener
+              }
             >
               {props.renderBody(environment)}
             </TranscriptShownContext>
@@ -627,7 +646,8 @@ const HostedTileRecordBody = memo(function HostedTileRecordBody(
       inert={inert}
     >
       {body}
-      {liveTranscript === "shown" ? null : (
+      {opening.returning !== null && body === null ? <ChatWaitLine /> : null}
+      {opening.returning !== null || liveTranscript === "shown" ? null : (
         <OpeningChatTranscript
           chat={opening.chat}
           liveDrawn={liveTranscript === "mounted"}

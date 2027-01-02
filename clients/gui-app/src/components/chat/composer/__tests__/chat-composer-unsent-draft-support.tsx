@@ -114,6 +114,7 @@ export async function openingBox(
       <ThemeProvider>
         <TooltipProvider delayDuration={0}>
           <OpeningChatComposerOwner
+            returning={false}
             tile={TILE}
             topJoin={null}
             hostId="host-1"

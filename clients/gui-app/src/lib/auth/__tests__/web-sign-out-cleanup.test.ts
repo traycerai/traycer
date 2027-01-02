@@ -6,6 +6,9 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { writeLastComputer } from "@traycer-clients/shared/host-client/last-computer";
+import { HOST_HELLO_KEY } from "@/lib/host/kept-host-hello";
+import { RETURNING_BOX_KEY } from "@/lib/composer/returning-box";
 import { APP_DATA_PERSON_KEY } from "@traycer-clients/shared/auth/web-session/app-data-person";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ViewReplicaAddress } from "@traycer-clients/shared/view-replica/identity";
@@ -177,6 +180,15 @@ function fillWithAlicesThings(): void {
     Date.now(),
   );
   useWorktreesSettingsViewStore.setState({ searchText: "alice/branch" });
+  writeLastComputer("alice", "alices-mac");
+  localStorage.setItem(
+    HOST_HELLO_KEY,
+    JSON.stringify({ userId: EARLIER, hostId: "alices-mac" }),
+  );
+  localStorage.setItem(
+    RETURNING_BOX_KEY,
+    JSON.stringify([{ userId: EARLIER, hostId: "alices-mac" }]),
+  );
 }
 
 let locks: FakeWebLocks;
@@ -253,6 +265,9 @@ describe("the website's note of whose app data it holds", () => {
       "settings",
       "setup-terminals",
       "side-tab-strip",
+      "traycer-web-host-hello",
+      "traycer-web-last-computer",
+      "traycer-web-message-boxes",
       "traycer.rateLimits.manualRead.alices-mac:claude:",
       "worktrees-settings-view",
     ]);

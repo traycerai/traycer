@@ -137,6 +137,7 @@ import {
   takeBotWebhookOpening,
   takeWaitingBotView,
   type BotViewRequest,
+  drawsBotWindow,
   settleUsageBotSettings,
   type PendingUsage,
   type TriggersOpening,
@@ -195,7 +196,6 @@ import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/ag
 
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useUsageBotStatus } from "./use-usage-bot-status";
 import { taskChatRowOf } from "./task-panel/task-bots-model";
 import { openBotWithDraft } from "./task-panel/task-panel-open";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
@@ -216,39 +216,11 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
-function PendingUsageEditor({
-  request,
-  tabId,
-}: {
-  readonly request: PendingUsage;
-  readonly tabId: string;
-}): ReactNode {
-  // Mounted only once the destination is focused. Retire the request on
-  // departure, allowing Strict Mode's immediate effect replay to reclaim it.
-  const active = useRef(false);
-  useLayoutEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-      queueMicrotask(() => {
-        if (!active.current) settleUsageBotSettings(request, null);
-      });
-    };
-  }, [request]);
-  const status = useUsageBotStatus(request.bot);
-  useEffect(() => {
-    if (status !== "pending")
-      settleUsageBotSettings(request, status === "ready" ? tabId : null);
-  }, [request, tabId, status]);
-  return null;
-}
-
 /**
  * The bot settings dialog for the task this surface shows, and beside it the
  * bots leaving the task with no window to ask. Mounted once per task surface.
  */
 export function BotSettingsDialogMount(props: {
-  readonly usageActive?: boolean;
   readonly epicId: string;
 }): ReactNode {
   const { epicId } = props;
@@ -279,27 +251,15 @@ export function BotSettingsDialogMount(props: {
  * Draws while `openBotSettings` names a bot of this task, or Archive bot's or
  * Delete bot's confirm alone while `openBotConfirm` does.
  */
-function OpenBotWindow(props: {
-  readonly usageActive?: boolean;
-  readonly epicId: string;
-}): ReactNode {
+function OpenBotWindow(props: { readonly epicId: string }): ReactNode {
   const target = useBotSettingsDialogStore((state) => state.target);
-  const pendingUsage = useBotSettingsDialogStore((state) => state.pendingUsage);
   const viewTabId = useEpicViewTabId();
   const handle = useMaybeOpenEpicHandle();
   if (
-    props.usageActive &&
-    viewTabId !== null &&
-    pendingUsage?.bot.taskId === props.epicId
-  ) {
-    return <PendingUsageEditor request={pendingUsage} tabId={viewTabId} />;
-  }
-  if (
     target === null ||
-    (target.holderId ?? target.usageTabId ?? viewTabId) !== viewTabId ||
-    target.taskId !== props.epicId ||
     viewTabId === null ||
-    handle === null
+    handle === null ||
+    !drawsBotWindow(target, props.epicId, viewTabId)
   ) {
     return null;
   }

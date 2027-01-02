@@ -64,7 +64,15 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   collaboratorsResponse,
   createPersonAvatarHarness,
@@ -346,6 +354,20 @@ describe("History's page list", () => {
     people.dispose();
     historyFilterSources.organization.client = {};
     vi.useRealTimers();
+  });
+
+  it("draws the rows in sight first and every other one right after", async () => {
+    testState.items = Array.from({ length: 60 }, (_, at) => task(at, false));
+    const drawn = new Set<number>();
+    const rows = new MutationObserver(() => {
+      drawn.add(screen.queryAllByTestId("epics-list-row").length);
+    });
+    rows.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => rows.disconnect());
+    renderHistory();
+    await rowNamed("Task 59");
+    expect(screen.getAllByTestId("epics-list-row")).toHaveLength(60);
+    expect([...drawn].filter((count) => count > 0)[0]).toBe(40);
   });
 
   it("shows every pinned task, with no button beside the heading", async () => {

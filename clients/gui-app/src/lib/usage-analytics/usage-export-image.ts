@@ -1,4 +1,4 @@
-import { toBlob } from "html-to-image";
+import { elementToPng } from "@/lib/images/element-to-png";
 import {
   TRAYCER_MARK_PATH_D,
   TRAYCER_MARK_VIEWBOX,
@@ -93,7 +93,7 @@ export async function captureUsageExportImageBlob(
   wrapper.style.pointerEvents = "none";
   document.body.appendChild(wrapper);
   try {
-    const blob = await toBlob(wrapper, {
+    const blob = await elementToPng(wrapper, {
       pixelRatio: 2,
       backgroundColor: background,
       // The wrapper parks offscreen (`fixed; left: -100000px`) while it

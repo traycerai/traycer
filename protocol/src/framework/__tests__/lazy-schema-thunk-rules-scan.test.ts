@@ -288,6 +288,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/epic/chat-title-search.ts)",
+    {
+      count: 1,
+      reason:
+        "The search hit title refinement measures the length of a fresh UTF-8 encoding at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
     {
       count: 1,

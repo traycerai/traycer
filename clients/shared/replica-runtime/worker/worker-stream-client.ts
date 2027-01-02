@@ -35,6 +35,8 @@ export type StreamProxyEmit = (
 
 export interface WorkerStreamClientHandle {
   readonly client: IStreamClient<HostStreamRpcRegistry>;
+  /** The same, for state opens made before the task's status has answered. */
+  readonly clientAheadOfStatus: IStreamClient<HostStreamRpcRegistry>;
   hasStatusSelectionProof(): boolean;
   /**
    * A frame from main, for one session. Validated before delivery and dropped
@@ -87,6 +89,7 @@ export function createWorkerStreamClient(
     readParams: () => unknown,
     withParamsProvider: boolean,
     requiredStateVersion: SchemaVersion | undefined,
+    aheadOfStatus: boolean,
   ): IStreamSession {
     const streamId = nextStreamId;
     nextStreamId += 1;
@@ -210,6 +213,7 @@ export function createWorkerStreamClient(
           ...(requiredStateVersion !== undefined && currentStatus !== null
             ? { stateSelectionCycle: currentStatus.cycle }
             : {}),
+          ...(aheadOfStatus ? { stateAheadOfStatus: true as const } : {}),
         },
       },
       NO_TRANSFER,
@@ -217,12 +221,30 @@ export function createWorkerStreamClient(
     return session;
   }
 
+  const openStateAtVersion =
+    (aheadOfStatus: boolean) =>
+    <Method extends keyof HostStreamRpcRegistry & string>(
+      method: Method,
+      schemaVersion: SchemaVersion,
+      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+    ): IStreamSession => {
+      if (method !== "epic.state.subscribe")
+        throw new Error(`The worker cannot pin stream method '${method}'`);
+      return open(
+        method,
+        () => paramsProvider(schemaVersion),
+        true,
+        schemaVersion,
+        aheadOfStatus,
+      );
+    };
+
   const client: IStreamClient<HostStreamRpcRegistry> = {
     subscribe<Method extends keyof HostStreamRpcRegistry & string>(
       method: Method,
       params: ParamsOf<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      return open(method, () => params, false, undefined);
+      return open(method, () => params, false, undefined, false);
     },
     subscribeWithParamsProvider<
       Method extends keyof HostStreamRpcRegistry & string,
@@ -241,27 +263,13 @@ export function createWorkerStreamClient(
           }),
           true,
           undefined,
+          false,
         );
       }
       // Other proxied methods have a single supported major.
-      return open(method, () => paramsProvider(null), true, undefined);
+      return open(method, () => paramsProvider(null), true, undefined, false);
     },
-    subscribeWithParamsProviderAtVersion<
-      Method extends keyof HostStreamRpcRegistry & string,
-    >(
-      method: Method,
-      schemaVersion: SchemaVersion,
-      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
-    ): IStreamSession {
-      if (method !== "epic.state.subscribe")
-        throw new Error(`The worker cannot pin stream method '${method}'`);
-      return open(
-        method,
-        () => paramsProvider(schemaVersion),
-        true,
-        schemaVersion,
-      );
-    },
+    subscribeWithParamsProviderAtVersion: openStateAtVersion(false),
     getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
       method: Method,
     ): SchemaVersion | null {
@@ -274,6 +282,10 @@ export function createWorkerStreamClient(
 
   return {
     client,
+    clientAheadOfStatus: {
+      ...client,
+      subscribeWithParamsProviderAtVersion: openStateAtVersion(true),
+    },
     hasStatusSelectionProof: () => currentStatus !== null,
     deliverFrame(frame): void {
       const parsed = parseStreamProxyFrame(frame);

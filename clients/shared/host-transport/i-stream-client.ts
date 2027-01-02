@@ -96,4 +96,10 @@ export interface IStreamClient<Registry extends VersionedStreamRpcRegistry> {
    * use to subscribe. Other transports need not implement this method.
    */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
+
+  /**
+   * Whether every stream shares one connection to a computer that is a network
+   * round trip away. Absent on a transport that dials once per stream.
+   */
+  readonly sharesRemoteConnection?: true;
 }

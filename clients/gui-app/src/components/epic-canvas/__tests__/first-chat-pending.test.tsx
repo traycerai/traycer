@@ -2,6 +2,10 @@ import {
   holdChatNotificationPresence,
   readFocusedHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
+import { keepReturningBox } from "@/lib/composer/returning-box";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
+import { setWebApp } from "@/lib/mobile-app";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { MergedFallback, SavedPane } from "../first-canvas-fallback";
 import {
   group,
@@ -18,6 +22,7 @@ import {
   resetTabsStoreForTest,
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
+import { useLayoutEffect } from "react";
 import { onTestFinished, vi } from "vitest";
 import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
@@ -355,4 +360,71 @@ it("keeps the answer when the saved pane hands over to the live pane", () => {
   expect(screen.queryByTestId("first-chat-cover")).toBeNull();
   view.rerender(scene(false));
   expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+});
+
+/** A chat whose message box this browser keeps, in the front pane of its task. */
+function keepBoxOfOpenChat(): void {
+  setWebApp(true);
+  setHostedSignIn(true);
+  const auth = useAuthStore.getState();
+  const canvas = useEpicCanvasStore.getState();
+  onTestFinished(() => {
+    setWebApp(false);
+    setHostedSignIn(false);
+    useAuthStore.setState(auth, true);
+    useEpicCanvasStore.setState(canvas, true);
+  });
+  useAuthStore.setState({
+    profile: { userId: "me", userName: "Me", email: "me@example.com" },
+  });
+  keepReturningBox(
+    { userId: "me", hostId: chat.hostId, epicId: "task", chatId: chat.id },
+    {
+      harnessId: "claude",
+      model: "opus",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    },
+  );
+  const tab = canvas.openEpicTab("task", "Task");
+  canvas.openTileInTab(tab, chat);
+}
+
+it("leaves the pane of a chat whose message box is kept uncovered, and its messages unread", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  onTestFinished(() => focus.mockRestore());
+  keepBoxOfOpenChat();
+  const presence = () => readFocusedHostNotificationPresence()?.entity;
+
+  const view = render(ui(true, false, true));
+
+  expect(screen.getByText("pending shown")).toBeTruthy();
+  expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+  expect(presence()).toEqual({ epicId: "task" });
+  view.rerender(ui(false, false, true));
+  expect(presence()).toEqual({ epicId: "task", chatId: "chat" });
+});
+
+it("has a kept message box's place ready in the commit that swaps the saved pane", () => {
+  keepBoxOfOpenChat();
+  const places: number[] = [];
+  function Scene({ pane }: { readonly pane: string }) {
+    useLayoutEffect(() => {
+      places.push(screen.queryAllByTestId("tile-surface-slot").length);
+    });
+    return (
+      <FirstChatScope epicId="task" tabId="tab" enabled>
+        <SavedPane key={pane} paneId="p" tile={chat} engaged />
+      </FirstChatScope>
+    );
+  }
+
+  const view = render(<Scene pane="before the task" />);
+  view.rerender(<Scene pane="in the task" />);
+
+  expect(places).toEqual([1, 1]);
 });

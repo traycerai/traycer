@@ -3,29 +3,50 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-it.each([false, true])(
-  "returns a departed computer with or without instance identity: %s",
-  (authenticatedSessions) => {
+it("returns a departed computer", () => {
+  const hostId = "computer-a";
+  const authority = mountTestSelectionAuthority({
+    hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
+    readyComputers: [hostId],
+  });
+  expect(authority.snapshot().servingPeer).toEqual({
+    kind: "computer",
+    hostId,
+  });
+  authority.goCold(hostId);
+  expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+  authority.connectComputer(hostId);
+  authority.advance(5_000);
+  expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+  authority.advance(15_000);
+  expect(authority.snapshot().servingPeer).toEqual({
+    kind: "computer",
+    hostId,
+  });
+});
+
+it.each(["local", "remote"] as const)(
+  "ends a %s computer at once when it stops",
+  (kind) => {
     const hostId = "computer-a";
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
+      hosts: [
+        {
+          hostId,
+          kind,
+          teamOwned: false,
+          route: kind === "local" ? "direct" : "relay",
+        },
+      ],
+      localHostId: kind === "local" ? hostId : null,
       readyComputers: [hostId],
-      authenticatedSessions,
     });
-    expect(authority.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId,
-    });
-    authority.goCold(hostId);
-    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    authority.connectComputer(hostId);
-    authority.advance(5_000);
-    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    authority.advance(15_000);
-    expect(authority.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId,
-    });
+
+    const { leases } = authority.stopComputer(hostId, "snapshot");
+
+    expect(leases.find((lease) => lease.hostId === hostId)?.status).toBe(
+      "dead",
+    );
   },
 );
 

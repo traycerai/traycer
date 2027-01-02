@@ -74,6 +74,7 @@ vi.mock("@traycer-clients/gui-app", async () => {
     preloadDraftSurfaceProvider: vi.fn(),
     preloadEpicSurface: vi.fn(),
     preloadLandingDraftSurface: vi.fn(),
+    rememberLastComputer: vi.fn(),
     reloadRendererWindow: steps.reload,
     useAuthStore: { getState: () => steps.shown },
     setArtifactPages: vi.fn(),

@@ -614,6 +614,8 @@ type PendingFor = "openingDraft" | "awaitsAccess";
 async function mountPendingComposer(pendingFor: PendingFor): Promise<{
   readonly editor: HTMLElement;
   readonly confirmAndResume: () => void;
+  /** The chat's session takes the box over, and asks the same itself. */
+  readonly waitOnThroughSession: () => void;
   readonly close: () => void;
   readonly addOrdinarySibling: () => void;
 }> {
@@ -651,6 +653,14 @@ async function mountPendingComposer(pendingFor: PendingFor): Promise<{
       // The owner consumes the one-shot binding once the live chat is exact.
       answers.openingDraft = undefined;
       answers.awaitsAccess = undefined;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          {composerElement(null, {})}
+        </QueryClientProvider>,
+      );
+    },
+    waitOnThroughSession: () => {
+      answers.awaitsAccess = { onConfirmation };
       view.rerender(
         <QueryClientProvider client={queryClient}>
           {composerElement(null, {})}
@@ -851,6 +861,20 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
       }
     },
   );
+
+  it("uploads a file added before the chat arrived once its session hears the yes", async () => {
+    answers.localHostId = "host-elsewhere";
+    const { editor, confirmAndResume, waitOnThroughSession } =
+      await mountPendingComposer("awaitsAccess");
+    dropReport(editor);
+    await screen.findByLabelText("Attached file report.pdf");
+
+    waitOnThroughSession();
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+    confirmAndResume();
+
+    await expectUploaded();
+  });
 
   it("keeps typing responsive during a large pending file and uploads the same editor after confirmation", async () => {
     answers.localHostId = "host-elsewhere";

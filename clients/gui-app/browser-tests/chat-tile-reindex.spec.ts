@@ -498,6 +498,12 @@ function registerLiveTests(view: View, mode: "reindex" | "suffix") {
     await interrupt(page, "split");
     for (const part of [1, 2, 3]) {
       await page.evaluate((i) => window.__resetTile.delta(i), part);
+      // A slow machine rests between two draws of streamed text.
+      await expect(
+        page
+          .locator(scroll)
+          .getByText(`Progress ${String(part)}`, { exact: true }),
+      ).toBeVisible();
       await nextFrames(page, 3);
     }
     await interrupt(page, "settle");

@@ -44,6 +44,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
+import { useRetireImportedUnseen } from "@/hooks/session-import/use-retire-imported-unseen";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { HELD_TASK_DEADLINE_MS } from "./held-task-deadline";
@@ -434,6 +435,7 @@ function HeldTask(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [holderId] = useState(() => crypto.randomUUID());
+  useRetireImportedUnseen(props.taskId);
   return (
     <HeldTaskSession taskId={props.taskId} holderId={holderId}>
       {props.children}

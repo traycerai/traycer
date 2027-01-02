@@ -900,15 +900,18 @@ function useStartAsleepSandbox(): () => void {
  * is another computer, and a refusal ends the pick without an upload.
  */
 function useFileAdmission(
+  address: ChatDraftAddress,
   openingDraft: OpeningChatDraft | undefined,
   accessWait: ChatAccessWait | undefined,
 ): {
   readonly uploadAdmission: (() => Promise<boolean>) | undefined;
   readonly admitFiles: () => void;
 } {
-  const wait = openingDraft ?? accessWait;
+  // One answer admits the chat, whichever of its sessions hears it: a box drawn
+  // before the chat waits on through the session that takes the box over.
+  const wait = openingDraft ?? (accessWait === undefined ? undefined : address);
   const admissionRef = useRef<{
-    readonly wait: OpeningChatDraft | ChatAccessWait;
+    readonly wait: OpeningChatDraft | ChatDraftAddress;
     readonly verdict: PromiseWithResolvers<boolean>;
   } | null>(null);
   useLayoutEffect(() => {
@@ -1037,6 +1040,7 @@ function ChatComposerImpl(
   const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
   const { uploadAdmission, admitFiles } = useFileAdmission(
+    draftAddress,
     openingDraft,
     props.awaitsAccess,
   );

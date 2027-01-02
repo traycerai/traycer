@@ -29,6 +29,7 @@ function confirmedBinding(overrides: Partial<OpeningBinding>): OpeningBinding {
   return {
     hostId: HOST,
     tile: TILE,
+    returning: false,
     ...overrides,
   };
 }
@@ -40,6 +41,7 @@ function owner(
   return {
     binding: bound,
     acceptsLiveSlot: true,
+    earlyBox: true,
     dock: null,
     dockRows: null,
     lowerRowsDrawn: () => undefined,

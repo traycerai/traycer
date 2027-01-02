@@ -38,6 +38,7 @@ async function mountBox(hold: (content: JsonContent) => void) {
       <ThemeProvider>
         <TooltipProvider delayDuration={0}>
           <OpeningChatComposerOwner
+            returning={false}
             tile={TILE}
             topJoin={null}
             hostId="host-1"

@@ -223,7 +223,7 @@ export function SentMessage(props: {
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(
     contentRef,
-    null,
+    contentRef,
     props.resolveImageBytes,
     imageBytes,
   );

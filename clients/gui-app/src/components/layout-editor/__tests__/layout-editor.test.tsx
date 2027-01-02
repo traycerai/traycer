@@ -7,7 +7,16 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { inspectorPanel } from "@/components/late-parts";
 import {
   cancelLayoutDrag,
   layoutDragActive,
@@ -123,6 +132,8 @@ function chord(shift: boolean): KeyboardEvent {
   document.dispatchEvent(event);
   return event;
 }
+
+beforeAll(() => inspectorPanel.preload());
 
 beforeEach(() => {
   feed.blocking = 0;

@@ -1,5 +1,18 @@
 import { bindReconnectOwner } from "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  keepReturningBox,
+  readReturningBox,
+} from "@/lib/composer/returning-box";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type {
@@ -32,6 +45,7 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
@@ -265,6 +279,100 @@ describe("ChatTile T5 access & publication verdicts", () => {
     useInitialChatHandoffStore.getState().resetForTests();
     liveCloneFixture.current = null;
     cleanUpQueueEditTileTest();
+  });
+
+  it("remembers the message box for the next page only while the person may write", async () => {
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
+    const kept = () =>
+      readReturningBox({
+        userId: OWNER_ID,
+        hostId: CHAT_ARTIFACT.hostId,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+      });
+    const stream = installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+    expect(kept()).toEqual(hostState.sessionSettings);
+
+    stream.emitSnapshotVerdict({
+      access: "viewer",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      publication: { kind: "published" },
+    });
+
+    expect(kept()).toBeNull();
+  });
+
+  it("still remembers the message box of a chat that names no settings yet", async () => {
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
+    const chat = {
+      userId: OWNER_ID,
+      hostId: CHAT_ARTIFACT.hostId,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+    };
+    keepReturningBox(chat, QUEUED_SETTINGS);
+    hostState.sessionSettings = null;
+    useSettingsStore.setState({
+      defaultSelection: { harnessId: "claude", modelSlug: "", profileId: null },
+    });
+    installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+
+    expect(tileChatHandle().store.getState().currentComposerSettings).toBe(
+      null,
+    );
+    expect(readReturningBox(chat)).toEqual(QUEUED_SETTINGS);
+  });
+
+  it("forgets the message box of a chat whose computer no longer opens it", async () => {
+    setHostedSignIn(true);
+    onTestFinished(() => setHostedSignIn(false));
+    const chat = {
+      userId: OWNER_ID,
+      hostId: CHAT_ARTIFACT.hostId,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+    };
+    keepReturningBox(chat, hostState.sessionSettings);
+    const stream = installTrackedStream({
+      autoOpen: false,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitFor(() => expect(stream.openedCount()).toBe(1));
+    expect(readReturningBox(chat)).not.toBeNull();
+
+    act(() =>
+      stream.latestCallbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "FORBIDDEN",
+            reason: "not yours",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      ),
+    );
+
+    await waitFor(() => expect(readReturningBox(chat)).toBeNull());
   });
 
   it("keeps Send usable without a Checking access bar and waits for the new grant", async () => {

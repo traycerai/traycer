@@ -3,6 +3,20 @@ import { dirname, relative, resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+const SRC = resolve(__dirname, "../..");
+
+/** The modules `components/late-parts.ts` loads on demand. */
+const LATE_PARTS = [
+  ...new Set(
+    Array.from(
+      readFileSync(resolve(SRC, "components/late-parts.ts"), "utf8").matchAll(
+        /\bimport\("@\/([^"]+)"\)/g,
+      ),
+      ([, path]) => `/src/${path}.tsx`,
+    ),
+  ),
+];
+
 /**
  * What these files hold loads when it is opened. One fixed import from anywhere
  * the app starts with puts all of it back into the start, and nothing else
@@ -12,9 +26,8 @@ const LOADED_LATER = [
   "components/settings/settings-modal-content.tsx",
   "/tile-render.tsx",
   "test-support/",
+  ...LATE_PARTS,
 ];
-
-const SRC = resolve(__dirname, "../..");
 
 /** The source file an import names, or `null` for a package or an asset. */
 function sourceFile(from: string, specifier: string): string | null {
@@ -45,7 +58,18 @@ function isTypeOnly(
   );
 }
 
+/** Every check walks most of the app again, so each file is read only once. */
+const importsByFile = new Map<string, ReadonlyArray<string>>();
+
 function fixedImports(file: string): ReadonlyArray<string> {
+  const known = importsByFile.get(file);
+  if (known !== undefined) return known;
+  const imports = readFixedImports(file);
+  importsByFile.set(file, imports);
+  return imports;
+}
+
+function readFixedImports(file: string): ReadonlyArray<string> {
   // A route file's page is its own download (`autoCodeSplitting`).
   const isRoute =
     /\/routes\/[^/]+$/.test(file) && !/-components|__root/.test(file);
@@ -105,6 +129,26 @@ function chainsTo(
 describe("what the app starts with", () => {
   it("reaches nothing that loads when it is opened", () => {
     expect(chainsTo("traycer-app.tsx", LOADED_LATER)).toEqual([]);
+  });
+
+  // The task page's own start: what it draws before anyone opens more in it.
+  it("reaches no late part from the task page", () => {
+    expect(
+      chainsTo("components/epic-tabs/epic-surface.tsx", LATE_PARTS),
+    ).toEqual([]);
+    expect(
+      chainsTo(
+        "components/epic-canvas/surface-host/hosted-chat-surfaces.tsx",
+        LATE_PARTS,
+      ),
+    ).toEqual([]);
+  });
+
+  it("finds every late part as a file", () => {
+    expect(LATE_PARTS).not.toEqual([]);
+    expect(
+      LATE_PARTS.filter((part) => !existsSync(resolve(SRC, "..") + part)),
+    ).toEqual([]);
   });
 
   // Guards the reader: were it to follow nothing, the check above would pass.

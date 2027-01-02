@@ -1,9 +1,11 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 import { Copy, Download, Share2, type LucideIcon } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { eChartsChart } from "@/components/late-parts";
 import type { UsageImageExportAction } from "@/hooks/usage-analytics/use-usage-image-export";
+import { preloadElementToPng } from "@/lib/images/element-to-png";
 
 /** How a surface wants the export controls drawn. */
 export type UsageExportImageActionsVariant = "icon" | "labelled";
@@ -52,7 +54,12 @@ interface UsageExportControl {
 export function UsageExportImageActions(
   props: UsageExportImageActionsProps,
 ): ReactNode {
-  const { exportReady, pendingAction, variant, buttonClassName } = props;
+  const { pendingAction, variant, buttonClassName } = props;
+  const exportReady = eChartsChart.useLoaded() && props.exportReady;
+  useEffect(() => {
+    preloadElementToPng();
+    eChartsChart.preload().catch(() => undefined);
+  }, []);
   const isExporting = pendingAction !== null;
   const controls: readonly UsageExportControl[] = [
     ...(props.copyImage === null

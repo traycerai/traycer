@@ -1188,6 +1188,8 @@ describe("<ChatTile />", () => {
       };
       hostShows(conversation);
       await settleLegendList();
+      // Tab draws the bubbles' actions.
+      fireEvent.keyDown(window, { key: "Tab" });
       const react = (): HTMLButtonElement =>
         screen.getByRole<HTMLButtonElement>("button", { name: "React" });
 

@@ -16,7 +16,12 @@ import {
 import {
   accessRefusesSend,
   connectionChatAccessVerdict,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import {
+  chatAccessWait,
+  type ChatAccessWait,
+} from "@/stores/chats/chat-access-wait";
 import type { OpeningTarget } from "@/stores/chats/opening-stop";
 /**
  * A hosted chat record drawn before its task opens: a new task's first chat,
@@ -77,6 +82,8 @@ import {
   taskReservationsSnapshot,
   useTaskCreatePending,
 } from "@/stores/home/pending-task";
+
+const CHAT_STILL_LOADS = "Loading conversation…";
 
 interface OpeningChatRecordDockProps {
   readonly opening: OpeningRecord;
@@ -204,6 +211,71 @@ function presentsSender(props: OpeningChatRecordDockProps): boolean {
   );
 }
 
+/** The chat's access answer, heard from whichever session asks for it. */
+function accessThroughSession(chat: OpeningChat): ChatAccessWait {
+  return {
+    onConfirmation: (confirm) => {
+      const registry = getChatSessionRegistry();
+      let handle: ChatSessionStoreHandle | null = null;
+      let stopHearing = (): void => undefined;
+      const follow = (): void => {
+        const next = registry.peek(chat.epicId, chat.chatId, chat.hostId);
+        if (next === handle) return;
+        stopHearing();
+        handle = next;
+        stopHearing =
+          next === null
+            ? () => undefined
+            : chatAccessWait(next.store).onConfirmation(confirm);
+      };
+      follow();
+      const stopFollowing = registry.subscribe(follow);
+      return () => {
+        stopFollowing();
+        stopHearing();
+      };
+    },
+  };
+}
+
+/** What the box runs on before the live chat: what this browser kept of it, or its first message. */
+function usePreLiveBox(
+  opening: OpeningRecord,
+  focused: boolean,
+  firstMessage: OpeningComposerPreLive | null,
+): OpeningComposerPreLive | null {
+  const { chat, returning, tile } = opening;
+  const awaitsAccess = useMemo(() => accessThroughSession(chat), [chat]);
+  const kept = useMemo<OpeningComposerPreLive | null>(
+    () =>
+      returning === null
+        ? null
+        : {
+            isActive: focused,
+            awaitsAccess,
+            settingsSeed: returning,
+            workspaceControls: (
+              <OpeningWorkspaceControls
+                chat={chat}
+                usageChip={
+                  <OpeningContextUsage harnessId={returning.harnessId} />
+                }
+                viewTabId={tile.viewTabId}
+              />
+            ),
+            onSubmitMessage: null,
+            topSpacing: "connected",
+            sendDisabled: true,
+            sendDisabledHint: CHAT_STILL_LOADS,
+            sendDisabledNotice: "tooltip",
+            activeTurnStatus: null,
+            stopDisabled: true,
+          },
+    [awaitsAccess, chat, focused, returning, tile.viewTabId],
+  );
+  return kept ?? firstMessage;
+}
+
 function OpeningChatDockOwner(
   props: OpeningChatRecordDockProps & {
     readonly initial: ChatTileOpening | null;
@@ -271,7 +343,7 @@ function OpeningChatDockOwner(
   const capturePress = useOpeningPress(chat, focused);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
-  const preLive = useMemo<OpeningComposerPreLive | null>(
+  const firstMessageBox = useMemo<OpeningComposerPreLive | null>(
     () =>
       settings === null
         ? null
@@ -343,10 +415,12 @@ function OpeningChatDockOwner(
       unsent,
     ],
   );
+  const preLive = usePreLiveBox(opening, focused, firstMessageBox);
   return (
     <OpeningChatComposerOwner
       tile={tile}
       hostId={chat.hostId}
+      returning={opening.returning !== null}
       preLive={preLive}
       topJoin={queued ? "frame" : null}
       routeMatches={namesOpeningTile(environment, tile)}

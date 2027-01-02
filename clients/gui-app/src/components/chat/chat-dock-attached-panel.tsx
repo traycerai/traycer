@@ -18,6 +18,7 @@ import {
   ChatDockCompactStripContext,
   ChatDockPhoneLineContext,
 } from "@/components/chat/chat-dock-compact-context";
+import { useChatDockListFit } from "@/components/chat/chat-dock-overlay-list";
 import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
@@ -323,7 +324,7 @@ interface PanelEaseState {
  * (L-145): on a canvas with several tiles a chat is a third of the window
  * tall, and a window-relative third of it would leave no transcript at all.
  * The pane is a size container (`chat-tile.tsx`), so the share is a plain
- * `cqh` and nothing here observes or measures while the window resizes.
+ * `cqh`. The Workers list also fits below its chip when a card takes up space.
  *
  * Everything around the body - the region, the resize handle, the height
  * custom property, the enter and exit motion - belongs to the SLOT above,
@@ -341,17 +342,32 @@ export function ChatDockAttachedPanelBody(props: {
   // test ids so getByTestId still finds a single match.
   const leaving = useContext(ChatDockPanelLeavingContext);
   const suffix = leaving ? "-leaving" : "";
+  const workers = props.section === "activeAgents";
+  const workersRef = useRef<HTMLDivElement>(null);
+  useChatDockListFit(workersRef, "var(--workers-panel-cap)");
   return (
     <div
       data-testid={`chat-dock-attached-panel${suffix}`}
       data-dock-section={props.section}
-      className="@container flex min-w-0 flex-col"
+      // Capture the slot's percentage above the body so fitting the list
+      // never replaces the cap controlled by the resize handle.
+      className={cn(
+        "@container flex min-w-0 flex-col",
+        workers && "[--workers-panel-cap:var(--chat-dock-panel-height)]",
+      )}
     >
       <div
+        ref={workers ? workersRef : undefined}
         data-testid={`${props.testId}${suffix}`}
         {...{ [PANEL_BODY_ATTRIBUTE]: "" }}
         data-native-scrollbar="true"
-        className="max-h-[var(--chat-dock-panel-height)] min-h-0 w-full overflow-y-auto"
+        className={cn(
+          "max-h-[var(--chat-dock-panel-height)] min-h-0 w-full overflow-y-auto",
+          // Even with a tall card, leave one row (min-h-8) and the list's
+          // bottom padding (py-1.5) reachable at the end of the scroll.
+          workers &&
+            "dock-worker-clearance min-h-[min(2.375rem,var(--workers-panel-cap))]",
+        )}
       >
         {props.children}
       </div>
