@@ -1122,9 +1122,7 @@ describe("a desktop session's token handoff", () => {
       await r.entered;
       r.save();
       await r.saved;
-      if (navigating)
-        writer.sender.emit("did-navigate", {}, "app://index", 200, "OK");
-      else writer.sender.emit("did-start-navigation", {}, "", false, true);
+      writer.sender.emit("did-navigate", {}, "app://index", 200, "OK");
       r.retire();
       r.publish();
       expect(await first).toMatchObject({ outcome: { kind: "superseded" } });
@@ -1163,6 +1161,8 @@ describe("a desktop session's token handoff", () => {
     const r = await rig("memory");
     const answer = r.adopt();
     await r.entered;
+    RENDERER.sender.emit("did-start-navigation", {}, "", false, true);
+    RENDERER.sender.emit("did-fail-load", {}, -3, "ERR_ABORTED");
     r.save();
     r.publish();
     expect(await answer).toBe(true);
@@ -1180,7 +1180,7 @@ describe("a desktop session's token handoff", () => {
     };
     expect(delivery.forFrame(RENDERER.senderFrame)).toBeUndefined();
     expect(delivery.forFrame({})).toEqual(change);
-    RENDERER.sender.emit("did-start-navigation", {}, "", false, true);
+    RENDERER.sender.emit("did-navigate", {}, "app://index", 200, "OK");
     expect(delivery.forFrame(RENDERER.senderFrame)).toEqual(change);
   });
 

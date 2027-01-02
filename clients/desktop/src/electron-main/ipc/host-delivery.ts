@@ -22,23 +22,8 @@ export function hostDocument(event: IpcMainInvokeEvent) {
   if (existing) return existing;
   const state = { recovery: false };
   documents.set(frame, state);
-  const clear = () => {
-    documents.delete(frame);
-    event.sender.removeListener("did-start-navigation", navigate);
-    event.sender.removeListener("did-navigate", clear);
-  };
-  const navigate = (
-    _event: Electron.Event,
-    _url: string,
-    inPlace: boolean,
-    main: boolean,
-  ) => {
-    if (!main || inPlace) return;
-    clear();
-  };
-  event.sender.on?.("did-start-navigation", navigate);
-  // The outgoing document may have called again between start and commit.
-  event.sender.on?.("did-navigate", clear);
+  // An aborted navigation leaves this page and its pending requests alive.
+  event.sender.once?.("did-navigate", () => documents.delete(frame));
   return state;
 }
 

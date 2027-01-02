@@ -209,14 +209,15 @@ export function createBrowserSessionsHostDirectory(
 ): BrowserSessionsHostDirectory {
   let cachedRemote = new Map<string, HostDirectoryEntry>();
   let listed: ReadonlySet<string> | null = null;
-  let inFlight: {
-    hostId: string;
-    parallel: boolean;
-    invalidated: boolean;
-    answer: Promise<DirectoryAnswer | null>;
-  } | null = null;
-  let invalidatedId: string | null = null;
-  let retryId: string | null = null;
+  const reads = new Map<
+    string,
+    | "invalidated"
+    | "retry"
+    | {
+        invalidated: string | null;
+        answer: Promise<DirectoryAnswer | null>;
+      }
+  >();
   const parallelCaller = {};
   let issued = 0;
   let adoptedAt = 0;
@@ -325,16 +326,22 @@ export function createBrowserSessionsHostDirectory(
   };
 
   const refreshOnce = (hostId: string): Promise<DirectoryAnswer | null> => {
-    // A different foreground demand can start beside discovery. Looping
-    // one id or cycling unknown ids cannot create more reads in this burst.
-    const invalidated = invalidatedId === hostId;
-    const bypass = forced || invalidated || retryId === hostId;
-    if (
-      inFlight &&
-      !bypass &&
-      (inFlight.hostId === hostId || inFlight.parallel)
-    )
-      return inFlight.answer;
+    const own = reads.get(hostId);
+    if (typeof own === "object") return own.answer;
+    const bypass = forced || own !== undefined;
+    // Each id keeps the answer it joined. Count distinct listings, since
+    // several computers can be waiting for the same one.
+    let first: Promise<DirectoryAnswer | null> | undefined;
+    if (!bypass) {
+      for (const read of reads.values()) {
+        if (typeof read !== "object") continue;
+        if (first && first !== read.answer) {
+          reads.set(hostId, read);
+          return read.answer;
+        }
+        first = read.answer;
+      }
+    }
     // No bearer, no read - and therefore nothing to spend. Checked HERE as
     // well as inside `refresh`, because reaching that early return still
     // consumed the forced flag and still stamped the cooldown from the
@@ -353,16 +360,16 @@ export function createBrowserSessionsHostDirectory(
     // Consumed when the forced read STARTS, not when it succeeds: an
     // invalidation asks for one fresh read, and a failing registry must not
     // turn that request into a standing exemption from the floor.
-    const parallel = !bypass && inFlight !== null;
     forced = false;
-    if (invalidated) invalidatedId = null;
-    if (retryId === hostId) retryId = null;
     const { promise: answer, resolve } =
       Promise.withResolvers<DirectoryAnswer | null>();
-    const started = { hostId, parallel, invalidated, answer };
-    inFlight = started;
+    const started = {
+      invalidated: own === "invalidated" ? hostId : null,
+      answer,
+    };
+    reads.set(hostId, started);
     resolve(
-      refresh(() => true, parallel ? parallelCaller : deps)
+      refresh(() => true, first ? parallelCaller : deps)
         .catch((error: unknown) => {
           log.warn("[browser-sessions] host registry read failed", {
             error: describeLogError(error),
@@ -370,14 +377,13 @@ export function createBrowserSessionsHostDirectory(
           return null;
         })
         .finally(() => {
-          // Stamped on every completed ATTEMPT, not on success. The floor
-          // exists because a miss is renderer-triggered, and an unhealthy authn
-          // is exactly when a loop of unknown ids would otherwise become one
-          // request each - the failure a rate limit is most needed for. Only
-          // the read still in flight: one a `reset` set aside stamps nothing.
-          if (inFlight !== started) return;
-          lastRefreshAt = deps.now();
-          inFlight = null;
+          // Even a failed attempt starts the cooldown. A reset or a new
+          // invalidation may already have replaced some or all waiters.
+          for (const [id, read] of reads) {
+            if (read !== started) continue;
+            reads.delete(id);
+            lastRefreshAt = deps.now();
+          }
         }),
     );
     return answer;
@@ -445,7 +451,7 @@ export function createBrowserSessionsHostDirectory(
     },
     invalidate: (hostId) => {
       cachedRemote.delete(hostId);
-      invalidatedId = hostId;
+      reads.set(hostId, "invalidated");
     },
     confirmRows: async (stillWaiting, ended) => {
       // A `reset` is a mark: a read started before one answers for the
@@ -468,21 +474,22 @@ export function createBrowserSessionsHostDirectory(
     },
     reset: (renewing) => {
       generation += 1;
-      const interrupted = inFlight;
-      inFlight = null;
       if (
         renewing &&
         cachedLogin &&
         cachedLogin === deps.login() &&
         !cachedLogin.authority.signal.aborted
       ) {
-        // Only the interrupted invalidation earns a retry, never the retry itself.
-        if (interrupted) lastRefreshAt = deps.now();
-        if (interrupted?.invalidated) retryId = interrupted.hostId;
+        // A retry is spent when it starts, even if renewal interrupts it again.
+        for (const [id, read] of reads) {
+          if (typeof read !== "object") continue;
+          lastRefreshAt = deps.now();
+          if (read.invalidated === id) reads.set(id, "retry");
+          else reads.delete(id);
+        }
         return;
       }
-      retryId = null;
-      invalidatedId = null;
+      reads.clear();
       cachedLogin = null;
       cachedRemote = new Map();
       listed = null;
@@ -509,7 +516,8 @@ export function createBrowserSessionsHostDirectory(
         if (!cachedRemote.has(hostId)) void refreshOnce(hostId);
         return local;
       }
-      const cached = currentRemote(hostId);
+      // A different listing can refill the cache while this id is waiting.
+      const cached = reads.has(hostId) ? null : currentRemote(hostId);
       if (cached !== null) {
         if (
           cached.registrationRevision !== undefined ||

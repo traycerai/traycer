@@ -1049,7 +1049,12 @@ describe("RunnerIpcBridge", () => {
           fleetRevision: 1,
         });
         event.sender.emit("did-start-navigation", {}, "", false, true);
-        // The outgoing page opts back in before the new document commits.
+        event.sender.emit("did-fail-load", {}, -3, "ERR_ABORTED");
+        await fleet.refresh();
+        expect(current.sentMessages.at(-1)?.payload).toMatchObject({
+          directory: { complete: true },
+        });
+        event.sender.emit("did-start-navigation", {}, "", false, true);
         await snapshot(event, "hostRecovery.v1");
         event.sender.emit("did-navigate", {}, "app://index", 200, "OK");
         numbered.registrationRevision = "1";
@@ -1057,7 +1062,7 @@ describe("RunnerIpcBridge", () => {
         expect(notices(current.sentMessages)).toHaveLength(1);
         expect(current.sentMessages.at(-1)?.payload).toStrictEqual({
           ...legacy,
-          fleetRevision: 2,
+          fleetRevision: 3,
         });
       } finally {
         fleet.dispose();
