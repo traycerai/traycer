@@ -22,29 +22,41 @@ import {
   type RecheckProps,
 } from "./task-move-review-row";
 
-function SetupItem({
+export function SetupItem({
   icon,
   name,
   bots,
   children,
+  detail,
 }: {
   readonly icon: ReactNode;
   readonly name: string;
   readonly bots: readonly SetupBotRef[];
   readonly children: ReactNode;
+  readonly detail?: ReactNode;
 }): ReactNode {
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
-      <div className="flex flex-1 items-center gap-2.5 [&>svg]:size-4 [&>svg]:shrink-0">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 [&>svg]:size-4 [&>svg]:shrink-0">
         {icon}
-        <div>
+        <div className="min-w-0">
           <span className="font-medium">{name}</span>
+          {detail ? (
+            <div className="text-[0.8125rem] leading-4.5 text-muted-foreground">
+              {detail}
+            </div>
+          ) : null}
           {bots.length > 0 && (
-            <div className="text-[0.8125rem] leading-4.5 text-muted-foreground @min-[31rem]:inline">
+            <div
+              data-slot="setup-bots"
+              className="text-[0.8125rem] leading-4.5 text-muted-foreground @min-[31rem]:inline"
+            >
               {" "}
               for{" "}
               <Names
-                names={bots.map((b) => b.title)}
+                names={bots.map((b) =>
+                  b.title.trim() && b.title !== b.chatId ? b.title : "This bot",
+                )}
                 count={`${String(bots.length)} bots`}
               />
             </div>

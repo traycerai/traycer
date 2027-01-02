@@ -20,6 +20,7 @@ import {
   isUnreportedSpawnEdgeRefusal,
   refusedSpawnEdgeError,
   runWithLeaseAtServiceSpawnEdge,
+  spawnTimeoutFor,
 } from "./spawn-edge";
 import { isSelfNamingCliInvocation } from "./cli-invocation-shape";
 import {
@@ -43,7 +44,15 @@ import {
   isServiceMutationAuthorityError,
   withServiceMutationAuthority,
 } from "./mutation-authority";
-import type { HostStartAdoptionPublisher } from "../host/host-start-adoption";
+import { spawnAckSentryTags, type SpawnAckTags } from "../host/spawn-ack-tags";
+import {
+  WindowsStartEvidenceTimeout,
+  type WindowsStartTags,
+} from "./windows-start-evidence";
+import type {
+  HostStartAdoptionLease,
+  HostStartAdoptionPublisher,
+} from "../host/host-start-adoption";
 import {
   isServiceTaskNotOwnedError,
   serviceTaskNotOwnedReasonOf,
@@ -139,6 +148,7 @@ export interface ServiceInstallLifecycleState {
   // Renderer-side consumers also tolerate `restart` from older CLIs.
   postSwapAction: "start" | "install" | "none";
   postSwapError: string | null;
+  startEvidence?: StartEvidence;
   postSwapDeferred?: true;
   // Non-null when the post-swap re-registration finished WITHOUT starting the
   // host, for a reason that is not a failure: the registration is another
@@ -146,6 +156,11 @@ export interface ServiceInstallLifecycleState {
   // it (carried over, not started). The bytes are committed either way and the
   // command succeeds; this is what it tells the person.
   postSwapWarning: ServiceRegistrationWarning | null;
+}
+
+export interface StartEvidence {
+  readonly tags?: Partial<SpawnAckTags & WindowsStartTags>;
+  readonly waitPauses?: HostStartAdoptionLease["waitPauses"];
 }
 
 export interface ServiceInstallLifecycleHandle {
@@ -257,6 +272,19 @@ export function createServiceInstallLifecycle(
   };
   let verifyMutationCapability = async (): Promise<void> => {};
   let publishHostStartAdoption: HostStartAdoptionPublisher = async () => {};
+  const published: { lease?: HostStartAdoptionLease | void } = {};
+  const recordStartFailure = (cause: unknown, reported: unknown): void => {
+    state.postSwapError =
+      reported instanceof Error ? reported.message : String(reported);
+    const ack = spawnAckSentryTags(spawnTimeoutFor(cause));
+    const windows =
+      cause instanceof WindowsStartEvidenceTimeout ? cause.sentryTags() : null;
+    if (ack || windows)
+      state.startEvidence = {
+        ...state.startEvidence,
+        tags: { ...ack, ...windows },
+      };
+  };
   let strictUpdate =
     !options.force && options.shutdown?.shutdownMode === "require-cooperative";
   const swapLockRecovery = swapLockRecoveryFor(label);
@@ -270,7 +298,10 @@ export function createServiceInstallLifecycle(
       verifyMutationCapability = verify;
     },
     setHostStartAdoptionPublisher: (publish) => {
-      publishHostStartAdoption = publish;
+      publishHostStartAdoption = async (labelId) => {
+        published.lease = await publish(labelId);
+        return published.lease;
+      };
     },
     // The stop below either resolved or threw; a denial never reaches this.
     beforeSwapCommit: () => options.hooks.beforeSwapCommit(),
@@ -532,8 +563,7 @@ export function createServiceInstallLifecycle(
               if (options.reportPostSwapDeferralInResult !== true) throw cause;
               state.postSwapDeferred = true;
             }
-            state.postSwapError =
-              cause instanceof Error ? cause.message : String(cause);
+            recordStartFailure(cause, cause);
           }
           return;
         }
@@ -556,8 +586,7 @@ export function createServiceInstallLifecycle(
               : null;
           } catch (cause) {
             if (mustAbortPostSwap(cause)) throw cause;
-            state.postSwapError =
-              cause instanceof Error ? cause.message : String(cause);
+            recordStartFailure(cause, cause);
           }
           return;
         }
@@ -668,8 +697,7 @@ export function createServiceInstallLifecycle(
               const reported = state.stoppedBeforeSwap
                 ? reportRelaunchRefusedAfterInstallStop(label, cause)
                 : cause;
-              state.postSwapError =
-                reported instanceof Error ? reported.message : String(reported);
+              recordStartFailure(cause, reported);
             }
           }
           return;
@@ -718,8 +746,7 @@ export function createServiceInstallLifecycle(
             // surfaces this as a warning and steers the user toward
             // `traycer host doctor` / `traycer host service install`
             // for recovery.
-            state.postSwapError =
-              cause instanceof Error ? cause.message : String(cause);
+            recordStartFailure(cause, cause);
           }
           return;
         }
@@ -814,12 +841,14 @@ export function createServiceInstallLifecycle(
           }
           // No rollback. New host is in place; surface the failure
           // so the command can warn the user and Doctor can flag it.
-          state.postSwapError =
-            cause instanceof Error ? cause.message : String(cause);
+          recordStartFailure(cause, cause);
         }
       };
       try {
         await runPostSwapActuators();
+        const waitPauses = published.lease?.waitPauses;
+        if (waitPauses?.count)
+          state.startEvidence = { ...state.startEvidence, waitPauses };
       } catch (cause) {
         // If an actuator throws, log any pending hook failure and rethrow the
         // actuator error.

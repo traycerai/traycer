@@ -73,7 +73,10 @@ export function GithubRepositoriesMenu(props: MenuProps): ReactNode {
           <span className="min-w-0 truncate">
             {everywhere
               ? COPY.allRepositories
-              : githubPickedLabel(reach.repositories)}
+              : githubPickedLabel(reach.repositories).replace(
+                  /^[^/]+\/([^/]+)$/,
+                  "$1",
+                )}
           </span>
           <ChevronDown aria-hidden />
         </Button>

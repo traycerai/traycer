@@ -1,8 +1,5 @@
 import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
-import {
-  useHostNeedsSignIn,
-  useThisComputerNeedsSignIn,
-} from "@/hooks/host/use-host-credential-status";
+import { useThisComputerNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { useLandingHeader } from "../first-landing-state";
 import { useMergedActivePane } from "./merged-active-selection";
 import { resolveMergedActiveSelection } from "./merged-active-selection";
@@ -21,7 +18,12 @@ import { useChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
-import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
+import { PendingArtifactTabBody } from "./pending-artifact-tab-body";
+import {
+  isUndecided,
+  tabRemoval,
+  useArtifactTabAnswer,
+} from "./use-artifact-tab-answer";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -3384,27 +3386,6 @@ function SubstitutedPublishedChatBanner(props: {
   );
 }
 
-function PendingArtifactTabBody(props: { readonly hostId: string | null }) {
-  const signIn = useHostNeedsSignIn(props.hostId);
-  const presentation = use(EpicSessionPresentationContext);
-  const failed = presentation?.kind === "failed";
-  if (!failed && signIn)
-    return (
-      <>
-        <MobileDrawerVisibleTilePaintReporter ready />
-        <DocumentSignInRequired />
-      </>
-    );
-  return (
-    <>
-      <MobileDrawerVisibleTilePaintReporter ready={failed} />
-      <div role="status" className="p-4 text-muted-foreground">
-        {failed ? "Artifact unavailable." : "Loading…"}
-      </div>
-    </>
-  );
-}
-
 /**
  * Renders one tile body with the desktop remote-deleted guard and `isActive`
  * computation. Exported so the mobile single-tile view
@@ -3595,8 +3576,13 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     publishedFallbackRef !== null,
     !hosted,
   ]);
-  if (artifactTabAnswer === "pending")
-    return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
+  if (isUndecided(artifactTabAnswer))
+    return (
+      <PendingArtifactTabBody
+        hostId={activeHostIdForRecordGate}
+        unconfirmed={artifactTabAnswer === "unconfirmed"}
+      />
+    );
   const removalCard = visibleArtifactRemoval(removal, hideOwnDeletionCard);
   if (removalCard !== null) {
     return (

@@ -1,4 +1,7 @@
+import { plural } from "./task-move-dependencies";
+import type { MoveFacts } from "./task-move-facts";
 import type { TaskMoveRefusalCode } from "@traycer/protocol/host/epic/task-move-cloud";
+
 export {
   INITIAL_MOVE_CHOICES,
   namesOf,
@@ -103,8 +106,12 @@ export function taskMoveRequestRefusalSentence(
 
 export function savedOn(date: number | null): string {
   if (date === null) return "as saved";
+  return `as saved on ${savedDate(date)}`;
+}
+
+export function savedDate(date: number): string {
   const saved = new Date(date);
-  const stamp = saved.toLocaleString("en-GB", {
+  return saved.toLocaleString("en-GB", {
     year:
       saved.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     day: "numeric",
@@ -112,5 +119,35 @@ export function savedOn(date: number | null): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-  return `as saved on ${stamp}`;
+}
+
+export function dirty(
+  folder: MoveFacts["work"][number]["folders"][number],
+): boolean {
+  return folder.uncommittedFiles > 0 || folder.unpushedCommits > 0;
+}
+
+export function staySummary(facts: MoveFacts) {
+  const source = facts.now.owners?.[0];
+  const others = facts.otherPrivateChats ?? 0;
+  const shared = others > 0 || facts.trees.some((t) => t.owner === "other");
+  const fallback = shared ? "Stays behind" : "Stays with you";
+  const title =
+    source?.kind === "team" && source.name
+      ? `Stays in ${source.name}`
+      : fallback;
+  const folders = facts.work.flatMap((c) => c.folders).filter(dirty);
+  const computers = facts.work.map((c) => c.label ?? "another computer");
+  const files = computers.length
+    ? `Bot folders and files on ${computers.length > 2 ? String(computers.length) + " computers" : listWords(computers)}`
+    : null;
+  const privateCount =
+    others > 0
+      ? plural(
+          others,
+          "private chat stays with its owner",
+          "private chats stay with their owners",
+        )
+      : null;
+  return { title, folders, files, privateCount, others };
 }

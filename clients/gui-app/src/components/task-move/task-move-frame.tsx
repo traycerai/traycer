@@ -99,6 +99,13 @@ function revealControl(
   rowElement: Element | null,
 ) {
   const bounds = viewport.getBoundingClientRect();
+  // In the shared pane the sticky access line covers the bottom of Details.
+  if (control.closest('[data-slot="move-member"]')) {
+    const access = viewport.querySelector(
+      ':scope > [data-slot="task-move-strip"]',
+    );
+    if (access) bounds.height -= access.getBoundingClientRect().height;
+  }
   const row = rowElement?.getBoundingClientRect();
   const item =
     row && row.height <= bounds.height ? row : control.getBoundingClientRect();
@@ -140,6 +147,10 @@ function observeMiddle(area: HTMLDivElement) {
     if (active && active !== warnings && warnings.contains(active))
       revealControl(shared() ? flow : warnings, active, active.parentElement);
   };
+  const revealMember = (active: Element | null) => {
+    const row = active?.closest('[data-slot="move-member"]');
+    if (active && row) revealControl(shared() ? flow : body, active, row);
+  };
   const trackFocus = () => {
     visibility?.disconnect();
     visible = null;
@@ -147,7 +158,10 @@ function observeMiddle(area: HTMLDivElement) {
     if (!active) return;
     if (inner.contains(active) || warnings.contains(active))
       visibility?.observe(active);
-    if (active.matches(":focus-visible")) revealWarning(active);
+    if (active.matches(":focus-visible")) {
+      revealMember(active);
+      revealWarning(active);
+    }
   };
   area.addEventListener("focusin", trackFocus);
   const resize = new ResizeObserver(() => {
@@ -179,6 +193,9 @@ function observeMiddle(area: HTMLDivElement) {
     const active = document.activeElement;
     if (visible && visible === active && inner.contains(visible))
       revealControl(scroller, visible, null);
+    // Selecting another member can shrink Details before the first
+    // intersection update for the newly focused radio.
+    if (active?.matches(":focus-visible")) revealMember(active);
     // On a handoff the warning wins over the restored Details offset.
     if (switched || active === visible) revealWarning(active);
   });
@@ -201,6 +218,7 @@ function observeMiddle(area: HTMLDivElement) {
 
 export function TaskMoveFrame(props: {
   readonly warnings?: {
+    readonly stripFirst?: boolean;
     readonly id: string;
     readonly content: ReactNode;
   } | null;
@@ -302,7 +320,7 @@ export function TaskMoveFrame(props: {
                 data-slot="task-move-middle"
                 className="h-full overflow-y-auto overscroll-contain"
               >
-                <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere @min-[31rem]:px-6">
+                <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere has-[[data-slot=move-result]]:min-h-full @min-[31rem]:px-6">
                   {props.children}
                 </div>
               </div>
@@ -311,6 +329,7 @@ export function TaskMoveFrame(props: {
                 className="pointer-events-none invisible absolute right-2 bottom-1.5 size-3.5 text-muted-foreground"
               />
             </div>
+            {props.warnings?.stripFirst ? props.strip : null}
             <div
               data-slot="move-warning-band"
               className="flex min-h-0 flex-col px-5 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground @min-[31rem]:px-6 @max-[18rem]:px-2"
@@ -326,7 +345,7 @@ export function TaskMoveFrame(props: {
             </div>
           </div>
         </div>
-        {props.strip}
+        {props.warnings?.stripFirst ? null : props.strip}
       </div>
       <div
         data-slot="dialog-footer"

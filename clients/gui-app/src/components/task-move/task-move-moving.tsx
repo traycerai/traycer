@@ -1,4 +1,11 @@
 import {
+  moveResultLine,
+  waitingForTarget,
+  type ReviewedMove,
+} from "@/lib/task-move/task-move-end";
+import { rememberedMove } from "@/stores/task-move/task-move-window";
+import { TaskMoveEnd } from "./task-move-end";
+import {
   QueryClientContext,
   useQueryClient,
   type QueryClient,
@@ -8,6 +15,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   Check,
   ChevronRight,
@@ -17,7 +25,7 @@ import {
   Undo2,
   XIcon,
 } from "lucide-react";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+
 import {
   useContext,
   useEffect,
@@ -54,7 +62,14 @@ import { taskMoveMutationKeys } from "@/lib/query-keys/task-move-query-keys";
 import { TaskMoveSourceActivity } from "./task-move-source-activity";
 import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
-import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
+import {
+  useRequestDeadline,
+  useCancelMoveRequest,
+} from "@/hooks/task-move/use-task-move-request";
+import {
+  useTaskMoveQuery,
+  useTaskMoveSendMutation,
+} from "@/hooks/task-move/use-task-move-calls";
 import {
   movedChatOwnersOf,
   movedChatTileOffTarget,
@@ -95,9 +110,13 @@ import {
   taskMoveInstanceKey,
   useTaskMoveDialogStore,
   type WaitingTaskMoveRequest,
+  type StartedTaskMove,
 } from "@/stores/task-move/task-move-dialog-store";
 import { tellMoveOnce } from "@/stores/task-move/task-move-told-store";
-import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import {
+  taskMoveSetupRecordKey,
+  useTaskMoveSetupStore,
+} from "@/stores/task-move/task-move-setup-store";
 import {
   MoveRoute,
   MoveStrip,
@@ -476,11 +495,12 @@ export function TaskMoveMovingView(props: {
   );
 }
 
-/** Only the task behind progress is inert. Other tasks remain usable. */
+/** Only the task behind the move is inert. Other tasks remain usable. */
 export function TaskMoveSurfaceLayer(props: {
   readonly children: ReactNode;
   readonly onHide: (() => void) | null;
 }): ReactNode {
+  const shellRef = useRef<HTMLElement | null>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   useInertEpicShell(layerRef, true);
   useBlockingLayerClaim(true);
@@ -504,11 +524,51 @@ export function TaskMoveSurfaceLayer(props: {
         <DialogPrimitive.Content
           data-layout="banded"
           data-fills-screen={phone || undefined}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Tab" ||
+              !event.shiftKey ||
+              !(event.target instanceof HTMLElement) ||
+              event.target.dataset.slot !== "dialog-title"
+            )
+              return;
+            const last = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:enabled:not([tabindex="-1"]), [tabindex="0"]:not(:disabled)',
+              ),
+            ).findLast((el) => el.getClientRects().length > 0);
+            if (last) {
+              event.preventDefault();
+              last.focus();
+            }
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
+            shellRef.current =
+              layerRef.current?.parentElement?.querySelector<HTMLElement>(
+                '[data-epic-shell-root="true"]',
+              ) ?? null;
             layerRef.current
               ?.querySelector<HTMLElement>('[data-slot="dialog-title"]')
               ?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const shell = shellRef.current;
+            if (
+              !shell?.isConnected ||
+              shell.inert ||
+              document.activeElement !== document.body
+            )
+              return;
+            const control = shell.querySelector<HTMLElement>(
+              'button:not(:disabled),[tabindex="0"],[contenteditable="true"]',
+            );
+            if (control) control.focus({ preventScroll: true });
+            if (document.activeElement === document.body) {
+              if (!shell.hasAttribute("tabindex")) shell.tabIndex = -1;
+              shell.focus({ preventScroll: true });
+            }
           }}
           onEscapeKeyDown={(event) => {
             const { target } = event;
@@ -548,8 +608,7 @@ export function TaskMoveSurfaceLayer(props: {
 }
 
 /**
- * Debounces showing the progress modal (~250ms) so fast cloud-only moves land
- * directly with their toast and setup strip without flashing an overlay.
+ * Delay only progress. A fast move can show its result immediately.
  */
 function useDebouncedSurfaceVisible(
   moveId: string | null,
@@ -580,15 +639,19 @@ export function TaskMoveControllerHost(): ReactNode {
       tabsById: state.tabsById,
     })),
   );
-  const activeStartedTaskId = useTaskMoveDialogStore((state) => {
-    const started = state.started;
-    if (started === null) return null;
-    return state.moveEnds.get(
-      taskMoveInstanceKey(started.taskId, started.moveId),
-    ) === "told"
-      ? null
-      : started.taskId;
-  });
+  const watching = useTaskMoveDialogStore(
+    useShallow((state) => {
+      const ids = [...state.reviews.keys()];
+      const started = state.started;
+      if (started) {
+        const end = state.moveEnds.get(
+          taskMoveInstanceKey(started.taskId, started.moveId),
+        );
+        if (!end || end === "watched") ids.push(started.taskId);
+      }
+      return ids;
+    }),
+  );
   const epicIds = useMemo(() => {
     const unique = new Set<string>();
     for (const tabId of openTabOrder) {
@@ -597,11 +660,9 @@ export function TaskMoveControllerHost(): ReactNode {
         unique.add(tab.epicId);
       }
     }
-    if (activeStartedTaskId !== null && activeStartedTaskId.length > 0) {
-      unique.add(activeStartedTaskId);
-    }
+    for (const id of watching) unique.add(id);
     return [...unique];
-  }, [activeStartedTaskId, openTabOrder, tabsById]);
+  }, [watching, openTabOrder, tabsById]);
 
   if (queryClient === undefined) return null;
 
@@ -612,6 +673,31 @@ export function TaskMoveControllerHost(): ReactNode {
       ))}
     </>
   );
+}
+
+function useStartedMove(epicId: string) {
+  return useTaskMoveDialogStore((state) =>
+    state.started?.taskId === epicId ? state.started : null,
+  );
+}
+
+// A transient empty read or a delayed progress response cannot undo a result.
+// Both the observer and the surface must see this before publishing any state.
+function useCurrentMove(epicId: string) {
+  const read = useTaskMove(epicId);
+  const viewerId = useCloudChatViewerId();
+  const result = useTaskMoveDialogStore((state) => state.results.get(epicId));
+  const previous = result?.viewerId === viewerId ? result.move : null;
+  const seen = useTaskMoveDialogStore(
+    (state) =>
+      read && state.moveEnds.get(taskMoveInstanceKey(epicId, read.moveId)),
+  );
+  if (!read || previous?.moveId === read.moveId) return previous;
+  if (seen === "presented" || seen === "told") {
+    if (previous || (read.state !== "done" && read.state !== "cancelled"))
+      return previous;
+  }
+  return read;
 }
 
 /**
@@ -625,10 +711,8 @@ export function TaskMoveObserver(props: {
   const { epicId } = props;
   const parked = useEpicParked(epicId);
   const sessionActive = !parked;
-  const move = useTaskMove(epicId);
-  const started = useTaskMoveDialogStore((state) =>
-    state.started?.taskId === epicId ? state.started : null,
-  );
+  const move = useCurrentMove(epicId);
+  const started = useStartedMove(epicId);
   const surroundings = useTaskMoveSurroundings(
     epicId,
     move,
@@ -646,7 +730,7 @@ export function TaskMoveObserver(props: {
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
   usePublishedRequest(epicId, move, surroundings);
   usePublishedCompletedMove(epicId, move, surroundings);
-  useWatchedMoveEnd(epicId, move, surroundings.toName);
+  useWatchedMoveEnd(epicId, move, surroundings);
   useFollowMovedTask(epicId, surroundings.toName);
   useMovedTabSwap({
     epicId,
@@ -710,12 +794,10 @@ function useReturnedComputer(
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const move = useTaskMove(epicId);
+  const move = useCurrentMove(epicId);
   const moveKey =
     move === null ? null : taskMoveInstanceKey(epicId, move.moveId);
-  const started = useTaskMoveDialogStore((state) =>
-    state.started?.taskId === epicId ? state.started : null,
-  );
+  const started = useStartedMove(epicId);
   // The review can discover a move from another window and offer “Show the move”.
   const reviewing = useTaskMoveDialogStore(
     (state) =>
@@ -739,6 +821,23 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     move?.moveId ?? null,
     movingModel !== null && !hidden && !reviewing,
   );
+  const result = useTaskMoveDialogStore((state) =>
+    hidden || frozen ? undefined : state.results.get(epicId),
+  );
+  if (move && result)
+    return (
+      <TaskMoveEnd
+        Surface={TaskMoveSurfaceLayer}
+        key={move.moveId}
+        result={result}
+        move={move}
+        surroundings={surroundings}
+        route={{
+          from: progressPlace(move.from, surroundings),
+          to: progressPlace(move.to, surroundings),
+        }}
+      />
+    );
   if (move === null || movingModel === null || !showSurface) return null;
   return (
     <>
@@ -755,13 +854,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
         epicId={epicId}
         move={move}
         movingModel={movingModel}
-        route={{
-          from: progressPlace(move.from, surroundings),
-          to:
-            move.to.kind === "team" && surroundings.startedHere
-              ? { kind: "team", name: surroundings.toName }
-              : progressPlace(move.to, surroundings),
-        }}
         surroundings={surroundings}
       />
     </>
@@ -773,16 +865,22 @@ function TaskMoveActiveSurface(props: {
   readonly epicId: string;
   readonly move: TaskMove;
   readonly movingModel: TaskMoveMovingModel;
-  readonly route: TaskMoveRoute;
   readonly surroundings: TaskMoveProgressContext;
 }): ReactNode {
-  const moving = useMovingActions(props.epicId, props.move, props.surroundings);
+  const { move, surroundings } = props;
+  const moving = useMovingActions(props.epicId, move, surroundings);
   const slow = useSlowMoveSteps(props.move, props.movingModel.step);
   const taskTitle = useRegisteredEpicTitle(props.epicId);
   return (
     <TaskMoveMovingView
       taskTitle={taskTitle ?? "this task"}
-      route={props.route}
+      route={{
+        from: progressPlace(move.from, surroundings),
+        to:
+          move.to.kind === "team" && surroundings.startedHere
+            ? { kind: "team", name: surroundings.toName }
+            : progressPlace(move.to, surroundings),
+      }}
       taskId={props.epicId}
       model={props.movingModel}
       returned={props.returned}
@@ -962,9 +1060,15 @@ function useMovingActions(
 export function TaskMoveHiddenBar(props: {
   readonly epicId: string;
 }): ReactNode {
+  const viewerId = useCloudChatViewerId();
+  const result = useTaskMoveDialogStore((state) =>
+    state.results.get(props.epicId),
+  );
   const frozen = useTaskMoveFreeze(props.epicId);
-  const frozenKey =
-    frozen === null ? null : taskMoveInstanceKey(props.epicId, frozen.moveId);
+  const notice = frozen ?? result;
+  const frozenKey = notice
+    ? taskMoveInstanceKey(props.epicId, notice.moveId)
+    : null;
   const hidden = useTaskMoveDialogStore(
     (state) => frozenKey !== null && state.hiddenMoveIds.has(frozenKey),
   );
@@ -982,6 +1086,24 @@ export function TaskMoveHiddenBar(props: {
   if (frozen === null && request !== null) {
     return <TaskMoveRequestBar epicId={props.epicId} request={request} />;
   }
+  if (!frozen && result?.viewerId === viewerId && (hidden || !result.review)) {
+    return (
+      <TaskMoveHiddenBarView
+        line={result.line}
+        forceFocusShow={forceFocusShow}
+        onShow={
+          result.review
+            ? () => setMoveHidden(props.epicId, result.moveId, false)
+            : null
+        }
+        onDismiss={() =>
+          useTaskMoveDialogStore
+            .getState()
+            .forgetMove(viewerId, props.epicId, result.moveId)
+        }
+      />
+    );
+  }
   if (frozen === null || !hidden) return null;
   return (
     <TaskMoveHiddenBarView
@@ -998,7 +1120,8 @@ export function TaskMoveHiddenBar(props: {
 export function TaskMoveHiddenBarView(props: {
   readonly line: string;
   readonly forceFocusShow: boolean;
-  readonly onShow: () => void;
+  readonly onShow: (() => void) | null;
+  readonly onDismiss?: () => void;
 }): ReactNode {
   const showRef = useRef<HTMLButtonElement>(null);
   const { forceFocusShow } = props;
@@ -1017,15 +1140,28 @@ export function TaskMoveHiddenBarView(props: {
       data-testid="task-move-hidden-bar"
     >
       <p className="min-w-0 flex-1 wrap-anywhere">{props.line}</p>
-      <Button
-        ref={showRef}
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={props.onShow}
-      >
-        Show
-      </Button>
+      {props.onShow ? (
+        <Button
+          ref={showRef}
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={props.onShow}
+        >
+          Show
+        </Button>
+      ) : null}
+      {props.onDismiss ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Dismiss move result"
+          onClick={props.onDismiss}
+        >
+          <XIcon />
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -1035,47 +1171,40 @@ function TaskMoveRequestBar(props: {
   readonly request: WaitingTaskMoveRequest;
 }): ReactNode {
   const { epicId, request } = props;
+  const current = useTaskMoveQuery(
+    request.action === "cancel" ? epicId : null,
+    false,
+  );
   const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
-  const send = useTaskMoveSendMutation((answer) => {
-    if (answer.kind !== "refused") return;
-    toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));
-  });
-  let action: {
-    readonly label: string;
-    readonly primary: boolean;
-    readonly run: () => void;
-  } | null = null;
-  if (request.action === "open") {
-    action = {
-      label: "Open request",
-      primary: true,
-      run: () =>
-        openAccept({
-          taskId: epicId,
-          moveId: request.moveId,
-          taskTitle: null,
-        }),
-    };
-  } else if (request.action === "cancel") {
-    action = {
-      label: "Cancel request",
-      primary: false,
-      run: () =>
-        send.mutate({
-          op: "cancel",
-          body: { taskId: epicId, moveId: request.moveId },
-        }),
-    };
-  }
+  const { send, cancelRequest } = useCancelMoveRequest(
+    epicId,
+    current.refetch,
+    () => {
+      const latest = useTaskMoveDialogStore.getState().requests.get(epicId);
+      return latest?.moveId === request.moveId && latest.action === "cancel";
+    },
+    (answer) => {
+      if (answer.kind !== "refused") return;
+      toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));
+    },
+  );
+  if (request.line === null) return null;
   return (
     <TaskMoveRequestBarView
       line={request.line}
-      action={action}
-      pending={send.isPending}
+      action={request.action}
+      onReview={() =>
+        openAccept({ taskId: epicId, moveId: request.moveId, taskTitle: null })
+      }
+      onCancel={() => void cancelRequest(request.moveId)}
+      pending={current.isFetching || send.isPending}
     />
   );
 }
 
+function requestSource(move: TaskMove | null): string | null {
+  return move?.from.kind === "team" ? move.from.environmentId : null;
+}
 function usePublishedRequest(
   epicId: string,
   move: TaskMove | null,
@@ -1084,21 +1213,38 @@ function usePublishedRequest(
   const setTaskRequest = useTaskMoveDialogStore(
     (state) => state.setTaskRequest,
   );
-  const now = useSampledNowWhen(move?.state === "requested");
+  const cancelled = move?.state === "cancelled";
+  const taskTitle = useRegisteredEpicTitle(
+    move?.state === "requested" || cancelled ? epicId : null,
+  );
   const waiting =
-    move === null ? null : taskMoveRequestLine(move, surroundings, now);
+    move === null ? null : taskMoveRequestLine(move, surroundings, taskTitle);
   const moveId = move?.moveId ?? null;
-  const line = waiting?.line ?? null;
-  const action = waiting?.action ?? null;
+  const late = useRequestDeadline(move);
+  const sourceEnvironmentId = requestSource(move);
+  const line = late ? "The deadline has passed." : (waiting?.line ?? null);
+  const waitingAction = late ? null : (waiting?.action ?? null);
+
   const teamName = waiting?.teamName ?? "";
   useEffect(() => {
+    const closed = cancelled && sourceEnvironmentId !== null;
+    const action = closed ? "closed" : waitingAction;
     setTaskRequest(
       epicId,
-      moveId === null || line === null
+      moveId === null || (line === null && !closed)
         ? null
-        : { moveId, line, action, teamName },
+        : { moveId, line, action, teamName, sourceEnvironmentId },
     );
-  }, [epicId, moveId, line, action, teamName, setTaskRequest]);
+  }, [
+    epicId,
+    moveId,
+    line,
+    cancelled,
+    waitingAction,
+    teamName,
+    sourceEnvironmentId,
+    setTaskRequest,
+  ]);
   useEffect(() => () => setTaskRequest(epicId, null), [epicId, setTaskRequest]);
 }
 
@@ -1152,12 +1298,18 @@ function usePublishedCompletedMove(
       return;
     }
     if (viewerId.length > 0) {
-      markLanded({
-        userId: viewerId,
-        taskId: epicId,
-        moveId: move.moveId,
-        pausedThreads: move.pausedThreads,
-      });
+      const saved = useTaskMoveSetupStore
+        .getState()
+        .records.get(taskMoveSetupRecordKey(viewerId, epicId, move.moveId));
+      if (saved && saved.targetHostId !== move.targetHostId)
+        discardPending(viewerId, epicId, move.moveId);
+      else
+        markLanded({
+          userId: viewerId,
+          taskId: epicId,
+          moveId: move.moveId,
+          pausedThreads: move.pausedThreads,
+        });
     }
     setCompletedMove(epicId, {
       moveId: move.moveId,
@@ -1188,49 +1340,181 @@ function usePublishedCompletedMove(
   );
 }
 
-/** Watches a move this window started or saw freeze and posts one completion toast. */
+function trackSourceConnections(
+  move: TaskMove,
+  tracked: Map<string, "online" | "lost">,
+  { onlineHostIds, offlineHostIds }: TaskMoveProgressContext,
+) {
+  const pending = new Set(
+    move.chats.filter((c) => c.state === "pending").map((c) => c.sourceHostId),
+  );
+  for (const id of tracked.keys()) if (!pending.has(id)) tracked.delete(id);
+  for (const id of pending) {
+    if (!id) continue;
+    if (onlineHostIds.has(id)) tracked.set(id, "online");
+    else if (offlineHostIds.has(id) && tracked.has(id)) tracked.set(id, "lost");
+  }
+}
+
+function retirePreviousMove(userId: string, epicId: string, moveId: string) {
+  const store = useTaskMoveDialogStore.getState();
+  const previous = store.results.get(epicId);
+  const review = store.reviews.get(epicId);
+  const marker = rememberedMove(userId, epicId);
+  if (
+    !review &&
+    !previous &&
+    marker &&
+    marker !== moveId &&
+    !store.attempts.has(epicId)
+  )
+    store.forgetMove(userId, epicId, marker);
+  if (previous && previous.moveId !== moveId)
+    store.forgetMove(previous.viewerId, epicId, previous.moveId);
+  // Until the new start is confirmed the query can still contain the
+  // preceding move. Only retire an attempt we already saw in progress.
+  if (
+    review &&
+    review.moveId !== moveId &&
+    store.moveEnds.get(taskMoveInstanceKey(epicId, review.moveId)) === "watched"
+  ) {
+    store.setMoveEnd(epicId, review.moveId, "told");
+    store.forgetMove(review.viewerId, epicId, review.moveId);
+  }
+}
+
+function offlineSourceName(
+  tracked: ReadonlyMap<string, "online" | "lost">,
+  surroundings: TaskMoveProgressContext,
+  review: ReviewedMove | null,
+) {
+  const lost = [...tracked].find(
+    ([id, state]) => state === "lost" && !surroundings.onlineHostIds.has(id),
+  );
+  if (!lost) return null;
+  const [id] = lost;
+  const current = surroundings.hostLabels.get(id);
+  if (current && current !== id && current !== "Unnamed computer")
+    return current;
+  return (
+    review?.facts.now.computers.find((c) => c.hostId === id)?.label ?? null
+  );
+}
+
+/** A source can explain a failure only after this observer saw it go down. */
 function useWatchedMoveEnd(
   epicId: string,
   move: TaskMove | null,
-  toName: string,
+  surroundings: TaskMoveProgressContext,
 ): void {
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
-  const started = useTaskMoveDialogStore((state) => state.started);
-  const moveKey =
-    move === null ? null : taskMoveInstanceKey(epicId, move.moveId);
-  const end = useTaskMoveDialogStore((state) =>
-    moveKey === null ? undefined : state.moveEnds.get(moveKey),
-  );
-  const setMoveEnd = useTaskMoveDialogStore((state) => state.setMoveEnd);
-  const ownStart =
-    started?.viewerId === userId &&
-    started.taskId === epicId &&
-    started.moveId === move?.moveId;
+  const tracked = useRef(new Map<string, "online" | "lost">());
+  const review = useTaskMoveDialogStore((state) => state.reviews.get(epicId));
   useEffect(() => {
-    if (move === null) return;
-    if (taskMoveFreezes(move)) {
-      if (end === undefined) setMoveEnd(epicId, move.moveId, "watched");
+    tracked.current.clear();
+  }, [review]);
+  useEffect(() => {
+    if (move === null || !userId) return;
+    const { moveId } = move;
+    const store = useTaskMoveDialogStore.getState();
+    const key = taskMoveInstanceKey(epicId, moveId);
+    const end = store.moveEnds.get(key);
+    if (end === "presented") {
+      const waiting = waitingForTarget(move, surroundings);
+      if (waiting !== null) store.setWaiting(epicId, moveId, waiting);
       return;
     }
     if (end === "told") return;
-    if (end !== "watched" && !ownStart) {
-      if (move.state === "done" || move.state === "cancelled") {
-        setMoveEnd(epicId, move.moveId, "told");
-        rereadMovedTask(queryClient, epicId, userId);
+    retirePreviousMove(userId, epicId, moveId);
+    const own =
+      review?.viewerId === userId && review.moveId === moveId ? review : null;
+    if (taskMoveFreezes(move)) {
+      if (end === undefined) store.setMoveEnd(epicId, moveId, "watched");
+      if (own && move.state === "preparing") {
+        trackSourceConnections(move, tracked.current, surroundings);
       }
       return;
     }
-    setMoveEnd(epicId, move.moveId, "told");
-    if (move.state === "done") {
-      rereadMovedTask(queryClient, epicId, userId);
-      tellMoveOnce(userId, epicId, move.moveId, () => {
-        toast(`Moved to ${toName}`);
-      });
-    } else if (move.state === "cancelled") {
-      toast(taskMoveEndedLine(move, toName));
-    }
-  }, [move, toName, end, ownStart, epicId, userId, queryClient, setMoveEnd]);
+    if (move.state !== "done" && move.state !== "cancelled") return;
+    publishEnd({
+      epicId,
+      move,
+      own,
+      watched: end === "watched",
+      queryClient,
+      surroundings,
+      tracked: tracked.current,
+    });
+  }, [move, review, epicId, userId, queryClient, surroundings]);
+}
+
+function publishEnd({
+  epicId,
+  move,
+  own,
+  watched,
+  queryClient,
+  surroundings,
+  tracked,
+}: {
+  readonly epicId: string;
+  readonly move: TaskMove;
+  readonly own: ReviewedMove | null;
+  readonly watched: boolean;
+  readonly queryClient: QueryClient;
+  readonly surroundings: TaskMoveProgressContext;
+  readonly tracked: ReadonlyMap<string, "online" | "lost">;
+}) {
+  const store = useTaskMoveDialogStore.getState();
+  const { moveId } = move;
+  const {
+    toName,
+    viewer: { userId },
+  } = surroundings;
+  const local = own !== null || rememberedMove(userId, epicId) === moveId;
+  const line = moveResultLine(move, toName);
+  if (move.state === "done" || (!local && !watched))
+    rereadMovedTask(queryClient, epicId, userId);
+  if (local && line) {
+    store.finishMove(epicId, {
+      viewerId: userId,
+      moveId,
+      line,
+      move,
+      waiting: waitingForTarget(move, surroundings),
+      review: own,
+      offlineSource:
+        move.state === "cancelled"
+          ? offlineSourceName(tracked, surroundings, own)
+          : null,
+    });
+    return;
+  }
+  store.setMoveEnd(epicId, moveId, "told");
+  if (local) store.forgetMove(userId, epicId, moveId);
+  if (
+    local ||
+    watched ||
+    startedInWindow(store.started, userId, epicId, moveId)
+  ) {
+    if (move.state === "done")
+      tellMoveOnce(userId, epicId, moveId, () => toast(`Moved to ${toName}`));
+    else toast(taskMoveEndedLine(move, toName));
+  }
+}
+
+function startedInWindow(
+  started: StartedTaskMove | null,
+  viewerId: string,
+  taskId: string,
+  moveId: string,
+) {
+  return (
+    started?.viewerId === viewerId &&
+    started.taskId === taskId &&
+    started.moveId === moveId
+  );
 }
 
 function rereadMovedTask(

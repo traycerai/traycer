@@ -3,9 +3,18 @@ import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lif
 import { sendOnPress } from "@/hooks/use-write-press";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
+  HOST_UNSUPPORTED_MESSAGE,
   toastFromHostError,
   showHostUpdateNeededForGesture,
 } from "@/lib/host-error-toast";
+import {
+  allowsHostUpdateGuidance,
+  describeVersionSkew,
+  hostAppVersionFromDirectoryEntry,
+} from "@/lib/host/version-skew-copy";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { getClientAppVersion } from "@/lib/app-version";
+import { useTaskCloudDown } from "@/hooks/epic/use-task-cloud-down";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   hashKey,
@@ -38,6 +47,7 @@ import {
   type ArtifactRestorePreconditionReason,
   type DeletedArtifactEntry,
   type DeletedArtifactsReadResponse,
+  type DeletedArtifactsReadResponseV20,
   type DeletedArtifactsListResponseV20,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
@@ -115,6 +125,50 @@ const MISSING_SCALARS_COPY =
 const MISSING_BLOB_COPY = "Cannot restore: the saved artifact body is missing.";
 const CANVAS_UNRESTORABLE_COPY = "Canvases can't be restored.";
 const NO_SAVED_COPY_COPY = "No saved copy is available to preview.";
+const CONNECT_TO_LIST_COPY = "Connect to view or restore deleted artifacts.";
+const CONNECT_TO_PREVIEW_COPY = "Connect to preview this artifact.";
+const CONNECT_TO_RESTORE_COPY = "Connect to restore this artifact.";
+
+/**
+ * What the person can do about a failed request, or `null` when nothing is
+ * known to help.
+ */
+function useRemedyCopy(
+  connectCopy: string,
+): (error: HostRpcError | null) => string | null {
+  const hostId = useTabHostId();
+  return (error) => remedyCopy(error, hostId, connectCopy);
+}
+
+function remedyCopy(
+  error: HostRpcError | null,
+  hostId: string,
+  connectCopy: string,
+): string | null {
+  switch (error?.code) {
+    // For deleted artifacts a computer answers this only when it couldn't reach
+    // the cloud, never when the cloud reported an error.
+    case "E_CLOUD_UNREACHABLE":
+      return connectCopy;
+    case "E_HOST_UNSUPPORTED":
+      return allowsHostUpdateGuidance(hostId) ? HOST_UNSUPPORTED_MESSAGE : null;
+    case "INCOMPATIBLE":
+    case "DOWNGRADE_UNSUPPORTED": {
+      const skew = describeVersionSkew({
+        hostAppVersion: hostAppVersionFromDirectoryEntry(
+          readHostDirectoryEntry(hostId),
+        ),
+        clientAppVersion: getClientAppVersion(),
+        guidance: error.fatalDetails?.upgradeGuidance ?? null,
+      });
+      if (skew.direction === "client-outdated")
+        return `${skew.title}. ${skew.action}.`;
+      return allowsHostUpdateGuidance(hostId) ? HOST_UNSUPPORTED_MESSAGE : null;
+    }
+    default:
+      return null;
+  }
+}
 
 function deletedArtifactUnavailableCopy(
   reason: DeletedArtifactEntry["unrestorable"],
@@ -530,7 +584,8 @@ function DeletedArtifactsTileContent(props: {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     null,
   );
-  const { deleted, records, scope, refreshFailed, current } = useDeletedPages({
+  const listRemedy = useRemedyCopy(CONNECT_TO_LIST_COPY);
+  const { deleted, records, scope, refreshError, current } = useDeletedPages({
     epicId: props.node.epicId,
     listMinor: support.listMinor,
     hostId,
@@ -596,7 +651,7 @@ function DeletedArtifactsTileContent(props: {
         pages={records.pages}
         current={records.current}
         read={deleted}
-        refreshFailed={refreshFailed}
+        refreshError={refreshError}
         canRead={canRead}
         canReadNow={props.canReadNow}
         canRestore={canRestoreRecords}
@@ -628,6 +683,7 @@ function DeletedArtifactsTileContent(props: {
           loading={deleted.isPending}
           fetching={deleted.isFetching}
           failed={deleted.isError}
+          remedy={listRemedy(deleted.error)}
           canSelect={canSelectLegacy}
           canRestore={canRestoreLegacy}
           restoringObjectIds={objectRestores.restoring}
@@ -801,10 +857,11 @@ function useDeletedPages(props: {
         page.projected === null || !sameDeletions(page.projected, projected),
     ) === true;
   const { isFetching } = deleted;
-  const refreshFailed = useHeldDeletedRefreshFailure(
+  const refreshError = useHeldDeletedRefreshFailure(
     deleted,
     hashKey([hostId, ...identity]),
   );
+  const refreshFailed = refreshError !== null;
   useEffect(() => {
     if (!visible || !outdated || isFetching || refreshFailed) return;
     const entry = queryClient.getQueryCache().get(entryHash);
@@ -824,7 +881,7 @@ function useDeletedPages(props: {
   return {
     deleted,
     scope,
-    refreshFailed,
+    refreshError,
     current,
     records: useShownRecordsList(deleted, {
       hostId,
@@ -839,13 +896,23 @@ function useDeletedPages(props: {
 function useHeldDeletedRefreshFailure(
   read: DeletedListRead,
   identity: string,
-): boolean {
-  const [failedIdentity, setFailedIdentity] = useState<string | null>(null);
-  const failed = !read.isFetching && read.isError && !read.isFetchNextPageError;
-  const retrying = read.isFetching && failedIdentity === identity;
-  const next = failed || retrying ? identity : null;
-  if (next !== failedIdentity) setFailedIdentity(next);
-  return failed || retrying;
+): HostRpcError | null {
+  const [held, setHeld] = useState<{
+    readonly identity: string;
+    readonly error: HostRpcError;
+  } | null>(null);
+  const error =
+    !read.isFetching && read.isError && !read.isFetchNextPageError
+      ? read.error
+      : null;
+  const retrying = read.isFetching && held?.identity === identity;
+  const shown = retrying ? held.error : error;
+  if (shown === null) {
+    if (held !== null) setHeld(null);
+  } else if (held?.identity !== identity || held.error !== shown) {
+    setHeld({ identity, error: shown });
+  }
+  return shown;
 }
 
 /** A replaced cursor immediately retires its old tail, even if the new next page fails. */
@@ -960,7 +1027,7 @@ function RecordsDeletedArtifactsTile(props: {
   readonly pages: readonly RecordsDeletedPage[];
   readonly current: boolean;
   readonly read: DeletedListRead;
-  readonly refreshFailed: boolean;
+  readonly refreshError: HostRpcError | null;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
   readonly canRestore: boolean;
@@ -1115,8 +1182,14 @@ function RecordsDeletedArtifactsTile(props: {
           );
         }
       },
-      onError: (error) => {
-        toastFromHostError(error, RESTORE_FAILED_COPY);
+      onError: (error, { hostId }) => {
+        // The shared toast has its own words for a method the computer lacks.
+        const remedy =
+          error.code === "E_HOST_UNSUPPORTED"
+            ? null
+            : remedyCopy(error, hostId, CONNECT_TO_RESTORE_COPY);
+        if (remedy === null) toastFromHostError(error, RESTORE_FAILED_COPY);
+        else toast.error(remedy);
       },
       onSettled: (result, _error, target) => {
         if (
@@ -1291,7 +1364,7 @@ function RecordsDeletedArtifactsTile(props: {
           </div>
           <DeletedListPaging
             read={props.read}
-            refreshFailed={props.refreshFailed}
+            refreshError={props.refreshError}
             current={current}
             canRead={props.canRead}
             canReadNow={canReadNow}
@@ -1315,7 +1388,7 @@ function RecordsDeletedArtifactsTile(props: {
 
 type DeletedListPagingProps = {
   readonly read: DeletedListRead;
-  readonly refreshFailed: boolean;
+  readonly refreshError: HostRpcError | null;
   readonly current: boolean;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
@@ -1327,6 +1400,7 @@ type DeletedListPagingProps = {
 
 function DeletedListPaging(props: DeletedListPagingProps): ReactNode {
   const { read, canReadNow, visible } = props;
+  const remedy = useRemedyCopy(CONNECT_TO_LIST_COPY);
   const { fetchNextPage } = read;
   const nextCursor = props.lastPage?.nextCursor ?? null;
   const cursorRepeated =
@@ -1353,7 +1427,8 @@ function DeletedListPaging(props: DeletedListPagingProps): ReactNode {
       fetching={read.isFetching || autoAdvance}
       canRead={props.canRead}
       nextFailed={nextFailed}
-      refreshFailed={props.refreshFailed}
+      refreshFailed={props.refreshError !== null}
+      remedy={remedy(props.refreshError ?? read.error)}
       onRefresh={props.onRefresh}
       onMore={loadMore}
       onRetryMore={cursorRepeated ? props.onRefresh : loadMore}
@@ -1369,6 +1444,7 @@ function DeletedListPagingControls(props: {
   readonly canRead: boolean;
   readonly nextFailed: boolean;
   readonly refreshFailed: boolean;
+  readonly remedy: string | null;
   readonly onRefresh: () => void;
   readonly onMore: () => void;
   readonly onRetryMore: () => void;
@@ -1387,7 +1463,7 @@ function DeletedListPagingControls(props: {
       {emptyState}
       {props.refreshFailed ? (
         <DeletedListRetry
-          description="Couldn't refresh deleted artifacts."
+          description={props.remedy ?? "Couldn't refresh deleted artifacts."}
           canRead={props.canRead}
           fetching={props.fetching}
           retry={props.onRefresh}
@@ -1395,7 +1471,7 @@ function DeletedListPagingControls(props: {
       ) : null}
       {props.nextFailed ? (
         <DeletedListRetry
-          description="Couldn't load more deleted artifacts."
+          description={props.remedy ?? "Couldn't load more deleted artifacts."}
           canRead={props.canRead}
           fetching={props.fetching}
           retry={props.onRetryMore}
@@ -1448,6 +1524,24 @@ function RecordsDeletedPreview(props: {
   );
 }
 
+/** Why there is no preview, when another try can change that. */
+function usePreviewFailure(
+  answer: DeletedArtifactsReadResponseV20 | undefined,
+  error: HostRpcError | null,
+): string | null {
+  const cloudIsDown = useTaskCloudDown();
+  const remedy = useRemedyCopy(CONNECT_TO_PREVIEW_COPY);
+  // The answer can be an earlier one that the failed request left in place.
+  if (error !== null) return remedy(error) ?? "Couldn't load this preview.";
+  // A computer also answers `notHeldOffline` when the cloud reports an error.
+  return cloudIsDown &&
+    answer?.source === "records" &&
+    answer.kind === "unavailable" &&
+    answer.reason === "notHeldOffline"
+    ? CONNECT_TO_PREVIEW_COPY
+    : null;
+}
+
 function RecordsDeletedMarkdownPreview(props: {
   readonly epicId: string;
   readonly artifactId: string;
@@ -1470,6 +1564,7 @@ function RecordsDeletedMarkdownPreview(props: {
     options: { enabled: props.canRead },
     dispatchIsCurrent: props.canReadNow,
   });
+  const failure = usePreviewFailure(preview.data, preview.error);
   return (
     <section
       aria-label="Deleted artifact preview"
@@ -1481,9 +1576,9 @@ function RecordsDeletedMarkdownPreview(props: {
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {preview.isLoading ? <PreviewNote copy="Loading preview…" /> : null}
-        {preview.isError ? (
+        {failure !== null ? (
           <PreviewFailed
-            copy="Couldn't load this preview."
+            copy={failure}
             fetching={preview.isFetching}
             disabled={!props.canRead}
             onRetry={() => {
@@ -1506,6 +1601,7 @@ function RecordsDeletedMarkdownPreview(props: {
           </TraycerMarkdown>
         ) : null}
         {preview.data !== undefined &&
+        failure === null &&
         !(
           preview.data.source === "records" && preview.data.kind === "markdown"
         ) ? (
@@ -1621,6 +1717,7 @@ function DeletedArtifactList(props: {
   readonly loading: boolean;
   readonly fetching: boolean;
   readonly failed: boolean;
+  readonly remedy: string | null;
   readonly canSelect: boolean;
   readonly canRestore: boolean;
   readonly restoringObjectIds: ReadonlySet<string>;
@@ -1640,7 +1737,7 @@ function DeletedArtifactList(props: {
       {props.failed ? (
         <div>
           <p className="text-muted-foreground">
-            Couldn&apos;t load deleted artifacts.
+            {props.remedy ?? "Couldn't load deleted artifacts."}
           </p>
           <Button
             variant="outline"

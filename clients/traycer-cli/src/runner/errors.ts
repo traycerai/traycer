@@ -442,6 +442,9 @@ export interface CliErrorInit {
     readonly rpcStep: string;
     readonly observations: number;
     readonly longestGapMs: number;
+    readonly identityStage?: string;
+    readonly pauseCount?: number;
+    readonly pausedMs?: number;
   };
   readonly code: CliErrorCode;
   readonly message: string;

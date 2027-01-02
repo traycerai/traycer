@@ -33,6 +33,13 @@ export function callFailureLine(botTitle: string): string {
 export const CALL_UNREAD_REPLY_LINE =
   "That reply couldn't be read aloud. It's on screen.";
 
+/**
+ * How long after a session starts the voice is handed its first text. Handed
+ * one at once, the probe's voice said only "Okay.", or nothing, in 25 of 165
+ * openings; after this wait, in 1 of 168.
+ */
+export const FIRST_HAND_OVER_DELAY_MS = 1_500;
+
 /** What the voice says when the bot cannot be reached; the call then ends. */
 export function callUnreachableLine(botTitle: string): string {
   return `${botTitle} can't be reached right now.`;

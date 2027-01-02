@@ -355,24 +355,114 @@ describe("task move progress", () => {
     expect(taskMoveFreezes(baseMove({ state: "rolling_back" }))).toBe(true);
   });
 
-  it("shows the recipient request line with the sender's display name", () => {
-    const line = taskMoveRequestLine(
-      baseMove({
-        from: { kind: "team", environmentId: "env-acme" },
-        to: { kind: "personal", userId: "user-me" },
-        targetHostId: null,
-        state: "requested",
-        requestedByUserId: "user-dana",
+  const request = baseMove({
+    from: { kind: "team", environmentId: "env-acme" },
+    to: { kind: "personal", userId: "user-me" },
+    targetHostId: null,
+    state: "requested",
+    requestedByUserId: "user-dana",
+    expiresAt: new Date(2027, 0, 9, 12).getTime(),
+  });
+
+  it.each([
+    [
+      "user-dana",
+      "cancel",
+      "Mira Patel has until 9 January to accept this task.",
+      "Mira Patel",
+    ],
+    [
+      "user-me",
+      "open",
+      "Dana Lee wants to move “Checkout” to you. You have until 9 January to accept.",
+      "You",
+    ],
+    [
+      "user-other",
+      null,
+      "Mira Patel has until 9 January to accept this task.",
+      "Mira Patel",
+    ],
+  ] as const)(
+    "shows the deadline and the right actions to %s, then who keeps the task",
+    (userId, action, line, recipient) => {
+      const context = {
+        ...defaultSurroundings,
+        viewer: {
+          userId,
+          adminOfEnvironmentIds: new Set(
+            userId === "user-dana" ? ["env-acme"] : [],
+          ),
+        },
+      };
+      expect(taskMoveRequestLine(request, context, "Checkout")).toEqual({
+        line,
+        action,
+        teamName: "Acme Platform",
+      });
+      const ended = {
+        ...request,
+        state: "cancelled",
         expiresAt: null,
-      }),
-      defaultSurroundings,
-      Date.now(),
-    );
-    expect(line).toEqual(
-      expect.objectContaining({
-        line: "Dana Lee asked you to take over this task from Acme Platform",
-        action: "open",
-      }),
+      } as const;
+      expect(
+        taskMoveRequestLine(
+          { ...ended, endReason: "declined" },
+          context,
+          "Checkout",
+        ),
+      ).toMatchObject({
+        line: `${recipient} declined. “Checkout” stays with Acme Platform.`,
+        action: "closed",
+      });
+      expect(
+        taskMoveRequestLine(
+          { ...ended, endReason: "expired" },
+          context,
+          "Checkout",
+        ),
+      ).toMatchObject({
+        line: "The request expired. “Checkout” stays with Acme Platform.",
+        action: "closed",
+      });
+    },
+  );
+
+  it("offers to resume a Personal move without asking its owner to accept", () => {
+    expect(
+      taskMoveRequestLine(
+        { ...request, requestedByUserId: "user-me" },
+        defaultSurroundings,
+        "Checkout",
+      ),
+    ).toMatchObject({ action: "open", line: "Move to Personal" });
+  });
+
+  it("does not claim a member declined when the requester is hidden", () => {
+    expect(
+      taskMoveRequestLine(
+        {
+          ...request,
+          state: "cancelled",
+          endReason: "declined",
+          requestedByUserId: null,
+        },
+        defaultSurroundings,
+        "Checkout",
+      )?.line,
+    ).toBe("The move was cancelled. “Checkout” stays with Acme Platform.");
+  });
+
+  it("keeps names private if the sender's name is an address", () => {
+    const names = new Map([
+      ["user-dana", "dana@example.com"],
+      ["env-acme", "Acme Platform"],
+    ]);
+    expect(
+      taskMoveRequestLine(request, { ...defaultSurroundings, names }, null)
+        ?.line,
+    ).toBe(
+      "Acme Platform wants to move this task to you. You have until 9 January to accept.",
     );
   });
 

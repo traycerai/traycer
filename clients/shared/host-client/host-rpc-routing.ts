@@ -928,6 +928,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
   "host.agent.makeBot": "target-host",
+  "host.agent.renameChat": "target-host",
   "host.chatFork.get": "target-host",
   // A page follows the feed it resumes: the same peer serves both, and the
   // text and origin of the page's rows.
