@@ -62,7 +62,7 @@ async function devConfig(
   return {
     environment: "dev",
     ...stack,
-    // No pool in the dev loop: the staging build is where the app meets it.
+    // No pool in the dev loop: a shipped build is where the app meets one.
     poolBaseUrl: "",
     webAppOrigin: null,
     hostRepairVersion: null,
