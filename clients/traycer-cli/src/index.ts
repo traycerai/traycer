@@ -3142,6 +3142,7 @@ function registerTaskCommands(program: Command): void {
   withRunner(
     task
       .command("create")
+      .option("--environment <environment>")
       .description(
         "Start a Task and send its first message. The first agent starts working at once and uses your provider plan.",
       )
@@ -3191,6 +3192,9 @@ function registerTaskCommands(program: Command): void {
       ),
     (opts) =>
       buildTaskCreateCommand({
+        ...(typeof opts.environment === "string"
+          ? { environmentSelector: opts.environment }
+          : {}),
         title: typeof opts.title === "string" ? opts.title : null,
         message: typeof opts.message === "string" ? opts.message : "",
         host: typeof opts.host === "string" ? opts.host : null,

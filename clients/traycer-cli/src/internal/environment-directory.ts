@@ -1,3 +1,8 @@
+import { config } from "../config";
+import {
+  parseScopedMethods,
+  SCOPED_METHODS_RESPONSE_HEADER,
+} from "@traycer/protocol/auth/user-record-negotiation";
 import { followSignInDirectory } from "@traycer-clients/shared/auth/auth-validation";
 import { readSignInDirectory } from "@traycer-clients/shared/environment/sign-in-directory";
 import {
@@ -100,14 +105,14 @@ export function missing(): CliError {
   });
 }
 
-function unsupported(method: string): CliError {
+export function unsupported(method: string): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UNSUPPORTED,
     message: "Update Traycer and try again.",
     details: {
       kind: "upgradeRequired",
       capability: method,
-      minimumVersion: "1.0",
+      minimumVersion: method === "epic.create" ? "1.8" : "1.0",
     },
     exitCode: 1,
   });
@@ -120,7 +125,10 @@ type DirectoryMethod =
   | "scoped.environment.create"
   | "scoped.environment.request"
   | "scoped.environment.members"
-  | "scoped.operation.status";
+  | "scoped.operation.status"
+  | "scoped.work.createTarget"
+  | "scoped.epic.create"
+  | "scoped.epic.list";
 
 export function requireMethod(
   session: EnvironmentSession,
@@ -385,4 +393,33 @@ export function resolveEnvironment(
     });
   }
   return row;
+}
+
+export async function taskServer(
+  session: EnvironmentSession,
+): Promise<EnvironmentSession> {
+  const cloud = { ...session.cloud, authnBaseUrl: config.serverBaseUrl };
+  const token = cloud.bearer.getBearerToken();
+  if (!token || !cloud.onOriginSignIn())
+    throw storedCredentialRejectedCliError();
+  const response = await fetch(
+    new URL("/api/scoped-methods", config.serverBaseUrl),
+    {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token },
+      signal: AbortSignal.timeout(15000),
+      redirect: "manual",
+    },
+  ).catch(() => {
+    throw unavailable();
+  });
+  await response.body?.cancel();
+  if (!cloud.onOriginSignIn() || response.status === 401)
+    throw storedCredentialRejectedCliError();
+  if (response.status === 403) throw denied();
+  if (!response.ok && response.status !== 404) throw unavailable();
+  const methods = parseScopedMethods(
+    response.ok ? response.headers.get(SCOPED_METHODS_RESPONSE_HEADER) : null,
+  );
+  return { ...session, cloud, methods };
 }
