@@ -31,7 +31,6 @@ function setup() {
         epicId: "task",
         hasDocReplica: false,
         text,
-        group: null,
         roles: null,
         archived: "include",
         limit: 200,

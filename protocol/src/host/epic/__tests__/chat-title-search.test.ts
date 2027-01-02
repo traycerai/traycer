@@ -12,10 +12,6 @@ const request = {
   epicId: "task",
   hasDocReplica: false,
   text: " %_ ",
-  group: {
-    kind: "workers",
-    parent: { chatId: "parent", ownerUserId: "viewer", originHostId: "host" },
-  },
   roles: ["agent"],
   archived: "only",
   limit: 1,
@@ -28,6 +24,8 @@ const olderPrefix: ChatTitleSearchHit = {
   ownerUserId: "owner",
   originHostId: "host",
   role: "agent",
+  threadOf: null,
+  parentChatId: "parent",
   title: "%_older",
   match: "prefix",
   archived: true,
@@ -44,7 +42,7 @@ const contains: ChatTitleSearchHit = {
 };
 
 describe("task chat title search", () => {
-  it("binds a bounded literal query to a role and an exact group", () => {
+  it("binds a bounded literal query to roles in the task", () => {
     expect(chatTitleSearchRequestSchema.parse(request).text).toBe("%_");
     for (const invalid of [
       { ...request, text: " " },
@@ -151,7 +149,7 @@ describe("task chat title search", () => {
       }).success,
     ).toBe(false);
   });
-  it("requires progress and intersects the selected group with the roles", () => {
+  it("requires progress and allows any role when no role filter was requested", () => {
     const parsed = chatTitleSearchRequestSchema.parse({
       ...request,
       roles: null,
@@ -178,6 +176,6 @@ describe("task chat title search", () => {
         hits: [{ ...olderPrefix, role: "bot" }],
         nextScan: null,
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 });

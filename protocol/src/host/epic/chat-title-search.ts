@@ -2,10 +2,7 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/versioned-rpc";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
-import {
-  archivedChatGroupSchema,
-  archivedChatIdentitySchema,
-} from "./archived-chat-pages";
+import { archivedChatIdentitySchema } from "./archived-chat-pages";
 
 export const CHAT_TITLE_SEARCH_MAX_TEXT = 128;
 export const CHAT_TITLE_SEARCH_MAX_ROWS = 200;
@@ -44,7 +41,6 @@ export const chatTitleSearchRequestSchema = lazySchema(() =>
     epicId: idSchema,
     hasDocReplica: z.boolean(),
     text: z.string().trim().min(1).max(CHAT_TITLE_SEARCH_MAX_TEXT),
-    group: archivedChatGroupSchema.nullable(),
     roles: z
       .array(roleSchema)
       .min(1)
@@ -68,6 +64,8 @@ const hitSchema = lazySchema(() =>
   archivedChatIdentitySchema.extend({
     ...rankShape,
     role: roleSchema.nullable(),
+    threadOf: idSchema.nullable(),
+    parentChatId: idSchema.nullable(),
     title: z
       .string()
       .max(4_096)
@@ -129,19 +127,12 @@ export function chatTitleSearchMatchesRequest(
   if (response.kind === "incomplete") return true;
   if (response.nextScan !== null && response.nextScan === request.scan)
     return false;
-  const groupRole =
-    request.group === null
-      ? null
-      : { bots: "bot", threads: "thread", workers: "agent" }[
-          request.group.kind
-        ];
   return (
     response.hits.length <= request.limit + 1 &&
     response.hits.every(
       (hit) =>
         (request.after === null ||
           compareChatTitleSearchRanks(hit, request.after) > 0) &&
-        (groupRole === null || hit.role === groupRole) &&
         (request.roles === null ||
           (hit.role !== null && request.roles.includes(hit.role))) &&
         (request.archived === "include" ||
@@ -154,8 +145,9 @@ export function chatTitleSearchMatchesRequest(
  * Search stored chat names in the serving peer's admitted inventory. Choose
  * the winning copy before applying the requested placement and literal title
  * match. Prefix and contains use escaped literal utf8mb4_unicode_ci LIKE.
- * A group names its exact parent and intersects the requested roles. A null
- * group searches the task. Archive state includes inheritance.
+ * The scope is the task. Each hit carries the winning row's stored thread
+ * origin and parent so a caller can narrow the results locally. Archive state
+ * includes inheritance.
  *
  * Each scan chunk returns its best `limit + 1` candidates. Merge the chunks
  * by rank and exact chat ID and keep the best `limit + 1` rows while the
@@ -173,8 +165,9 @@ export function chatTitleSearchMatchesRequest(
  *
  * Incomplete evidence discards provisional hits and leaves the page
  * unsettled. Retry automatically at most once. An invalid continuation
- * requires a fresh authorized scan. Recheck access before delivering
- * each answer. Concurrent edits can change or move a match during a
+ * requires a fresh authorized scan. Discard provisional hits if the serving
+ * peer refuses access, including when the pool fences a continuation.
+ * Recheck access before delivering each answer. Concurrent edits can change or move a match during a
  * scan. A fresh search or a change notice reread picks up such changes.
  */
 export const epicSearchChatTitlesV10 = defineRpcContract({
