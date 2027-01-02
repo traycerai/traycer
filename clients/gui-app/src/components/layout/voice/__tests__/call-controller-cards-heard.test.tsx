@@ -214,10 +214,10 @@ describe("a read-back that did not sound for long enough", () => {
     { ...PATH_EDIT, sounded: OKAY_MS + 5_700, sends: 1, given: 1 },
     // Initials take longer to say than a word of as many letters.
     ...[
-      { description: "Delete the API key", short: 1_250, whole: 2_600 },
-      { description: "Call the AWS IAM API", short: 1_290, whole: 3_500 },
-      { description: "Rotate the api key", short: 1_250, whole: 2_600 },
-      { description: "Rotate the OIDC key", short: 1_290, whole: 2_700 },
+      { description: "Delete the API key", short: 1_665, whole: 2_600 },
+      { description: "Call the AWS IAM API", short: 1_720, whole: 3_500 },
+      { description: "Rotate the api key", short: 1_665, whole: 2_600 },
+      { description: "Rotate the OIDC key", short: 1_710, whole: 2_700 },
     ].flatMap(({ description, short, whole }) => {
       const inFull = { description, written: "API", said: "API" };
       return [
