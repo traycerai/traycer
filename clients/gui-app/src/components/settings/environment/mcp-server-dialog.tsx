@@ -1,3 +1,4 @@
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import {
   useId,
@@ -80,6 +81,7 @@ export function AddConnectorDialog(
   props: ConnectorDialogProps & {
     /** Goes into the box as if it was pasted there. */
     readonly text: string;
+    readonly setupCloud?: EnvironmentCloud;
     /** The services Traycer can connect itself here, offered in place of a custom one. */
     readonly services: readonly string[];
     readonly onConnect: (target: ConnectorFormTarget) => void;
@@ -97,6 +99,7 @@ export function AddConnectorDialog(
       const form = openAddForm(services);
       return text === "" ? form : (pasteIntoBox(form, text, true) ?? form);
     },
+    setupCloud: props.setupCloud,
     ready: true,
     saved: null,
     fence: props.fence,
@@ -114,6 +117,7 @@ export function AddConnectorDialog(
 /** Asks for the key of a service that takes nothing else. */
 export function ConnectorKeyDialog(
   props: ConnectorDialogProps & {
+    readonly setupCloud?: EnvironmentCloud;
     readonly service: string;
     /** The connector's own name. */
     readonly name: string;
@@ -129,6 +133,7 @@ export function ConnectorKeyDialog(
     props.server?.hasCustomHeaders === true ? props.server.serverId : null,
   );
   const work = useCustomConnectorForm({
+    setupCloud: props.setupCloud,
     open: () => openKeyOnlyForm({ service, name, url, signIn: read ?? null }),
     ready,
     saved: props.server,

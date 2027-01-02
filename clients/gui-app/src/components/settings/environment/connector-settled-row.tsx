@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { ScopedInstallation } from "./scoped-connector-context";
+import { use, useState, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -311,6 +312,7 @@ function SettledService(props: SettledRowProps): ReactNode {
   const { listing, page, slackBots } = props;
   const { service } = listing;
   const disconnectLabel = useDisconnectLabel();
+  const scoped = use(ScopedInstallation);
   return (
     <SettledRow
       {...props}
@@ -319,6 +321,7 @@ function SettledService(props: SettledRowProps): ReactNode {
       turnOn={null}
       disconnecting={page.disconnectingKey === listing.key}
       items={
+        !scoped &&
         page.canEdit &&
         service !== undefined &&
         // Neither has a connection that could end.
@@ -373,6 +376,7 @@ function serverMenu(
     readonly own: boolean;
     readonly disconnects: boolean;
     readonly removes: boolean;
+    readonly scoped: boolean;
     readonly savingTools: boolean;
     readonly togglable: boolean;
     readonly enabled: boolean;
@@ -407,8 +411,10 @@ function serverMenu(
     : [];
   return [
     ...own,
-    ...(can.own && !can.removes ? [item(COPY.remove, true, on.remove)] : []),
-    ...(can.disconnects
+    ...(can.own && !can.removes && !can.scoped
+      ? [item(COPY.remove, true, on.remove)]
+      : []),
+    ...(can.disconnects && !can.scoped
       ? [
           {
             ...item(
@@ -459,8 +465,9 @@ function SettledServer(
     serverActionOffered(effectiveListing),
     page,
   );
+  const scoped = use(ScopedInstallation);
   // Reads that agree again must not bring back a question they took away.
-  if (removal !== null && !can.editable) setRemoval(null);
+  if (removal !== null && (!can.editable || scoped)) setRemoval(null);
   const togglable = canToggleConnector(effectiveServer, page.held);
   const disconnectLabel = useDisconnectLabel();
   // Slack's bots go with its service, whatever its tools server is called.
@@ -469,6 +476,7 @@ function SettledServer(
   const items = serverMenu(
     {
       ...can,
+      scoped,
       togglable,
       savingTools,
       enabled: shown,

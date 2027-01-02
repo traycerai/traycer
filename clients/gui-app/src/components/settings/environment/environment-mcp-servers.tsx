@@ -1,3 +1,6 @@
+import { useItemContext, itemVisit } from "./scoped-items";
+import { ItemFailure } from "./item-sharing";
+import { ScopedConnectors } from "./scoped-connectors";
 import { RemovalResults, type Batches } from "./use-bot-removal";
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
@@ -28,6 +31,7 @@ import {
 } from "./environment-host-controls-model";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -54,7 +58,11 @@ import {
   unifiedConnectStep,
 } from "./connector-selection";
 import { AddToTeamButton } from "./add-to-team-button";
-import { connectFromSettings } from "./unified-connector-connect";
+import {
+  ConnectorScope,
+  useSettingsConnect,
+  type ConnectorTrip,
+} from "./scoped-connector-context";
 import { useConnectorReturn } from "./use-connector-return";
 import { ConnectorReturnCancel } from "./connector-return-controls";
 import { VisitAttempt, VisitWaysOn } from "./connector-visit-refusal";
@@ -227,6 +235,19 @@ export function McpServersSettingsPanel(): ReactNode {
 export function EnvironmentMcpServersPage(props: {
   readonly visit?: ConnectorVisit;
 }): ReactNode {
+  const ctx = useItemContext();
+  if (ctx === "blocked") return <ItemFailure retry={null} />;
+  const page = <ConnectorPage {...props} />;
+  return ctx ? (
+    <ScopedConnectors key={itemVisit(ctx)} ctx={ctx}>
+      {page}
+    </ScopedConnectors>
+  ) : (
+    page
+  );
+}
+
+function ConnectorPage(props: { readonly visit?: ConnectorVisit }): ReactNode {
   const configurationKey = useConfigurationKey();
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
@@ -588,6 +609,7 @@ function changingConnectors(
 }
 
 interface NewTokenConnector {
+  readonly trip?: ConnectorTrip;
   readonly entry: ConnectorCatalogueEntry;
   readonly name: string;
   readonly failed: ReturnView | null;
@@ -604,9 +626,21 @@ interface ExistingTokenConnector {
 
 /** A connector somebody adds themselves, from the button they pressed. */
 interface CustomConnector {
+  readonly trip?: ConnectorTrip;
   /** What the form starts with. */
   readonly text: string;
   readonly activation: OverlayActivation;
+}
+
+function tripForForm(
+  opener: HTMLElement | "form" | null,
+  adding: CustomConnector | null,
+) {
+  return opener === "form" ? adding?.trip : undefined;
+}
+
+function SetupPicker() {
+  return use(ConnectorScope)?.picker;
 }
 
 function visibleConnectorDialogs(
@@ -823,6 +857,7 @@ function ConnectorWriteDialogs(props: {
     <>
       {props.adding !== null ? (
         <AddConnectorDialog
+          setupCloud={props.adding.trip?.cloud}
           text={props.adding.text}
           services={props.offered}
           returnFocusTo={props.adding.activation}
@@ -835,6 +870,7 @@ function ConnectorWriteDialogs(props: {
       ) : null}
       {props.fallback !== null ? (
         <ConnectorKeyDialog
+          setupCloud={props.fallback.trip?.cloud}
           service={props.fallback.entry.name}
           name={props.fallback.name}
           url={props.fallback.entry.url}
@@ -1097,6 +1133,8 @@ function EnvironmentMcpServers({
   const name = useConfigurationName();
   const environmentId = useConfigurationEnvironmentId();
   const cloudSource = useEnvironmentCloud();
+  const scope = use(ConnectorScope);
+  const connectFromSettings = useSettingsConnect();
   // Captured in the render the rows below are built from, so every stamp this
   // page sends travels with the answer it was read from.
   const renderedRead = useRenderedConnectorServicesRead(services.answer);
@@ -1392,6 +1430,21 @@ function EnvironmentMcpServers({
     // A service that takes no sign-in can be added before its attempt is ever
     // drawn, and its row must be in sight all the same.
     savedRow.note(null, null);
+    if (scope && next.kind === "create") {
+      void scope
+        .prepare(next.entry.id, renderedRead?.cloud ?? null)
+        .then(async (trip) => {
+          if (!trip || !pageCurrent()) return;
+          const result = await action.mutateAsync({
+            ...next,
+            setupCloud: trip.cloud,
+          });
+          if (result.sent && result.reason === null) await scope.finish(trip);
+          await refetchConnectorServices();
+        })
+        .catch(() => setIssue({ kind: "refused", line: CONNECT_FAILED }));
+      return;
+    }
     action.mutate(next, { onSuccess: () => void refetchConnectorServices() });
   };
   const begin = (
@@ -1418,70 +1471,78 @@ function EnvironmentMcpServers({
       );
     }
     setIssue(null);
-    void connectFromSettings({
-      environmentId,
-      cloud: origin,
-      read: target.kind === "service" ? renderedRead : null,
-      target,
-      name: label,
-      needsBots: visit !== undefined,
-      current: () =>
-        pageCurrent() &&
-        (target.kind === "custom" || renderedRead?.accessCurrent() === true),
-      lifetime: pageCurrent,
-      refused: (code, createdId, failed) => {
-        if (
-          latestPress.current !== pressId ||
-          !pageCurrent() ||
-          !origin.onOriginSignIn()
-        )
-          return;
-        if (!failed) {
-          rememberConnectRefusal(connectRefusalLine(code), origin);
-          return;
-        }
-        if (returnView(failed.key) !== failed) return;
-        setGateFailure({
-          environmentId,
-          origin,
-          catalogueId:
-            target.kind === "service" ? target.row.catalogueId : null,
-          serverId: target.kind === "custom" ? target.serverId : null,
-          failed,
-        });
-        if (
-          opener === "form" ||
-          (code !== "oauth_client_unconfigured" &&
-            code !== "connector_credential_conflict")
-        )
-          return;
-        const existing =
-          target.kind === "service"
-            ? target.row.tools?.serverId
-            : target.serverId;
-        const server = query.data.find((item) => item.serverId === existing);
-        if (server) {
-          setEditingToken({
-            server,
-            enableAfterSave: code === "oauth_client_unconfigured",
+    let reserved: ConnectorTrip | undefined;
+    void connectFromSettings(
+      {
+        onPrepared: (trip) => {
+          reserved = trip;
+        },
+        environmentId,
+        cloud: origin,
+        read: target.kind === "service" ? renderedRead : null,
+        target,
+        name: label,
+        needsBots: visit !== undefined,
+        current: () =>
+          pageCurrent() &&
+          (target.kind === "custom" || renderedRead?.accessCurrent() === true),
+        lifetime: pageCurrent,
+        refused: (code, createdId, failed) => {
+          if (
+            latestPress.current !== pressId ||
+            !pageCurrent() ||
+            !origin.onOriginSignIn()
+          )
+            return;
+          if (!failed) {
+            rememberConnectRefusal(connectRefusalLine(code), origin);
+            return;
+          }
+          if (returnView(failed.key) !== failed) return;
+          setGateFailure({
+            environmentId,
+            origin,
+            catalogueId:
+              target.kind === "service" ? target.row.catalogueId : null,
+            serverId: target.kind === "custom" ? target.serverId : null,
             failed,
-            opener,
           });
-        } else if (createdId) {
-          editCreatedToken(createdId, origin, pressId, { failed, opener });
-        } else if (entry) {
-          setFallback({
-            entry,
-            name: availableConnectorName(
-              entry.id,
-              query.data.map((item) => item.name),
-            ),
-            failed,
-            opener,
-          });
-        }
+          if (
+            opener === "form" ||
+            (code !== "oauth_client_unconfigured" &&
+              code !== "connector_credential_conflict")
+          )
+            return;
+          const existing =
+            target.kind === "service"
+              ? target.row.tools?.serverId
+              : target.serverId;
+          const server = query.data.find((item) => item.serverId === existing);
+          if (server) {
+            setEditingToken({
+              server,
+              enableAfterSave: code === "oauth_client_unconfigured",
+              failed,
+              opener,
+            });
+          } else if (createdId) {
+            editCreatedToken(createdId, origin, pressId, { failed, opener });
+          } else if (entry) {
+            setFallback({
+              trip: reserved,
+              entry,
+              name: availableConnectorName(
+                entry.id,
+                query.data.map((item) => item.name),
+              ),
+              failed,
+              opener,
+            });
+          }
+        },
       },
-    });
+      tripForForm(opener, adding),
+    );
   };
   /**
    * Every connected part of a service: the atomic action, or the guarded
@@ -1768,20 +1829,31 @@ function EnvironmentMcpServers({
       return;
     }
     startPress();
-    setFallback({
-      entry,
-      name: availableConnectorName(
-        entry.id,
-        query.data.map((item) => item.name),
-      ),
-      failed: null,
-      opener,
-    });
+    const openKey = (trip: ConnectorTrip | undefined) =>
+      setFallback({
+        entry,
+        trip,
+        name: availableConnectorName(
+          entry.id,
+          query.data.map((item) => item.name),
+        ),
+        failed: null,
+        opener,
+      });
+    if (scope) {
+      void scope.prepare(entry.id, renderedRead?.cloud ?? null).then((trip) => {
+        if (trip && pageCurrent()) openKey(trip);
+      });
+    } else openKey(undefined);
   };
   const onAddCustom = canEdit
     ? (text: string, activation: OverlayActivation): void => {
         startPress();
-        setAdding({ text, activation });
+        if (scope) {
+          void scope.openCustom().then((trip) => {
+            if (trip && pageCurrent()) setAdding({ text, activation, trip });
+          });
+        } else setAdding({ text, activation });
       }
     : null;
   const connectFromForm = (target: ConnectorFormTarget): void => {
@@ -1810,6 +1882,7 @@ function EnvironmentMcpServers({
       offered={offeredServices(listings, github, githubServers.legacy.length)}
       onConnect={connectFromForm}
       onAdded={(switchedOn, name, serverId, address) => {
+        if (adding?.trip) void scope?.finish(adding.trip);
         setIssue(
           stillOffIssue(switchedOn, {
             refused: `Saved. ${name} is off. Try turning it on again.`,
@@ -1821,11 +1894,15 @@ function EnvironmentMcpServers({
       onEdited={(serverId, name, address) =>
         savedRow.note({ serverId, name }, [name, address])
       }
-      onCloseAdding={() => setAdding(null)}
+      onCloseAdding={() => {
+        if (adding?.trip) scope?.clearChoice();
+        setAdding(null);
+      }}
       fallback={dialogs.fallback}
       combined={combined}
       listed={query.data}
       onTokenSaved={() => {
+        if (fallback?.trip) void scope?.finish(fallback.trip);
         setIssue(null);
         savedRow.note(
           fallback === null ? null : { key: fallback.entry.id },
@@ -1953,6 +2030,7 @@ function EnvironmentMcpServers({
       <McpPage
         headerControls={
           <>
+            <SetupPicker />
             <ConnectorListControls
               searchRef={searchRef}
               search={search}
