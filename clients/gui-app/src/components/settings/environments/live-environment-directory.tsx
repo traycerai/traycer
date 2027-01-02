@@ -1,3 +1,4 @@
+import { CreateEnvironmentButton } from "./create-environment-button";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { use, type ReactNode } from "react";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
@@ -213,6 +214,9 @@ function NamedDirectory({
   const groups = picker.groups
     .map((group) => ({
       ownerId: group.id,
+      createAction: (
+        <CreateEnvironmentButton identity={identity} group={group} />
+      ),
       name: group.name,
       personal: group.personal,
       rows: group.choices

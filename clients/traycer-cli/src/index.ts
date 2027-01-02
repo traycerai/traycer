@@ -902,12 +902,39 @@ function registerCommands(program: Command): void {
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
   registerSandboxCommands(program);
-  withRunner(program.command("environment").command("list"), () =>
-    buildEnvironmentCommand({ kind: "list" }),
-  );
+  registerEnvironmentCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
   registerAgentCommands(program);
+}
+
+function registerEnvironmentCommands(program: Command): void {
+  const environment = program.command("environment");
+  withRunner(environment.command("list"), () =>
+    buildEnvironmentCommand({ kind: "list" }),
+  );
+  withRunner(
+    environment
+      .command("create")
+      .option("--team <slug>")
+      .requiredOption("--name <name>")
+      .requiredOption("--members <members>"),
+    (opts) =>
+      buildEnvironmentCommand({
+        kind: "create",
+        team: typeof opts.team === "string" ? opts.team : null,
+        name: String(opts.name),
+        members: String(opts.members),
+      }),
+  );
+  withRunner(
+    environment.command("status").argument("<operation-id>"),
+    (_, [operationId]) =>
+      buildEnvironmentCommand({
+        kind: "status",
+        operationId: operationId ?? "",
+      }),
+  );
 }
 
 function registerAuthCommands(program: Command): void {

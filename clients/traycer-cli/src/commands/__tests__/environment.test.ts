@@ -1,3 +1,12 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import * as paths from "../../store/paths";
+import {
+  environmentCreateDraftSchema,
+  environmentCreateSchema,
+  statusRequestSchema,
+} from "@traycer/protocol/environment/operation-codecs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authenticatedUserResponseRecordV310 } from "@traycer/protocol/auth/registry";
 import { user31Bytes } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
@@ -743,5 +752,362 @@ describe("traycer environment commands", () => {
       details: { kind: "upgradeRequired", capability: "scoped.host.directory" },
     });
     expect(mocks.transport).not.toHaveBeenCalled();
+  });
+});
+
+const CREATE_METHODS = [
+  "scoped.environment.previewCreate",
+  "scoped.environment.create",
+  "scoped.operation.status",
+];
+const CREATE = {
+  kind: "create",
+  team: "acme",
+  name: "Production",
+  members: "me",
+} as const;
+
+function creationIdentity() {
+  const user = signedInUser({});
+  const directory = user.environments.directory;
+  if (!directory) throw new Error("Missing fixture directory");
+  const scopedMethods = new Map(METHODS);
+  for (const method of CREATE_METHODS)
+    scopedMethods.set(method, { major: 1, minor: 0 });
+  return {
+    auth,
+    user: {
+      ...user,
+      environments: {
+        ...user.environments,
+        directory: {
+          ...directory,
+          authorized: [directory.authorized[0]],
+          owners: [{ ...directory.owners[0], total: 1 }],
+        },
+      },
+    },
+    scopedMethods,
+  };
+}
+
+function previewCreate(peopleCount: number) {
+  mocks.transport.mockImplementationOnce(async ({ body }) => {
+    const { operationId } = environmentCreateDraftSchema.parse(body);
+    return {
+      status: 200,
+      text: JSON.stringify({
+        operationId,
+        previewRef: "bound-to-this-selection",
+        everywhere: [],
+        shared: [],
+        copied: [],
+        peopleCount,
+        roleCounts: { editor: peopleCount },
+        capabilities: ["read"],
+      }),
+    };
+  });
+}
+
+function creationReceipt(operationId: string) {
+  return {
+    kind: "applied",
+    operationId,
+    receiptId: operationId,
+    effectIds: [PRODUCTION_ID],
+    environmentId: PRODUCTION_ID,
+  };
+}
+
+function answerStatus() {
+  mocks.transport.mockImplementationOnce(async ({ body }) => {
+    const { operationId } = statusRequestSchema.parse(body);
+    return { status: 200, text: JSON.stringify(creationReceipt(operationId)) };
+  });
+}
+
+describe("traycer environment create", () => {
+  beforeEach(async () => {
+    const home = await mkdtemp(join(tmpdir(), "traycer-environment-create-"));
+    const override = vi.spyOn(paths, "cliHomeDir").mockReturnValue(home);
+    return async () => {
+      override.mockRestore();
+      await rm(home, { recursive: true, force: true });
+    };
+  });
+
+  it("previews me as the only Editor, submits that preview and prints the refreshed environment", async () => {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce(creationIdentity());
+    previewCreate(1);
+    mocks.transport.mockImplementationOnce(async ({ body }) => {
+      const { operationId } = environmentCreateSchema.parse(body);
+      return {
+        status: 200,
+        text: JSON.stringify(creationReceipt(operationId)),
+      };
+    });
+    const output = await buildEnvironmentCommand(CREATE)(makeCtx());
+    const requests = mocks.transport.mock.calls.map(([call]) => call);
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([
+      ["POST", AUTHN_BASE_URL + "/api/v3/environments/preview"],
+      ["POST", AUTHN_BASE_URL + "/api/v3/environments"],
+    ]);
+    const draft = environmentCreateDraftSchema.parse(requests[0].body);
+    expect(draft).toMatchObject({
+      actor: { personId: PERSON_ID, seatId: "seat", actingAs: null },
+      owner: TEAM_OWNER,
+      name: "Production",
+      expectedDirectoryRevision: "4",
+      audience: "chosen",
+      chosen: [],
+      copyFrom: null,
+      initialLimit: null,
+    });
+    expect(requests[1].body).toEqual({
+      ...draft,
+      previewRef: "bound-to-this-selection",
+    });
+    expect(output).toEqual({
+      data: {
+        environmentId: PRODUCTION_ID,
+        operationId: draft.operationId,
+        role: "editor",
+        name: "Production",
+        owner: TEAM_OWNER,
+        peopleCount: 1,
+      },
+      human: PRODUCTION_ID + "   Acme / Production    Editor · 1 member",
+      exitCode: 0,
+    });
+  });
+
+  it("checks the original receipt after both the create and first status answers are lost, even after the directory revision advances", async () => {
+    const before = creationIdentity();
+    const after = signedInUser({});
+    const directory = after.environments.directory;
+    if (!directory) throw new Error("Missing fixture directory");
+    const advanced = {
+      ...before,
+      user: {
+        ...after,
+        environments: {
+          ...after.environments,
+          directory: {
+            ...directory,
+            owners: directory.owners.map((row) => ({
+              ...row,
+              directoryRevision: "5",
+            })),
+            authorized: directory.authorized.map((row) => ({
+              ...row,
+              directoryRevision: "5",
+            })),
+          },
+        },
+      },
+    };
+    mocks.storedSignInAsAuthnTakesIt
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue(advanced);
+    previewCreate(1);
+    mocks.transport
+      .mockRejectedValueOnce(new Error("reply lost"))
+      .mockRejectedValueOnce(new Error("offline"));
+    const first = buildEnvironmentCommand(CREATE)(makeCtx());
+    await expect(first).rejects.toMatchObject({
+      code: "E_HOST_REQUEST_OUTCOME_UNKNOWN",
+    });
+    const { operationId, actor, fingerprint } = environmentCreateSchema.parse(
+      mocks.transport.mock.calls[1][0].body,
+    );
+    await expect(first).rejects.toMatchObject({
+      message: "traycer environment status " + operationId,
+      details: { operationId, kind: "unknown" },
+    });
+    answerStatus();
+    await expect(
+      buildEnvironmentCommand(CREATE)(makeCtx()),
+    ).resolves.toMatchObject({
+      data: { operationId, environmentId: PRODUCTION_ID },
+    });
+    answerStatus();
+    await expect(
+      buildEnvironmentCommand({ kind: "status", operationId })(makeCtx()),
+    ).resolves.toEqual({
+      data: creationReceipt(operationId),
+      human: operationId + "   applied",
+      exitCode: 0,
+    });
+    const requests = mocks.transport.mock.calls.slice(2).map(([call]) => ({
+      method: call.method,
+      url: call.url,
+      body: call.body,
+    }));
+    expect(requests).toEqual(
+      Array.from({ length: 3 }, () => ({
+        method: "POST",
+        url: AUTHN_BASE_URL + "/api/v3/environments/operations/status",
+        body: { operationId, actor, fingerprint },
+      })),
+    );
+  });
+
+  it("does not request the original receipt from a replacement seat", async () => {
+    const before = creationIdentity();
+    const replacement = creationIdentity();
+    replacement.user.environments.directory.owners[0].seatId = "replacement";
+    mocks.storedSignInAsAuthnTakesIt
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(replacement);
+    previewCreate(1);
+    mocks.transport
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockRejectedValueOnce(new Error("offline"));
+    await expect(
+      buildEnvironmentCommand(CREATE)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_HOST_REQUEST_OUTCOME_UNKNOWN" });
+    const { operationId } = environmentCreateSchema.parse(
+      mocks.transport.mock.calls[1][0].body,
+    );
+    await expect(
+      buildEnvironmentCommand({ kind: "status", operationId })(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(mocks.transport).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses the Personal owner with no seat when team is omitted", async () => {
+    const { scopedMethods } = creationIdentity();
+    const user = signedInUser({ includePersonalDefault: true });
+    const directory = user.environments.directory;
+    if (!directory) throw new Error("Missing fixture directory");
+    const owner = directory.owners.find(
+      (item) => item.owner.kind === "personal",
+    );
+    if (!owner) throw new Error("Missing Personal fixture");
+    const withRight = { ...owner, capabilities: ["createEnvironment"] };
+    const personal = directory.authorized.find(
+      (item) => item.owner.kind === "personal",
+    );
+    if (!personal) throw new Error("Missing Personal Default");
+    const next = {
+      ...personal,
+      environmentId: EXTRA_ID,
+      name: "Research",
+      orderKey: "b",
+      isDefault: false,
+    };
+    const before = {
+      ...user,
+      environments: {
+        ...user.environments,
+        directory: { ...directory, owners: [directory.owners[0], withRight] },
+      },
+    };
+    const after = {
+      ...user,
+      environments: {
+        ...user.environments,
+        directory: {
+          ...directory,
+          owners: [directory.owners[0], { ...withRight, total: 2 }],
+          authorized: [...directory.authorized, next],
+        },
+      },
+    };
+    mocks.storedSignInAsAuthnTakesIt
+      .mockResolvedValueOnce({ auth, scopedMethods, user: before })
+      .mockResolvedValueOnce({ auth, scopedMethods, user: after });
+    mocks.transport
+      .mockImplementationOnce(async ({ body }) => {
+        const { operationId } = environmentCreateDraftSchema.parse(body);
+        return {
+          status: 200,
+          text: JSON.stringify({
+            operationId,
+            previewRef: "personal-preview",
+            everywhere: [],
+            shared: [],
+            copied: [],
+            peopleCount: 1,
+            roleCounts: { owner: 1 },
+            capabilities: ["read"],
+          }),
+        };
+      })
+      .mockImplementationOnce(async ({ body }) => {
+        const { operationId } = environmentCreateSchema.parse(body);
+        return {
+          status: 200,
+          text: JSON.stringify({
+            ...creationReceipt(operationId),
+            environmentId: EXTRA_ID,
+            effectIds: [EXTRA_ID],
+          }),
+        };
+      });
+    const result = await buildEnvironmentCommand({
+      ...CREATE,
+      team: null,
+      name: "Research",
+    })(makeCtx());
+    expect(mocks.transport.mock.calls[1][0].body).toMatchObject({
+      owner: PERSONAL_OWNER,
+      actor: { personId: PERSON_ID, seatId: null, actingAs: null },
+      audience: "personal",
+      previewRef: "personal-preview",
+    });
+    expect(result.human).toBe(
+      EXTRA_ID + "   Personal / Research    Owner · 1 member",
+    );
+  });
+
+  it.each(CREATE_METHODS)(
+    "sends no preview or mutation without %s",
+    async (method) => {
+      const identity = creationIdentity();
+      identity.scopedMethods.delete(method);
+      mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce(identity);
+      await expect(
+        buildEnvironmentCommand(CREATE)(makeCtx()),
+      ).rejects.toMatchObject({
+        details: { kind: "upgradeRequired", capability: method },
+      });
+      expect(mocks.transport).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a missing owner right and a different membership choice before dispatch", async () => {
+    const identity = creationIdentity();
+    identity.user.environments.directory.owners[0].capabilities = [];
+    mocks.storedSignInAsAuthnTakesIt
+      .mockResolvedValueOnce(identity)
+      .mockResolvedValueOnce(creationIdentity());
+    await expect(
+      buildEnvironmentCommand(CREATE)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    await expect(
+      buildEnvironmentCommand({ ...CREATE, members: "everyone" })(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_INVALID_ARGUMENT" });
+    expect(mocks.transport).not.toHaveBeenCalled();
+  });
+
+  it("does not submit a preview that includes another person", async () => {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce(creationIdentity());
+    previewCreate(2);
+    await expect(
+      buildEnvironmentCommand(CREATE)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_CLOUD_UNREACHABLE" });
+    expect(mocks.transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces a stale preview without replaying a write", async () => {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce(creationIdentity());
+    previewCreate(1);
+    mocks.transport.mockResolvedValueOnce({ status: 409, text: null });
+    await expect(
+      buildEnvironmentCommand(CREATE)(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "stalePreview" } });
+    expect(mocks.transport).toHaveBeenCalledTimes(2);
   });
 });

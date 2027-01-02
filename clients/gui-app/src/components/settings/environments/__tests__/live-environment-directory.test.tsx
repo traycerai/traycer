@@ -1,3 +1,7 @@
+import {
+  environmentCreateDraftSchema,
+  environmentCreateSchema,
+} from "@traycer/protocol/environment/operation-codecs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -65,11 +69,13 @@ const auth = {
       },
     }),
   environmentCloud: vi.fn<() => EnvironmentCloud>(),
+  revalidateCurrentContextAfterInvalidation: vi.fn(),
 };
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({ auth }),
+  useAuthService: () => auth,
 }));
 
 const initialAuth = useAuthStore.getState();
@@ -79,6 +85,7 @@ afterEach(() => {
   useAuthStore.setState(initialAuth, true);
   useSettingsEnvironmentPickStore.setState(initialPick, true);
   auth.environmentCloud.mockReset();
+  auth.revalidateCurrentContextAfterInvalidation.mockReset();
 });
 
 it("keeps an unbound computer in Personal during Move and clears its label when placement no longer matches", async () => {
@@ -240,4 +247,158 @@ it("keeps the local Shell source when the checked Personal placement is pressed"
   fireEvent.click(screen.getByRole("button", { name: original.name }));
   expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(pick);
   expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
+});
+
+it("requires a fresh preview on edit and refreshes Personal after one confirmed create", async () => {
+  const id = "env_00000000000000000000000003";
+  const owner = {
+    ...page.owners[0],
+    capabilities: ["createEnvironment", "manageBilling"],
+  };
+  const metadata = {
+    userId: personal.userId,
+    username: "Meera",
+    directory: directoryPageSchema.parse({
+      ...page,
+      owners: [owner],
+      authorized: [
+        { ...original, capabilities: [...original.capabilities, "shareFrom"] },
+      ],
+    }),
+    scopedMethods: new Map([
+      ["scoped.environment.previewCreate", { major: 1, minor: 0 }],
+      ["scoped.environment.create", { major: 1, minor: 0 }],
+      ["scoped.operation.status", { major: 1, minor: 0 }],
+    ]),
+  };
+  useAuthStore.setState({ status: "signed-in", contextMetadata: metadata });
+  useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+  const service = fakeEnvironmentCloud(({ url, body }) => {
+    if (url.endsWith("/preview")) {
+      const draft = environmentCreateDraftSchema.parse(body);
+      return {
+        status: 200,
+        body: {
+          operationId: draft.operationId,
+          previewRef: "ref-" + draft.name,
+          everywhere: [{ kind: "connector", name: "Shared " + draft.name }],
+          shared: draft.copyFrom
+            ? [{ kind: "profile", name: "Work sign-in" }]
+            : [],
+          copied: draft.copyFrom ? ["shell", "setupScript"] : [],
+          peopleCount: 1,
+          roleCounts: { owner: 1 },
+          capabilities: [],
+        },
+      };
+    }
+    const input = environmentCreateSchema.parse(body);
+    return {
+      status: 200,
+      body: {
+        kind: "applied",
+        operationId: input.operationId,
+        receiptId: input.operationId,
+        effectIds: [id],
+        environmentId: id,
+      },
+    };
+  });
+  auth.environmentCloud.mockReturnValue(service.cloud);
+  auth.revalidateCurrentContextAfterInvalidation.mockImplementation(() => {
+    useAuthStore.setState({
+      contextMetadata: {
+        ...metadata,
+        directory: directoryPageSchema.parse({
+          ...page,
+          owners: [{ ...owner, total: 2, directoryRevision: "5" }],
+          authorized: [
+            { ...original, directoryRevision: "5" },
+            {
+              ...original,
+              environmentId: id,
+              name: "Projects",
+              isDefault: false,
+              orderKey: "b",
+              directoryRevision: "5",
+            },
+          ],
+        }),
+      },
+    });
+    return Promise.resolve({ kind: "valid" });
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <NamedSettingsProvider>
+          <LiveEnvironmentDirectory
+            computer={null}
+            controls={{
+              query: "",
+              preview: vi.fn(),
+              localRow: null,
+              remainingLocal: () => null,
+            }}
+          />
+        </NamedSettingsProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New environment" }));
+  const name = await screen.findByRole("textbox", { name: "Name" });
+  const submit = screen.getByRole("button", { name: "Create environment" });
+  async function changeName(value: string) {
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(name, { target: { value } });
+      expect(submit.hasAttribute("disabled")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await screen.findByText("Shared " + value);
+  }
+  await changeName("Draft");
+  expect(screen.queryByText("Work sign-in")).toBeNull();
+  fireEvent.click(
+    screen.getByRole("radio", { name: "Copy Default’s settings" }),
+  );
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  await changeName("Projects");
+  expect(screen.getByText("Work sign-in")).not.toBeNull();
+  expect(screen.getByText("Shell · Setup script")).not.toBeNull();
+  act(() => {
+    submit.click();
+    submit.click();
+  });
+  expect(await screen.findByRole("group", { name: "Projects" })).not.toBeNull();
+  expect(auth.revalidateCurrentContextAfterInvalidation).toHaveBeenCalledTimes(
+    1,
+  );
+  const [first, last, commit] = service.requests;
+  expect(service.requests).toHaveLength(3);
+  expect(first.url).toBe(last.url);
+  expect(last.url).toBe(
+    service.cloud.authnBaseUrl + "/api/v3/environments/preview",
+  );
+  expect(commit.url).toBe(service.cloud.authnBaseUrl + "/api/v3/environments");
+  expect(commit.body).toEqual({
+    ...environmentCreateDraftSchema.parse(last.body),
+    previewRef: "ref-Projects",
+  });
+  expect(commit.body).toMatchObject({
+    name: "Projects",
+    copyFrom: { environmentId: original.environmentId },
+    owner: personal,
+    actor: { personId: "person", seatId: null },
+    audience: "personal",
+    chosen: [],
+    initialLimit: null,
+  });
 });
