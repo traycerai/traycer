@@ -1,5 +1,8 @@
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
+import { readChatRenameHome } from "./read-chat-rename-home";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
@@ -76,12 +79,20 @@ export function useTabRenameEditor(artifactId: string | null): TabRenameEditor {
 // Shared across panes editing the same host-bound agent; cleared on settlement.
 const snapshotRenames = new Map<string, symbol>();
 
-function matchesProjectedChatHost(
+function chatRenameRoute(
   state: OpenEpicState,
   tab: EpicCanvasTileRef,
-): boolean {
-  const projectedHostId = state.chats.byId[tab.id]?.hostId ?? tab.hostId;
-  return projectedHostId === tab.hostId;
+): "other-host" | "ready" | "read" | "refused" {
+  const chatsById = state.chats.byId;
+  const row = chatRow(chatsById, tab.id);
+  // A same-id clone cannot decide this tab's route or receive its overlay.
+  if ((row?.hostId ?? tab.hostId) !== tab.hostId) return "other-host";
+  if (
+    resolveChatWriteRoute({ chatsById, isChatRow: true, nodeId: tab.id }) ===
+    "registry-rpc"
+  )
+    return "ready";
+  return row?.docResident === null ? "read" : "refused";
 }
 
 /**
@@ -197,6 +208,13 @@ export function useRenameCanvasTabCommit(
 ) => Promise<boolean> {
   const epicHandle = useMaybeOpenEpicHandle();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
+  // The resolver is fresh each render. Keep the commit shared by all the
+  // tabs stable when selection changes, and resolve the owner at the press.
+  const resolveOwner = useEpicRecordMutationClient();
+  const ownerClient = useRef(resolveOwner);
+  useLayoutEffect(() => {
+    ownerClient.current = resolveOwner;
+  }, [resolveOwner]);
   const { mutateAsync: renameChat } = useEpicRenameChat();
   // `null`, same reason as the mobile twin: the tab this commits for is an
   // argument to the returned callback, and no caller reads `isPending`.
@@ -262,32 +280,11 @@ export function useRenameCanvasTabCommit(
         );
         return written;
       }
-      // A same-id clone on another host must not receive this rename overlay.
-      const matchesProjection = matchesProjectedChatHost(
-        epicHandle.store.getState(),
-        tab,
-      );
-      // Last line for a chat the host's chat store cannot address, or whose
-      // computer cannot take the rename (`readHostCannotTakeWrite` on the
-      // tab's host, where the rename is sent). The tab strip opens no editor
-      // in the second case; the sidebar and switcher entries are disabled in
-      // both.
-      // Nothing is sent and nothing is written to the doc - on a host with a
-      // record plane the doc is not the authority, so a local write loses to
-      // record-wins on the next answer - and no overlay stamp is taken, since
-      // an optimistic patch for a mutation that is never sent is a row that
-      // renames and then snaps back.
-      if (
-        (matchesProjection &&
-          resolveChatWriteRoute({
-            chatsById: epicHandle.store.getState().chats.byId,
-            isChatRow: true,
-            nodeId: id,
-          }) === "unavailable") ||
-        readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot)
-      ) {
+      if (readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot))
         return false;
-      }
+      const route = chatRenameRoute(epicHandle.store.getState(), tab);
+      if (route === "refused") return false;
+      const needsHome = route === "read";
       // When the projection matches, show the rename through its overlay.
       // That also works for registry-backed chats without a doc row.
       // AWAITED: the overlay stamp is minted by the worker's queue now, so the
@@ -305,15 +302,33 @@ export function useRenameCanvasTabCommit(
           snapshotRenames.delete(snapshotKey);
         }
       };
-      const requestId = matchesProjection
-        ? await epicHandle.store
-            .getState()
-            .beginRenameMutation(id, trimmed)
-            .catch((error: unknown) => {
-              clearSnapshotRename();
-              throw error;
-            })
+      // Claim the press before the read so a slow answer cannot dispatch
+      // an older name over a later press, including one already writable.
+      const proof = needsHome
+        ? await readChatRenameHome(
+            epicHandle,
+            ownerClient.current(tab),
+            epicId,
+            tab,
+          )
         : null;
+      const refused = () =>
+        needsHome &&
+        (snapshotRenames.get(snapshotKey) !== snapshotToken || !proof?.());
+      if (refused()) {
+        clearSnapshotRename();
+        return false;
+      }
+      const requestId =
+        route !== "other-host"
+          ? await epicHandle.store
+              .getState()
+              .beginRenameMutation(id, trimmed)
+              .catch((error: unknown) => {
+                clearSnapshotRename();
+                throw error;
+              })
+          : null;
       // Retire rides the `mutateAsync` PROMISE, never a per-call `onSettled`:
       // TanStack drops mutate-level callbacks when the component unmounts
       // before settle, and a second `mutate()` on the same observer replaces
@@ -362,6 +377,11 @@ export function useRenameCanvasTabCommit(
       const failed = async (): Promise<void> => {
         await retire("failed");
       };
+      if (refused()) {
+        clearSnapshotRename();
+        await failed();
+        return false;
+      }
       // The host's verdict is the RPC's alone; a later fault settling the
       // overlay or the snapshot does not unsay it.
       const written: Promise<boolean> = renameChat({
