@@ -4,7 +4,7 @@ import {
   useLayoutStore,
   DEFAULT_LAYOUT_SNAPSHOT,
 } from "@/stores/layout/layout-store";
-import { useState, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   afterEach,
@@ -66,6 +66,14 @@ const HOST = "host-bubble-more";
 const BOT = "bot-1";
 
 const mobile = vi.hoisted(() => ({ phone: false }));
+// A bubble's actions are drawn when the page is idle, which it is here at once.
+vi.mock("@/lib/when-idle", () => ({
+  whenIdle: (run: () => void) => {
+    run();
+    return () => undefined;
+  },
+}));
+
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mobile.phone,
 }));
@@ -357,12 +365,12 @@ function eightFrames(move: () => void): void {
 
 /** A bubble as the conversation draws one in its touch layer, with its actions. */
 function TappableBubble(props: { readonly words: string }): ReactNode {
-  const [bubble, setBubble] = useState<HTMLElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
   const bindBubble = (el: HTMLDivElement | null): void => {
     if (el !== null) {
       el.getBoundingClientRect = () => new DOMRect(16, bubbleTop, 200, 40);
     }
-    setBubble(el);
+    bubbleRef.current = el;
   };
   return (
     <div data-courier-bubble-group="">
@@ -371,7 +379,7 @@ function TappableBubble(props: { readonly words: string }): ReactNode {
       </div>
       <CourierBubbleLine
         align="end"
-        bubble={bubble}
+        bubbleRef={bubbleRef}
         actions={
           <CourierBubbleActions
             scope={SCOPE}

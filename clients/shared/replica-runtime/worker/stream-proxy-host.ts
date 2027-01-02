@@ -477,7 +477,11 @@ export function createStreamProxyHost(
             withParamsProvider,
             requiredStateVersion,
             stateSelectionCycle,
+            stateAheadOfStatus,
           } = event.open;
+          const namesStateLine = (status: StatusSelectionProof): boolean =>
+            status.stateMajor === requiredStateVersion?.major &&
+            requiredStateVersion.minor >= status.minStateMinor;
           if (!isCarriedMethod(method)) {
             refuseOpen(
               streamId,
@@ -531,10 +535,11 @@ export function createStreamProxyHost(
               // Main can re-link before the worker processes the status loss.
               // Check its actual status subscription at the physical send.
               () =>
-                stateSelectionCycle !== undefined &&
-                currentStatus?.cycle === stateSelectionCycle &&
-                currentStatus.stateMajor === requiredStateVersion?.major &&
-                requiredStateVersion.minor >= currentStatus.minStateMinor,
+                currentStatus === null
+                  ? stateAheadOfStatus === true
+                  : (stateAheadOfStatus === true ||
+                      currentStatus.cycle === stateSelectionCycle) &&
+                    namesStateLine(currentStatus),
               () =>
                 push(
                   { kind: "stream/state-declaration", streamId },

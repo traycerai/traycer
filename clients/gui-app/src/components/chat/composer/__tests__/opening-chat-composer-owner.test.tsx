@@ -8,11 +8,14 @@ import { ComposerStartupTileContext } from "../composer-startup-text-context";
 import { OpeningComposerContext } from "../opening-chat-composer-context";
 import {
   ChatComposerInSlot,
+  ChatLowerDock,
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
 } from "../opening-chat-composer";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import { CHAT_LOAD_DEADLINE_MS } from "@/components/epic-canvas/renderers/chat-pre-content";
+import type { ChatPeerState } from "@/lib/chats/chat-peer-state";
 import type { ChatComposerProps } from "../chat-composer";
 import type { OpeningComposerOwner } from "../opening-chat-composer-context";
 
@@ -44,6 +47,15 @@ vi.mock("../chat-composer", () => ({
       />
     );
   },
+}));
+
+/** What is known of the computer the chat belongs to. */
+const computer = vi.hoisted((): { state: ChatPeerState } => ({
+  state: "legacy",
+}));
+vi.mock(import("@/lib/chats/chat-peer-state"), async (original) => ({
+  ...(await original()),
+  useChatPeer: () => ({ state: computer.state, held: false }),
 }));
 
 const HOST_ID = "host-opening-owner";
@@ -122,6 +134,7 @@ function openingChat(withLiveBox: boolean): ReactNode {
     <TabHostContext value={HOST_ID}>
       <ComposerStartupTileContext value={TILE}>
         <OpeningChatComposerOwner
+          returning={false}
           tile={TILE}
           topJoin={null}
           hostId={HOST_ID}
@@ -148,6 +161,45 @@ function ownerNow(): OpeningComposerOwner {
   return seen.owner;
 }
 
+/** A chat that comes from the cloud's copy first, then from its computer. */
+function BoxOverCopy(props: { readonly fromComputer: boolean }): ReactNode {
+  return (
+    <TabHostContext value={HOST_ID}>
+      <OpeningChatComposerOwner
+        returning
+        tile={TILE}
+        topJoin={null}
+        hostId={HOST_ID}
+        preLive={PRE_LIVE}
+        routeMatches
+        presented
+        liveReadOnly={false}
+        composing={false}
+      >
+        <ChatLowerDock
+          tile={TILE}
+          onElement={() => undefined}
+          useOpeningDock={props.fromComputer}
+        >
+          <div data-lower-rows="">
+            {props.fromComputer ? (
+              <ComposerStartupTileContext value={TILE}>
+                <LiveBox />
+              </ComposerStartupTileContext>
+            ) : null}
+          </div>
+        </ChatLowerDock>
+      </OpeningChatComposerOwner>
+    </TabHostContext>
+  );
+}
+
+function copyRowsInert(container: HTMLElement): boolean {
+  const rows = container.querySelector("[data-lower-rows]");
+  expect(rows).not.toBeNull();
+  return rows?.closest("[inert]") !== null;
+}
+
 function earlyBoxes(container: HTMLElement): number {
   return container.querySelectorAll('[data-chat-composer="early"]').length;
 }
@@ -158,6 +210,8 @@ function liveBoxes(container: HTMLElement): number {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  computer.state = "legacy";
   seen.owner = null;
 });
 
@@ -196,6 +250,52 @@ describe("OpeningChatComposerOwner's early box", () => {
     });
 
     expect(earlyBoxes(container)).toBe(0);
+  });
+
+  it.each(["offline", "dropped"] as const)(
+    "stays over a cloud copy's rows while the chat's computer can still come, and ends for good once it is %s",
+    (away) => {
+      computer.state = "connecting";
+      const view = render(<BoxOverCopy fromComputer={false} />);
+      expect(earlyBoxes(view.container)).toBe(1);
+      expect(copyRowsInert(view.container)).toBe(true);
+
+      computer.state = away;
+      view.rerender(<BoxOverCopy fromComputer={false} />);
+      expect(earlyBoxes(view.container)).toBe(0);
+      expect(copyRowsInert(view.container)).toBe(false);
+
+      computer.state = "connecting";
+      view.rerender(<BoxOverCopy fromComputer={false} />);
+      expect(earlyBoxes(view.container)).toBe(0);
+      expect(copyRowsInert(view.container)).toBe(false);
+    },
+  );
+
+  it("is the box the computer's own chat takes over after the copy", () => {
+    computer.state = "connecting";
+    const view = render(<BoxOverCopy fromComputer={false} />);
+    const box = view.container.querySelector('[data-chat-composer="early"]');
+    expect(box).not.toBeNull();
+
+    computer.state = "ready";
+    view.rerender(<BoxOverCopy fromComputer={false} />);
+    view.rerender(<BoxOverCopy fromComputer />);
+
+    expect(view.container.querySelector('[data-chat-composer="live"]')).toBe(
+      box,
+    );
+  });
+
+  it("does not wait for the computer past the chat's loading deadline", () => {
+    vi.useFakeTimers();
+    computer.state = "connecting";
+    const { container } = render(<BoxOverCopy fromComputer={false} />);
+    act(() => {
+      vi.advanceTimersByTime(CHAT_LOAD_DEADLINE_MS);
+    });
+    expect(earlyBoxes(container)).toBe(0);
+    expect(copyRowsInert(container)).toBe(false);
   });
 
   it("is replaced by the live chat's box once it registers, and that box stays when its lower rows are drawn", () => {

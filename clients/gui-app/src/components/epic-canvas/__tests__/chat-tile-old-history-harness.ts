@@ -325,7 +325,9 @@ export function hostQueuesAndFolds(): void {
 }
 
 /** A view choice this device stored for `chatId`, or `null` when it stored none. */
-export function storedViewChoice(chatId: string): "detailed" | "conversation" | null {
+export function storedViewChoice(
+  chatId: string,
+): "detailed" | "conversation" | null {
   const raw = localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView));
   if (raw === null) return null;
   const parsed: unknown = JSON.parse(raw);

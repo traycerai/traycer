@@ -32,6 +32,7 @@ import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";
 import { MobileAppStatusBar } from "@/components/layout/status-bar/mobile-app-status-bar";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
+import { PressedTasks } from "@/components/layout/pressed-tasks";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { MigrationRunController } from "@/components/migration/migration-run-controller";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
@@ -41,6 +42,7 @@ import { useChatForkEventQuery } from "@/hooks/chats/use-chat-fork-queries";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
+import { isWebApp } from "@/lib/mobile-app";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 
 interface AppShellProps {
@@ -144,6 +146,7 @@ function AppShellBody(props: AppShellProps) {
                 <TopLevelSurfaceActivationProvider>
                   <TopLevelTabHost />
                 </TopLevelSurfaceActivationProvider>
+                {isWebApp() ? <PressedTasks /> : null}
                 <div
                   className="pointer-events-none absolute inset-0 flex h-full min-h-0 flex-col [&>*]:pointer-events-auto"
                   data-testid="route-adapter-layer"

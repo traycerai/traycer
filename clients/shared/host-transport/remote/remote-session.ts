@@ -9,6 +9,7 @@ import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-sel
 import {
   RemoteSession as ProtocolRemoteSession,
   type IRemoteSession,
+  type KeptHostHello,
   type LocalSessionOptions as ProtocolLocalSessionOptions,
   type PoolSessionOptions as ProtocolPoolSessionOptions,
   type RemoteSessionEvidence,
@@ -61,7 +62,7 @@ import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "./config";
 import type { RowConfirmationAttach } from "../row-confirmation";
 
-export type { IRemoteSession, SessionLivenessProbe };
+export type { IRemoteSession, KeptHostHello, SessionLivenessProbe };
 
 /**
  * The desktop client's liveness probe: the method a silence candidate sends to

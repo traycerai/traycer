@@ -8,8 +8,8 @@ import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { EpicSessionProvider } from "@/providers/epic-session-provider";
 
 /**
- * Holds a task open for a window over Settings, as the task's tab would, for
- * as long as it is drawn. `holderId` must be unique across windows.
+ * Holds a task open without its tab, such as for a window over Settings, for as
+ * long as it is drawn. `holderId` must be unique across windows.
  */
 export function HeldTaskSession(props: {
   readonly taskId: string;

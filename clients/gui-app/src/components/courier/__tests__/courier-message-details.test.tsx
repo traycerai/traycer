@@ -51,6 +51,14 @@ import type {
   MessageSegment,
 } from "@/stores/composer/chat-store";
 
+// A bubble's actions are drawn when the page is idle, which it is here at once.
+vi.mock("@/lib/when-idle", () => ({
+  whenIdle: (run: () => void) => {
+    run();
+    return () => undefined;
+  },
+}));
+
 /**
  * The "i" on a bot's bubble opens the card the Detailed view's turn footer
  * would show, plus the bubble's own send time and a way into the Detailed view

@@ -16,27 +16,33 @@ const cursorSchema = lazySchema(() =>
 );
 const millisSchema = lazySchema(() => z.number().int().nonnegative());
 
-const identitySchema = lazySchema(() =>
+export const archivedChatIdentitySchema = lazySchema(() =>
   z.strictObject({
     chatId: idSchema,
     ownerUserId: idSchema,
     originHostId: idSchema,
   }),
 );
-export type ArchivedChatIdentity = z.infer<typeof identitySchema>;
+export type ArchivedChatIdentity = z.infer<typeof archivedChatIdentitySchema>;
 
 export function archivedChatIdentityKey(chat: ArchivedChatIdentity): string {
   return JSON.stringify([chat.chatId, chat.ownerUserId, chat.originHostId]);
 }
 
-const groupSchema = lazySchema(() =>
+export const archivedChatGroupSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("bots") }),
-    z.strictObject({ kind: z.literal("threads"), parent: identitySchema }),
-    z.strictObject({ kind: z.literal("workers"), parent: identitySchema }),
+    z.strictObject({
+      kind: z.literal("threads"),
+      parent: archivedChatIdentitySchema,
+    }),
+    z.strictObject({
+      kind: z.literal("workers"),
+      parent: archivedChatIdentitySchema,
+    }),
   ]),
 );
-export type ArchivedChatGroup = z.infer<typeof groupSchema>;
+export type ArchivedChatGroup = z.infer<typeof archivedChatGroupSchema>;
 
 export function archivedChatGroupKey(group: ArchivedChatGroup): string {
   return group.kind === "bots"
@@ -54,7 +60,7 @@ export const archivedChatPagesRequestSchema = lazySchema(() =>
     z.strictObject({
       ...taskShape,
       kind: z.literal("window"),
-      group: groupSchema,
+      group: archivedChatGroupSchema,
       limit: z.number().int().min(1).max(ARCHIVED_CHAT_MAX_WINDOW_ROWS),
       position: z.discriminatedUnion("kind", [
         z.strictObject({
@@ -68,7 +74,7 @@ export const archivedChatPagesRequestSchema = lazySchema(() =>
       ...taskShape,
       kind: z.literal("counts"),
       groups: z
-        .array(groupSchema)
+        .array(archivedChatGroupSchema)
         .min(1)
         .max(ARCHIVED_CHAT_MAX_GROUPS)
         .refine(
@@ -84,7 +90,7 @@ export type ArchivedChatPagesRequest = z.infer<
 >;
 
 const rowSchema = lazySchema(() =>
-  identitySchema.extend({
+  archivedChatIdentitySchema.extend({
     kind: z.enum(["bot", "thread", "worker"]),
     title: z
       .string()
@@ -101,10 +107,13 @@ const countSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.strictObject({
       kind: z.literal("count"),
-      group: groupSchema,
+      group: archivedChatGroupSchema,
       count: z.number().int().nonnegative(),
     }),
-    z.strictObject({ kind: z.literal("incomplete"), group: groupSchema }),
+    z.strictObject({
+      kind: z.literal("incomplete"),
+      group: archivedChatGroupSchema,
+    }),
   ]),
 );
 
@@ -113,11 +122,14 @@ export const archivedChatPagesResponseSchema = lazySchema(() =>
     .discriminatedUnion("kind", [
       z.strictObject({
         kind: z.literal("window"),
-        group: groupSchema,
+        group: archivedChatGroupSchema,
         rows: z.array(rowSchema).max(ARCHIVED_CHAT_MAX_WINDOW_ROWS),
         next: cursorSchema.nullable(),
       }),
-      z.strictObject({ kind: z.literal("incomplete"), group: groupSchema }),
+      z.strictObject({
+        kind: z.literal("incomplete"),
+        group: archivedChatGroupSchema,
+      }),
       z.strictObject({
         kind: z.literal("counts"),
         counts: z.array(countSchema).min(1).max(ARCHIVED_CHAT_MAX_GROUPS),

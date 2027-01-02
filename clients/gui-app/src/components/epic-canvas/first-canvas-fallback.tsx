@@ -57,6 +57,8 @@ import {
   resolveMergedActiveSelection,
 } from "./canvas/merged-active-selection";
 import { ChatWaitLine } from "./first-chat-wait";
+import { useReturningBox } from "./hooks/use-returning-box";
+import { TileSurfaceSlot } from "./surface-host/tile-surface-slot";
 
 function selected(canvas: EpicCanvasState, pane: TilePane) {
   const id = resolveActivePaneTab(pane.activeTabId, pane.tabInstanceIds);
@@ -87,7 +89,23 @@ export function SavedPane(props: {
     scope?.tabId ?? "",
     pending && props.engaged,
   );
-  return pending ? <ChatWaitLine /> : <CanvasSkeleton />;
+  const returning = useReturningBox(scope?.epicId ?? null, props.tile) !== null;
+  if (!pending) return <CanvasSkeleton />;
+  if (!returning || props.tile === null || scope === null)
+    return <ChatWaitLine />;
+  // The next pane's own slot takes the message box over where it stands. Both
+  // stand in their first commit: a box hidden for one frame loses its focus,
+  // and the letter typed in it.
+  return (
+    <TileSurfaceSlot
+      node={props.tile}
+      epicId={scope.epicId}
+      paneId={props.paneId}
+      viewTabId={scope.tabId}
+      tabSelected
+      canvasPaneActive={props.engaged}
+    />
+  );
 }
 
 const MergedContext = createContext<EpicCanvasState | null>(null);

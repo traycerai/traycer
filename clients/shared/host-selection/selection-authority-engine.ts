@@ -420,7 +420,7 @@ interface LiveSessionRecord {
   signInDisputed: boolean;
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
-  readonly hostInstanceId: string | null | undefined;
+  hostInstanceId: string | null | undefined;
 }
 
 /**
@@ -1369,12 +1369,27 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         announcement.hostId,
         announcement.sessionId,
       );
-      this.onHostProvedAlive(
-        announcement.hostId,
-        announcement.hostInstanceId,
-        true,
-      );
+      this.onSessionOpened(announcement);
     }
+  }
+
+  /**
+   * A relay session that names no process was announced before its host
+   * answered: it says nothing yet about the host, so what is known against the
+   * host stands until the session is named.
+   */
+  private onSessionOpened(
+    session: Pick<
+      LiveSessionAnnouncement,
+      "hostId" | "transportKind" | "hostInstanceId"
+    >,
+  ): void {
+    if (
+      session.transportKind === "remote-relay" &&
+      session.hostInstanceId === undefined
+    )
+      return;
+    this.onHostProvedAlive(session.hostId, session.hostInstanceId, true);
   }
 
   /**
@@ -1893,7 +1908,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (attachment.tombstonedSessionIds.has(report.sessionId)) return;
-    if (attachment.sessions.has(report.sessionId)) return;
+    const known = attachment.sessions.get(report.sessionId);
+    if (known !== undefined) {
+      // Named a second time once the host process behind it has answered.
+      if (known.hostInstanceId !== undefined) return;
+      if (report.hostInstanceId === undefined) return;
+      known.hostInstanceId = report.hostInstanceId;
+      this.onHostProvedAlive(report.hostId, report.hostInstanceId, true);
+      return;
+    }
     attachment.sessions.set(report.sessionId, {
       hostSignIn: report.hostSignIn,
       signInDisputed: false,
@@ -1909,7 +1932,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     this.observeSession(attachment, report.hostId, report.sessionId);
-    this.onHostProvedAlive(report.hostId, report.hostInstanceId, true);
+    this.onSessionOpened(report);
   }
 
   private ingestCompat(

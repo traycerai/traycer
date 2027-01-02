@@ -765,6 +765,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.replyToCommentThread",
       "epic.retryMigration",
       "epic.revokeCollaborator",
+      "epic.searchChatTitles",
       "epic.setCommentThreadResolved",
       "epic.setPinned",
       "epic.updateArtifactShare",

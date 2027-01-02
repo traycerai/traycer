@@ -4,6 +4,7 @@
  * given set of shell capabilities, what they are called, and how one running
  * export gates all of them.
  */
+import "@/components/usage-analytics/__tests__/preload-echarts";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";

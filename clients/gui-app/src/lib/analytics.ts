@@ -1,4 +1,7 @@
-import posthog, { type CaptureResult, type PostHogConfig } from "posthog-js";
+import posthog, {
+  type CaptureResult,
+  type PostHogConfig,
+} from "posthog-js/dist/module.slim";
 import {
   HOST_LOSS_REASONS,
   type HostLossReason,

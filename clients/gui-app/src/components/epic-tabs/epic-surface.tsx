@@ -9,6 +9,7 @@ import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sideba
 import { EpicSurfaceContainerContext } from "@/components/epic-tabs/epic-surface-container-context";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useRetireImportedUnseen } from "@/hooks/session-import/use-retire-imported-unseen";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { EpicSurfaceRoute } from "@/components/epic-tabs/epic-surface-route";
@@ -23,7 +24,7 @@ import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/brow
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { TaskChatsWindowMount } from "@/components/chat-role-change/task-chats-window";
-import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { BotSettingsWindow } from "@/components/task-bots/bot-settings-window";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
 import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { cn } from "@/lib/utils";
@@ -41,6 +42,8 @@ interface EpicSurfaceProps {
  * are small and ask for themselves (`EpicSurfaceRoute`, `usePaneVisible`).
  */
 export function EpicSurface(props: EpicSurfaceProps) {
+  // Every open path - list click, palette, deep link - mounts this surface.
+  useRetireImportedUnseen(props.epicId);
   const isMobile = useIsMobileViewport();
   const inTopLevelSplit = useEpicTabInTopLevelSplit(props.tabId);
   const inSideBySide = !isMobile && inTopLevelSplit;
@@ -149,9 +152,7 @@ function SurfaceBotSettingsDialog(props: {
   const { focused } = useTabSurfaceActivity();
   const onOwnRoute = useEpicSurfaceAddress() !== null;
   const usageActive = focused && onOwnRoute;
-  return (
-    <BotSettingsDialogMount epicId={props.epicId} usageActive={usageActive} />
-  );
+  return <BotSettingsWindow epicId={props.epicId} usageActive={usageActive} />;
 }
 
 /**

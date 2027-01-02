@@ -29,11 +29,13 @@ import {
   type TombstonedProfileResolver,
 } from "@/components/chat/use-tombstoned-profile-label";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { CHAT_LOAD_DEADLINE_MS } from "@/components/epic-canvas/renderers/chat-pre-content";
 import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
 import {
   TabHostContext,
   useTabHostId,
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useMobileQuestionEditingForTile } from "@/hooks/ui/use-mobile-question-editing";
 import {
   PaneActivationFocusIntentContext,
@@ -61,6 +63,7 @@ import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer
 import { SurfaceActivityContext } from "@/components/home/composer/surface-activity-context-internal";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatPeer } from "@/lib/chats/chat-peer-state";
 import type { OpeningBinding } from "./opening-chat-composer-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
@@ -193,7 +196,12 @@ export type OpeningComposerPreLive = Pick<
   | "activeTurnStatus"
   | "stopDisabled"
 > &
-  Partial<Pick<ChatComposerProps, "onStopTurn" | "queueWhileStopping">>;
+  Partial<
+    Pick<
+      ChatComposerProps,
+      "awaitsAccess" | "onStopTurn" | "queueWhileStopping"
+    >
+  >;
 
 /**
  * The dock a new task's chat record owns from before its task opens: the
@@ -205,6 +213,7 @@ export type OpeningComposerPreLive = Pick<
 export function OpeningChatComposerOwner(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  readonly returning: boolean;
   /** The box before the live chat draws its own; `null` draws none. */
   readonly preLive: OpeningComposerPreLive | null;
   /** What the record's dock stands on that box's top edge. */
@@ -219,26 +228,29 @@ export function OpeningChatComposerOwner(props: {
   readonly composing: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { tile, hostId } = props;
+  const { tile, hostId, returning } = props;
   const [live, setLive] = useState<LiveOpeningComposerSlot | null>(null);
   // The early box ends for good once the live chat's box takes its place, or
   // the live chat rules out a person's message: a terminal refusal, or lower
   // rows drawn with no message box among them (an agent's chat).
   const [earlyEnded, setEarlyEnded] = useState(false);
   if (live !== null && !earlyEnded) setEarlyEnded(true);
+  const earlyBox = props.preLive !== null && !earlyEnded;
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const binding = useMemo<OpeningBinding>(
     () => ({
       tile,
       hostId,
+      returning,
     }),
-    [hostId, tile],
+    [hostId, returning, tile],
   );
   const owner = useMemo<OpeningComposerOwner>(
     () => ({
       binding,
       acceptsLiveSlot: props.routeMatches,
+      earlyBox,
       dock,
       dockRows,
       clear: (id) =>
@@ -246,7 +258,7 @@ export function OpeningChatComposerOwner(props: {
       update: (next) => setLive((previous) => sameLiveSlot(previous, next)),
       lowerRowsDrawn: () => setEarlyEnded(true),
     }),
-    [binding, dock, dockRows, props.routeMatches],
+    [binding, dock, dockRows, earlyBox, props.routeMatches],
   );
   const inherited = useComposerSlotContexts();
   const liveInert = live !== null && props.liveReadOnly && !props.composing;
@@ -527,7 +539,7 @@ export function ChatLowerDock(props: {
       </OpeningLowerRows>
     );
   }
-  return (
+  const dock = (
     <div
       ref={onElement}
       // Reserve the transcript's scrollbar gutter in both dock layouts so
@@ -538,6 +550,44 @@ export function ChatLowerDock(props: {
       data-chat-lower-surfaces-overlay=""
     >
       <OpeningComposerContext value={null}>{children}</OpeningComposerContext>
+    </div>
+  );
+  return matchesOpeningTile(owner, tile) ? (
+    <LowerRowsUnderBox owner={owner}>{dock}</LowerRowsUnderBox>
+  ) : (
+    dock
+  );
+}
+
+/**
+ * Lower rows the chat draws in a dock of its own, where the early box stands:
+ * a copy from the cloud does. While the chat's computer can still come, the box
+ * is kept for it with what is typed there, and covers the copy's rows.
+ */
+function LowerRowsUnderBox(props: {
+  readonly owner: OpeningComposerOwner;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { owner, children } = props;
+  const { hostId, tile } = owner.binding;
+  const { epicId, chatId } = tile;
+  const { state } = useChatPeer({ hostId, epicId, chatId });
+  const comes =
+    owner.earlyBox &&
+    state !== "offline" &&
+    state !== "dropped" &&
+    state !== "legacy";
+  const late = useLoadDeadline(
+    comes ? JSON.stringify([hostId, tile]) : null,
+    CHAT_LOAD_DEADLINE_MS,
+  );
+  const waits = comes && !late;
+  useLayoutEffect(() => {
+    if (!waits) owner.lowerRowsDrawn();
+  }, [owner, waits]);
+  return (
+    <div className={cn("contents", waits && "invisible")} inert={waits}>
+      {children}
     </div>
   );
 }

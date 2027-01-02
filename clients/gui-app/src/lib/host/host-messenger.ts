@@ -65,6 +65,7 @@ import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { dialTraceFor } from "@/lib/host/dial-trace";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
+import { keptHostHello } from "@/lib/host/kept-host-hello";
 import {
   getWindowLineageId,
   nextPoolConnectionLineageId,
@@ -241,6 +242,7 @@ export function buildRawHostMessengerForTarget<
       showsLocalRecordStalled: true,
       takesOwnDeleteVerdict: true,
       readsProfileRefusalCodes: true,
+      keptHello: keptHostHello(params.userId, params.target.hostId),
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,

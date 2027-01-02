@@ -37,7 +37,16 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { inspectorPanel as lateInspector } from "@/components/late-parts";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { LayoutEditor } from "@/components/layout-editor/layout-editor";
@@ -234,6 +243,8 @@ function openAppearance(): void {
     hostId: null,
   });
 }
+
+beforeAll(() => lateInspector.preload());
 
 beforeEach(() => {
   resetSettingsPage();

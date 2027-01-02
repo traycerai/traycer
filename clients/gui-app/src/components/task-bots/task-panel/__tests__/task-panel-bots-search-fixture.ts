@@ -1,9 +1,9 @@
 import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
 import { QueryClient } from "@tanstack/react-query";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -53,6 +53,7 @@ import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { TeammateTaskBot } from "../teammate-task-chats";
@@ -290,6 +291,35 @@ export async function enterQuery(user: UserEvent, text: string): Promise<void> {
   await user.paste(text);
 }
 
+export function setMessageMatches(
+  messages: ReadonlyArray<ChatSearchMessageMatch>,
+): void {
+  panel.searchHandler = () => answer(messages);
+}
+
+export async function answeredQuery(query: string): Promise<void> {
+  await waitFor(() => {
+    expect(requests.some((request) => request.query === query)).toBe(true);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+export function resultNamed(name: string | RegExp): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+export function sidePaneChatIds(): string[] {
+  const canvasStore = useEpicCanvasStore.getState();
+  const canvas = canvasStore.canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error("the task has no canvas");
+  const pane = findPaneByRole(canvas.root, "threads");
+  if (pane === null) return [];
+  return pane.tabInstanceIds.flatMap((instanceId) => {
+    const tile = canvas.tilesByInstanceId[instanceId];
+    return tile === undefined ? [] : [tile.id];
+  });
+}
+
 beforeEach(async () => {
   __resetTabNavigationControllerForTesting();
   __resetTabSyncCoordinatorForTesting();
@@ -395,6 +425,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  act(() => deferredSearch.setHeldQuery(null));
+  act(() => debouncedSearch.setHeldQuery(null));
   cleanup();
   disposeAllChatSessions();
   coolAllEpics();

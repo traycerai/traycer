@@ -6,10 +6,29 @@ const EPIC_MODULES = [
   "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
 ];
 
+const WEB_TASK_MODULES = [
+  "@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker",
+  "shiki/core",
+];
+
 const WEB_MODULES = [
   ...EPIC_MODULES,
   "@/components/home/landing-draft-surface",
   "@/providers/draft-surface-provider",
+  ...WEB_TASK_MODULES,
+];
+
+const LATE_PARTS = [
+  "@/components/layout-editor/inspector/inspector-panel",
+  "@/components/layout-editor/ghost-depiction",
+  "@/components/task-bots/bot-settings-dialog",
+  "@/components/composer/drafts/drafts-dialog",
+  "@/components/factory-dashboard/task-dashboard-dialog",
+  "@/components/epic-canvas/panels/epic-usage-dialog",
+  "@/components/usage-analytics/echarts-chart",
+  "@/components/epic-canvas/renderers/browser-session-tile",
+  "@/components/home/terminal-panel/landing-browser-tile",
+  "@/components/epic-canvas/renderers/comm-graph-tile",
 ];
 
 const DESKTOP_MODULES = [
@@ -21,13 +40,16 @@ const DESKTOP_MODULES = [
   "@/components/epics/history-modal-content",
   "@/components/settings/settings-modal-content",
   "@/components/sample-workspace/sample-workspace-surface",
+  ...LATE_PARTS,
 ];
 
-// The task page, and the Start Page that imports it.
-const TASK_PAGE_MODULES = [
+// The task page, the Start Page that imports it, and the parts nobody has
+// opened yet.
+const AFTER_WINDOW_MODULES = [
   "@/components/epic-tabs/epic-surface",
   "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
   "@/components/home/landing-draft-surface",
+  ...LATE_PARTS,
 ];
 
 // Every warmed module is replaced by a stub that records its own evaluation,
@@ -35,18 +57,41 @@ const TASK_PAGE_MODULES = [
 // what a list claims it would.
 const imported = new Set<string>();
 
-// The Start Page's halves and the task surface are warmed through their tab
-// kind's deferred components, which read the module's component export.
-const COMPONENT_EXPORTS: ReadonlyMap<string, string> = new Map([
-  ["@/components/epic-tabs/epic-surface", "EpicSurface"],
+// The modules warmed through deferred components, which read the module's
+// component exports.
+const COMPONENT_EXPORTS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  [
+    "@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker",
+    ["fetchEpicRuntimeWorker"],
+  ],
+  ["@/components/epic-tabs/epic-surface", ["EpicSurface"]],
   [
     "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
-    "HostedChatSurfaces",
+    ["HostedChatSurfaces"],
   ],
-  ["@/components/epics/history-modal-content", "HistoryModalContent"],
-  ["@/components/settings/settings-modal-content", "SettingsModalContent"],
-  ["@/components/home/landing-draft-surface", "LandingDraftSurface"],
-  ["@/providers/draft-surface-provider", "DraftSurfaceProvider"],
+  ["@/components/epics/history-modal-content", ["HistoryModalContent"]],
+  ["@/components/settings/settings-modal-content", ["SettingsModalContent"]],
+  ["@/components/home/landing-draft-surface", ["LandingDraftSurface"]],
+  ["@/providers/draft-surface-provider", ["DraftSurfaceProvider"]],
+  ["@/components/layout-editor/inspector/inspector-panel", ["InspectorPanel"]],
+  ["@/components/layout-editor/ghost-depiction", ["GhostDepiction"]],
+  ["@/components/composer/drafts/drafts-dialog", ["DraftsDialog"]],
+  ["@/components/task-bots/bot-settings-dialog", ["BotSettingsDialogMount"]],
+  [
+    "@/components/factory-dashboard/task-dashboard-dialog",
+    ["TaskDashboardDialog", "TaskDashboardTile"],
+  ],
+  ["@/components/epic-canvas/panels/epic-usage-dialog", ["EpicUsageDialog"]],
+  ["@/components/usage-analytics/echarts-chart", ["EChartsChart"]],
+  [
+    "@/components/epic-canvas/renderers/browser-session-tile",
+    ["BrowserSessionTile"],
+  ],
+  [
+    "@/components/home/terminal-panel/landing-browser-tile",
+    ["LandingBrowserTile"],
+  ],
+  ["@/components/epic-canvas/renderers/comm-graph-tile", ["CommGraphTile"]],
 ]);
 
 // Fresh module instances per test: `warmRouteChunks` runs once per module
@@ -57,7 +102,7 @@ const COMPONENT_EXPORTS: ReadonlyMap<string, string> = new Map([
 // read does: its dynamic import rejects.
 async function loadWarmer(mobileApp: boolean, missing: ReadonlyArray<string>) {
   vi.resetModules();
-  for (const specifier of DESKTOP_MODULES) {
+  for (const specifier of [...DESKTOP_MODULES, ...WEB_TASK_MODULES]) {
     vi.doMock(specifier, () => {
       if (missing.includes(specifier)) {
         throw new TypeError(
@@ -65,8 +110,12 @@ async function loadWarmer(mobileApp: boolean, missing: ReadonlyArray<string>) {
         );
       }
       imported.add(specifier);
-      const component = COMPONENT_EXPORTS.get(specifier);
-      return component === undefined ? {} : { [component]: () => null };
+      return Object.fromEntries(
+        (COMPONENT_EXPORTS.get(specifier) ?? []).map((name) => [
+          name,
+          () => null,
+        ]),
+      );
     });
   }
   const mobile = await import("@/lib/mobile-app");
@@ -125,7 +174,7 @@ describe("warmRouteChunks", () => {
     await settleImports();
     expect([...imported].toSorted()).toEqual(
       DESKTOP_MODULES.filter(
-        (module) => !TASK_PAGE_MODULES.includes(module),
+        (module) => !AFTER_WINDOW_MODULES.includes(module),
       ).toSorted(),
     );
 
@@ -264,6 +313,7 @@ describe("routeChunkWarmers", () => {
         "@/components/epics/history-modal-content",
         "@/components/settings/settings-modal-content",
         "@/components/sample-workspace/sample-workspace-surface",
+        ...LATE_PARTS,
       ],
     );
   });

@@ -92,6 +92,14 @@ interface StubMediaQueryList {
   readonly dispatchEvent: Mock<(event: Event) => boolean>;
 }
 
+// A bubble's actions are drawn when the page is idle, which it is here at once.
+vi.mock("@/lib/when-idle", () => ({
+  whenIdle: (run: () => void) => {
+    run();
+    return () => undefined;
+  },
+}));
+
 vi.mock("@/hooks/identity/use-person-identity", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/identity/use-person-identity")

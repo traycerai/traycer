@@ -3,6 +3,8 @@
  * (`epic.state.subscribe@1`): what it is asked for, what it serves, and the
  * open session's store publications.
  */
+import { isRecord } from "@traycer-clients/shared/auth/refresh-request";
+import { EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE } from "@traycer/protocol/host/epic/artifact-pair";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   assertTestFixture,
@@ -81,6 +83,21 @@ export function watchWholeListWire(endpoint: FakePoolEndpoint): WholeListWire {
     onSubscribe: (socket, streamId, json) => {
       const method = json.method;
       if (typeof method !== "string") return;
+      if (
+        method === "epic.state.subscribe" &&
+        isRecord(json.schemaVersion) &&
+        json.schemaVersion.major === 2
+      ) {
+        // Asked for beside the status: this computer's task is a whole list.
+        socket.sendFatal(streamId, {
+          code: EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE,
+          reason: "The task is served as a whole list",
+          retryable: false,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        });
+        return;
+      }
       methods.push(method);
       waiting.get(method)?.({ socket, streamId, method });
       waiting.delete(method);

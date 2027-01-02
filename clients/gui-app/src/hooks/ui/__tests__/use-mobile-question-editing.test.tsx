@@ -481,6 +481,7 @@ describe("mobile question editing of a transcript question", () => {
           <TabHostContext value="host-a">
             <ComposerStartupTileContext value={owner}>
               <OpeningChatComposerOwner
+                returning={false}
                 tile={owner}
                 topJoin={null}
                 hostId="host-a"

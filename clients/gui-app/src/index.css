@@ -217,6 +217,35 @@
   }
 }
 
+/* A dock grows upward. Keep the folded chip's position (h-7) clear first,
+   then separate the open chip from Stop all. Transparent borders stay outside
+   the scrolling rows and inside the fitted height. Reserve Stop all, a worker
+   and list padding before either border. Touch needs two 44px targets, space
+   under Stop all and room for a second line in the worker's title. */
+@utility dock-worker-clearance {
+  --worker-list-spare: calc(var(--chat-dock-panel-height) - 4.25rem);
+  --worker-bottom: 1.75rem;
+  --worker-top: 0.5rem;
+
+  @media (pointer: coarse) {
+    --worker-list-spare: calc(var(--chat-dock-panel-height) - 88px - 3rem);
+    --worker-bottom: max(44px, 2.5rem);
+    --worker-top: 0.875rem;
+  }
+
+  border-color: transparent;
+  border-bottom-width: clamp(
+    0px,
+    var(--worker-list-spare),
+    var(--worker-bottom)
+  );
+  border-top-width: clamp(
+    0px,
+    var(--worker-list-spare) - var(--worker-bottom),
+    var(--worker-top)
+  );
+}
+
 /* A compact dock chip acknowledging the thing it stands for changing - the
    first agent starting, the line counts moving. A ring radiating out of the
    chip and nothing else: `box-shadow` alone, so the chip's own background

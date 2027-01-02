@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TileErrorBoundary } from "@/components/epic-canvas/renderers/tile-error-boundary";
+import { WebViewLoadError } from "@/lib/deferred-component";
 import type {
   ReportIssueErrorCapture,
   ReportIssueErrorCaptureInput,
@@ -107,5 +108,20 @@ describe("<TileErrorBoundary />", () => {
 
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("tile-body").textContent).toBe("ok");
+  });
+
+  it("asks for a reload of the app when the tile's code could not load", () => {
+    const Unloaded = (): ReactNode => {
+      throw new WebViewLoadError(new TypeError("Failed to fetch"));
+    };
+    render(
+      <TileErrorBoundary instanceId="t" resetKey="t">
+        <Unloaded />
+      </TileErrorBoundary>,
+    );
+    expect(screen.getByText("This tab couldn't load.")).not.toBeNull();
+    expect(
+      screen.getByText("Check your connection and reload Traycer."),
+    ).not.toBeNull();
   });
 });

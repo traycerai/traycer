@@ -6,6 +6,7 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { DelayedPending } from "@/components/loading/route-pending-screen";
 import { cn } from "@/lib/utils";
 import { useEngagedFirstChat, useSectionPending } from "./first-artifacts";
+import { useReturningBox } from "./hooks/use-returning-box";
 import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -19,6 +20,7 @@ import {
   FirstChatInstance,
   useFirstChatAnswered,
   useFirstChatCover,
+  useUnreadWhileWaiting,
   useFirstChatHidden,
   usePanelWait,
   useChatSurface,
@@ -140,11 +142,15 @@ export function FirstChatPane(props: {
   );
   const answered = useFirstChatAnswered(id, sectionPending);
   if (!done && answered) setDone(true);
-  const waiting = id !== null && !answered;
-  const engaged = waiting && props.engaged;
+  const unanswered = id !== null && !answered;
+  // Its record draws the message box, and the same line above it.
+  const returning = useReturningBox(epicId, props.tile) !== null;
+  const waiting = unanswered && !returning;
+  const engaged = unanswered && props.engaged;
   usePanelWait(epicId, tabId, engaged);
   useEngagedFirstChat(tabId, engaged ? id : null);
   useFirstChatCover(waiting ? id : null);
+  useUnreadWhileWaiting(unanswered ? id : null);
   if (!waiting) return null;
   return (
     <div

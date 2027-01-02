@@ -40,5 +40,8 @@ describe("tailwindcss-typography plugin", () => {
     expect(css).not.toContain("[class~=not-prose]");
     expect(css).not.toContain('[class~="lead"]');
     expect(css).not.toContain("[class~=lead]");
+    // A sibling rule for any element restyles the page with every popup.
+    expect(css).toContain("h2 + :is(h1, h2,");
+    expect(css).not.toMatch(/[+~]\s*\*/);
   });
 });
