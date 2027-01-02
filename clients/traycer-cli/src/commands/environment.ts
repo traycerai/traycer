@@ -21,6 +21,9 @@ export type EnvironmentCommand =
   | { kind: "list" }
   | { kind: "create"; team: string | null; name: string; members: string }
   | { kind: "status"; operationId: string }
+  | { kind: "access" | "request"; environment: string }
+  | { kind: "approve"; requestId: string; role: string; revision: string }
+  | { kind: "requestStatus"; requestId: string }
   | { kind: "hostList"; environment: string };
 
 export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
@@ -33,6 +36,10 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
     if (input.kind === "list") {
       await discover(session);
       return list(session);
+    }
+    if (input.kind !== "hostList") {
+      const { people } = await import("./environment-people");
+      return people(session, input);
     }
     if (!session.rows.some((row) => row.environmentId === input.environment))
       await discover(session);

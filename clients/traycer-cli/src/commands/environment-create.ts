@@ -1,25 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
-import {
-  ownerSchema,
-  sameOwner,
-} from "@traycer/protocol/environment/directory";
+import { sameOwner } from "@traycer/protocol/environment/directory";
 import {
   environmentCreatePreviewSchema,
   environmentStatusSchema,
-  statusRequestSchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import type {
   EnvironmentCreateDraft,
   Owner,
   StatusRequest,
 } from "@traycer/protocol/environment/environment-operations";
-import { config } from "../config";
-import { cliHomeDir, ensurePrivateDir } from "../store/paths";
+import {
+  operationPath,
+  readSaved,
+  uncertain,
+  requestStatus,
+} from "../internal/environment-operations";
+import { ensurePrivateDir } from "../store/paths";
 import { withCliScopedFileLock } from "../store/cli-lock";
 import {
   CLI_ERROR_CODES,
@@ -30,6 +31,7 @@ import {
 import type { CommandResult } from "../runner/runner";
 import {
   denied,
+  invalid,
   labelForRole,
   missing,
   openDirectory,
@@ -44,29 +46,6 @@ type Create = Extract<EnvironmentCommand, { kind: "create" }>;
 type Status = Extract<EnvironmentCommand, { kind: "status" }>;
 type Result = z.infer<typeof environmentStatusSchema>;
 type Account = EnvironmentSession["owners"][number];
-const savedSchema = z.strictObject({
-  owner: ownerSchema,
-  identity: statusRequestSchema,
-});
-type Saved = z.infer<typeof savedSchema>;
-
-function invalid(message: string): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-    message,
-    details: { kind: "invalidArgument" },
-    exitCode: 1,
-  });
-}
-function uncertain(operationId: string): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-    message: "traycer environment status " + operationId,
-    details: { kind: "unknown", operationId },
-    exitCode: 1,
-  });
-}
-
 function accountFor(session: EnvironmentSession, input: Create): Account {
   if (input.members !== "me" || !input.name.trim())
     throw invalid("Choose a name and members.");
@@ -86,49 +65,6 @@ function accountFor(session: EnvironmentSession, input: Create): Account {
   )
     throw denied();
   return account;
-}
-
-function operationPath(session: EnvironmentSession, key: string): string {
-  const hash = canonicalJsonSha256([
-    session.cloud.authnBaseUrl,
-    session.personId,
-    session.actingAs,
-    key,
-  ]);
-  return join(
-    cliHomeDir(config.environment),
-    "environment-operations",
-    hash + ".json",
-  );
-}
-
-async function readSaved(
-  session: EnvironmentSession,
-  operationId: string,
-): Promise<Saved> {
-  const text = await readFile(
-    operationPath(session, operationId),
-    "utf8",
-  ).catch(() => {
-    throw missing();
-  });
-  let saved: Saved;
-  try {
-    saved = savedSchema.parse(JSON.parse(text));
-  } catch {
-    throw unavailable();
-  }
-  const { identity, owner } = saved;
-  if (identity.operationId !== operationId) throw unavailable();
-  const account = session.owners.find((item) => sameOwner(owner, item.owner));
-  if (
-    !account ||
-    account.seatId !== identity.actor.seatId ||
-    session.personId !== identity.actor.personId ||
-    identity.actor.actingAs !== null
-  )
-    throw denied();
-  return saved;
 }
 
 function checked(result: Result, id: string): Result {
@@ -232,7 +168,8 @@ async function resumeOrCreate(
   });
   if (previous === null) return submit(session, draft, pending);
   const saved = await readSaved(session, previous);
-  if (!sameOwner(saved.owner, draft.owner)) throw denied();
+  if (saved.requestEnvironmentId || !sameOwner(saved.owner, draft.owner))
+    throw denied();
   return recover(session, saved.identity);
 }
 
@@ -358,7 +295,9 @@ export async function creationCommand(
   requireMethod(session, "scoped.operation.status");
   if (input.kind === "create") return create(session, input);
   const saved = await readSaved(session, input.operationId);
-  const data = await status(session, saved.identity);
+  const data = saved.requestEnvironmentId
+    ? await requestStatus(session, saved.identity, saved.requestEnvironmentId)
+    : await status(session, saved.identity);
   if (data.kind === "denied") throw denied();
   return { data, human: input.operationId + "   " + data.kind, exitCode: 0 };
 }
