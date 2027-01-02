@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { JoinedEnvironment } from "@/components/environments/environment-view";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +24,7 @@ export function EnvironmentSecretValues(props: {
   readonly pending: boolean;
   readonly allowShared?: boolean;
   readonly localOnly?: boolean;
+  readonly removeAction?: ReactNode;
   readonly onUseShared: (id: string, version: string) => void;
   readonly onReplace: (
     target: Replacement,
@@ -100,7 +101,7 @@ export function EnvironmentSecretValues(props: {
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere text-ui-sm">
       {mayChange ? (
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -112,6 +113,7 @@ export function EnvironmentSecretValues(props: {
           >
             Replace value
           </Button>
+          {props.removeAction}
         </div>
       ) : null}
       {props.localOnly ? null : (

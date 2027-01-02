@@ -91,6 +91,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
+    useHostDirectory: () => ({ findById: () => null }),
     useHostClient: () => {
       if (windowHost.client === null) throw new Error("no window host");
       return windowHost.client;
@@ -156,6 +157,7 @@ vi.mock(
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -166,7 +168,19 @@ import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
-import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import {
+  settingPreviewRequestSchema,
+  settingCommitRequestSchema,
+} from "@traycer/protocol/environment/settings-codecs";
+import type { SettingCommitRequest } from "@traycer/protocol/environment/environment-settings";
+import { useConfigurationSource } from "../../environment/configuration-source";
+import { SecretsSettingsPanel } from "../../panels/secrets-settings-panel";
+import type {
+  EnvironmentCloud,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import type {
@@ -199,13 +213,19 @@ import { PersonalPageFrame } from "@/components/settings/personal/personal-page-
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import {
+  configurationItem,
   mountPersonalProvidersThroughBoundary,
   registerBorrowableRemoteSession,
   resetTeamPageHarness,
   TEAM_TEST_VIEWER,
   teamLoginStartedAnswer,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { personalClaudeSignInHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import { ScopedProviderSignIn } from "../../environment/scoped-provider-sign-in";
+import { VariableSharing } from "../../environment/scoped-variable";
+import {
+  teamProviderProfile,
+  personalClaudeSignInHandlers,
+} from "@/components/settings/environment/__tests__/team-providers-test-support";
 import {
   profile,
   provider,
@@ -393,6 +413,8 @@ function mountPage(options: {
 }
 
 function mountSection(options: {
+  readonly personalCount?: number;
+  readonly answer?: (request: EnvironmentTransportRequest) => object;
   readonly section: SettingsSectionId;
   readonly page: ReactNode;
   readonly pick: EnvironmentPick;
@@ -462,6 +484,11 @@ function mountSection(options: {
       ...fakeAuthn.cloud,
       transport: (request) => {
         const url = new URL(request.url);
+        if (options.answer && url.pathname.includes("/settings"))
+          return Promise.resolve({
+            status: 200,
+            text: JSON.stringify(options.answer(request)),
+          });
         const route = /\/environments\/([^/]+)\/hosts$/u.exec(url.pathname);
         if (route === null || !url.searchParams.has("include")) {
           return fakeAuthn.cloud.transport(request);
@@ -521,7 +548,9 @@ function mountSection(options: {
   };
   useAuthStore.setState({
     status: "signed-in",
-    contextMetadata: { userId: "user-me", username: "user-me" },
+    contextMetadata: options.personalCount
+      ? personalMetadata(options.personalCount)
+      : { userId: "user-me", username: "user-me" },
   });
   useSettingsEnvironmentPickStore.setState({ pick: options.pick });
   const runnerHost = new MockRunnerHost({
@@ -567,6 +596,291 @@ function expectNoHostReads(mounted: Mounted): void {
     expect(mounted.sent(method)).toHaveLength(0);
   }
 }
+
+const studioId = "env_00000000000000000000000002";
+const defaultId = directory.authorized[0].environmentId;
+const personalCapabilities = [
+  "read",
+  "readSettings",
+  "shareFrom",
+  "shareInto",
+  "changeSettings",
+  "disconnectHere",
+];
+function personalMetadata(count: number) {
+  const owner = { kind: "personal", userId: "user-me" };
+  const entry = {
+    ...directory.authorized[0],
+    owner,
+    role: "owner",
+    audience: "personal",
+    capabilities: personalCapabilities,
+  };
+  const studio = {
+    ...entry,
+    name: "Studio",
+    environmentId: studioId,
+    isDefault: false,
+    orderKey: "b",
+  };
+  return {
+    userId: owner.userId,
+    username: owner.userId,
+    directory: directoryPageSchema.parse({
+      ...directory,
+      authorized: count === 1 ? [entry] : [entry, studio],
+      owners: [{ ...directory.owners[0], owner, seatId: null, total: count }],
+    }),
+    scopedMethods: new Map(
+      [
+        "scoped.item.list",
+        "scoped.item.preview",
+        "scoped.item.commit",
+        "scoped.item.status",
+      ].map((method) => [method, { major: 1, minor: 0 }] as const),
+    ),
+  };
+}
+
+function PersonalSource() {
+  const source = useConfigurationSource();
+  return <span>{source.kind === "host" ? "host" : source.environmentId}</span>;
+}
+const personalWindow = {
+  pick: { kind: "personal" } as const,
+  methods: WINDOW_METHODS,
+  status: () => environmentStatusFixture({ principal: { kind: "personal" } }),
+};
+
+it("keeps the window host's Secrets page for a single Personal Default", async () => {
+  mountSection({
+    ...personalWindow,
+    section: "secrets",
+    page: <PersonalSource />,
+    personalCount: 1,
+  });
+  await screen.findByText("host");
+});
+
+it.each([1, 2])(
+  "shows Default variable sharing only with a sibling (%i Personal environments)",
+  async (count) => {
+    const variable = configurationItem({
+      kind: "variable",
+      key: "LABEL",
+      os: "any",
+      value: { value: "April" },
+    });
+    const answer = () => ({
+      items: [
+        {
+          os: "any",
+          state: "following",
+          source: null,
+          itemRevision: "1",
+          kind: "variable",
+          key: variable.key,
+        },
+      ],
+    });
+    const shell = mountSection({
+      ...personalWindow,
+      section: "shell",
+      page: (
+        <VariableSharing entry={{ ...variable, storedKey: variable.key }} />
+      ),
+      personalCount: count,
+      answer,
+    });
+    await waitFor(() =>
+      expect(
+        shell.queryClient
+          .getQueriesData({ queryKey: ["scoped-items"] })
+          .map(([, data]) => data),
+      ).toEqual([answer()]),
+    );
+    if (count === 2) await screen.findByRole("button", { name: "Who gets it" });
+    else
+      expect(screen.queryByRole("button", { name: "Who gets it" })).toBeNull();
+  },
+);
+
+it.each([1, 2])(
+  "shows Default sign-in sharing only with a sibling (%i Personal environments)",
+  async (count) => {
+    const profile = teamProviderProfile({
+      profileId: "id",
+      label: "Work",
+      authStatus: "authenticated",
+      personNotice: null,
+      apiKeyConfigured: false,
+    });
+    mountSection({
+      ...personalWindow,
+      section: "providers",
+      page: (
+        <ScopedProviderSignIn
+          provider="Claude"
+          itemKey="Work"
+          profile={profile}
+        />
+      ),
+      personalCount: count,
+      answer: () => ({
+        items: [
+          {
+            os: "any",
+            state: "following",
+            source: null,
+            itemRevision: "1",
+            kind: "managed_profile",
+            key: "Work",
+          },
+        ],
+      }),
+    });
+    await screen.findByRole("button", { name: "Disconnect here" });
+    expect(Boolean(screen.queryByRole("button", { name: "Who gets it" }))).toBe(
+      count === 2,
+    );
+  },
+);
+
+function sharedSecret() {
+  const commits: SettingCommitRequest[] = [];
+  const scope = { kind: "fixed", environmentIds: [defaultId, studioId] };
+  const item = {
+    key: "STUDIO_DEMO",
+    kind: "secret",
+    os: "any",
+    itemRevision: "1",
+    state: "following",
+    source: {
+      kind: "secret",
+      sourceId: "source",
+      scope,
+      scopeGeneration: "1",
+      version: "1",
+    },
+  };
+  function answer(request: EnvironmentTransportRequest) {
+    const path = new URL(request.url).pathname;
+    const root = "/api/v3/environments/" + defaultId + "/settings";
+    if (path === root) return { items: [item] };
+    if (path === root + "/commit") {
+      const commit = settingCommitRequestSchema.parse(request.body);
+      commits.push(commit);
+      item.itemRevision = String(Number(item.itemRevision) + 1);
+      item.state = commit.action === "remove" ? "absent" : "following";
+      if (commit.action === "replace") item.source.version = item.itemRevision;
+      return {
+        kind: "applied",
+        receiptId: "receipt",
+        operationId: commit.operation.operationId,
+        effectIds: [],
+      };
+    }
+    if (path !== root + "/preview") throw new Error("Unexpected secret route");
+    const { operation, action } = settingPreviewRequestSchema.parse(
+      request.body,
+    );
+    const before = (
+      action === "replace" ? scope.environmentIds : [defaultId]
+    ).map((environmentId) => ({
+      target: { ...operation.target, environmentId },
+      capabilities: personalCapabilities,
+      key: item.key,
+      os: null,
+      state: item.state,
+      itemRevision: item.itemRevision,
+      sourceRevision: item.source.version,
+      environmentRevision: "4",
+      secretVersion: "1",
+      grantRevision: "0",
+      policyRevision: "1",
+      rotationId: null,
+      denyFloor: "0",
+      computers: [],
+      domains: [],
+      sandboxes: [],
+    }));
+    const after = before.map((row) => ({
+      ...row,
+      state: action === "remove" ? "absent" : "following",
+    }));
+    return {
+      previewRef: "bound",
+      preview: {
+        operation,
+        source: item.source,
+        previousScope: scope,
+        capabilities: personalCapabilities,
+        before,
+        after,
+        conflicts: [],
+        inverseOf: null,
+      },
+    };
+  }
+  mountSection({
+    ...personalWindow,
+    section: "secrets",
+    page: (
+      <TooltipProvider>
+        <SecretsSettingsPanel />
+      </TooltipProvider>
+    ),
+    personalCount: 2,
+    answer,
+  });
+  return commits;
+}
+
+it("inspects and replaces a Studio secret from Personal Default through scoped settings", async () => {
+  const commits = sharedSecret();
+  const name = "Details for STUDIO_DEMO";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  await screen.findByRole("button", { name: "Who gets it" });
+  await screen.findByText("Studio");
+  fireEvent.click(screen.getByRole("button", { name: "Replace value" }));
+  fireEvent.click(
+    screen.getByRole("radio", { name: /Change everywhere it is shared/ }),
+  );
+  fireEvent.change(screen.getByPlaceholderText("Paste the new value"), {
+    target: { value: "replacement" },
+  });
+  fireEvent.click(screen.getByTestId("secret-editor-submit"));
+  await screen.findByRole("button", { name, expanded: false });
+  expect(commits).toMatchObject([
+    {
+      action: "replace",
+      value: "replacement",
+      scope: { kind: "fixed", environmentIds: [defaultId, studioId] },
+    },
+  ]);
+});
+
+it("reviews removal only in Default, then rejoins Studio's shared secret", async () => {
+  const commits = sharedSecret();
+  const name = "Details for STUDIO_DEMO";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  await screen.findByText("Studio");
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await screen.findByText("Default · Remove here");
+  screen.getByText("Studio · Shared value");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(commits).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+  await screen.findByText("Unset");
+  fireEvent.click(screen.getByRole("button", { name: "Use shared value" }));
+  await screen.findByRole("button", { name });
+  const scope = { kind: "here", environmentId: defaultId };
+  expect(commits).toMatchObject([
+    { action: "remove", scope },
+    { action: "follow", scope },
+  ]);
+});
 
 describe("PersonalPageFrame's source, one per pick", () => {
   it("reads a team pick from the cloud by the team's environment id, never the host's pages", async () => {
