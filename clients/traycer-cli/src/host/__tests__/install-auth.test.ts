@@ -1,3 +1,8 @@
+import {
+  user31Bytes,
+  directory,
+} from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { authenticatedUser31Schema } from "@traycer/protocol/environment/multi-environment";
 import { LegacyTeamHost } from "./legacy-team-host";
 import { buildHostUseCommand } from "../../commands/host-use";
 import {
@@ -1873,6 +1878,105 @@ describe("install auth helpers", () => {
     expect(legacyHost.requests).toEqual([]);
     expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
     expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("host use selects the original team Default without paging through a failed restart", async () => {
+    const actual = await vi.importActual<
+      typeof import("../../../../shared/auth/auth-validation")
+    >("../../../../shared/auth/auth-validation");
+    mocks.validateIdentityMock.mockImplementation(
+      actual.validateAuthTokenIdentityAccessOnly,
+    );
+    const base = authenticatedUser31Schema.parse(JSON.parse(user31Bytes));
+    const owner = { kind: "team", teamId: TEST_TEAM_ID };
+    const { userId } = storedAuth();
+    const identity = authenticatedUser31Schema.parse({
+      ...base,
+      actingAs: null,
+      user: { ...base.user, id: userId },
+      teamSubscriptions: [
+        {
+          ...base.userSubscription,
+          teamID: TEST_TEAM_ID,
+          userID: userId,
+          hasActiveBundle: false,
+          totalPlanCredits: 0,
+          bundleSummary: {
+            bundleTotal: 0,
+            bundleConsumed: 0,
+            bundleRemaining: 0,
+          },
+          team: {
+            id: TEST_TEAM_ID,
+            slug: "acme",
+            privacyMode: false,
+            avatarUrl: null,
+            createdAt: base.user.createdAt,
+            updatedAt: base.user.updatedAt,
+          },
+        },
+      ],
+      environments: {
+        personal: null,
+        teams: [
+          {
+            teamId: TEST_TEAM_ID,
+            environmentId: teamEnvironment.environmentId,
+          },
+        ],
+        directory: {
+          owners: [{ ...directory.owners[0], owner }],
+          authorized: [
+            {
+              ...directory.authorized[0],
+              owner,
+              isDefault: false,
+              name: "Sibling",
+            },
+          ],
+          nextCursor: "stale",
+        },
+      },
+    });
+    const reads: string[] = [];
+    stubSeatRead(() => seatAnswer("admin"));
+    const other = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/api/v3/user/negotiated") {
+          reads.push(path);
+          if (reads.length > 1) return new Response(null, { status: 503 });
+          return Response.json(identity, {
+            headers: {
+              "x-traycer-user-record-version": "3.1",
+              "x-traycer-scoped-methods": "scoped.directory.list@1.0",
+            },
+          });
+        }
+        if (path === "/api/v3/environments/directory") {
+          reads.push(path);
+          return new Response(null, { status: 409 });
+        }
+        return other(input, init);
+      }),
+    );
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"))
+      .mockResolvedValueOnce(hostOwnershipAt(TEAM_OWNER, "personal", 2));
+    await expect(buildHostUseCommand("acme")(fakeCtx())).resolves.toMatchObject(
+      { data: { binding: servedBinding } },
+    );
+    expect(reads).toEqual(["/api/v3/user/negotiated"]);
+    expect(
+      hostCalls("environment.previewLocalFacts").map(([, params]) => params),
+    ).toEqual([
+      {
+        environmentId: teamEnvironment.environmentId,
+        subject: { kind: "computer" },
+      },
+    ]);
   });
 
   it("reports the team transfer through host use progress", async () => {

@@ -53,6 +53,7 @@ import type {
   StoredCredentials,
 } from "../platform/runner-host";
 import type {
+  AuthIdentityValidResult,
   AuthIdentityValidationResult,
   AuthServerTimeObservation,
 } from "./auth-validation-types";
@@ -283,50 +284,77 @@ async function validateAuthTokenIdentityFetch(
   token: string,
   signal: AbortSignal | null,
 ): Promise<AuthIdentityValidationResult> {
-  const identity = toIdentityValidationResult(
+  return toIdentityValidationResult(
     await fetchUserResponse(authnBaseUrl, token, signal),
   );
-  if (identity.kind !== "valid" || !identity.user.environments.directory)
-    return identity;
+}
 
-  // A changed cursor allows one fresh walk within a single deadline.
-  // Directory outages never spend a refresh token or revoke a credential.
+/**
+ * Optional post-sign-in read. A cursor can invalidate the page, never the
+ * credential. Only a complete walk for the same principal can add a directory.
+ */
+export async function followSignInDirectory(
+  authnBaseUrl: string,
+  token: string,
+  identity: AuthIdentityValidResult,
+  signal: AbortSignal | null,
+): Promise<AuthIdentityValidResult> {
+  if (
+    !identity.user.environments.directory?.nextCursor ||
+    !identity.scopedMethods?.has("scoped.directory.list") ||
+    signal?.aborted
+  )
+    return identity;
   const abort = composeRequestAbort(signal, AUTH_FETCH_TIMEOUT_MS);
-  const endpoint = authnApiUrl(authnBaseUrl, "api/v3/environments/directory");
-  let current = identity;
   try {
-    const complete = await completeSignInDirectory(
-      current,
+    const endpoint = authnApiUrl(authnBaseUrl, "api/v3/environments/directory");
+    let result = await completeSignInDirectory(
+      identity,
       endpoint,
       token,
       abort.signal,
     );
-    if (complete === "restart" && !abort.signal.aborted) {
-      const fresh = toIdentityValidationResult(
-        await fetchIdentityOnce(authnBaseUrl, token, abort.signal),
+    if (result === "restart" && !abort.signal.aborted) {
+      // The frozen endpoint can establish identity but has no directory.
+      // Never fall back to it to resolve a cursor from a newer record.
+      const attempt = await untilAborted(
+        fetchUserRouteOnce(authnBaseUrl, token, abort.signal, {
+          path: NEGOTIATED_USER_PATH,
+          pinnedRecordVersion: null,
+        }),
+        abort.signal,
       );
-      if (fresh.kind !== "valid") return fresh;
-      current = fresh;
-      const restarted = await completeSignInDirectory(
-        current,
+      if (attempt.kind !== "ok" || attempt.recordVersion.major !== 3)
+        return identity;
+      const fresh = toIdentityValidationResult(attempt);
+      if (
+        fresh.kind !== "valid" ||
+        !fresh.user.environments.directory ||
+        fresh.user.user.id !== identity.user.user.id ||
+        fresh.user.actingAs?.environmentId !==
+          identity.user.actingAs?.environmentId
+      )
+        return identity;
+      result = await completeSignInDirectory(
+        fresh,
         endpoint,
         token,
         abort.signal,
       );
-      if (typeof restarted !== "string") return restarted;
-    } else if (typeof complete !== "string") {
-      return complete;
     }
+    if (typeof result === "string" || abort.signal.aborted) return identity;
+    const directory = result.user.environments.directory;
+    if (directory?.nextCursor !== null) return identity;
+    const { user } = identity;
+    return {
+      ...identity,
+      user: { ...user, environments: { ...user.environments, directory } },
+    };
   } catch {
-    if (signal?.aborted) return { kind: "network-error" };
+    return identity;
   } finally {
     abort.clear();
   }
-  const { personal, teams } = current.user.environments;
-  return {
-    ...current,
-    user: { ...current.user, environments: { personal, teams } },
-  };
 }
 
 /**
