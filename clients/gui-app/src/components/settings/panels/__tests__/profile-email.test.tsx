@@ -4,6 +4,7 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import type { SendEmailCodeFetchResult } from "@traycer-clients/shared/auth/send-email-code";
 import type { UpdateUserEmailFetchResult } from "@traycer-clients/shared/auth/update-user-email";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import {
   act,
   cleanup,
@@ -702,6 +703,66 @@ describe("changing the account's email", () => {
     },
   );
 
+  /**
+   * Both presses before React renders again, as queued input can arrive. jsdom
+   * has no implicit submission, so Enter is the form's submit.
+   */
+  function pressTwiceAtOnce(control: "Enter" | "click", name: string): void {
+    const form = screen.getByRole("form", { name: "Change email" });
+    const submit = within(form).getByRole("button", { name });
+    act(() => {
+      for (let count = 0; count < 2; count += 1) {
+        if (control === "Enter") fireEvent.submit(form);
+        else fireEvent.click(submit);
+      }
+    });
+  }
+
+  it.each(["Enter", "click"] as const)(
+    "sends one code for two presses of Send code at once (%s)",
+    async (control) => {
+      const api = server();
+      const answer = Promise.withResolvers<SendEmailCodeFetchResult>();
+      api.send.mockReturnValueOnce(answer.promise);
+      await renderPanel("plain");
+      fireEvent.click(button("Change email"));
+      type(addressField(), NEW);
+
+      pressTwiceAtOnce(control, "Send code");
+      answer.resolve({ kind: "sent" });
+
+      await screen.findByRole("textbox", { name: "Code" });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(api.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["Enter", "click"] as const)(
+    "makes one change for two presses of Change email at once (%s)",
+    async (control) => {
+      const api = server();
+      const answer = Promise.withResolvers<UpdateUserEmailFetchResult>();
+      api.update.mockReturnValueOnce(answer.promise);
+      const success = vi.spyOn(toast, "success");
+      await renderPanel("plain");
+      await typeAChange();
+
+      pressTwiceAtOnce(control, "Change email");
+      // The first press takes the typed code, so a second one would fail for
+      // lack of it, in the form, while the change is being made.
+      expect(
+        client().getMutationCache().findAll({
+          mutationKey: authMutationKeys.updateUserEmail(),
+        }),
+      ).toHaveLength(1);
+      api.read.mockResolvedValue(holds(NEW));
+      answer.resolve({ kind: "ok" });
+
+      await formClosed();
+      expect(success).toHaveBeenCalledExactlyOnceWith("Changed your email");
+    },
+  );
+
   it("shows the next person nothing of what the last one typed", async () => {
     server();
     await renderPanel("plain");
@@ -748,6 +809,11 @@ function json(status: number, body: object): Response {
   });
 }
 
+/** The credential of `user-a`'s confirm number `n`. */
+function confirmCredential(n: number): string {
+  return unsignedJwt({ id: "user-a", jti: `confirm-${n}` });
+}
+
 /**
  * Authn behind the real auth service and shell. It asks who it is unless a
  * request carries a confirm credential, and takes any it gave: holding each to
@@ -766,7 +832,7 @@ function authn(): { readonly changes: ChangeRequest[] } {
         case "/api/v3/user/step-up/challenge":
           return Promise.resolve(json(200, { ok: true, expires_in: 600 }));
         case "/api/v3/user/step-up/verify": {
-          const credential = `credential-${given.length + 1}`;
+          const credential = confirmCredential(given.length + 1);
           given.push(credential);
           return Promise.resolve(
             json(200, {
@@ -847,8 +913,8 @@ describe("the confirm of an email change, through the shell", () => {
     });
     expect(changes).toEqual([
       { email: NEW, bearer: "token-a" },
-      { email: NEW, bearer: "credential-1" },
-      { email: NEW, bearer: "credential-1" },
+      { email: NEW, bearer: confirmCredential(1) },
+      { email: NEW, bearer: confirmCredential(1) },
     ]);
   });
 
@@ -869,7 +935,7 @@ describe("the confirm of an email change, through the shell", () => {
     ]);
     expect(changes).toEqual([
       { email: ELSEWHERE, bearer: "token-a" },
-      { email: ELSEWHERE, bearer: "credential-2" },
+      { email: ELSEWHERE, bearer: confirmCredential(2) },
     ]);
   });
 });

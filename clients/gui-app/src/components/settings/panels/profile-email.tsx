@@ -154,12 +154,16 @@ function ProfileEmailForm(props: {
   );
   const codeSent = sentTo !== null && isSameEmail(address, sentTo);
   const busy = sendCode.isPending || update.isPending;
+  // `busy` follows a press one render later, and a second press can come
+  // before. A made change leaves it set: its code is used up.
+  const workingRef = useRef(false);
 
   useEffect(() => {
     (codeSent ? codeRef : addressRef).current?.focus();
   }, [codeSent]);
 
   const say = (caught: unknown): void => {
+    workingRef.current = false;
     // The button that was pressed lost the focus when it was disabled.
     (codeSent ? codeRef : addressRef).current?.focus();
     // A press whose sign-in ended says so only to the account that made it.
@@ -177,8 +181,10 @@ function ProfileEmailForm(props: {
       setError("That's already your email.");
       return;
     }
+    workingRef.current = true;
     setError(null);
     sendCode.mutateAsync(address).then(() => {
+      workingRef.current = false;
       setSentTo(address);
       if (!codeSent) {
         setCode("");
@@ -196,6 +202,7 @@ function ProfileEmailForm(props: {
       setError(CODE_MISSING);
       return;
     }
+    workingRef.current = true;
     setError(null);
     submitted.set({ email: confirmedAddress, code });
     update.mutateAsync().then(onClose, say);
@@ -203,7 +210,7 @@ function ProfileEmailForm(props: {
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (busy) return;
+    if (workingRef.current) return;
     if (codeSent) change(sentTo);
     else send();
   };

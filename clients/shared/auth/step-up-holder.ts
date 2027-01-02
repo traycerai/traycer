@@ -4,6 +4,7 @@ import {
   type StepUpChallengeFetchResult,
   type StepUpVerifyFetchResult,
 } from "./devices-sessions-fetcher";
+import { readAccessTokenUserId } from "./jwt-exp";
 import { isSameEmail } from "./same-email";
 
 const EXPIRY_SKEW_MS = 5_000;
@@ -66,7 +67,9 @@ export class StepUpHolder {
 
   /**
    * Keeps what the server gives for a code typed in this window. An answer that
-   * finds another person signed in, or another confirm started, is dropped.
+   * finds another person signed in, or another confirm started, is dropped. So
+   * is a credential of anyone but the person who started: the server gives it
+   * to whoever the page's bearer names, which can be the person before.
    */
   async verify(
     windowId: number | null,
@@ -78,7 +81,11 @@ export class StepUpHolder {
     }
     const result = await request();
     if (result.kind !== "ok") return result;
-    if (this.started !== started || this.signedInUserId() !== started.userId) {
+    if (
+      this.started !== started ||
+      this.signedInUserId() !== started.userId ||
+      readAccessTokenUserId(result.response.access_token) !== started.userId
+    ) {
       return { kind: "invalid" };
     }
     this.started = null;

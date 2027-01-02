@@ -200,6 +200,9 @@ function StepUpChallengeDialogActive(props: {
   const mountedRef = useRef(true);
   const autoSentRef = useRef(false);
   const sendAttemptRef = useRef(0);
+  // `busy` follows a press one render later, and a second press can come
+  // before. Opens again only after a failure: an accepted code is used up.
+  const verifyingRef = useRef(false);
   const description = codeDescription(
     props.request,
     challenge,
@@ -262,11 +265,13 @@ function StepUpChallengeDialogActive(props: {
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (verifyingRef.current) return;
     const normalized = normalizeStepUpCodeInput(code);
-    if (!challengeSent || normalized.length !== STEP_UP_CODE_LENGTH || busy) {
+    if (!challengeSent || normalized.length !== STEP_UP_CODE_LENGTH) {
       setError("Enter the 6-digit verification code.");
       return;
     }
+    verifyingRef.current = true;
     setError(null);
     submittedCode.set(normalized);
     void verifyChallenge
@@ -277,6 +282,7 @@ function StepUpChallengeDialogActive(props: {
         }
       })
       .catch((caught: unknown) => {
+        verifyingRef.current = false;
         if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       });
   };

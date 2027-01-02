@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StepUpPurpose } from "../auth/step-up-holder";
 import type { IRunnerHost } from "../platform/runner-host";
+import { unsignedJwt } from "./unsigned-jwt";
 
-const HELD = "step-up-secret";
 const ADA = "ada-bearer";
 const GRACE = "grace-bearer";
+/** The confirm credential authn gives Ada. */
+const HELD = unsignedJwt({ id: "ada" });
 const ADDRESS = "private-address@example.com";
 const CONSOLE_METHODS = [
   "log",
@@ -71,15 +73,20 @@ const ENDPOINTS: readonly Endpoint[] = [
   "revoke-all",
 ];
 
-function verified(): Response {
+function confirmAnswer(accessToken: string): Response {
   return Response.json({
-    access_token: HELD,
+    access_token: accessToken,
     token_type: "Bearer",
     expires_in: 900,
   });
 }
 
-const ACCEPTED: Record<Endpoint, () => Response> = {
+/** As authn answers it: a credential of whoever the request's bearer names. */
+function verified(bearer: string | null): Response {
+  return confirmAnswer(unsignedJwt({ id: bearer === GRACE ? "grace" : "ada" }));
+}
+
+const ACCEPTED: Record<Endpoint, (bearer: string | null) => Response> = {
   challenge: () => Response.json({ ok: true, expires_in: 600 }),
   verify: verified,
   "update-email": () => Response.json({ success: true }),
@@ -110,17 +117,15 @@ function stubAuthn() {
       const endpoint = ENDPOINTS.find((name) => PATHS[name] === pathname);
       // A shell also reads its computers, which is none of this contract.
       if (endpoint === undefined) return Promise.resolve(Response.json({}));
-      sent.push({
-        endpoint,
-        bearer:
-          new Headers(init?.headers)
-            .get("Authorization")
-            ?.replace("Bearer ", "") ?? null,
-      });
+      const bearer =
+        new Headers(init?.headers)
+          .get("Authorization")
+          ?.replace("Bearer ", "") ?? null;
+      sent.push({ endpoint, bearer });
       const answer = next.get(endpoint);
       next.delete(endpoint);
       return answer === undefined
-        ? Promise.resolve(ACCEPTED[endpoint]())
+        ? Promise.resolve(ACCEPTED[endpoint](bearer))
         : answer();
     }),
   );
@@ -224,7 +229,7 @@ export function describeStepUpSpendContract(contract: {
         const release = network.holdNext("verify");
         const answer = shell.verifyStepUpChallenge(ADA, "123456");
         await shell.signIn("grace", GRACE);
-        release(verified());
+        release(verified(ADA));
         await expect(answer).resolves.toEqual({ kind: "invalid" });
 
         await spend(shell, GRACE);
@@ -246,6 +251,45 @@ export function describeStepUpSpendContract(contract: {
         expect(network.bearers(endpoint)).toEqual([GRACE]);
       },
     );
+
+    it.each(SPENDS)(
+      "gives nothing to $method when the page confirmed with another person's bearer",
+      async ({ purpose, endpoint, spend }) => {
+        const { shell, network } = await signedOut();
+        await shell.signIn("grace", GRACE);
+        await shell.requestStepUpChallenge(ADA, purpose);
+        await expect(
+          shell.verifyStepUpChallenge(ADA, "123456"),
+        ).resolves.toEqual({ kind: "invalid" });
+
+        await spend(shell, GRACE);
+
+        expect(network.bearers("verify")).toEqual([ADA]);
+        expect(network.bearers(endpoint)).toEqual([GRACE]);
+      },
+    );
+
+    it.each([
+      { label: "is no JWT", token: "step-up-secret" },
+      // The middle segment is base64url for `not-json`.
+      {
+        label: "has a payload that is not JSON",
+        token: "header.bm90LWpzb24.signature",
+      },
+      { label: "has no id", token: unsignedJwt({ sub: "ada" }) },
+      { label: "has an id that is not text", token: unsignedJwt({ id: 7 }) },
+    ])("drops a confirm token that $label", async ({ token }) => {
+      const { shell, network } = await signedInAsAda();
+      await shell.requestStepUpChallenge(ADA, SESSIONS);
+      network.answerNext("verify", confirmAnswer(token));
+      await expect(shell.verifyStepUpChallenge(ADA, "123456")).resolves.toEqual(
+        { kind: "invalid" },
+      );
+
+      await signOutOne(shell, ADA);
+
+      expect(network.bearers("revoke-session")).toEqual([ADA]);
+    });
 
     it("does not change an email on a session confirm, and keeps that confirm", async () => {
       const { shell, network } = await signedInAsAda();
@@ -283,9 +327,10 @@ export function describeStepUpSpendContract(contract: {
       await confirm(shell, EMAIL);
 
       await changeTo(shell, ADA, "b@example.com");
+      await changeTo(shell, ADA, "a+tag@example.com");
       await changeTo(shell, ADA, "  A@Example.COM ");
 
-      expect(network.bearers("update-email")).toEqual([ADA, HELD]);
+      expect(network.bearers("update-email")).toEqual([ADA, ADA, HELD]);
     });
 
     it("has used the credential up once the email is changed", async () => {
@@ -332,7 +377,7 @@ export function describeStepUpSpendContract(contract: {
       const release = network.holdNext("verify");
       const first = shell.verifyStepUpChallenge(ADA, "123456");
       await shell.requestStepUpChallenge(ADA, EMAIL);
-      release(verified());
+      release(verified(ADA));
       await expect(first).resolves.toEqual({ kind: "invalid" });
 
       await signOutOne(shell, ADA);

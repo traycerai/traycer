@@ -10,10 +10,12 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import {
   createVerifiedTeamAuthService,
   mountTeamPageWithRealBoundary,
   resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
@@ -582,7 +584,11 @@ describe("one-shot auth mutation inputs", () => {
   it.each([
     {
       status: 200,
-      body: '{"access_token":"synthetic-step-up-token","token_type":"Bearer","expires_in":300}',
+      body: JSON.stringify({
+        access_token: unsignedJwt({ id: TEAM_TEST_VIEWER }),
+        token_type: "Bearer",
+        expires_in: 300,
+      }),
       settles: "successfully" as const,
     },
     {

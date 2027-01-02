@@ -86,6 +86,7 @@ import {
   describeStepUpSpendContract,
   type StepUpShell,
 } from "@traycer-clients/shared/test-fixtures/step-up-spend-contract";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   ENVIRONMENT_PROVIDERS_RESULT,
@@ -6168,6 +6169,10 @@ exit 1
 
   describe("a retained step-up credential and the other handlers", () => {
     const CHANGE = { email: "ada@example.com", code: "123456" };
+    // A failed cost read is remembered per account, across tests.
+    const userIdFor = (purpose: StepUpPurpose) => `account-${purpose.kind}`;
+    const heldFor = (purpose: StepUpPurpose) =>
+      unsignedJwt({ id: userIdFor(purpose) });
 
     /**
      * A bridge with a verified session for `user-jwt` that holds a step-up
@@ -6182,7 +6187,7 @@ exit 1
         Promise.resolve(
           input.toString().endsWith("/api/v3/user/step-up/verify")
             ? jsonResponse(200, {
-                access_token: "step-up-secret",
+                access_token: heldFor(purpose),
                 token_type: "Bearer",
                 expires_in: 900,
               })
@@ -6207,8 +6212,7 @@ exit 1
           status: "signed-in",
           token: "user-jwt",
           profile: {
-            // A failed cost read is remembered per account, across tests.
-            userId: `account-${purpose.kind}`,
+            userId: userIdFor(purpose),
             userName: "Ada",
             email: "ada@example.com",
           },
@@ -6298,7 +6302,7 @@ exit 1
 
         await invoke(channel, "user-jwt", ...asked);
 
-        expect(bearers()).toEqual(["step-up-secret"]);
+        expect(bearers()).toEqual([heldFor(purpose)]);
         bridge.dispose();
       },
     );
@@ -6328,7 +6332,10 @@ exit 1
       await invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", CHANGE, true);
       await invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", CHANGE, true);
 
-      expect(bearers()).toEqual(["step-up-secret", "user-jwt"]);
+      expect(bearers()).toEqual([
+        heldFor(PURPOSES["email-change"]),
+        "user-jwt",
+      ]);
       bridge.dispose();
     });
 
@@ -11469,6 +11476,7 @@ describe("desktop step-up credential between windows and against a page", () => 
   };
   const SESSIONS = PURPOSES["session-sign-out"];
   const CHANGE = { email: "a@example.com", code: "654321" };
+  const HELD = unsignedJwt({ id: "ada" });
 
   /** Signed in, with authn accepting everything; `sent` is what reached it. */
   async function signedIn() {
@@ -11488,7 +11496,7 @@ describe("desktop step-up credential between windows and against a page", () => 
         return Promise.resolve(
           path.endsWith("/step-up/verify")
             ? jsonResponse(200, {
-                access_token: "step-up-secret",
+                access_token: HELD,
                 token_type: "Bearer",
                 expires_in: 900,
               })
@@ -11556,7 +11564,7 @@ describe("desktop step-up credential between windows and against a page", () => 
     expect(page.sent.map((request) => request.authorization)).toEqual([
       "Bearer ada-bearer",
       "Bearer ada-bearer",
-      "Bearer step-up-secret",
+      `Bearer ${HELD}`,
     ]);
   });
 
@@ -11646,6 +11654,105 @@ describe("desktop step-up credential between windows and against a page", () => 
         );
       }
       expect(page.sent).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      // As a browser tile and a webview guest are: no window registers them.
+      label: "another web contents",
+      foreign: () => sender(2),
+    },
+    {
+      label: "a frame inside the app's page",
+      foreign: () => ({ ...sender(1), senderFrame: { parent: {} } }),
+    },
+    {
+      label: "a sender with no frame",
+      foreign: () => ({ ...sender(1), senderFrame: null }),
+    },
+  ])(
+    "refuses $label on every channel of the confirm credential",
+    async ({ foreign }) => {
+      const sent: Array<string | null> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>((input, init) => {
+          sent.push(new Headers(init?.headers).get("Authorization"));
+          return Promise.resolve(
+            input.toString().endsWith("/step-up/verify")
+              ? jsonResponse(200, {
+                  access_token: HELD,
+                  token_type: "Bearer",
+                  expires_in: 900,
+                })
+              : jsonResponse(200, {}),
+          );
+        }),
+      );
+      // Unlike the one-window registry, this one knows only the app's window.
+      const windows = new FakeWindowRegistry();
+      windows.add("app", 1, buildWindow());
+      const mod = await import("../register-runner-ipc");
+      const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, windows);
+      bridge.install();
+      onTestFinished(() => bridge.dispose());
+      bridge.authSession.setVerified(
+        {
+          status: "signed-in",
+          token: "ada-bearer",
+          profile: {
+            userId: "ada",
+            userName: "Ada",
+            email: "ada@example.com",
+          },
+          credentialVersion: 0,
+        },
+        bridge.authSession.beginSet(),
+      );
+      const invoke = async (
+        event: unknown,
+        channel: string,
+        ...args: unknown[]
+      ): Promise<unknown> => {
+        const handler = ipcMainState.handlers.get(channel);
+        if (handler === undefined)
+          throw new Error(`${channel} handler missing`);
+        return handler(event, "ada-bearer", ...args);
+      };
+      const app = (channel: string, ...args: unknown[]) =>
+        invoke(sender(1), channel, ...args);
+      const expectEveryChannelRefused = async (): Promise<void> => {
+        const calls: ReadonlyArray<readonly [string, readonly unknown[]]> = [
+          [RunnerHostInvoke.requestStepUpChallenge, [EMAIL]],
+          [RunnerHostInvoke.verifyStepUpChallenge, ["123456"]],
+          [RunnerHostInvoke.revokeUserSession, ["family-1", true]],
+          [RunnerHostInvoke.revokeAllSessions, []],
+          [RunnerHostInvoke.updateUserEmail, [CHANGE, true]],
+        ];
+        for (const [channel, args] of calls) {
+          await expect(invoke(foreign(), channel, ...args)).resolves.toEqual({
+            runnerHostFault: { code: null, name: "IpcSenderNotTrustedError" },
+            displayMessage: `IPC sender not trusted for channel ${channel}`,
+          });
+        }
+      };
+
+      await expectEveryChannelRefused();
+      await expect(
+        app(RunnerHostInvoke.verifyStepUpChallenge, "123456"),
+      ).resolves.toEqual({ kind: "invalid" });
+      expect(sent).toEqual([]);
+
+      await app(RunnerHostInvoke.requestStepUpChallenge, SESSIONS);
+      sent.length = 0;
+      await expectEveryChannelRefused();
+      expect(sent).toEqual([]);
+      await expect(
+        app(RunnerHostInvoke.verifyStepUpChallenge, "123456"),
+      ).resolves.toMatchObject({ kind: "ok" });
+      await app(RunnerHostInvoke.revokeUserSession, "family-1", true);
+      expect(sent).toEqual(["Bearer ada-bearer", `Bearer ${HELD}`]);
     },
   );
 });

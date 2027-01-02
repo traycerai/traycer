@@ -1,12 +1,14 @@
 import { Fragment, StrictMode, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   RetainedStepUpVerifyFetchResult,
@@ -99,6 +101,48 @@ function codeField(): HTMLInputElement {
   return screen.getByLabelText<HTMLInputElement>("Email code");
 }
 
+const PRESSES = ["Enter", "Verify"] as const;
+
+/** Enter in the code field, or a click on Verify. */
+async function press(
+  user: UserEvent,
+  control: (typeof PRESSES)[number],
+): Promise<void> {
+  if (control === "Enter") {
+    codeField().focus();
+    await user.keyboard("{Enter}");
+    return;
+  }
+  await user.click(screen.getByRole("button", { name: "Verify" }));
+}
+
+/**
+ * Both presses before React renders again, as queued input can arrive. jsdom
+ * has no implicit submission, so Enter is the form's submit.
+ */
+function pressTwiceAtOnce(control: (typeof PRESSES)[number]): void {
+  const verify = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Verify",
+  });
+  const form = codeField().form;
+  if (form === null) throw new Error("no code form");
+  act(() => {
+    for (let count = 0; count < 2; count += 1) {
+      if (control === "Enter") fireEvent.submit(form);
+      else fireEvent.click(verify);
+    }
+  });
+}
+
+/** The shell takes a code once: any later check of it is refused. */
+function takesTheCodeOnce() {
+  const first = Promise.withResolvers<RetainedStepUpVerifyFetchResult>();
+  auth.verifyStepUpChallenge
+    .mockResolvedValue({ kind: "invalid" })
+    .mockReturnValueOnce(first.promise);
+  return () => first.resolve({ kind: "ok", response: { expires_in: 300 } });
+}
+
 beforeEach(() => {
   auth.requestStepUpChallenge.mockResolvedValue(SENT);
   auth.verifyStepUpChallenge.mockResolvedValue({
@@ -141,6 +185,63 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
     // 300 s from the verify response, less the client's small expiry skew.
     const credential = onVerified.mock.calls.at(0)?.[0];
     expect(credential?.expiresAtMs).toBeGreaterThan(Date.now());
+  });
+
+  it.each(PRESSES)(
+    "checks the code once when %s is pressed twice at once",
+    async (control) => {
+      const accept = takesTheCodeOnce();
+      const onVerified = vi.fn<(credential: StepUpCredential) => void>();
+      renderDialog(Wrapper, { onVerified });
+      await screen.findByText("Check your email for the verification code.");
+      fireEvent.change(codeField(), { target: { value: "123456" } });
+
+      pressTwiceAtOnce(control);
+      accept();
+
+      await waitFor(() => expect(onVerified).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(auth.verifyStepUpChallenge).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(PRESSES)(
+    "checks nothing when %s is pressed again on an accepted code",
+    async (control) => {
+      const accept = takesTheCodeOnce();
+      const onVerified = vi.fn<(credential: StepUpCredential) => void>();
+      const user = userEvent.setup({ delay: null });
+      renderDialog(Wrapper, { onVerified });
+      await screen.findByText("Check your email for the verification code.");
+      fireEvent.change(codeField(), { target: { value: "123456" } });
+      await press(user, control);
+      accept();
+      await waitFor(() => expect(onVerified).toHaveBeenCalledTimes(1));
+
+      await press(user, control);
+
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(onVerified).toHaveBeenCalledTimes(1);
+      expect(auth.verifyStepUpChallenge).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("takes another code after a wrong one", async () => {
+    auth.verifyStepUpChallenge.mockResolvedValueOnce({ kind: "invalid" });
+    const onVerified = vi.fn<(credential: StepUpCredential) => void>();
+    renderDialog(Wrapper, { onVerified });
+    await screen.findByText("Check your email for the verification code.");
+    fireEvent.change(codeField(), { target: { value: "111111" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await screen.findByRole("alert");
+    await waitFor(() => expect(codeField().disabled).toBe(false));
+
+    fireEvent.change(codeField(), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+
+    await waitFor(() => expect(onVerified).toHaveBeenCalledTimes(1));
+    expect(auth.verifyStepUpChallenge).toHaveBeenLastCalledWith("123456");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says a failed send inline and sends again from Resend code", async () => {

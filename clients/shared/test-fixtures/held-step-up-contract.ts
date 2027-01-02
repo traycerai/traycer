@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StepUpPurpose } from "../auth/step-up-holder";
 import type { InPageRunnerHost } from "../host-client/in-page-runner-host";
+import { unsignedJwt } from "./unsigned-jwt";
 
 const STORED = "access-token";
 const CALLER = "caller-token";
-const HELD = "step-up-secret";
 const CHANGE = { email: "ada@example.com", code: "123456" };
 
 export interface SentRequest {
@@ -383,6 +383,10 @@ export function describeHeldStepUpContract<
   readonly sent: SentRequest[];
 }): void {
   const sent = shell.sent;
+  // A failed cost read is remembered per account, across tests.
+  const userIdFor = (purpose: StepUpPurpose) => `ada-${purpose.kind}`;
+  const heldFor = (purpose: StepUpPurpose) =>
+    unsignedJwt({ id: userIdFor(purpose) });
   const authorizations = () => sent.map((request) => request.authorization);
 
   /**
@@ -403,7 +407,7 @@ export function describeHeldStepUpContract<
         return Promise.resolve(
           url.endsWith("/api/v3/user/step-up/verify")
             ? Response.json({
-                access_token: HELD,
+                access_token: heldFor(purpose),
                 token_type: "Bearer",
                 expires_in: 900,
               })
@@ -414,8 +418,7 @@ export function describeHeldStepUpContract<
     const host = shell.createHost();
     await host.tokenStore.signIn(
       { token: STORED, refreshToken: `${STORED}-refresh` },
-      // A failed cost read is remembered per account, across tests.
-      { id: `ada-${purpose.kind}`, email: CHANGE.email, name: "Ada" },
+      { id: userIdFor(purpose), email: CHANGE.email, name: "Ada" },
     );
     await host.refreshHostFleet();
     await host.requestStepUpChallenge(STORED, purpose);
@@ -458,7 +461,7 @@ export function describeHeldStepUpContract<
 
         await asked(host, CALLER);
 
-        expect(authorizations()).toEqual([`Bearer ${HELD}`]);
+        expect(authorizations()).toEqual([`Bearer ${heldFor(purpose)}`]);
       },
     );
 
@@ -484,11 +487,60 @@ export function describeHeldStepUpContract<
         await asked(host, CALLER);
 
         expect(authorizations()).toEqual([
-          `Bearer ${HELD}`,
+          `Bearer ${heldFor(purpose)}`,
           `Bearer ${CALLER}`,
         ]);
       },
     );
+
+    /**
+     * Holds a sign-out confirm, stores another sign-in, then signs one session
+     * out. `bearers` is what that sign-out carried.
+     */
+    async function signOutAfterStoring(user: {
+      readonly id: string;
+      readonly email: string;
+      readonly name: string;
+    }) {
+      const purpose = PURPOSES["session-sign-out"];
+      const { host } = await holdingStepUp(purpose);
+      const before = host.selectionIdentity.current();
+      await host.tokenStore.signIn(
+        { token: "next-token", refreshToken: "next-refresh" },
+        user,
+      );
+      const after = host.selectionIdentity.current();
+      await host.revokeUserSession(CALLER, "family-1", true);
+      // A changed identity reads the fleet too, on its own bearer.
+      const bearers = sent.flatMap((request) =>
+        request.url.endsWith("/api/v3/user/sessions/family-1")
+          ? [request.authorization]
+          : [],
+      );
+      return { before, after, bearers, held: heldFor(purpose) };
+    }
+
+    it("keeps a confirm when the same person's sign-in is stored again", async () => {
+      const { before, after, bearers, held } = await signOutAfterStoring({
+        id: userIdFor(PURPOSES["session-sign-out"]),
+        email: "renamed@example.com",
+        name: "Renamed",
+      });
+
+      expect(after).toEqual(before);
+      expect(bearers).toEqual([`Bearer ${held}`]);
+    });
+
+    it("does not send a confirm for another person with the same name and email", async () => {
+      const { before, after, bearers } = await signOutAfterStoring({
+        id: "another-person",
+        email: CHANGE.email,
+        name: "Ada",
+      });
+
+      expect(after.identityKey).not.toEqual(before.identityKey);
+      expect(bearers).toEqual([`Bearer ${CALLER}`]);
+    });
 
     it.each(others)(
       "sends the $sends bearer from $method with a $purpose.kind credential held",
