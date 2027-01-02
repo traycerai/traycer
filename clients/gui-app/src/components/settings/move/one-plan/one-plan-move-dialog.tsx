@@ -1,3 +1,13 @@
+import { scopedComputerReview } from "./scoped-computer-route";
+import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
+import { ScopedComputerMove } from "./scoped-computer-move";
+import { scopedIdentity } from "@/hooks/environment/scoped-authn";
+import {
+  onlyPersonalDefault,
+  type ComputerAddress,
+} from "@/hooks/environment/computer-placement";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { environmentLabel } from "@/components/environments/environment-view";
 import {
   beginMove,
   updateMove,
@@ -252,6 +262,62 @@ interface ConfirmSlot {
   readonly take: (source: PlanSource) => (() => void) | null;
 }
 
+function useReleasedMove(hostId: string, mode: OnePlanMoveMode) {
+  const version = useHostMethodSchemaVersion(
+    hostId,
+    "environment.move.execute",
+  );
+  return (
+    mode === "legacy" ||
+    (mode === "live" && version?.major === 1 && version.minor === 0)
+  );
+}
+
+function useScopedOpening(
+  request: MoveDialogRequest,
+  destination: MoveDestination | null,
+  mode: OnePlanMoveMode,
+) {
+  const single = useAuthStore((state) =>
+    onlyPersonalDefault(scopedIdentity(state.contextMetadata)),
+  );
+  const hasDirectory = useAuthStore(
+    (state) =>
+      !!state.contextMetadata?.directory ||
+      !!state.contextMetadata?.directoryIncomplete,
+  );
+  const [scopedOpening] = useState(hasDirectory);
+  const [openedSingle] = useState(single);
+  if (
+    useReleasedMove(request.hostId, mode) &&
+    single &&
+    openedSingle &&
+    request.sourceEnvironmentId === undefined &&
+    request.from !== "team" &&
+    (destination === null ||
+      destination.kind === "local" ||
+      (destination.kind === "personal" &&
+        destination.environmentId === undefined))
+  )
+    return false;
+  return (
+    scopedOpening ||
+    hasDirectory ||
+    request.sourceEnvironmentId !== undefined ||
+    (destination !== null &&
+      destination.kind !== "local" &&
+      destination.environmentId !== undefined)
+  );
+}
+
+function usesLegacyRoute(
+  direction: MoveDirection | null,
+  mode: OnePlanMoveMode,
+  expected: MoveDirection,
+) {
+  return mode === "legacy" && direction === expected;
+}
+
 function OpenOnePlanMoveDialog(props: {
   readonly request: MoveDialogRequest;
   readonly onClose: () => void;
@@ -278,12 +344,11 @@ function OpenOnePlanMoveDialog(props: {
   // the reply. Dismissal or a new opening still retires that session.
   const confirmSlot = useWriteSlot<PlanSource>();
   const mode = confirmSlot.holder ?? availableMode;
+  const scoped = useScopedOpening(request, destination, mode);
 
   // Older host moving Local -> Personal: hand off directly to legacy MoveSheet.
   const handoffLegacyMoveSheet =
-    destination !== null &&
-    direction === "local_to_personal" &&
-    mode === "legacy";
+    !scoped && usesLegacyRoute(direction, mode, "local_to_personal");
   useEffect(() => {
     if (!handoffLegacyMoveSheet) return;
     onClose();
@@ -301,13 +366,21 @@ function OpenOnePlanMoveDialog(props: {
   ]);
 
   if (handoffLegacyMoveSheet) return null;
+  if (scoped)
+    return (
+      <ScopedMoveDialog
+        {...props}
+        hostName={hostName}
+        hostVersion={hostVersion}
+        currentTeamId={currentTeamId}
+        client={client}
+        scope={scope}
+        confirmSlot={confirmSlot}
+      />
+    );
 
   // Older host moving Personal -> Local: render legacy StopSharingSession directly.
-  if (
-    destination !== null &&
-    direction === "personal_to_local" &&
-    mode === "legacy"
-  ) {
+  if (usesLegacyRoute(direction, mode, "personal_to_local")) {
     return (
       <StopSharingSession
         client={client}
@@ -357,7 +430,55 @@ function OpenOnePlanMoveDialog(props: {
   );
 }
 
-function OnePlanMoveRouteBody(props: {
+function ScopedMoveDialog(
+  props: Omit<
+    RouteProps,
+    "mode" | "direction" | "destination" | "onBack" | "address"
+  >,
+) {
+  const { request, onClose, hostName, confirmSlot } = props;
+  const pick = useOnePlanMoveStore((state) => state.pick);
+  const destination = reviewedDestination(request);
+  const onBack = request.to === null && destination ? () => pick(null) : null;
+  const unavailable = (
+    <NeedsUpdateView hostName={hostName} onBack={onBack} onClose={onClose} />
+  );
+  return (
+    <OnePlanMoveDialogFrame
+      moving={confirmSlot.holder !== null}
+      onClose={onClose}
+    >
+      <ScopedComputerMove
+        request={request}
+        hostName={hostName}
+        onClose={onClose}
+        unavailable={unavailable}
+        renderRoute={(address, to) => {
+          const from = address.binding.mode;
+          const next = moveDirectionOf(from, to);
+          if (!next) return unavailable;
+          return (
+            <NamedComputerRoute
+              key={JSON.stringify([
+                from,
+                address.source.id,
+                address.destination?.id,
+              ])}
+              {...props}
+              address={address}
+              destination={to}
+              direction={next}
+              onBack={onBack}
+            />
+          );
+        }}
+      />
+    </OnePlanMoveDialogFrame>
+  );
+}
+
+interface RouteProps {
+  readonly address?: ComputerAddress | undefined;
   readonly request: MoveDialogRequest;
   readonly hostName: string;
   readonly hostVersion: string;
@@ -374,7 +495,36 @@ function OnePlanMoveRouteBody(props: {
     hostId: string,
     rows: readonly EnvironmentMovePersonalProfile[],
   ) => void;
-}): ReactNode {
+}
+
+function NamedComputerRoute(props: Omit<RouteProps, "mode">) {
+  const { request, direction, scope, confirmSlot } = props;
+  const available = useOnePlanMoveMode(request.hostId, direction, scope.status);
+  const version = useHostMethodSchemaVersion(
+    request.hostId,
+    "environment.move.execute",
+  );
+  const facts = useHostMethodSchemaVersion(
+    request.hostId,
+    "environment.previewLocalFacts",
+  );
+  let mode = available;
+  if (
+    mode === "stored" &&
+    scope.status !== "unreachable" &&
+    scope.status !== "vanished"
+  )
+    mode = "needs_update";
+  if (
+    mode === "legacy" ||
+    (mode === "live" &&
+      (version?.major !== 1 || version.minor < 1 || facts?.major !== 1))
+  )
+    mode = "needs_update";
+  return <OnePlanMoveRouteBody {...props} mode={confirmSlot.holder ?? mode} />;
+}
+
+function OnePlanMoveRouteBody(props: RouteProps): ReactNode {
   const {
     request,
     hostName,
@@ -419,6 +569,7 @@ function OnePlanMoveRouteBody(props: {
 
   return (
     <PlannedRouteSession
+      address={props.address}
       request={request}
       hostName={hostName}
       hostVersion={hostVersion}
@@ -636,6 +787,10 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
   closeReopenedProgressDialog(input.hostId, input.dispatched);
   if (!input.openingCurrent) return;
   switch (outcome.kind) {
+    case "still_working":
+      input.setConfirmError("Still working.");
+      input.refetchPlan();
+      return;
     case "stale":
       input.setStaleNotice(true);
       input.refetchPlan();
@@ -662,13 +817,33 @@ function reportedEnvironmentId(
   return snapshot?.bindingKind === from ? snapshot.environmentId : null;
 }
 
-function usePlannedRouteEnvironments(
-  currentTeamId: string | null,
-  destination: MoveDestination,
-  from: MoveDialogRequest["from"],
-) {
-  const envList = useEnvironmentListQuery(true);
-  const environments = envList.data?.environments ?? [];
+function scopedHomes(address: ComputerAddress) {
+  return {
+    currentEnvironmentId: address.source.id,
+    targetTeamLabel: address.destination
+      ? environmentLabel(address.destination)
+      : "Team",
+    personalId:
+      [address.source, address.destination].find((h) => h?.personal)?.id ??
+      null,
+    targetTeamEnvId: address.destination?.id ?? null,
+  };
+}
+
+function plannedHomes({
+  environments,
+  currentTeamId,
+  from,
+  address,
+  destination,
+}: {
+  environments: readonly SettingsEnvironment[];
+  currentTeamId: string | null;
+  from: MoveDialogRequest["from"];
+  address: ComputerAddress | undefined;
+  destination: MoveDestination;
+}) {
+  if (address) return scopedHomes(address);
   const currentEnvironmentId =
     environments.find((env) =>
       from === "personal"
@@ -681,14 +856,33 @@ function usePlannedRouteEnvironments(
           (env) => env.kind === "team" && env.ownerId === destination.teamId,
         ) ?? null)
       : null;
-  const targetTeamLabel = targetTeamEnv?.label ?? "Team";
-  const reviewDestination = useMemo(
-    (): MoveReviewDestination =>
-      destination.kind === "team"
-        ? { kind: "team", label: targetTeamLabel }
-        : destination,
-    [destination, targetTeamLabel],
-  );
+  return {
+    currentEnvironmentId,
+    targetTeamLabel: targetTeamEnv?.label ?? "Team",
+    personalId:
+      environments.find((env) => env.kind === "personal")?.environmentId ??
+      null,
+    targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
+  };
+}
+
+function usePlannedRouteEnvironments(
+  currentTeamId: string | null,
+  destination: MoveDestination,
+  from: MoveDialogRequest["from"],
+  address: ComputerAddress | undefined,
+) {
+  const envList = useEnvironmentListQuery(!address);
+  const environments = envList.data?.environments ?? [];
+  const { currentEnvironmentId, targetTeamLabel, targetTeamEnvId, personalId } =
+    plannedHomes({ environments, currentTeamId, from, address, destination });
+  const reviewDestination = useMemo((): MoveReviewDestination => {
+    if (destination.kind === "personal" && address?.destination)
+      return { kind: "personal", label: targetTeamLabel };
+    return destination.kind === "team"
+      ? { kind: "team", label: targetTeamLabel }
+      : destination;
+  }, [address, destination, targetTeamLabel]);
   // A reload and a negative verdict both need the exact source. A stale
   // Local snapshot alone cannot identify the Personal environment.
   const confirmationSource = (
@@ -715,10 +909,8 @@ function usePlannedRouteEnvironments(
     envList,
     confirmationSource,
     currentEnvironmentId,
-    personalId:
-      environments.find((env) => env.kind === "personal")?.environmentId ??
-      null,
-    targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
+    personalId,
+    targetTeamEnvId,
     reviewDestination,
   };
 }
@@ -837,7 +1029,19 @@ function reviewBlocked(input: {
   );
 }
 
+function targetTeam(destination: MoveDestination) {
+  return destination.kind === "team" ? destination.teamId : null;
+}
+
+function routeOrigin(
+  request: MoveDialogRequest,
+  address: ComputerAddress | undefined,
+) {
+  return address?.binding.mode ?? request.from;
+}
+
 function PlannedRouteSession(props: {
+  readonly address: ComputerAddress | undefined;
   readonly request: MoveDialogRequest;
   readonly hostName: string;
   readonly hostVersion: string;
@@ -868,6 +1072,8 @@ function PlannedRouteSession(props: {
     onClose,
     onPending,
   } = props;
+  const { address } = props;
+  const from = routeOrigin(request, address);
   const isThisHost = useReactiveLocalHostId() === request.hostId;
   const signedInAccount = useAuthStore(signedInUserId);
   const [progress, setProgress] = useState<MoveProgressDialogTarget | null>(
@@ -890,13 +1096,14 @@ function PlannedRouteSession(props: {
     personalId,
     targetTeamEnvId,
     reviewDestination,
-  } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
+  } = usePlannedRouteEnvironments(currentTeamId, destination, from, address);
 
   const { planQuery, loading, reviewReady } = useOnePlanMovePlanQuery({
+    address,
     hostId: request.hostId,
     client,
     direction,
-    targetTeamId: destination.kind === "team" ? destination.teamId : null,
+    targetTeamId: targetTeam(destination),
     source,
     isThisHost,
     opening: request.opening,
@@ -922,12 +1129,14 @@ function PlannedRouteSession(props: {
   const consumedAmbiguousPlacementId = useRef<number | null>(null);
   const [stalePlanReads, setStalePlanReads] = useState(0);
   const planPlaced = planQuery.error instanceof OnePlanMovePlacedElsewhereError;
-  const asking = shouldReadPlacement(
-    planPlaced,
-    confirmPlaced,
-    placementAttempted,
-    ambiguousPlacement !== null,
-  );
+  const asking =
+    !address &&
+    shouldReadPlacement(
+      planPlaced,
+      confirmPlaced,
+      placementAttempted,
+      ambiguousPlacement !== null,
+    );
   const placement = useComputerPlacement(
     request.hostId,
     asking,
@@ -959,7 +1168,7 @@ function PlannedRouteSession(props: {
     const giveUp = (): void => {
       if (!isAmbiguous) {
         noteComputerPlacement({
-          from: request.from,
+          from,
           clearFixedDestination: false,
           environmentChanged: false,
         });
@@ -975,7 +1184,7 @@ function PlannedRouteSession(props: {
     const decision = placementAfterRefusal({
       placement,
       startedOn: {
-        side: request.from,
+        side: from,
         environmentId: placedReviewEnvironmentId(
           planQuery.error,
           planQuery.data?.target.sourceSnapshot?.environmentId ?? null,
@@ -987,7 +1196,7 @@ function PlannedRouteSession(props: {
       giveUp();
       return;
     }
-    const sameSide = placement.side === request.from;
+    const sameSide = placement.side === from;
     noteComputerPlacement({
       from: placement.side,
       clearFixedDestination: decision === "picker",
@@ -1006,7 +1215,7 @@ function PlannedRouteSession(props: {
     noteComputerPlacement,
     placement,
     planQuery,
-    request.from,
+    from,
   ]);
 
   useEffect(() => {
@@ -1020,7 +1229,7 @@ function PlannedRouteSession(props: {
 
   const githubLogins = useReviewGithubLogins(
     planQuery.data,
-    request.from,
+    from,
     currentEnvironmentId,
     personalId,
   );
@@ -1029,27 +1238,32 @@ function PlannedRouteSession(props: {
     // successful read can supply the review and its Confirm handler.
     if (!reviewReady || !planQuery.data) return null;
     const sourceEnvironmentId =
-      reportedEnvironmentId(planQuery.data, request.from) ??
-      currentEnvironmentId;
+      reportedEnvironmentId(planQuery.data, from) ?? currentEnvironmentId;
+    const legacySource =
+      from === "team"
+        ? (envList.data?.environments.find(
+            (env) => env.environmentId === sourceEnvironmentId,
+          )?.label ?? "the team")
+        : "Personal";
+    const review = buildMoveReview({
+      plan: planQuery.data.plan,
+      githubLogins,
+      snapshot: planQuery.data.target.sourceSnapshot,
+      keptRowIds: choices.ids,
+      hostName,
+      // A Local computer uses its owner's Personal skills.
+      sourceLabel: address ? environmentLabel(address.source) : legacySource,
+      destination: reviewDestination,
+    });
     return {
       reading: planQuery.data,
-      review: buildMoveReview({
-        plan: planQuery.data.plan,
-        githubLogins,
-        snapshot: planQuery.data.target.sourceSnapshot,
-        keptRowIds: choices.ids,
-        hostName,
-        // A Local computer uses its owner's Personal skills.
-        sourceLabel:
-          request.from === "team"
-            ? (envList.data?.environments.find(
-                (env) => env.environmentId === sourceEnvironmentId,
-              )?.label ?? "the team")
-            : "Personal",
-        destination: reviewDestination,
-      }),
+      review:
+        address && planQuery.data.target.sourceSnapshot
+          ? scopedComputerReview(review, address, planQuery.data)
+          : review,
     };
   }, [
+    address,
     choices.ids,
     githubLogins,
     currentEnvironmentId,
@@ -1057,7 +1271,7 @@ function PlannedRouteSession(props: {
     hostName,
     planQuery.data,
     reviewReady,
-    request.from,
+    from,
     reviewDestination,
   ]);
 
@@ -1343,6 +1557,10 @@ function PlannedRouteSession(props: {
           leaveAccounts: leave.leaveAccounts,
           setStaleNotice,
           onConfirmPlaced: (fence) => {
+            if (address) {
+              setConfirmError(SETTINGS_REFUSED_MESSAGE);
+              return;
+            }
             if (fence !== null) {
               nextAmbiguousPlacementId.current += 1;
               setAmbiguousPlacement({
@@ -1403,6 +1621,7 @@ function PlannedRouteSession(props: {
             hostId={request.hostId}
             direction={direction}
             currentEnvironmentId={currentEnvironmentId ?? targetTeamEnvId}
+            scoped={!!address && source === "live"}
             personalProfiles={leave.personalProfiles}
             previewError={leave.previewError}
             onRetryPreview={leave.retryPreview}
@@ -1442,6 +1661,7 @@ function isIntoTeam(direction: MoveDirection): boolean {
 }
 
 function RouteExtraContent(props: {
+  readonly scoped: boolean;
   readonly hostId: string;
   readonly direction: MoveDirection;
   /**
@@ -1468,7 +1688,8 @@ function RouteExtraContent(props: {
       {isIntoTeam(props.direction) ? (
         <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS}</p>
       ) : null}
-      {props.direction === "team_to_local" || isIntoTeam(props.direction) ? (
+      {!props.scoped &&
+      (props.direction === "team_to_local" || isIntoTeam(props.direction)) ? (
         <ClaimRunningWork
           hostId={props.hostId}
           environmentId={props.currentEnvironmentId}
