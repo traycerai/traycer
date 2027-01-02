@@ -109,8 +109,8 @@ function ReviewStatus({
   if (!contacts) return <p role="alert">{CLOUD_UNAVAILABLE_MESSAGE}</p>;
   return (
     <p role="alert">
-      {home.name} has reached its spending limit for this month.{" "}
-      {contacts.join(", ")} can raise it.
+      {home.name} has reached its spending limit for this month.
+      {contacts.length > 0 ? ` ${contacts.join(", ")} can raise it.` : null}
     </p>
   );
 }
