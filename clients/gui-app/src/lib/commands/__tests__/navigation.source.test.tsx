@@ -138,9 +138,10 @@ describe("navigationSource", () => {
     const mobileIds = captureSettingsSubpage("/").map((i) => i.id);
     expect(mobileIds).toContain("nav:settings/delete-account");
     // ...and the sections the mobile app drops stay dropped. Application
-    // Diagnostics joins Keybindings and Link mobile app.
+    // Diagnostics joins Keybindings, Link mobile app and Invite a friend.
     expect(mobileIds).not.toContain("nav:settings/keybindings");
     expect(mobileIds).not.toContain("nav:settings/link-phone");
+    expect(mobileIds).not.toContain("nav:settings/invite-friend");
     expect(mobileIds).not.toContain("nav:settings/app-diagnostics");
   });
 

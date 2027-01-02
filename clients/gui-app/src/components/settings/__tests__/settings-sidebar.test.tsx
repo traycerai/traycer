@@ -737,6 +737,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["app-diagnostics", "app"],
   ["devices", "account"],
   ["link-phone", "account"],
+  ["invite-friend", "account"],
   ["notifications", "account"],
   ["delete-account", "account"],
   ["environments", "personal"],

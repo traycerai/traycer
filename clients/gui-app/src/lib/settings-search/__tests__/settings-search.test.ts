@@ -369,6 +369,10 @@ describe("settings search", () => {
     expect(landingFor(query, DESKTOP)).toBe("usage#<top>");
   });
 
+  it.each(["invite", "referral"])("opens Invite a friend for %s", (query) => {
+    expect(landingFor(query, DESKTOP)).toBe("invite-friend#<top>");
+  });
+
   it.each(["funny", "jokes", "bot messages"])(
     "opens Connectors for %s",
     (query) => {

@@ -32,6 +32,7 @@ export const SETTINGS_PATHS = new Set([
   "general",
   "getting-started",
   "host",
+  "invite-friend",
   "keybindings",
   "layout",
   "link-phone",

@@ -3,7 +3,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
-/** One card of Settings ▸ Billing. On a narrow page its links wrap under. */
+/** One card of an Account page. On a narrow page its links wrap under. */
 export function BillingCard(props: {
   readonly testId: string;
   /** The id of the card's own heading, when it has one. */

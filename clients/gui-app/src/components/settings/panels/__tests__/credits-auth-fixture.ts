@@ -17,6 +17,7 @@ import type {
   CreditTransactionsRequest,
   ListCreditTransactionsFetchResult,
 } from "@traycer-clients/shared/auth/credit-transactions";
+import type { ReadReferralsFetchResult } from "@traycer-clients/shared/auth/referrals";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -35,6 +36,8 @@ export class CreditsAuthFixture {
         signal: AbortSignal,
       ) => Promise<ListCreditTransactionsFetchResult>
     >();
+  readonly readReferrals =
+    vi.fn<(signal: AbortSignal) => Promise<ReadReferralsFetchResult>>();
   /** No invitation waits for the person. */
   readonly listEnvironmentInvitations = vi.fn<
     () => Promise<EnvironmentInvitationsListResponse>

@@ -65,15 +65,16 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
 
 describeSweep("Application", ["guide", "app"], null);
 
-describe("settings cloud sweep, Application: usage reads", () => {
+describe("settings cloud sweep, Application: account reads", () => {
   it.each(["general", "appearance"] as const)(
-    "%s sends no usage or transaction read for a signed-in account",
+    "%s sends no usage, transaction or referral read for a signed-in account",
     async (section) => {
       signInSweepAccount();
       const listCreditTransactions = vi.spyOn(
         sweepHarness().auth,
         "listCreditTransactions",
       );
+      const readReferrals = vi.spyOn(sweepHarness().auth, "readReferrals");
 
       await renderSection(section);
 
@@ -81,6 +82,7 @@ describe("settings cloud sweep, Application: usage reads", () => {
         reads.filter((read) => read.method.startsWith("host.usage.")),
       ).toEqual([]);
       expect(listCreditTransactions).not.toHaveBeenCalled();
+      expect(readReferrals).not.toHaveBeenCalled();
     },
   );
 });

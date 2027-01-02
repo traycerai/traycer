@@ -638,6 +638,8 @@ to join.
   mobile app"). A phone _could_ show the code to a second phone; linking that way is
   given up knowingly, because a pairing surface that names the wrong end of
   itself costs more than the case it serves.
+- **The Invite a friend SECTION** - it offers credits for a payment, and the
+  phone shows nothing about buying.
 
 Each returns `null` outright rather than rendering disabled with rewritten
 copy: a control the build will never perform is worse than no control.
@@ -651,22 +653,22 @@ the offered list: the sidebar, the palette's settings sub-page
 (`navigation.source.ts`), and the leader digits (`keybindings/dispatch.ts`,
 which indexes positionally and must walk the same list the sidebar badges).
 Three more can arrive holding an id and each resolves it: the route, the modal,
-and the palette. Keybindings, Link mobile app and Delete account each redirect
-in `beforeLoad` to `/settings/general` with `replace`
+and the palette. Keybindings, Link mobile app, Invite a friend and Delete
+account each redirect in `beforeLoad` to `/settings/general` with `replace`
 (`settings.keybindings.tsx`, `settings.link-phone.tsx`,
-`settings.delete-account.tsx`). Application Diagnostics does not. The phone's
+`settings.invite-friend.tsx`, `settings.delete-account.tsx`). Application Diagnostics does not. The phone's
 and the website's offered lists drop it (`WEB_SECTIONS`), and `/settings/app-diagnostics` still renders the panel:
 one sentence when this shell has none of the desktop bridges, and only the
 groups whose bridges exist when one does. The modal falls back to General for
 any section the build does not offer, since its section is persisted across
 launches. The palette's `help:keybindings` row is dropped rather than left as
 the one entry point that routes around the rest. Only Keybindings needs that
-last one; nothing navigates directly to Link mobile app or Delete account, so
-neither gets machinery it does not need.
+last one; nothing navigates directly to the others, so none of them gets
+machinery it does not need.
 
 **The list differs in both directions.** `MOBILE_APP_OMITTED_SECTION_IDS` names
-what the phone drops (Keybindings, Link mobile app, and Application
-Diagnostics); `MOBILE_APP_ONLY_SECTION_IDS` names what only the phone
+what the phone drops (Keybindings, Link mobile app, Invite a friend, and
+Application Diagnostics); `MOBILE_APP_ONLY_SECTION_IDS` names what only the phone
 has, which today is Delete account (see its entry under § Sections). Both lists
 are applied once at module load, so each build's offered list keeps ONE identity
 for the process's life - consumers memoize on it. That guarantee used to come
@@ -1077,7 +1079,7 @@ Account; the rest is the app itself.
 - **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
-- **Account** - Sessions, Link mobile app, and Delete
+- **Account** - Sessions, Link mobile app, Invite a friend, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
@@ -7767,6 +7769,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     subheading ("Personal", "Team", "No environment", or for one computer's own
     usage "One computer, no environment"), never a team's or a computer's own
     name.
+
+- `Invite a friend` (`panels/invite-friend-settings-panel.tsx`, section id
+  `invite-friend`, in the **Account** group) The person's invite link, what it
+  has earned, and who joined with it with the state and date of each. It is the
+  person's own, so it ignores the Environment picker, and needs no computer:
+  `useAuthReadReferrals` reads authn's `GET /api/user/referrals`. The server
+  sends the amount each person gets; the app never writes one. A failed read
+  shows a line with **Retry** and no figure at all, and a failed refresh keeps
+  the last answer under such a line.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile

@@ -179,6 +179,10 @@ import {
   type CreditTransactionsRequest,
   type ListCreditTransactionsFetchResult,
 } from "@traycer-clients/shared/auth/credit-transactions";
+import {
+  readReferralsViaHttp,
+  type ReadReferralsFetchResult,
+} from "@traycer-clients/shared/auth/referrals";
 import type {
   EnvironmentInvitationsListResponse,
   EnvironmentInvitationsAcceptResponse,
@@ -7564,6 +7568,15 @@ export class AuthService
       request,
       signal,
     );
+  }
+
+  /** Settings ▸ Invite a friend: the signed-in user's link and who joined with it. */
+  async readReferrals(signal: AbortSignal): Promise<ReadReferralsFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return readReferralsViaHttp(this.runnerHost.authnBaseUrl, bearer, signal);
   }
 
   /** Settings ▸ Billing: the plan of `personal` or of a team, by its id. */

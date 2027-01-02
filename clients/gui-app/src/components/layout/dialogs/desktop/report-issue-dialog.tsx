@@ -145,6 +145,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/getting-started": "Getting started",
   "/settings/general": "Settings - General",
   "/settings/host": "Settings - Host",
+  "/settings/invite-friend": "Settings - Invite a friend",
   "/settings/keybindings": "Settings - Keybindings",
   "/settings/layout": `Settings - ${APPEARANCE_LABEL}`,
   "/settings/link-phone": "Settings - Link mobile app",

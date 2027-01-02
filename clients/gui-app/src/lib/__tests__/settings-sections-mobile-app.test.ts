@@ -6,9 +6,10 @@
  * Sections the installed mobile app does not offer, for different reasons:
  * Keybindings because chord capture reads `keydown` on `window` and a touch
  * shell can never commit one, Link mobile app because the panel is the DISPLAY
- * end of a pairing whose scanner end is the mobile app itself, and Application
- * Diagnostics because every control needs a desktop bridge. Unlike the first
- * two, the diagnostics route does not redirect: the panel says so itself.
+ * end of a pairing whose scanner end is the mobile app itself, Invite a friend
+ * because it offers credits for a payment, and Application Diagnostics because
+ * every control needs a desktop bridge. Unlike the others, the diagnostics
+ * route does not redirect: the panel says so itself.
  *
  * One section ONLY the installed mobile app offers: Delete account, which
  * exists to satisfy App Store review guideline 5.1.1(v). Desktop and the web
@@ -109,12 +110,15 @@ describe("visibleSettingsSections", () => {
     expect(isSettingsSectionVisible("keybindings")).toBe(false);
   });
 
-  it("omits link-phone in the installed mobile app", () => {
-    setMobileApp(true);
-    const ids = visibleSettingsSections().map((section) => section.id);
-    expect(ids).not.toContain("link-phone");
-    expect(isSettingsSectionVisible("link-phone")).toBe(false);
-  });
+  it.each(["link-phone", "invite-friend"] as const)(
+    "omits %s in the installed mobile app",
+    (section) => {
+      setMobileApp(true);
+      const ids = visibleSettingsSections().map((entry) => entry.id);
+      expect(ids).not.toContain(section);
+      expect(isSettingsSectionVisible(section)).toBe(false);
+    },
+  );
 
   it("omits app-diagnostics in the installed mobile app and keeps it on desktop", () => {
     setMobileApp(true);
@@ -154,6 +158,7 @@ describe("visibleSettingsSections", () => {
       (id) =>
         id !== "keybindings" &&
         id !== "link-phone" &&
+        id !== "invite-friend" &&
         id !== "app-diagnostics" &&
         id !== "app-notifications" &&
         !RETIRED.includes(id),

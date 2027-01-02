@@ -28,6 +28,7 @@ import { WorktreesSettingsPanel } from "@/components/settings/panels/worktrees-s
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { DevicesSessionsPanel } from "@/components/settings/panels/devices-sessions-panel";
 import { LinkPhonePanel } from "@/components/settings/panels/link-phone-panel";
+import { InviteFriendSettingsPanel } from "@/components/settings/panels/invite-friend-settings-panel";
 import { DeleteAccountSettingsPanel } from "@/components/settings/panels/delete-account-settings-panel";
 import { AppDiagnosticsSettingsPanel } from "@/components/settings/panels/app-diagnostics-settings-panel";
 import { AppNotificationsSettingsPanel } from "@/components/settings/panels/app-notifications-settings-panel";
@@ -207,6 +208,7 @@ const SETTINGS_PANELS = {
   host: HostsPage,
   devices: DevicesSessionsPanel,
   "link-phone": LinkPhonePanel,
+  "invite-friend": InviteFriendSettingsPanel,
   "delete-account": DeleteAccountSettingsPanel,
   "app-diagnostics": AppDiagnosticsSettingsPanel,
   diagnostics: DiagnosticsSettingsPanel,

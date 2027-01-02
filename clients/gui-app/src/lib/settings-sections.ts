@@ -8,6 +8,7 @@ import {
   Cloud,
   Coins,
   FileText,
+  Gift,
   GitBranch,
   HardDrive,
   LayoutGrid,
@@ -70,6 +71,7 @@ export type SettingsSectionId =
   | "host"
   | "devices"
   | "link-phone"
+  | "invite-friend"
   | "delete-account"
   // `app-diagnostics` is this window's own logging and heap; `diagnostics` was
   // the selected host's, now a tab of Hosts. The host one keeps the bare id
@@ -250,6 +252,12 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     id: "link-phone",
     label: "Link mobile app",
     icon: QrCode,
+    group: "account",
+  },
+  {
+    id: "invite-friend",
+    label: "Invite a friend",
+    icon: Gift,
     group: "account",
   },
   // Retired with notification hooks, the last thing it held
@@ -462,12 +470,15 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
  * - Application Diagnostics needs desktop bridges for logs and heap capture.
  *   Its route still renders the panel, which can show available groups.
  *   Navigation is fixed per build regardless of live bridge availability.
+ * - Invite a friend earns credits by a payment, and the stores have rules for
+ *   that. The route redirects to General.
  * - Sounds needs the soundtrack, unavailable on the phone. Its route and
  *   remembered section open Alerts.
  */
 const MOBILE_APP_OMITTED_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "keybindings",
   "link-phone",
+  "invite-friend",
   "app-diagnostics",
   "app-notifications",
 ]);

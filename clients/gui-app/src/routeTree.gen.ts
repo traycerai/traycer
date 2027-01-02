@@ -38,6 +38,7 @@ import { Route as SettingsFallbackRouteImport } from "./routes/settings.fallback
 import { Route as SettingsGeneralRouteImport } from "./routes/settings.general";
 import { Route as SettingsGettingStartedRouteImport } from "./routes/settings.getting-started";
 import { Route as SettingsHostRouteImport } from "./routes/settings.host";
+import { Route as SettingsInviteFriendRouteImport } from "./routes/settings.invite-friend";
 import { Route as SettingsKeybindingsRouteImport } from "./routes/settings.keybindings";
 import { Route as SettingsLayoutRouteImport } from "./routes/settings.layout";
 import { Route as SettingsLinkPhoneRouteImport } from "./routes/settings.link-phone";
@@ -210,6 +211,11 @@ const SettingsHostRoute = SettingsHostRouteImport.update({
   path: "/host",
   getParentRoute: () => SettingsRoute,
 } as any);
+const SettingsInviteFriendRoute = SettingsInviteFriendRouteImport.update({
+  id: "/invite-friend",
+  path: "/invite-friend",
+  getParentRoute: () => SettingsRoute,
+} as any);
 const SettingsKeybindingsRoute = SettingsKeybindingsRouteImport.update({
   id: "/keybindings",
   path: "/keybindings",
@@ -349,6 +355,7 @@ export interface FileRoutesByFullPath {
   "/settings/general": typeof SettingsGeneralRoute;
   "/settings/getting-started": typeof SettingsGettingStartedRoute;
   "/settings/host": typeof SettingsHostRoute;
+  "/settings/invite-friend": typeof SettingsInviteFriendRoute;
   "/settings/keybindings": typeof SettingsKeybindingsRoute;
   "/settings/layout": typeof SettingsLayoutRoute;
   "/settings/link-phone": typeof SettingsLinkPhoneRoute;
@@ -400,6 +407,7 @@ export interface FileRoutesByTo {
   "/settings/general": typeof SettingsGeneralRoute;
   "/settings/getting-started": typeof SettingsGettingStartedRoute;
   "/settings/host": typeof SettingsHostRoute;
+  "/settings/invite-friend": typeof SettingsInviteFriendRoute;
   "/settings/keybindings": typeof SettingsKeybindingsRoute;
   "/settings/layout": typeof SettingsLayoutRoute;
   "/settings/link-phone": typeof SettingsLinkPhoneRoute;
@@ -454,6 +462,7 @@ export interface FileRoutesById {
   "/settings/general": typeof SettingsGeneralRoute;
   "/settings/getting-started": typeof SettingsGettingStartedRoute;
   "/settings/host": typeof SettingsHostRoute;
+  "/settings/invite-friend": typeof SettingsInviteFriendRoute;
   "/settings/keybindings": typeof SettingsKeybindingsRoute;
   "/settings/layout": typeof SettingsLayoutRoute;
   "/settings/link-phone": typeof SettingsLinkPhoneRoute;
@@ -509,6 +518,7 @@ export interface FileRouteTypes {
     | "/settings/general"
     | "/settings/getting-started"
     | "/settings/host"
+    | "/settings/invite-friend"
     | "/settings/keybindings"
     | "/settings/layout"
     | "/settings/link-phone"
@@ -560,6 +570,7 @@ export interface FileRouteTypes {
     | "/settings/general"
     | "/settings/getting-started"
     | "/settings/host"
+    | "/settings/invite-friend"
     | "/settings/keybindings"
     | "/settings/layout"
     | "/settings/link-phone"
@@ -613,6 +624,7 @@ export interface FileRouteTypes {
     | "/settings/general"
     | "/settings/getting-started"
     | "/settings/host"
+    | "/settings/invite-friend"
     | "/settings/keybindings"
     | "/settings/layout"
     | "/settings/link-phone"
@@ -857,6 +869,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsHostRouteImport;
       parentRoute: typeof SettingsRoute;
     };
+    "/settings/invite-friend": {
+      id: "/settings/invite-friend";
+      path: "/invite-friend";
+      fullPath: "/settings/invite-friend";
+      preLoaderRoute: typeof SettingsInviteFriendRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
     "/settings/keybindings": {
       id: "/settings/keybindings";
       path: "/keybindings";
@@ -1046,6 +1065,7 @@ interface SettingsRouteChildren {
   SettingsGeneralRoute: typeof SettingsGeneralRoute;
   SettingsGettingStartedRoute: typeof SettingsGettingStartedRoute;
   SettingsHostRoute: typeof SettingsHostRoute;
+  SettingsInviteFriendRoute: typeof SettingsInviteFriendRoute;
   SettingsKeybindingsRoute: typeof SettingsKeybindingsRoute;
   SettingsLayoutRoute: typeof SettingsLayoutRoute;
   SettingsLinkPhoneRoute: typeof SettingsLinkPhoneRoute;
@@ -1088,6 +1108,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsGeneralRoute: SettingsGeneralRoute,
   SettingsGettingStartedRoute: SettingsGettingStartedRoute,
   SettingsHostRoute: SettingsHostRoute,
+  SettingsInviteFriendRoute: SettingsInviteFriendRoute,
   SettingsKeybindingsRoute: SettingsKeybindingsRoute,
   SettingsLayoutRoute: SettingsLayoutRoute,
   SettingsLinkPhoneRoute: SettingsLinkPhoneRoute,

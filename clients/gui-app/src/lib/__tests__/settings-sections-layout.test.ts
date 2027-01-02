@@ -79,11 +79,12 @@ describe("Appearance placement and digit reassignment", () => {
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    // Two desktop Account pages, Environments, Billing, Usage, Hosts and
+    // Three desktop Account pages, Environments, Billing, Usage, Hosts and
     // Worktrees sit ahead of Providers.
-    expect(providersIndex).toBe(16);
+    expect(providersIndex).toBe(17);
     for (const id of [
       "link-phone",
+      "invite-friend",
       "environments",
       "host",
       "worktrees",
@@ -178,11 +179,21 @@ describe("Appearance placement and digit reassignment", () => {
     });
   });
 
-  it("places Hosts at index 14, immediately after Usage", () => {
+  it("places Invite a friend straight after Link mobile app, in Account", () => {
+    setMobileApp(false);
+    const sections = visibleSettingsSections();
+    const ids = sections.map((section) => section.id);
+    expect(ids.indexOf("invite-friend")).toBe(ids.indexOf("link-phone") + 1);
+    expect(
+      sections.find((section) => section.id === "invite-friend"),
+    ).toMatchObject({ label: "Invite a friend", group: "account" });
+  });
+
+  it("places Hosts at index 15, immediately after Usage", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
-    expect(hostIndex).toBe(14);
+    expect(hostIndex).toBe(15);
     expect(sections[hostIndex - 1]?.id).toBe("usage");
     expect(sections[hostIndex + 1]?.id).toBe("worktrees");
     expect(sections[hostIndex + 2]?.id).toBe("providers");

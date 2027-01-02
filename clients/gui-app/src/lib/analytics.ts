@@ -146,6 +146,7 @@ export type AnalyticsSettingsSection =
   | "agent-definitions"
   | "machine-setup"
   | "host"
+  | "invite-friend"
   | "keybindings"
   | "layout"
   | "link-phone"
@@ -1573,6 +1574,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "agent-definitions": true,
     "machine-setup": true,
     host: true,
+    "invite-friend": true,
     keybindings: true,
     layout: true,
     "link-phone": true,

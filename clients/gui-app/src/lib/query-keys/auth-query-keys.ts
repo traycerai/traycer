@@ -175,6 +175,12 @@ export const authQueryKeys = {
     read.from,
     read.to,
   ],
+  referrals: (auth: object, userId: string | null): readonly unknown[] => [
+    "auth",
+    "referrals",
+    auth,
+    userId,
+  ],
   /** The role is in the key, so an admin's answer ends with the role. */
   billingPlan: (read: {
     readonly auth: object;

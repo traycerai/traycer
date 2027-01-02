@@ -20,6 +20,7 @@ import { BROWSER } from "@/components/settings/panels/browser-settings.definitio
 import { BROWSER_AGENT_ACCESS } from "@/components/settings/panels/browser-agent-access.definitions";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
+import { INVITE_FRIEND } from "@/components/settings/panels/invite-friend-settings.definitions";
 import { KEYBINDINGS } from "@/components/settings/panels/keybindings-settings.definitions";
 import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { LINK_PHONE } from "@/components/settings/panels/link-phone.definitions";
@@ -79,6 +80,7 @@ export const SETTINGS_SEARCH_COLLECTIONS: ReadonlyArray<AnySettingsSectionCollec
     HOST_NOTIFICATIONS,
     DEVICES,
     LINK_PHONE,
+    INVITE_FRIEND,
     USAGE,
     CREDITS,
     SKILLS,
