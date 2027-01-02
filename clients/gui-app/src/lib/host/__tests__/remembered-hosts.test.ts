@@ -113,6 +113,70 @@ describe("remembered host rows", () => {
     expect(readRememberedHosts("user-b")).toBeNull();
   });
 
+  it.each([
+    ["newer list", "conflict"],
+    ["sign-out", "retired"],
+    ["pending zero", "unnumbered"],
+  ])(
+    "checks for a %s while an unnumbered replacement waits for storage",
+    async (kind, expected) => {
+      const locks = installFakeWebLocks();
+      try {
+        const directory = openDirectory();
+        const { store } = directory;
+        const old = { ...row, registrationRevision: undefined };
+        const changed = {
+          ...old,
+          publicKey: staticKeyHex("other"),
+          pqPublicKey: pqKeyWire("other"),
+        };
+        let current = true;
+        let latest = true;
+        const send = (value: typeof old) =>
+          store.settle(
+            registry,
+            [
+              {
+                hostId: row.hostId,
+                value,
+                minimum: null,
+                current: () => current,
+                latestListing: () => latest,
+              },
+            ],
+            vi.fn(),
+            vi.fn(),
+            undefined,
+          );
+        await send(old);
+        expect(store.canSeed(registry, changed, true)).toBe(false);
+        const grant = locks.holdGrants();
+        const writing = send(changed);
+        expect(store.legacy(registry, row.hostId)?.publicKey).toBe(
+          old.publicKey,
+        );
+        if (kind === "sign-out") current = false;
+        if (kind === "newer list") latest = false;
+        const zero =
+          kind === "pending zero" ? save(directory, "0", null) : null;
+        grant();
+        await zero;
+        expect((await writing).get(row.hostId)?.kind).toBe(expected);
+        const restarted = openDirectory().store;
+        if (zero)
+          expect(
+            restarted.get(registry, row.hostId)?.pending?.registrationRevision,
+          ).toBe("0");
+        else
+          expect(restarted.legacy(registry, row.hostId)?.publicKey).toBe(
+            old.publicKey,
+          );
+      } finally {
+        locks.restore();
+      }
+    },
+  );
+
   it("keeps a numbered target across restart without leaking its revision to a released phone", async () => {
     const locks = installFakeWebLocks();
     const first = openDirectory();

@@ -28,8 +28,8 @@ const historySchema = z.object({
     .nullable(),
 });
 
-// The keys a released version saved. They bound the first live observation and
-// are never one themselves. A computer saved without a second key may get one.
+// The keys a released version saved. They protect the second key under
+// the same main key, but are never a live observation themselves.
 const releasedSchema = z.object({
   released: z.object({
     publicKey: z.string(),
@@ -149,6 +149,33 @@ function replacesKeys(prior: Registration, value: Registration): boolean {
   );
 }
 
+function decidePhoneRegistration(
+  before: RegistrationHistory | null,
+  offer: RegistrationOffer,
+  locked: boolean,
+) {
+  const { value } = offer;
+  // An unnumbered replacement has no ordering fence. Re-read the
+  // incumbent and the list's authority under the lock before changing it.
+  const replaceMainKey =
+    before &&
+    !before.pending &&
+    before.accepted.registrationRevision === undefined &&
+    value.registrationRevision === undefined &&
+    before.accepted.publicKey !== value.publicKey &&
+    offer.latestListing?.();
+  if (replaceMainKey && !locked) return null;
+  return decideRegistration(replaceMainKey ? null : before, value);
+}
+
+function needsWrite(receipt: Settlement): boolean {
+  return (
+    receipt.kind === "accepted" ||
+    receipt.kind === "unchanged" ||
+    receipt.kind === "missing-key"
+  );
+}
+
 export function phoneRegistrations(): PhoneRegistrations {
   const entries = new Map<string, Entry>();
 
@@ -187,15 +214,16 @@ export function phoneRegistrations(): PhoneRegistrations {
   function reserve(
     registry: string,
     offer: RegistrationOffer,
-    changes: string[],
-    replacements: Set<string>,
-  ): Settlement {
+    { changes, replacements }: { changes: string[]; replacements: Set<string> },
+    locked: boolean,
+  ): Settlement | null {
     if (!offer.current()) return { kind: "retired" };
     const { hostId, value } = offer;
     const entry = read(phoneRegistrationKey(registry, hostId), hostId);
     if (entry.invalid) return { kind: "unavailable" };
     const before = entry.history ?? minimumOf(entry) ?? offer.minimum;
-    const after = decideRegistration(before, value);
+    const after = decidePhoneRegistration(before, offer, locked);
+    if (!after) return null;
     if (typeof after === "string") return { kind: after };
     entry.history = after;
     if (after.pending) {
@@ -303,28 +331,30 @@ export function phoneRegistrations(): PhoneRegistrations {
       const result = new Map<string, Settlement>();
       const changes: string[] = [];
       const replacements = new Set<string>();
+      const batch = { changes, replacements };
       const writes: RegistrationOffer[] = [];
       for (const offer of offers) {
-        const receipt = reserve(registry, offer, changes, replacements);
-        result.set(offer.hostId, receipt);
-        if (
-          receipt.kind === "accepted" ||
-          receipt.kind === "unchanged" ||
-          receipt.kind === "missing-key"
-        )
-          writes.push(offer);
+        const receipt = reserve(registry, offer, batch, false);
+        if (receipt) result.set(offer.hostId, receipt);
+        if (!receipt || needsWrite(receipt)) writes.push(offer);
       }
       if (!writes.length) return result;
       await requireAccountStorageLock(() => {
         for (const offer of writes) {
-          const receipt = result.get(offer.hostId);
-          if (receipt)
-            result.set(
-              offer.hostId,
-              persist(registry, offer, receipt, replacements),
-            );
+          const receipt =
+            result.get(offer.hostId) ?? reserve(registry, offer, batch, true);
+          if (!receipt) continue;
+          result.set(
+            offer.hostId,
+            needsWrite(receipt)
+              ? persist(registry, offer, receipt, replacements)
+              : receipt,
+          );
         }
       }).catch(() => {
+        for (const { hostId } of writes) {
+          if (!result.has(hostId)) result.set(hostId, { kind: "unavailable" });
+        }
         for (const [id, receipt] of result) {
           if (receipt.kind === "accepted" || receipt.kind === "unchanged")
             result.set(id, { kind: "dirty" });
