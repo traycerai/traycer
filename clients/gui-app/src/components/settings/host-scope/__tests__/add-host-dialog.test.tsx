@@ -17,7 +17,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import * as platform from "@/lib/keybindings/platform";
-import { setWebApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 
 /**
@@ -535,6 +535,8 @@ async function selectHome(name: string) {
 describe("Installing in a named environment", () => {
   const initial = useAuthStore.getState();
   afterEach(() => {
+    setWebApp(false);
+    setMobileApp(false);
     useAuthStore.setState(initial);
   });
   function openInstall(
@@ -543,7 +545,9 @@ describe("Installing in a named environment", () => {
     allowed: boolean,
   ) {
     scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: false };
-    const { source } = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+    const { source, operation } = taskMoveSchema.parse(
+      JSON.parse(scopedBytes.move),
+    );
     const owner =
       kind === "team"
         ? { kind, teamId: "team" }
@@ -574,6 +578,15 @@ describe("Installing in a named environment", () => {
         },
       ],
     };
+    if (kind === "personal") {
+      page.authorized.push({
+        ...page.authorized[0],
+        environmentId: operation.target.environmentId,
+        name: "Home",
+        isDefault: true,
+        orderKey: "2",
+      });
+    }
     const methods = new Map<string, { major: number; minor: number }>();
     if (kind !== "default" || negotiated)
       methods.set("scoped.host.directory", { major: 1, minor: 0 });
@@ -595,6 +608,7 @@ describe("Installing in a named environment", () => {
     "keeps Set up host without another question for Personal Default alone (methods=%s)",
     async (negotiated) => {
       const { rerender } = openInstall("default", negotiated, true);
+      expect(screen.getByText("traycer host ensure")).toBeTruthy();
       expect(screen.queryByRole("combobox", { name: "Connect to" })).toBeNull();
       const host = await hostOption({
         hostId: "host-new",
@@ -631,21 +645,36 @@ describe("Installing in a named environment", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
   });
-  it("uses the selected team environment ID in the install command", async () => {
+  async function checkInstallCommand(command: string) {
+    const user = userEvent.setup();
+    const steps = within(screen.getByTestId("add-host-steps"));
+    expect(steps.getByText(command, { selector: "code" })).toBeTruthy();
+    await user.click(steps.getByRole("button", { name: `Copy: ${command}` }));
+    expect(await navigator.clipboard.readText()).toBe(command);
+  }
+
+  it("shows and copies the selected team environment ID in the install command", async () => {
     const { id } = openInstall("team", true, true);
     await selectHome("Acme / Projects");
-    expect(screen.getByTestId("add-host-steps").textContent).toContain(
-      `traycer host install --environment '${id}'`,
-    );
+    await checkInstallCommand(`traycer host install --environment '${id}'`);
+    expect(screen.getByText("The team will own this computer.")).toBeTruthy();
   });
-  it("registers Personal with sign-in even without the team token service", async () => {
-    openInstall("personal", false, true);
-    await selectHome("Personal / Projects");
-    const steps = screen.getByTestId("add-host-steps");
-    expect(steps.textContent).toContain("traycer login");
-    expect(steps.textContent).toContain("traycer host ensure");
-    expect(steps.textContent).not.toContain("--environment");
-  });
+
+  it.each(["desktop", "web", "phone"])(
+    "copies a scoped personal install and restores ensure for a renamed Default on %s",
+    async (shell) => {
+      setMobileApp(shell === "phone");
+      setWebApp(shell === "web");
+      const { id } = openInstall("personal", false, true);
+      await selectHome("Personal / Projects");
+      expect(screen.getByText("traycer login")).toBeTruthy();
+      await checkInstallCommand(`traycer host install --environment '${id}'`);
+      expect(screen.queryByText("The team will own this computer.")).toBeNull();
+
+      await selectHome("Personal / Home");
+      await checkInstallCommand("traycer host ensure");
+    },
+  );
   it.each([
     [false, true],
     [true, false],
