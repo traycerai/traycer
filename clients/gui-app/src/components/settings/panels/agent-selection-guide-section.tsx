@@ -10,6 +10,7 @@ import { AGENT_SELECTION_GUIDE_REVERT_LABEL } from "@/components/agent-selection
 import {
   AGENT_SELECTION_GUIDE_TITLE,
   AgentSelectionGuideEditorSurface,
+  AgentSelectionGuideReadOnly,
 } from "@/components/agent-selection-guide-editor-surface";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -18,6 +19,10 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { useAgentSelectionGuideGlobalQuery } from "@/hooks/agent/use-agent-selection-guide-global-query";
 import { useAgentSelectionGuideSetGlobalMutation } from "@/hooks/agent/use-agent-selection-guide-set-global-mutation";
 import { useAgentSelectionGuideResetGlobalMutation } from "@/hooks/agent/use-agent-selection-guide-reset-global-mutation";
+import {
+  readHostMethodSupport,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host/runtime";
 import {
   HostReadFailure,
@@ -37,6 +42,7 @@ import {
 import { TeamGuide } from "@/components/settings/environment/team-guide";
 
 const SAVE_DEBOUNCE_MS = 600;
+const SAVE_GUIDE = "agent.selectionGuide.setGlobal";
 
 type AgentsGuideEditorState = {
   readonly value: string;
@@ -201,6 +207,14 @@ function AgentSelectionGuideSectionInner(props: { readonly scope: HostScope }) {
   // the context above supplies the scoped client, so the result read here is
   // the scoped host's.
   const query = useAgentSelectionGuideGlobalQuery();
+  // A computer that has not said yet (`null`) keeps the editor: only one known
+  // to lack a call loses it.
+  const canSave = useHostMethodSupport(scope.hostId, SAVE_GUIDE) !== false;
+  const canReset =
+    useHostMethodSupport(
+      scope.hostId,
+      "agent.selectionGuide.resetGlobalToDefault",
+    ) !== false;
 
   let body: ReactNode;
   if (query.isError) {
@@ -234,12 +248,21 @@ function AgentSelectionGuideSectionInner(props: { readonly scope: HostScope }) {
         <EditorSkeleton />
       </AgentSelectionGuideMessage>
     );
+  } else if (!canSave || query.data.readOnly === true) {
+    body = (
+      <AgentSelectionGuideReadOnly
+        value={query.data.content}
+        testId="agents-selection-guide-read-only"
+      />
+    );
   } else {
     // No heading here: `AgentSelectionGuideEditorSurface` renders the title and
     // description itself. Adding one above it printed both, twice over.
     body = (
       <AgentsGuideEditor
         key={scope.hostId}
+        hostId={scope.hostId}
+        canReset={canReset}
         hostLabel={scope.hostLabel}
         initialContent={query.data.content}
         generatedDefaultContent={query.data.generatedDefaultContent}
@@ -270,11 +293,19 @@ function AgentSelectionGuideMessage(props: { readonly children: ReactNode }) {
 }
 
 function AgentsGuideEditor(props: {
+  readonly hostId: string | null;
+  readonly canReset: boolean;
   readonly hostLabel: string;
   readonly initialContent: string;
   readonly generatedDefaultContent: string;
 }) {
-  const { hostLabel, initialContent, generatedDefaultContent } = props;
+  const {
+    hostId,
+    canReset,
+    hostLabel,
+    initialContent,
+    generatedDefaultContent,
+  } = props;
   const pick = useEnvironmentPick();
   const setMutation = useAgentSelectionGuideSetGlobalMutation();
   const resetMutation = useAgentSelectionGuideResetGlobalMutation();
@@ -307,7 +338,14 @@ function AgentsGuideEditor(props: {
     debounceRef.current = null;
   };
 
+  // A write queued behind another outlives this editor, which goes once the
+  // computer stops offering the save. Asked as each write leaves, so a queued
+  // one is not sent to be refused.
+  const saveWithdrawn = (): boolean =>
+    readHostMethodSupport(hostId, SAVE_GUIDE) === false;
+
   const runSave = (content: string): void => {
+    if (saveWithdrawn()) return;
     if (inFlightRef.current) {
       queuedSaveRef.current = content;
       if (mountedRef.current) dispatch({ type: "save-queued" });
@@ -343,6 +381,7 @@ function AgentsGuideEditor(props: {
   };
 
   const runReset = (): void => {
+    if (saveWithdrawn()) return;
     if (inFlightRef.current) {
       queuedResetRef.current = true;
       queuedSaveRef.current = null;
@@ -409,6 +448,11 @@ function AgentsGuideEditor(props: {
     !hasError && (state.saveInFlight || state.resetInFlight || isDirty);
   const disabled = state.resetInFlight;
 
+  // Closed for good: a reset that is offered again later must not bring the
+  // confirmation back by itself.
+  if (state.confirmOpen && !canReset)
+    dispatch({ type: "confirm-open-changed", open: false });
+
   return (
     <>
       <AgentSelectionGuideEditorSurface
@@ -423,7 +467,7 @@ function AgentsGuideEditor(props: {
         editorClassName="flex-1"
         className="h-full"
         revertDisabled={
-          isAtDefault || state.saveInFlight || state.resetInFlight
+          !canReset || isAtDefault || state.saveInFlight || state.resetInFlight
         }
         onRevert={() => dispatch({ type: "confirm-open-changed", open: true })}
         revertTestId="agents-selection-guide-revert"

@@ -17,6 +17,7 @@ import {
   agentSelectionGuideResponseSchema,
   agentSelectionGuideGlobalGetRequestSchema,
   agentSelectionGuideGlobalGetResponseSchema,
+  agentSelectionGuideGlobalGetResponseSchemaV10,
   agentSelectionGuideGlobalOnboardingDraftGetRequestSchema,
   agentSelectionGuideGlobalOnboardingDraftGetResponseSchema,
   agentSelectionGuideGlobalResetRequestSchema,
@@ -306,7 +307,25 @@ export const agentSelectionGuideGlobalGetV10 = defineRpcContract({
   method: "agent.selectionGuide.getGlobal",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: agentSelectionGuideGlobalGetRequestSchema,
+  responseSchema: agentSelectionGuideGlobalGetResponseSchemaV10,
+});
+
+/** 1.1 says whether the guide is read-only. */
+export const agentSelectionGuideGlobalGetV11 = defineRpcContract({
+  method: "agent.selectionGuide.getGlobal",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: agentSelectionGuideGlobalGetRequestSchema,
   responseSchema: agentSelectionGuideGlobalGetResponseSchema,
+});
+
+export const agentSelectionGuideGlobalGetUpgradeV10ToV11 = defineUpgradePath<
+  typeof agentSelectionGuideGlobalGetV10,
+  typeof agentSelectionGuideGlobalGetV11
+>({
+  from: agentSelectionGuideGlobalGetV10.schemaVersion,
+  to: agentSelectionGuideGlobalGetV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const agentSelectionGuideGlobalOnboardingDraftGetV10 = defineRpcContract(

@@ -164,8 +164,6 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
  * no gate is not in this list and fails the gate check above.
  */
 const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
-  "agent.selectionGuide.resetGlobalToDefault",
-  "agent.selectionGuide.setGlobal",
   "agent.stop",
   "editor.openPaths",
   "epic.batchUpdateRoles",

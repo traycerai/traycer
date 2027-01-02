@@ -6,6 +6,25 @@ import { AGENT_SELECTION_GUIDE_REVERT_LABEL } from "@/components/agent-selection
 
 export const AGENT_SELECTION_GUIDE_TITLE = "Agent selection guide";
 
+/** The guide where nobody can change it: its text alone, with no controls. */
+export function AgentSelectionGuideReadOnly(props: {
+  readonly value: string;
+  readonly testId: string;
+}) {
+  return (
+    <MarkdownEditPreview
+      value={props.value}
+      onChange={() => {}}
+      language="markdown"
+      readOnly
+      placeholder={undefined}
+      ariaLabel={AGENT_SELECTION_GUIDE_TITLE}
+      testId={props.testId}
+      showPreview={false}
+    />
+  );
+}
+
 type AgentSelectionGuideEditorSurfaceProps = {
   readonly titleId: string;
   readonly value: string;

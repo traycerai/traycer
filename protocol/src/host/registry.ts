@@ -283,7 +283,9 @@ import {
   agentListUpgradeV104ToV105,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
+  agentSelectionGuideGlobalGetUpgradeV10ToV11,
   agentSelectionGuideGlobalGetV10,
+  agentSelectionGuideGlobalGetV11,
   agentSelectionGuideGlobalOnboardingDraftGetV10,
   agentSelectionGuideGlobalResetV10,
   agentSelectionGuideGlobalSetV10,
@@ -9736,11 +9738,16 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.selectionGuide.getGlobal": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: agentSelectionGuideGlobalGetV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: agentSelectionGuideGlobalGetV11,
+          upgradeFromPreviousVersion:
+            agentSelectionGuideGlobalGetUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

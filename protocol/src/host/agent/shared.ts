@@ -812,10 +812,22 @@ export type AgentSelectionGuideGlobalGetRequest = z.infer<
   typeof agentSelectionGuideGlobalGetRequestSchema
 >;
 
-export const agentSelectionGuideGlobalGetResponseSchema = lazySchema(() =>
+// The answer of `agent.selectionGuide.getGlobal@1.0` - FROZEN.
+export const agentSelectionGuideGlobalGetResponseSchemaV10 = lazySchema(() =>
   z.object({
     content: z.string(),
     generatedDefaultContent: z.string(),
+  }),
+);
+
+export const agentSelectionGuideGlobalGetResponseSchema = lazySchema(() =>
+  agentSelectionGuideGlobalGetResponseSchemaV10.extend({
+    /**
+     * `true` when the guide can't be changed through this host: a client shows
+     * `content` as it comes and offers no save and no reset, even where the
+     * host still has those methods. Absent or `false`, they decide.
+     */
+    readOnly: z.boolean().optional(),
   }),
 );
 export type AgentSelectionGuideGlobalGetResponse = z.infer<
