@@ -488,6 +488,7 @@ vi.mock("../../store/process-identity", async (importOriginal) => {
   return {
     ...actual,
     getPublishedProcessIdentityVerdict: mocks.identityVerdict,
+    probePublishedProcessIdentity: mocks.identityVerdict,
   };
 });
 // Translate ownServiceDisabled into the caller task's Enabled value for
@@ -6153,7 +6154,7 @@ describe("ported: update-progress marker (T16)", () => {
     }
   }
 
-  const READINGS_BUDGET_MS = 60_000;
+  const READINGS_BUDGET_MS = 6_000;
 
   interface RunWithReadings {
     readonly failure: unknown;
@@ -6167,7 +6168,7 @@ describe("ported: update-progress marker (T16)", () => {
    * after a healthy one is the completion's own, under its lock. A check past
    * the end of the list throws, so a run that goes on too long cannot pass.
    *
-   * Each check moves `Date.now` on by `checkTakesMs`, so the time limit is
+   * Each check moves both clocks on by `checkTakesMs`, so the time limit is
    * reached after a known number of checks whatever the machine's speed.
    */
   async function runUpdateWithReadings(
@@ -6176,12 +6177,16 @@ describe("ported: update-progress marker (T16)", () => {
   ): Promise<RunWithReadings> {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
-    const realNow = Date.now.bind(Date);
+    const start = Date.now();
     let checksTookMs = 0;
+    const monotonic = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => checksTookMs);
     const clock = vi
       .spyOn(Date, "now")
-      .mockImplementation(() => realNow() + checksTookMs);
+      .mockImplementation(() => start + Math.floor(checksTookMs));
     onTestFinished(() => {
+      monotonic.mockRestore();
       clock.mockRestore();
     });
     const recordPath = updateAttemptRecordPath(currentHome.value);
@@ -6309,19 +6314,72 @@ describe("ported: update-progress marker (T16)", () => {
     await expectLeftAsAtFirstCheck(run);
   });
 
+  it("allows a healthy reading in the final fraction of a millisecond", async () => {
+    const run = await runUpdateWithReadings(
+      ["unanswered", "unanswered", "unanswered", "healthy", "healthy"],
+      [1_999.5, 2_000.5, 1_999.75, 0, 0],
+    );
+    expect(run.failure).toBeNull();
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("reports a pause across a failed locked confirmation without marking the update failed", async () => {
+    const run = await runUpdateWithReadings(
+      ["healthy", "unanswered", "unanswered"],
+      [0, 900_000, 5_000],
+    );
+    expect(run.failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      verification: {
+        diagnosis: "host-rpc-unreachable",
+        rpcStep: "none",
+        identityStage: "none",
+        pauseCount: 1,
+        pausedMs: 899_000,
+        observations: 2,
+        longestGapMs: 5_000,
+      },
+    });
+    await expectLeftAsAtFirstCheck(run);
+  });
+
+  it("preserves the remaining checks when the process pauses during a read", async () => {
+    const run = await runUpdateWithReadings(
+      ["unanswered", "unanswered", "healthy", "healthy"],
+      [100, 900_000, 100, 100],
+    );
+    expect(run.failure).toBeNull();
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
   it("counts the longest gap when the clock jumps during verification", async () => {
     const { failure } = await runUpdateWithReadings(
       ["unanswered", "unanswered", "unanswered"],
-      [100, 50_000, 10_000],
+      [100, 900_000, 5_000],
     );
     expect(failure).toMatchObject({
       details: { diagnosis: "host-rpc-unreachable" },
       verification: {
         observations: 3,
+        pauseCount: 1,
       },
     });
     if (!(failure instanceof CliError)) throw failure;
-    expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(50_000);
+    expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(900_000);
+    expect(failure.verification?.pausedMs).toBeGreaterThanOrEqual(899_000);
+  });
+
+  it("still ends the attempt when every observation crosses a pause", async () => {
+    // Each missed heartbeat consumes one second of the six-second budget.
+    // Even the last fresh observation may encounter another pause.
+    const { failure } = await runUpdateWithReadings(
+      Array<HostReading>(7).fill("unanswered"),
+      900_000,
+    );
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+      verification: { observations: 7, pauseCount: 7 },
+    });
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -10206,10 +10264,19 @@ describe("What the host update could verify before the deadline", () => {
     },
   );
 
-  it("reports an inconclusive identity recheck after two identical answers", async () => {
+  it("confirms a changed last reading once before giving up", async () => {
+    await useRealEvidenceReader("2.0.0", {});
+    mocks.claimShutdownRpc
+      .mockRejectedValueOnce(new Error("disconnected"))
+      .mockResolvedValue({ ready: true, hostVersion: "2.0.0" });
+    await runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {});
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("bounds the extra check when identity remains uncertain", async () => {
     await useRealEvidenceReader("2.0.0", {});
     mocks.claimShutdownRpc.mockImplementation(async () => {
-      mocks.identityVerdict.mockResolvedValueOnce("indeterminate");
+      mocks.identityVerdict.mockResolvedValueOnce("creation");
       return { ready: true, hostVersion: "2.0.0" };
     });
     await expect(
@@ -10218,9 +10285,12 @@ describe("What the host update could verify before the deadline", () => {
       message: expect.stringContaining(
         "we could not identify the running host",
       ),
-      verification: { diagnosis: "host-restarted-during-probe" },
+      verification: {
+        diagnosis: "host-restarted-during-probe",
+        identityStage: "after-rpc-creation",
+      },
     });
-    expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(2);
+    expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(4);
   });
 
   it("does not attribute an older host's readiness to the installed version", async () => {
@@ -10331,8 +10401,7 @@ describe("What the host update could verify before the deadline", () => {
       await useRealEvidenceReader("1.0.0", {});
       const { HostTransportFailureError } =
         await import("@traycer/protocol/host-transport/remote/rpc-types");
-      const now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
       onTestFinished(() => {
         clock.mockRestore();
       });
@@ -10347,17 +10416,14 @@ describe("What the host update could verify before the deadline", () => {
           }),
         );
       mocks.claimShutdownRpc.mockImplementation(async () => {
-        clock.mockReturnValue(now + 60_000);
+        clock.mockReturnValue(2_000);
         return { ready: true, hostVersion: "1.0.0" };
       });
       await expect(
-        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 60_000 }, {}),
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 2_000 }, {}),
       ).rejects.toMatchObject({
         details: {
-          diagnosis:
-            misses === 1
-              ? "host-restarted-during-probe"
-              : "running-version-mismatch",
+          diagnosis: "running-version-mismatch",
         },
         verification: { rpcStep: "none" },
       });

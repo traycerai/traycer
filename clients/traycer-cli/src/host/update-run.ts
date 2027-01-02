@@ -1,3 +1,7 @@
+import {
+  withPollBudget,
+  type PollBudget,
+} from "@traycer-clients/shared/host-start-adoption/poll-budget";
 import { randomUUID } from "node:crypto";
 import { STABLE_VERSION_PATTERN } from "@traycer-clients/shared/host-version/release-line";
 import {
@@ -40,6 +44,7 @@ import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-upda
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
 import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
+import type { StartEvidence } from "../service/install-lifecycle";
 import type { ApplyHostOutcome } from "../installer/apply";
 import {
   downloadAndStageHostInSegment,
@@ -3426,6 +3431,7 @@ async function applyArm(
     writer,
     postSwapStartFailure(outcome, input.preSwapWarning),
     leftWithoutService(outcome),
+    outcome.startEvidence,
   );
   return projectApplied(outcome);
 }
@@ -3565,7 +3571,7 @@ async function settleDeliveredByAnotherActor(
       // re-read.
       // No swap and no service start happened on this settlement - the work
       // was already delivered - so there is no start error to report.
-      await verifyUnderClaim(input, writer, null, false);
+      await verifyUnderClaim(input, writer, null, false, undefined);
       return projectNoOp(settled.observed);
     case "delivered-and-running":
     case "left-foreign-runtime":
@@ -3769,6 +3775,7 @@ async function downgradeArm(
     writer,
     postSwapStartFailure(outcome, input.preSwapWarning),
     leftWithoutService(outcome),
+    outcome.startEvidence,
   );
   return projectApplied(outcome);
 }
@@ -3958,7 +3965,7 @@ async function activationArm(
   }
   // The activation arm gates on `restarted` above rather than on an
   // installer-reported start error, so it has none to carry.
-  await verifyUnderClaim(input, writer, null, false);
+  await verifyUnderClaim(input, writer, null, false, undefined);
   // Projected as an UPDATE, not a no-op: `previousVersion` is what was
   // serving, which is what actually happened from the operator's seat. On the
   // `no-live-host` reading there is nothing running to name, so the plan's
@@ -4202,18 +4209,42 @@ async function verifyUnderClaim(
   writer: AttemptRecordWriter,
   startFailure: PostSwapStartFailure | null,
   noServiceToRestart: boolean,
+  startEvidence: StartEvidence | undefined,
 ): Promise<void> {
-  const postSwapError = startFailure === null ? null : startFailure.reason;
-  const { args } = input;
   await writer.phaseWrite("verifying", null);
+  const budgetMs = verifyBudgetFor(
+    startFailure?.reason ?? null,
+    input.args.verifyBudgetMs ?? null,
+  );
+  return withPollBudget(budgetMs, (budget) =>
+    pollHostUnderClaim(
+      input,
+      writer,
+      startFailure,
+      noServiceToRestart,
+      startEvidence,
+      budget,
+    ),
+  );
+}
+
+async function pollHostUnderClaim(
+  input: RunArmInput,
+  writer: AttemptRecordWriter,
+  startFailure: PostSwapStartFailure | null,
+  noServiceToRestart: boolean,
+  startEvidence: StartEvidence | undefined,
+  budget: PollBudget,
+): Promise<void> {
+  const postSwapError = startFailure?.reason ?? null;
+  const { args } = input;
   const home = hostHomeDir(args.environment);
   const target = input.claim.record.targetVersion;
   // Derive the same stamp policy from the target as completion does under
   // lock, or a healthy pre-stamp host can pass polling and fail completion.
   const stampPolicy = decideHostStampPolicy(target, HOST_START_STAMP_FLOOR);
-  const budgetMs = verifyBudgetFor(postSwapError, args.verifyBudgetMs ?? null);
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
-  const deadline = Date.now() + budgetMs;
+  let finalCheck = false;
   let last: number | null = null;
   let longestGapMs = 0;
   let observations = 0;
@@ -4223,6 +4254,8 @@ async function verifyUnderClaim(
   // `recordNotConcluded`.
   let seenHealthy = false;
   for (;;) {
+    budget.remainingMs();
+    const before = budget.pauses;
     let observation = await observeAttemptRecoveryEvidence(
       args.environment,
       home,
@@ -4249,13 +4282,40 @@ async function verifyUnderClaim(
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
     // the pid outcome as a fixed string.
+    const diagnosis = verifyDiagnosisToken(observation, target);
     args.logger.debug("Host update verify leg observed an unhealthy host", {
       environment: args.environment,
       targetVersion: target,
       installedKind: installed.kind,
       runningKind: running.kind,
-      diagnosis: verifyDiagnosisToken(observation, target),
+      diagnosis,
     });
+    const remaining = budget.remainingMs();
+    // A publication between reads or an inconclusive process check can
+    // invalidate an otherwise good answer. Allow one fresh observation,
+    // never a new deadline, and only for the verified target.
+    if (
+      remaining === 0 &&
+      !finalCheck &&
+      installed.kind === "verified" &&
+      installed.version === target &&
+      (budget.pauses !== before ||
+        observation.runningDiagnosis === "host-restarted-during-probe" ||
+        observation.runningDiagnosis === "pid-identity-indeterminate")
+    ) {
+      finalCheck = true;
+      continue;
+    }
+    const verification = {
+      ...startEvidence?.tags,
+      diagnosis,
+      rpcStep: observation.rpcStep ?? "none",
+      longestGapMs,
+      observations,
+      identityStage: observation.identityStage ?? "none",
+      pauseCount: budget.pauses + (startEvidence?.waitPauses?.count ?? 0),
+      pausedMs: budget.pausedMs + (startEvidence?.waitPauses?.ms ?? 0),
+    };
     if (seenHealthy) {
       // A changed install is another actor's work, so only the running half is
       // worth another reading. Refusals do not end this wait early: the host
@@ -4263,16 +4323,17 @@ async function verifyUnderClaim(
       if (
         installed.kind !== "verified" ||
         installed.version !== target ||
-        Date.now() >= deadline
+        remaining === 0
       ) {
         throw noLongerConfirmed(
           args.environment,
           target,
           "host-not-verified",
-          verifyDiagnosisToken(observation, target),
+          diagnosis,
+          verification,
         );
       }
-      await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+      await delay(Math.min(pollMs, remaining));
       continue;
     }
     // Stop early on two consecutive refusals. Even after a bearer retry,
@@ -4287,10 +4348,9 @@ async function verifyUnderClaim(
         ? consecutiveRefusals + 1
         : 0;
     const refused = consecutiveRefusals >= VERIFY_REFUSAL_STREAK_TO_STOP;
-    if (refused || Date.now() >= deadline) {
+    if (refused || remaining === 0) {
       // Use one diagnostic message for the shell and the record's existing
       // error field so the two reports stay in sync.
-      const diagnosis = verifyDiagnosisToken(observation, target);
       // A live host on another version, with nothing registered to restart
       // it. The leg still ran its whole budget, since whatever runs that host
       // may restart it, but this is no health failure: only that restart is
@@ -4317,9 +4377,8 @@ async function verifyUnderClaim(
         message,
         phase: "verifying",
       });
-      const rpcStep = observation.rpcStep ?? "none";
       throw cliError({
-        verification: { diagnosis, rpcStep, longestGapMs, observations },
+        verification,
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:
@@ -4339,7 +4398,7 @@ async function verifyUnderClaim(
         exitCode: 1,
       });
     }
-    await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    await delay(Math.min(pollMs, remaining));
   }
 }
 
@@ -4421,6 +4480,7 @@ async function completeAfterHealthyCheck(
       target,
       "completion-error",
       err instanceof CliError ? err.code : "unexpected-error",
+      undefined,
     );
   }
   if (outcome.kind === "committed" || outcome.kind === "host-not-verified") {
@@ -4449,6 +4509,7 @@ async function completeAfterHealthyCheck(
     `host update: ${target} is installed and the host is running it. The update itself is done - only the completion write for the attempt record was refused${reason === null ? "" : ` (${reason})`}, and the next run will conclude the record.`,
     outcome.kind,
     reason,
+    undefined,
   );
 }
 
@@ -4458,6 +4519,7 @@ function noLongerConfirmed(
   target: string,
   outcome: "host-not-verified" | "completion-error",
   reason: string,
+  verification: CliError["verification"],
 ): CliError {
   const missed =
     outcome === "completion-error"
@@ -4469,6 +4531,7 @@ function noLongerConfirmed(
     `host update: ${target} was installed and the host was running it, but ${missed} (${reason}). The update is not marked as failed, and the next run will conclude the record. Run 'traycer host status' to see the host.`,
     outcome,
     reason,
+    verification,
   );
 }
 
@@ -4481,9 +4544,11 @@ function recordNotConcluded(
     | Exclude<ExecutorCompletionOutcome["kind"], "committed">
     | "completion-error",
   reason: string | null,
+  verification: CliError["verification"],
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+    ...(verification === undefined ? {} : { verification }),
     message,
     details: { environment, version: target, outcome, reason },
     exitCode: 1,
