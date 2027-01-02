@@ -33,7 +33,7 @@ export function keepStopsClearOfChip(list: HTMLElement | null) {
     if (next === inset) return null;
     return () => {
       inset = next;
-      list.style.marginRight = `${String(inset)}px`;
+      list.style.setProperty("--worker-stop-inset", `${String(inset)}px`);
     };
   };
   // A resize observer alone leaves the first frame of the opening exposed.
@@ -48,6 +48,6 @@ export function keepStopsClearOfChip(list: HTMLElement | null) {
   return () => {
     pill.removeEventListener("scroll", watch.again, true);
     watch.stop();
-    list.style.marginRight = "";
+    list.style.removeProperty("--worker-stop-inset");
   };
 }

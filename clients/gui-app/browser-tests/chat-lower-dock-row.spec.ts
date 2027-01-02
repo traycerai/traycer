@@ -1374,6 +1374,32 @@ test("opening Workers keeps every stop clear of the toggle's original position",
       const gap = Math.max(folded.x - right(button), button.x - right(folded));
       expect.soft(gap).toBeGreaterThanOrEqual(12);
     }
+
+    if (shape !== "detailed") {
+      // The chip moves up, leaving an inert part of the last row beneath it.
+      const last = list
+        .locator(shape === "bot" ? '[data-testid="courier-worker-row"]' : "li")
+        .last();
+      const x = folded.x + folded.width / 2;
+      const y = folded.y + folded.height / 2;
+      expect
+        .soft(
+          await last.evaluate(
+            (row, point) =>
+              row.contains(document.elementFromPoint(point.x, point.y)),
+            { x, y },
+          ),
+        )
+        .toBe(true);
+      await page.mouse.click(x, y);
+      await nextFrames(page, 2);
+      expect(
+        await page.evaluate(() => window.__lowerDock?.openedChats()),
+      ).toEqual([]);
+      expect(await page.evaluate(() => window.__lowerDock?.stops())).toEqual(
+        [],
+      );
+    }
   }
 });
 
