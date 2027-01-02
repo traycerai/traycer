@@ -1,5 +1,7 @@
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
 import {
   Fragment,
+  useContext,
   useCallback,
   useEffect,
   useId,
@@ -255,10 +257,21 @@ export function TaskList(props: {
   const pendingPinChanges = usePendingSetPinnedChanges();
   const pinnedData = pinnedQuery.data;
   const pinnedKnown = pinnedData !== undefined;
-  const placedRows = useMemo(
-    () => withCloudPinPlacement(rows, pinnedData),
-    [pinnedData, rows],
-  );
+  const directory = useContext(TaskEnvironmentContext);
+  const placedRows = useMemo(() => {
+    const placed = withCloudPinPlacement(rows, pinnedData);
+    if (!directory) return placed;
+    return placed.map((row) => {
+      const home = directory.byTask.get(row.id);
+      if (!home || row.homeLocal || row.draft) return row;
+      return {
+        ...row,
+        ownerEnvironmentId: home.id,
+        ownerUnverified: false,
+        syntheticPersonal: false,
+      };
+    });
+  }, [directory, pinnedData, rows]);
   const openLoneRowById = useMemo(() => {
     const map = new Map<string, TaskListTabRow>();
     for (const row of placedRows) {
