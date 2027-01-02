@@ -502,6 +502,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                 ids.taskId,
                 ids.agentId,
                 fingerprint.fingerprint,
+                ctx.runtime.json,
               )
           : null;
         let sandboxRecord: Extract<
