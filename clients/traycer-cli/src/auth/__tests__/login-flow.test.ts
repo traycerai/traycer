@@ -1,3 +1,8 @@
+import {
+  user31Bytes,
+  directory,
+} from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { authenticatedUser31Schema } from "@traycer/protocol/environment/multi-environment";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { runDeviceAuthFlow } from "../login-flow";
@@ -147,6 +152,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.useRealTimers();
 });
@@ -169,6 +175,48 @@ describe("runDeviceAuthFlow", () => {
     });
     expect(startAuthMock).not.toHaveBeenCalled();
     expect(pollMock).not.toHaveBeenCalled();
+  });
+
+  it("saves a valid sign-in without waiting for a stalled directory continuation", async () => {
+    const actual = await vi.importActual<
+      typeof import("../../../../shared/auth/auth-validation")
+    >("../../../../shared/auth/auth-validation");
+    identityMock.mockImplementationOnce(
+      actual.validateAuthTokenIdentityAccessOnly,
+    );
+    const user = authenticatedUser31Schema.parse(JSON.parse(user31Bytes));
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      requests.push(String(url));
+      if (!String(url).endsWith("/api/v3/user/negotiated"))
+        return new Promise<Response>(() => {});
+      return Response.json(
+        {
+          ...user,
+          environments: {
+            ...user.environments,
+            directory: { ...directory, nextCursor: "more" },
+          },
+        },
+        {
+          headers: {
+            "x-traycer-user-record-version": "3.1",
+            "x-traycer-scoped-methods": "scoped.directory.list@1.0",
+          },
+        },
+      );
+    });
+    const login = runDeviceAuthFlow(makeCtx());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(login).resolves.toMatchObject({ user: { id: user.user.id } });
+    expect(signInMock.mock.calls[0][0]).toMatchObject({
+      token: "minted-bearer",
+      refreshToken: "minted-refresh",
+      user: { id: user.user.id },
+    });
+    expect(requests).toEqual([
+      expect.stringMatching(/\/api\/v3\/user\/negotiated$/),
+    ]);
   });
 
   it("validates the minted pair access-only, signs in via the locked store, and returns the user", async () => {

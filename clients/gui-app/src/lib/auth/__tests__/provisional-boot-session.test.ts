@@ -558,6 +558,161 @@ describe("AuthService provisional boot session", () => {
     restoreFetch();
   });
 
+  function pagedIdentity(): Response {
+    const parsed = authenticatedUser31Schema.parse(JSON.parse(user31Bytes));
+    return Response.json(
+      {
+        ...parsed,
+        actingAs: null,
+        environments: {
+          ...parsed.environments,
+          directory: { ...directory, authorized: [], nextCursor: "next" },
+        },
+      },
+      {
+        headers: {
+          "x-traycer-user-record-version": "3.1",
+          "x-traycer-scoped-methods": "scoped.directory.list@1.0",
+        },
+      },
+    );
+  }
+
+  it.each(SHELLS)(
+    "$shell retains the rotated session when a cursor restart returns truncated JSON",
+    async ({ hasLocalHost }) => {
+      const { service, host } = makeShellService(hasLocalHost);
+      await signInStoredCredentials(host, "person", "old-token");
+      restoreFetch();
+      restoreFetch = installFetch(() => okWithUser("person", "PRO"));
+      await service.start();
+      const rotate = vi.spyOn(host.tokenStore, "rotate").mockResolvedValue({
+        outcome: "applied",
+        diskPressure: null,
+        rejection: null,
+        pair: {
+          token: "new-token",
+          refreshToken: "new-refresh",
+          savedAt: "2026-01-01T00:00:00.000Z",
+          user: { id: "person", name: "Reader", email: "person@example.com" },
+        },
+      });
+      restoreFetch();
+      const requests: string[] = [];
+      restoreFetch = installFetch(async (input, init) => {
+        if (init?.headers?.Authorization === "Bearer old-token")
+          return status(401);
+        const url = new URL(String(input));
+        requests.push(url.pathname);
+        if (url.searchParams.has("cursor")) return status(409);
+        if (requests.length === 1) return pagedIdentity();
+        return new Response("{", {
+          headers: { "x-traycer-user-record-version": "3.1" },
+        });
+      });
+      const outcome = await service.revalidateCurrentContext();
+      await flush();
+      expect(requests).toEqual([
+        "/api/v3/user/negotiated",
+        "/api/v3/environments/directory",
+        "/api/v3/user/negotiated",
+      ]);
+      expect(outcome).toMatchObject({
+        kind: "valid",
+        user: { environments: { teams: [{ teamId: "team" }] } },
+      });
+      expect(rotate).toHaveBeenCalledTimes(1);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(
+        service.getRequestContextProvider().current()?.credentials.isReleased,
+      ).toBe(false);
+    },
+  );
+
+  it.each(["current", "signed out"])(
+    "publishes a late page only to its original session (%s)",
+    async (session) => {
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "person", "persisted-token");
+      const page = createDeferredResponse();
+      let requested = false;
+      restoreFetch();
+      restoreFetch = installFetch(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/user/negotiated")) return pagedIdentity();
+        if (url.searchParams.has("cursor")) {
+          requested = true;
+          return page.promise;
+        }
+        return status(404);
+      });
+      await service.start();
+      expect(requested).toBe(true);
+      expect(
+        useAuthStore.getState().contextMetadata?.directory,
+      ).toBeUndefined();
+      if (session === "signed out") await service.signOut();
+      page.resolve(Response.json(directory));
+      await flush();
+      const state = useAuthStore.getState();
+      if (session === "current") {
+        expect(state.contextMetadata?.directory).toEqual(directory);
+        expect(host.secureStorageEntries.get(SNAPSHOT_KEY)).not.toContain(
+          "directory",
+        );
+      } else {
+        expect(state.status).toBe("signed-out");
+        expect(state.contextMetadata).toBeNull();
+      }
+    },
+  );
+
+  it.each(SHELLS)(
+    "$shell saves a link login before the directory responds and stays signed in after a 503",
+    async ({ hasLocalHost }) => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(hasLocalHost);
+      const page = createDeferredResponse();
+      const stored: string[] = [];
+      restoreFetch();
+      restoreFetch = installFetch(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/link/claim"))
+          return Response.json({
+            status: "claimed",
+            secret: "S".repeat(43),
+            interval: 1,
+          });
+        if (url.pathname.endsWith("/link/token"))
+          return Response.json({
+            token: "good-token",
+            refreshToken: "good-refresh",
+            familyId: "f",
+          });
+        if (url.pathname.endsWith("/user/negotiated")) return pagedIdentity();
+        if (url.searchParams.has("cursor")) {
+          const saved = await host.tokenStore.get();
+          if (saved) stored.push(saved.token);
+          return page.promise;
+        }
+        return status(404);
+      });
+      const login = service.signInWithLinkCode("ABCDE-FGHJK");
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(stored).toEqual(["good-token"]);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      await expect(login).resolves.toMatchObject({ kind: "signed-in" });
+      page.resolve(new Response(null, { status: 503 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getLastError()).toBeNull();
+      expect(await host.tokenStore.get()).toMatchObject({
+        token: "good-token",
+        refreshToken: "good-refresh",
+      });
+    },
+  );
+
   it.each(SHELLS)(
     "$shell consumes an empty 3.1 directory without persisting it",
     async ({ hasLocalHost }) => {
