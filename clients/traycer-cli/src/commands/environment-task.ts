@@ -57,12 +57,13 @@ function previewError(
       return unavailable();
     case "spendLimit": {
       const totals = formatSpend(result.totals, "refusal").human;
+      const contacts = result.contacts.join(", ");
       return cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
         message:
           name === null
             ? totals
-            : `${name} has reached its spending limit for this month. ${result.contacts.join(", ")} can raise it.\n${totals}`,
+            : `${name} has reached its spending limit for this month.${contacts ? ` ${contacts} can raise it.` : ""}\n${totals}`,
         details: result,
         exitCode: 1,
       });

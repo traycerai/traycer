@@ -467,11 +467,15 @@ it("rejects the wrong returned home instead of recording successful delivery", a
 });
 
 it.each([
-  { json: false, contacts: ["Meera", "Ravi"], names: "Meera, Ravi" },
-  { json: false, contacts: [], names: "" },
-  { json: true, contacts: ["Meera", "Ravi"], names: null },
-])("spend refusal (json=$json, contacts=$names)", async (mode) => {
-  const { json, contacts, names } = mode;
+  {
+    json: false,
+    contacts: ["Meera", "Ravi"],
+    suffix: " Meera, Ravi can raise it.",
+  },
+  { json: false, contacts: [], suffix: "" },
+  { json: true, contacts: ["Meera", "Ravi"], suffix: null },
+])("spend refusal (json=$json, contacts=$contacts)", async (mode) => {
+  const { json, contacts, suffix } = mode;
   mocks.transport.mockImplementationOnce(async ({ body }) => {
     const { operation } = previewRequest.parse(body);
     return {
@@ -501,9 +505,9 @@ it.each([
     code: "E_INVALID_ARGUMENT",
     exitCode: 1,
     message:
-      names === null
+      suffix === null
         ? summary
-        : `Production has reached its spending limit for this month. ${names} can raise it.\n${summary}`,
+        : `Production has reached its spending limit for this month.${suffix}\n${summary}`,
     details: { kind: "spendLimit", remaining: "0", contacts },
   });
   expect(mocks.rpc).not.toHaveBeenCalled();
