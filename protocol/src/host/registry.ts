@@ -802,9 +802,12 @@ import {
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
   hostAgentMakeBotV10,
+  hostAgentRenameChatV10,
   hostAgentCreateFromRemoteSenderV13,
   hostAgentCreateFromRemoteSenderV14,
+  hostAgentCreateFromRemoteSenderV15,
   hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
+  hostAgentCreateFromRemoteSenderUpgradeV14ToV15,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -6300,6 +6303,12 @@ export const HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION: RequiredHostMethodVers
   {
     method: "host.agent.createFromRemoteSender",
     version: { major: 1, minor: 4 },
+  };
+
+export const HOST_AGENT_CREATE_BOT_IN_TASK_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.agent.createFromRemoteSender",
+    version: { major: 1, minor: 5 },
   };
 
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
@@ -13391,11 +13400,24 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "host.agent.renameChat": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostAgentRenameChatV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // Dial-only support for cross-host `create_agent`.
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
@@ -13405,6 +13427,11 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           contract: hostAgentCreateFromRemoteSenderV14,
           upgradeFromPreviousVersion:
             hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
+        },
+        5: {
+          contract: hostAgentCreateFromRemoteSenderV15,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
