@@ -1,3 +1,5 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
+import { setMobileApp } from "@/lib/mobile-app";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   SandboxCost,
@@ -335,6 +337,101 @@ describe("a Mac's row", () => {
       expect(menu).toContain("destroy");
     },
   );
+
+  const workCutoffAtMs = new Date(2027, 0, 3, 18).getTime();
+  const paidUntilMs = workCutoffAtMs + 300_000;
+  const covered = { state: "covered", workCutoffAtMs, paidUntilMs } as const;
+  const booking = {
+    ...BOOKED_MAC_ROW.booking,
+    workCutoffAt: workCutoffAtMs,
+    paidUntil: paidUntilMs,
+    autoRenew: false,
+  };
+  const stopped = {
+    ...BOOKED_MAC_ROW,
+    state: "stopped",
+    booking,
+    macCost: covered,
+  } as const;
+  function start(row: SandboxSummary, now: number) {
+    return sandboxRowActions({
+      summary: row,
+      now,
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    }).primary;
+  }
+  it("requires a matching active booking before the work cutoff to offer Start", () => {
+    const now = workCutoffAtMs - 1;
+    expect(start(stopped, now)).toBe("start");
+    expect(start(stopped, workCutoffAtMs)).toBeNull();
+    const mismatch = {
+      ...stopped,
+      booking: { ...booking, sandboxId: "another" },
+    };
+    expect(start(mismatch, now)).toBeNull();
+    expect(statusOf(mismatch, { now }).next).toBeNull();
+    expect(statusOf(stopped, { now }).next?.text).toBe(
+      "Booked until 3 Jan, 18:05",
+    );
+    expect(
+      statusOf(
+        {
+          ...stopped,
+          state: "awake",
+          booking: { ...booking, autoRenew: true },
+        },
+        { now },
+      ).next?.text,
+    ).toBe("Booked until 3 Jan, 18:05 · renews");
+    expect(sandboxRowCost(stopped, null, null)).toEqual({
+      figure: "—",
+      hourly: false,
+    });
+  });
+  it("does not infer a stop from the clock or reuse an expired end", () => {
+    const ending = {
+      ...stopped,
+      macCost: { ...covered, state: "ending" },
+    } as const;
+    expect(statusOf(ending, { now: workCutoffAtMs }).next?.text).toBe(
+      "Work has stopped. Paid until 3 Jan, 18:05.",
+    );
+    expect(
+      statusOf({ ...ending, state: "awake" }, { now: workCutoffAtMs }).next
+        ?.text,
+    ).toBe("Booked until 3 Jan, 18:05");
+    expect(statusOf(ending, { now: paidUntilMs }).next).toBeNull();
+  });
+  it("prices only confirmed retention in the app's units", () => {
+    const now = paidUntilMs;
+    const keptUntilMs = new Date(2027, 0, 10, 18, 5).getTime();
+    const kept = sandboxSummaryFixture({
+      os: "macos",
+      state: "stopped",
+      destroyAt: keptUntilMs,
+      macCost: { state: "kept", keptUntilMs, diskHourlyMc: 16 },
+    });
+    expect(statusOf(kept, { now }).next?.text).toBe(
+      "Booking ended · Disk kept until 10 Jan · $0.02/h",
+    );
+    expect(start(kept, now)).toBeNull();
+    expect(statusOf(kept, { now: keptUntilMs }).next).toBeNull();
+    expect(
+      statusOf({ ...kept, macCost: { state: "uncertain" } }, { now }).next,
+    ).toBeNull();
+    expect(sandboxRestingPolicyLine(kept)).toBeNull();
+    expect(sandboxIdlePolicyLine(kept)).toBeNull();
+    setMobileApp(true);
+    try {
+      expect(statusOf(kept, { now }).next?.text).toBe(
+        "Booking ended · Disk kept until 10 Jan · 0.02 credits/h",
+      );
+    } finally {
+      setMobileApp(false);
+    }
+  });
 
   it("names the system", () => {
     expect(sandboxShapeLine(sandboxSummaryFixture({ os: "macos" }))).toMatch(

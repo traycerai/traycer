@@ -271,6 +271,12 @@ describe("sandboxCostTodayMc", () => {
     expect(sandboxCostTodayMc(cost, now)).toBe(33);
   });
 
+  it("uses the Mac list amount even when the ledger has no segments", () => {
+    const cost = { ...costWith([]), todayMillicredits: 16 };
+    expect(sandboxCostTodayMc(cost, now, true)).toBe(16);
+    expect(sandboxCostTodayMc(cost, now, false)).toBe(0);
+  });
+
   it("is zero for an empty ledger", () => {
     expect(sandboxCostTodayMc(costWith([]), now)).toBe(0);
   });

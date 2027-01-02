@@ -1189,7 +1189,9 @@ usage and credits** (neither figure on Personal counts a sandbox a team pays
 for); and **Awake with nothing running**, whose **Review**
 filters the list to those rows. **Costing** reads **from {sum}** when an awake
 row has no known price, and **—** over **Billed by the hour while awake** when
-none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
+none has one. Macs still count as awake but never enter the hourly sum or
+missing-price count. With only Macs the strip keeps today's spend and omits
+the hourly unit and explanation. Awake means one thing on the page (`sandboxRowAwake`): awake,
 resuming or starting, not out of credits and not waiting for a machine. The
 strip, the **Awake** segment and the order all use it, and **Asleep** is every
 other row. The counts cover the whole list whatever the filter hides, so every
@@ -1265,7 +1267,10 @@ leads with who started it. An awake row says how many sessions run and when it
 suspends, a sleeping one how it rests and when it is removed, and a row that
 needs the person names the problem, with a failure's support reference below it
 (`sandboxRowStatus` in `lib/sandboxes/sandbox-row-lines.ts`). The cost is the
-hourly price while awake and today's cost otherwise. Below the list width where
+hourly price while awake and today's cost otherwise. A Mac instead uses its
+verified booking end, or its confirmed disk deadline and rate. Stopping during
+paid time preserves the booking. Only a matching active booking before its
+work cutoff offers Start. Missing evidence gives no removal date or price. Below the list width where
 a 20-character name, idle rule and cost range fit on one line, what it is for
 has a line of its own under the name, and the two status lines become one under
 that.
@@ -7310,7 +7315,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       computer does not report it, so it has no row, and nor has an agent's
       sandbox known only from a cached list) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
-      a team's sandbox with no price has no row). The open ledger names who
+      a team's sandbox with no price has no row). A personal Mac uses the same
+      booking or kept disk reading as its row. Its ledger uses reported daily
+      spend and keeps storage and pending amounts without a compute estimate,
+      frozen-file estimate or balance projection. The open ledger names who
       pays for one of the person's own sandboxes, **You** or **{team}, for
       running time and storage**, with **Change who pays**
       (`hosts/sandbox-payer-row.tsx`), off while the sandbox runs. A sandbox a

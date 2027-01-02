@@ -110,6 +110,8 @@ import {
   sandboxStarter,
 } from "@/lib/sandboxes/sandbox-details-provider";
 import {
+  macAmount,
+  macCostLine,
   sandboxMemberName,
   sandboxPayerChangeDue,
   sandboxRegionLabel,
@@ -321,6 +323,14 @@ function SandboxPersonalCostSummary(props: {
   const cost =
     costs.data?.sandboxes.find((item) => item.sandboxId === props.summary.id) ??
     null;
+  if (props.summary.os === "macos") {
+    if (
+      costs.isError ||
+      (props.state !== null && props.state !== props.summary.state)
+    )
+      return COST_NOT_KNOWN;
+    return macCostLine(props.summary, now, cost) ?? COST_NOT_KNOWN;
+  }
   const rate = formatHeaderRate({
     ...props,
     cost,
@@ -622,6 +632,7 @@ function SandboxSuspendKeeps(props: {
   );
   const keeps =
     provider === undefined ||
+    (summary.os === "macos" && provider.suspendFidelity === "none") ||
     summary.kind === "automation" ||
     sandboxCardIdleKind(summary, props.state) !== "suspends"
       ? null
@@ -988,6 +999,7 @@ export function SandboxCostsPanel(props: {
         <SandboxCostLedger
           sandboxId={summary.id}
           frozen={frozen}
+          mac={summary.os === "macos"}
           teamPays={Boolean(summary.payerTeamId)}
         />
       ) : null}
@@ -1010,6 +1022,7 @@ function SandboxCostRates(props: {
       </dl>
     );
   }
+  if (props.summary.os === "macos") return null;
   const price = props.summary.priceMcPerHour;
   if (price === null) return null;
   const storage = Math.max(price.suspendedMc, price.stoppedMc);
@@ -1024,6 +1037,7 @@ function SandboxCostRates(props: {
 }
 
 function SandboxCostLedger(props: {
+  readonly mac: boolean;
   readonly sandboxId: string;
   readonly frozen: boolean;
   /** A team pays for it, so the person's own balance says nothing about it. */
@@ -1041,73 +1055,29 @@ function SandboxCostLedger(props: {
     null;
   const balanceMc = sandboxBalanceMc(user);
   const burn = costs.data?.awakeBurnMillicreditsPerHour ?? null;
-  const keptFilesMc = sandboxKeptFilesMc(cost, props.frozen);
   return (
     <>
       <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
-        <SandboxLedgerRow
-          label="Today"
-          testId="sandbox-card-cost-today"
-          value={
-            cost === null
-              ? null
-              : formatSandboxCost(sandboxCostTodayMc(cost, now))
-          }
-          failed={costs.isError}
-        />
-        <SandboxLedgerRow
-          label="Charged"
-          testId="sandbox-card-cost-charged"
-          value={cost === null ? null : chargedSince(cost)}
-          failed={costs.isError}
-        />
-        <SandboxLedgerRow
-          label="Compute"
-          testId={undefined}
-          value={
-            cost === null
-              ? null
-              : formatSandboxCost(cost.charged.computeMillicredits)
-          }
-          failed={costs.isError}
-        />
-        <SandboxLedgerRow
-          label="Storage"
-          testId={undefined}
-          value={
-            cost === null
-              ? null
-              : formatSandboxCost(cost.charged.storageMillicredits)
-          }
-          failed={costs.isError}
-        />
-        {keptFilesMc === null ? null : (
-          <SandboxLedgerRow
-            label={SANDBOX_KEPT_FILES_LABEL}
-            testId="sandbox-card-kept-files"
-            value={formatSandboxChargeRoundedUp(keptFilesMc)}
-            failed={false}
-          />
-        )}
-        <SandboxLedgerRow
-          label="Pending"
-          testId={undefined}
-          value={
-            cost === null ? null : formatSandboxCost(cost.pendingMillicredits)
-          }
+        <SandboxChargeRows
+          cost={cost}
+          now={now}
+          mac={props.mac}
+          frozen={props.frozen}
           failed={costs.isError}
         />
         {props.teamPays ? null : (
           <>
             <dt className="text-muted-foreground">Balance</dt>
             <dd data-testid="sandbox-card-balance">
-              {formatBalance(balanceMc, burn, props.frozen)}
+              {props.mac && balanceMc !== null
+                ? macAmount(balanceMc)
+                : formatBalance(balanceMc, burn, props.frozen)}
             </dd>
           </>
         )}
       </dl>
       {/* An empty grid item would still take a row and its gap. */}
-      {warning.kind === "none" || props.teamPays ? null : (
+      {props.mac || warning.kind === "none" || props.teamPays ? null : (
         <div className="col-span-full">
           <SandboxRunwayWarningLine warning={warning} />
         </div>
@@ -1116,10 +1086,77 @@ function SandboxCostLedger(props: {
   );
 }
 
-function chargedSince(cost: SandboxCost): string {
+function SandboxChargeRows(props: {
+  readonly cost: SandboxCost | null;
+  readonly now: number;
+  readonly mac: boolean;
+  readonly frozen: boolean;
+  readonly failed: boolean;
+}): ReactNode {
+  const { cost, now } = props;
+  const amount = props.mac ? macAmount : formatSandboxCost;
+  const keptFilesMc = props.mac ? null : sandboxKeptFilesMc(cost, props.frozen);
+  return (
+    <>
+      <SandboxLedgerRow
+        label="Today"
+        testId="sandbox-card-cost-today"
+        value={
+          cost === null
+            ? null
+            : amount(sandboxCostTodayMc(cost, now, props.mac))
+        }
+        failed={props.failed}
+      />
+      <SandboxLedgerRow
+        label="Charged"
+        testId="sandbox-card-cost-charged"
+        value={cost === null ? null : chargedSince(cost, amount)}
+        failed={props.failed}
+      />
+      {props.mac ? null : (
+        <SandboxLedgerRow
+          label="Compute"
+          testId={undefined}
+          value={
+            cost === null
+              ? null
+              : formatSandboxCost(cost.charged.computeMillicredits)
+          }
+          failed={props.failed}
+        />
+      )}
+      <SandboxLedgerRow
+        label="Storage"
+        testId={undefined}
+        value={cost === null ? null : amount(cost.charged.storageMillicredits)}
+        failed={props.failed}
+      />
+      {keptFilesMc === null ? null : (
+        <SandboxLedgerRow
+          label={SANDBOX_KEPT_FILES_LABEL}
+          testId="sandbox-card-kept-files"
+          value={formatSandboxChargeRoundedUp(keptFilesMc)}
+          failed={false}
+        />
+      )}
+      <SandboxLedgerRow
+        label="Pending"
+        testId={undefined}
+        value={cost === null ? null : amount(cost.pendingMillicredits)}
+        failed={props.failed}
+      />
+    </>
+  );
+}
+
+function chargedSince(
+  cost: SandboxCost,
+  amount: (mc: number) => string,
+): string {
   const charged =
     cost.charged.computeMillicredits + cost.charged.storageMillicredits;
-  return `${formatSandboxCost(charged)} since ${formatSandboxDay(cost.charged.sinceCreatedAt)}`;
+  return `${amount(charged)} since ${formatSandboxDay(cost.charged.sinceCreatedAt)}`;
 }
 
 function SandboxLedgerRow(props: {

@@ -108,13 +108,18 @@ const TEAM_POD_ACTIONS: Record<HostSandboxState, readonly SandboxCardAction[]> =
 describe("a Mac's card", () => {
   it("offers no Suspend while awake, and keeps the other verbs", () => {
     expect(
-      sandboxCardActions("awake", false, { kind: "agent", os: "macos" }, false),
+      sandboxCardActions(
+        "awake",
+        false,
+        summaryOf({ kind: "agent", os: "macos" }),
+        false,
+      ),
     ).toEqual(["stop", "destroy"]);
     expect(
       sandboxCardActions(
         "awake",
         false,
-        { kind: "agent", os: "windows" },
+        summaryOf({ kind: "agent", os: "windows" }),
         false,
       ),
     ).toEqual(["suspend", "stop", "destroy"]);
@@ -122,7 +127,12 @@ describe("a Mac's card", () => {
 
   it.each(HOST_SANDBOX_STATES)("offers no Suspend when %s", (state) => {
     expect(
-      sandboxCardActions(state, false, { kind: "agent", os: "macos" }, false),
+      sandboxCardActions(
+        state,
+        false,
+        summaryOf({ kind: "agent", os: "macos" }),
+        false,
+      ),
     ).not.toContain("suspend");
   });
 
@@ -166,7 +176,12 @@ describe("sandboxCardActions", () => {
   it("offers each state exactly the verbs the control plane accepts from it", () => {
     for (const state of HOST_SANDBOX_STATES) {
       expect(
-        sandboxCardActions(state, false, { kind: "agent", os: "linux" }, false),
+        sandboxCardActions(
+          state,
+          false,
+          summaryOf({ kind: "agent", os: "linux" }),
+          false,
+        ),
       ).toEqual(THAWED_ACTIONS[state]);
     }
   });
@@ -182,7 +197,12 @@ describe("sandboxCardActions", () => {
       "failed",
     ] as const) {
       expect(
-        sandboxCardActions(state, true, { kind: "agent", os: "linux" }, false),
+        sandboxCardActions(
+          state,
+          true,
+          summaryOf({ kind: "agent", os: "linux" }),
+          false,
+        ),
       ).toEqual(["destroy"]);
     }
   });
@@ -196,7 +216,12 @@ describe("sandboxCardActions", () => {
       "released",
     ] as const) {
       expect(
-        sandboxCardActions(state, true, { kind: "agent", os: "linux" }, false),
+        sandboxCardActions(
+          state,
+          true,
+          summaryOf({ kind: "agent", os: "linux" }),
+          false,
+        ),
       ).toEqual([]);
     }
   });
@@ -206,7 +231,7 @@ describe("sandboxCardActions", () => {
       const actions = sandboxCardActions(
         state,
         true,
-        { kind: "agent", os: "linux" },
+        summaryOf({ kind: "agent", os: "linux" }),
         false,
       );
       expect(actions).not.toContain("resume");
@@ -220,7 +245,7 @@ describe("sandboxCardActions", () => {
         sandboxCardActions(
           state,
           false,
-          { kind: "automation", os: "linux" },
+          summaryOf({ kind: "automation", os: "linux" }),
           false,
         ),
       ).toEqual([]);
@@ -228,7 +253,7 @@ describe("sandboxCardActions", () => {
         sandboxCardActions(
           state,
           true,
-          { kind: "automation", os: "linux" },
+          summaryOf({ kind: "automation", os: "linux" }),
           false,
         ),
       ).toEqual([]);
@@ -241,7 +266,7 @@ describe("sandboxCardActions", () => {
         sandboxCardActions(
           state,
           false,
-          { kind: "automation", os: "linux" },
+          summaryOf({ kind: "automation", os: "linux" }),
           true,
         ),
       ).toEqual(TEAM_POD_ACTIONS[state]);
@@ -254,7 +279,7 @@ describe("sandboxCardActions", () => {
         sandboxCardActions(
           state,
           true,
-          { kind: "automation", os: "linux" },
+          summaryOf({ kind: "automation", os: "linux" }),
           true,
         ),
       ).toEqual(TEAM_POD_ACTIONS[state].includes("destroy") ? ["destroy"] : []);
@@ -263,10 +288,20 @@ describe("sandboxCardActions", () => {
 
   it("offers an unknown state nothing, frozen or not", () => {
     expect(
-      sandboxCardActions(null, false, { kind: "agent", os: "linux" }, false),
+      sandboxCardActions(
+        null,
+        false,
+        summaryOf({ kind: "agent", os: "linux" }),
+        false,
+      ),
     ).toEqual([]);
     expect(
-      sandboxCardActions(null, true, { kind: "agent", os: "linux" }, false),
+      sandboxCardActions(
+        null,
+        true,
+        summaryOf({ kind: "agent", os: "linux" }),
+        false,
+      ),
     ).toEqual([]);
   });
 });

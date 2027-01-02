@@ -1,3 +1,4 @@
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   afterEach,
   beforeEach,
@@ -1090,6 +1091,12 @@ describe("per state", () => {
         },
         {
           ...entry,
+          os: ["macos"],
+          suspendFidelity: "none",
+          wakeClass: "cold-boot",
+        },
+        {
+          ...entry,
           os: ["windows"],
           suspendFidelity: "memory",
           wakeClass: "resume",
@@ -1115,6 +1122,14 @@ describe("per state", () => {
     expect(
       screen.getByTestId("sandbox-card-suspend-keeps").textContent,
     ).toContain("disk only");
+    cleanup();
+    renderCard(
+      sandboxOf("awake", false, {
+        provider: "multi-os-test-provider",
+        os: "macos",
+      }),
+    );
+    expect(screen.queryByTestId("sandbox-card-suspend-keeps")).toBeNull();
   });
 });
 
@@ -3250,6 +3265,99 @@ describe("Overview Costs and Secrets tabs", () => {
       </QueryClientProvider>,
     );
   }
+
+  it("uses the reported Mac disk total and preserves storage and pending without a compute projection", () => {
+    const keptUntilMs = new Date(2099, 0, 10).getTime();
+    const macCost = { state: "kept", diskHourlyMc: 16, keptUntilMs } as const;
+    mocks.user = memberWithoutPersonalCredits();
+    mocks.warning = { kind: "critical", runwayMinutes: 4 };
+    mocks.costs = {
+      sandboxes: [
+        {
+          ...COST,
+          state: "stopped",
+          macCost,
+          todayMillicredits: 16,
+          currentRateMillicreditsPerHour: 0,
+          charged: { ...COST.charged, computeMillicredits: 0 },
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 16,
+      todayByEnvironment: [],
+    };
+    const sandbox = sandboxOf("stopped", false, {
+      os: "macos",
+      priceMcPerHour: null,
+      macCost,
+    });
+    renderCard(sandbox);
+    renderCosts(sandbox);
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Booking ended · Disk kept until 10 Jan · $0.02/h",
+    );
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "$0.02",
+    );
+    expect(
+      screen.getByTestId("sandbox-card-cost-charged").textContent,
+    ).toContain("$1.00 since");
+    expect(screen.getByText("Storage")).toBeTruthy();
+    expect(screen.getByText("$0.50")).toBeTruthy();
+    expect(screen.queryByText("Compute")).toBeNull();
+    expect(screen.queryByTestId("sandbox-balance-warning")).toBeNull();
+    expect(
+      screen.getByTestId("sandbox-card-balance").textContent,
+    ).not.toContain("burn");
+    expect(screen.queryByTestId("sandbox-card-start")).toBeNull();
+    cleanup();
+    setMobileApp(true);
+    try {
+      renderCosts(sandbox);
+      expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+        "0.02 credits",
+      );
+      expect(screen.getByText("0.50 credits")).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-balance").textContent).toBe(
+        "0.00 credits",
+      );
+    } finally {
+      setMobileApp(false);
+    }
+  });
+  it("does not turn unknown or conflicting Mac evidence into Not billing", () => {
+    const macCost = {
+      state: "covered",
+      paidUntilMs: new Date(2099, 0, 3, 18, 5).getTime(),
+      workCutoffAtMs: new Date(2099, 0, 3, 18).getTime(),
+    } as const;
+    const sandbox = sandboxOf("awake", false, {
+      os: "macos",
+      priceMcPerHour: null,
+      macCost,
+    });
+    renderCard(sandbox);
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Booked until 3 Jan, 18:05",
+    );
+    cleanup();
+    mocks.costs = {
+      sandboxes: [
+        {
+          ...COST,
+          macCost: { state: "uncertain" },
+          currentRateMillicreditsPerHour: 0,
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(sandbox);
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Not known yet",
+    );
+  });
 
   function renderSecrets(sandbox: HostScopeSandbox): void {
     const queryClient = new QueryClient({

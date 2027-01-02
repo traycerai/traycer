@@ -24,6 +24,7 @@ import {
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import { isMobileApp } from "@/lib/mobile-app";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
@@ -435,12 +436,15 @@ export function sortSandboxRows(
 /**
  * What the awake rows cost an hour together, from their starting sizes to the
  * most they can grow to. `from` where a row has no known price, and `null`
- * where none of them has one.
+ * where none of them has one. Undefined means no hourly billing applies.
  */
 export function sandboxesAwakePrice(
   rows: readonly SandboxSummary[],
-): string | null {
-  const awake = rows.filter(sandboxRowAwake);
+): string | null | undefined {
+  const hourly = rows.filter((row) => row.os !== "macos");
+  const awake = hourly.filter(sandboxRowAwake);
+  // An unknown hourly rate (null) still needs the billing explanation.
+  if (hourly.length !== rows.length && awake.length === 0) return undefined;
   const prices = awake.flatMap((row) => row.priceMcPerHour ?? []);
   if (awake.length > 0 && prices.length === 0) return null;
   let startAwakeMc = 0;
@@ -498,7 +502,7 @@ export function sandboxShapeAndCostLine(
     return automationsShapeLine(configuration, summary);
   }
   const creator = agentCreatorClause(summary);
-  if (summary.priceMcPerHour === null) {
+  if (summary.os === "macos" || summary.priceMcPerHour === null) {
     return joinParts(sandboxShapeLine(summary), creator);
   }
   // A row describes the sandbox: a size that grows shows its range, never
@@ -692,6 +696,11 @@ export function sandboxTodayCost(
   cost: SandboxCost | null,
   awakeTodayMs: number,
 ): string | null {
+  if (summary.os === "macos") {
+    return cost && cost.todayMillicredits > 0
+      ? `${macAmount(cost.todayMillicredits)} today`
+      : null;
+  }
   if (cost !== null && cost.todayMillicredits >= MC_PER_CENT) {
     return `${formatSandboxDollars(cost.todayMillicredits)} today`;
   }
@@ -883,7 +892,8 @@ function sandboxIdlePolicyClause(summary: SandboxSummary): string {
  * destroyed after 7 days suspended or stopped`). A failed agent's sentence
  * keeps its own lowercase start.
  */
-export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
+export function sandboxIdlePolicyLine(summary: SandboxSummary): string | null {
+  if (summary.os === "macos") return null;
   const clause = sandboxIdlePolicyClause(summary);
   return sandboxIdleKind(summary) === "destroys"
     ? clause
@@ -903,7 +913,7 @@ function restingRetentionClause(
   summary: SandboxSummary,
   pendingPeriod: (minutes: number) => string | null,
 ): string | null {
-  if (summary.state === "failed") return null;
+  if (summary.os === "macos" || summary.state === "failed") return null;
   if (sandboxIdleKind(summary) === "setup-build")
     return SETUP_BUILD_REMOVAL_CLAUSE;
   if (sandboxRetentionIsWithdrawn(summary)) return null;
@@ -1306,6 +1316,8 @@ export function sandboxRowCost(
   credits: SandboxPageConfiguration | null,
   cost: SandboxCost | null,
 ): SandboxRowCost {
+  // A paid window is not a capture receipt. The Mac rate belongs with its deadline.
+  if (summary.os === "macos") return NO_COST;
   const price = summary.priceMcPerHour;
   // Only a personal Automations host the server does not meter is unpriced
   // because it is free.
@@ -1571,18 +1583,151 @@ function awakeStatus(
 
 const NEXT_SHELL_STARTS_IT = "The next shell starts it";
 
+const macDay = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+});
+const macTime = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export function macAmount(mc: number): string {
+  const amount = (mc / 1000).toFixed(mc > 0 && mc < MC_PER_CENT ? 3 : 2);
+  return isMobileApp() ? `${amount} credits` : `$${amount}`;
+}
+
+type KnownMacCost = Exclude<
+  SandboxSummary["macCost"],
+  undefined | { state: "uncertain" }
+>;
+
+function currentMacCost(
+  summary: SandboxSummary,
+  now: number,
+): KnownMacCost | null {
+  const { macCost, booking } = summary;
+  if (
+    !macCost ||
+    macCost.state === "uncertain" ||
+    summary.state === "destroyed" ||
+    summary.state === "destroying"
+  )
+    return null;
+  if (
+    booking &&
+    (booking.sandboxId !== summary.id || booking.region !== summary.region)
+  )
+    return null;
+  if (macCost.state === "kept") {
+    if (
+      summary.state !== "stopped" ||
+      now >= macCost.keptUntilMs ||
+      (summary.destroyAt !== null &&
+        summary.destroyAt !== macCost.keptUntilMs) ||
+      (booking && booking.status !== "ended")
+    )
+      return null;
+    return macCost;
+  }
+  return validPaidTime(macCost, booking, now) ? macCost : null;
+}
+
+function validPaidTime(
+  cost: Exclude<KnownMacCost, { state: "kept" }>,
+  booking: SandboxSummary["booking"],
+  now: number,
+): boolean {
+  if (
+    now >= cost.paidUntilMs ||
+    cost.workCutoffAtMs >= cost.paidUntilMs ||
+    cost.state !== (now >= cost.workCutoffAtMs ? "ending" : "covered")
+  )
+    return false;
+  return (
+    !booking ||
+    (booking.paidUntil === cost.paidUntilMs &&
+      booking.workCutoffAt === cost.workCutoffAtMs &&
+      (booking.status === "active" ||
+        (booking.status === "ending" && cost.state === "ending")))
+  );
+}
+
+function sameMacCost(
+  cost: KnownMacCost,
+  other: SandboxCost["macCost"],
+): boolean {
+  if (cost.state === "kept")
+    return (
+      other?.state === "kept" &&
+      other.keptUntilMs === cost.keptUntilMs &&
+      other.diskHourlyMc === cost.diskHourlyMc
+    );
+  return (
+    other?.state === cost.state &&
+    other.paidUntilMs === cost.paidUntilMs &&
+    other.workCutoffAtMs === cost.workCutoffAtMs
+  );
+}
+
+/** The host list and personal ledger refresh separately. A disagreement leaves the deadline unknown. */
+export function macCostLine(
+  summary: SandboxSummary,
+  now: number,
+  ledger: SandboxCost | null,
+): string | null {
+  const cost = currentMacCost(summary, now);
+  if (
+    !cost ||
+    (ledger &&
+      (ledger.state !== summary.state || !sameMacCost(cost, ledger.macCost)))
+  )
+    return null;
+  if (cost.state === "kept")
+    return `Booking ended · Disk kept until ${macDay.format(cost.keptUntilMs)} · ${macAmount(cost.diskHourlyMc)}/h`;
+  const end = `${macDay.format(cost.paidUntilMs)}, ${macTime.format(cost.paidUntilMs)}`;
+  if (cost.state === "ending" && summary.state === "stopped")
+    return `Work has stopped. Paid until ${end}.`;
+  const renewal =
+    cost.state === "covered" && summary.booking?.autoRenew ? " · renews" : "";
+  return `Booked until ${end}${renewal}`;
+}
+
+export function macStartEligible(
+  summary: SandboxSummary,
+  now: number,
+): boolean {
+  const { booking } = summary;
+  return (
+    summary.state === "stopped" &&
+    !summary.frozen &&
+    !summary.updating &&
+    !summary.failureCode &&
+    summary.guestConfigured !== false &&
+    booking?.status === "active" &&
+    booking.operation?.status !== "pending" &&
+    !booking.operation?.cleanupPending &&
+    currentMacCost(summary, now)?.state === "covered"
+  );
+}
+
 /** Its idle rule while it is up or moving, and what ends it once it rests. */
 function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   const { summary, now } = input;
   if (summary.state === "destroying") return null;
   if (sandboxPayerChangeDue(summary, input.payerLost))
     return warning(TEAM_NO_LONGER_PAYS_CLAUSE);
+  if (summary.os === "macos") {
+    const line = macCostLine(summary, now, null);
+    return line === null ? null : plain(line);
+  }
   if (summary.frozen) return frozenNextLine(input);
   if (summary.withdrawalEndsAt !== null && summary.destroyAt === null) {
     return plain(withdrawnLine(summary.withdrawalEndsAt));
   }
   if (summary.state === "awake" || sandboxStateMoving(summary.state)) {
-    return summary.os === "macos" ? null : plain(rowIdleRule(summary));
+    return plain(rowIdleRule(summary));
   }
   if (summary.kind === "automation") return plain(NEXT_SHELL_STARTS_IT);
   if (summary.destroyAt !== null && sandboxIdleKind(summary) === "suspends") {
@@ -1730,7 +1875,13 @@ export function sandboxRowActions(
   const actions = matrixRowActions(input);
   if (input.summary.os === "macos") {
     return {
-      primary: actions.primary === "retry" ? null : actions.primary,
+      primary:
+        actions.primary === "retry" ||
+        actions.primary === "resume" ||
+        (actions.primary === "start" &&
+          !macStartEligible(input.summary, input.now ?? Date.now()))
+          ? null
+          : actions.primary,
       menu: actions.menu.filter((action) => action !== "idle-settings"),
     };
   }
@@ -1739,6 +1890,7 @@ export function sandboxRowActions(
 }
 
 interface SandboxRowActionInput {
+  readonly now?: number;
   readonly summary: SandboxSummary;
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
@@ -2034,6 +2186,7 @@ export function sandboxGiveAnotherLabel(
   summary: SandboxSummary,
   now: number,
 ): string | null {
+  if (summary.os === "macos") return null;
   const period = summary.destroyAfterRestingMinutes;
   if (period === null || period === 0 || summary.destroyAt === null)
     return null;

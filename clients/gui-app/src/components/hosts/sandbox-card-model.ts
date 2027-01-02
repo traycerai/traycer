@@ -28,6 +28,7 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
+  macStartEligible,
   sandboxIdleKind,
   type SandboxIdleKind,
   sandboxFailedToStart,
@@ -112,9 +113,10 @@ const TEAM_POD_ACTIONS_BY_STATE: Record<
 export function sandboxCardActions(
   state: HostSandboxState | null,
   frozen: boolean,
-  { kind, os }: Pick<SandboxSummary, "kind" | "os">,
+  summary: SandboxSummary,
   teamOwned: boolean,
 ): readonly SandboxCardAction[] {
+  const { kind, os } = summary;
   if (state === null) return NO_ACTIONS;
   if (kind === "automation" && !teamOwned) return NO_ACTIONS;
   const actions =
@@ -125,7 +127,12 @@ export function sandboxCardActions(
     return actions.includes("destroy") ? FROZEN_ACTIONS : NO_ACTIONS;
   }
   return os === "macos"
-    ? actions.filter((action) => action !== "suspend")
+    ? actions.filter(
+        (action) =>
+          action !== "suspend" &&
+          action !== "resume" &&
+          (action !== "start" || macStartEligible(summary, Date.now())),
+      )
     : actions;
 }
 

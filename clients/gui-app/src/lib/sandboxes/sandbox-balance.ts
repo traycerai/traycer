@@ -135,12 +135,17 @@ export function sandboxKeptFilesMc(
 }
 
 /**
- * What one sandbox was charged since local midnight: the ledger's segments
+ * The Mac list gives today’s charge directly. For hourly rows, use segments
  * clipped to today, each prorated by the share of it that falls after
  * midnight. Settled and pending charges alike, which is what "today" means
  * to the user.
  */
-export function sandboxCostTodayMc(cost: SandboxCost, now: number): number {
+export function sandboxCostTodayMc(
+  cost: SandboxCost,
+  now: number,
+  mac: boolean | void,
+): number {
+  if (mac) return cost.todayMillicredits;
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   const start = midnight.getTime();
