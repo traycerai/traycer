@@ -19,6 +19,7 @@ import {
   sameOwner,
   type DirectoryPage,
   type EnvironmentActor,
+  type EnvironmentVersion,
   type EnvironmentCapability,
 } from "@traycer/protocol/environment/multi-environment";
 import type { SchemaVersion } from "@traycer/protocol/framework";
@@ -63,6 +64,24 @@ export function unavailable(): CliError {
   });
 }
 
+export function stalePreview(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+    message: "Review the changes and try again.",
+    details: { kind: "stalePreview" },
+    exitCode: 1,
+  });
+}
+
+export function invalid(message: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+    message,
+    details: { kind: "invalidArgument" },
+    exitCode: 1,
+  });
+}
+
 export function denied(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.FORBIDDEN,
@@ -99,6 +118,8 @@ type DirectoryMethod =
   | "scoped.directory.discovery"
   | "scoped.environment.previewCreate"
   | "scoped.environment.create"
+  | "scoped.environment.request"
+  | "scoped.environment.members"
   | "scoped.operation.status";
 
 export function requireMethod(
@@ -150,6 +171,41 @@ export async function request<T>(
 
 export function labelForRole(role: string): string {
   return role.charAt(0).toUpperCase() + role.slice(1);
+}
+
+export function actor(
+  session: EnvironmentSession,
+  owner: Owner,
+): EnvironmentActor {
+  const record = session.owners.find((row) => sameOwner(row.owner, owner));
+  if (!record || (owner.kind === "team") !== (record.seatId !== null))
+    throw denied();
+  return {
+    personId: session.personId,
+    seatId: record.seatId,
+    actingAs: session.actingAs,
+  };
+}
+
+export function version(entry: Entry): EnvironmentVersion {
+  const {
+    owner,
+    environmentId,
+    generation,
+    directoryRevision,
+    accessRevision,
+    rosterRevision,
+    audienceRevision,
+  } = entry;
+  return {
+    owner,
+    environmentId,
+    generation,
+    directoryRevision,
+    accessRevision,
+    rosterRevision,
+    audienceRevision,
+  };
 }
 
 function ownerLabel(session: EnvironmentSession, owner: Owner): string {
