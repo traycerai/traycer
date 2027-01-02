@@ -241,6 +241,10 @@ export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
  */
 export const CONNECTOR_USAGE_ACTIVITY_CAPABILITY = "connector-usage-activity";
 
+/** Older clients reject extra fields on installation usage. */
+export const CONNECTOR_USAGE_AFFECTED_BOTS_CAPABILITY =
+  "connector-usage-affected-bots";
+
 /** When a bot was last active in a service, in either direction, and since when it is there. */
 export const connectorBotActivitySchema = lazySchema(() =>
   z.strictObject({
@@ -413,6 +417,18 @@ const usageInstall = lazySchema(() => {
     connectedBy: identifier.nullable().optional(),
     /** There are bots here that this answer doesn't name. */
     moreBots: z.literal(true).optional(),
+    /** Disconnect impact across environments. Absent when unknown. */
+    affectedBots: z
+      .strictObject({
+        visible: z.array(
+          z.strictObject({
+            environmentId: identifier,
+            names: z.array(z.string().min(1).max(1_000)),
+          }),
+        ),
+        hiddenCount: z.number().int().nonnegative(),
+      })
+      .optional(),
   };
   return z.discriminatedUnion("complete", [
     knownBots
