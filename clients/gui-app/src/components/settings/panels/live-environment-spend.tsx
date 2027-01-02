@@ -49,7 +49,7 @@ function SpendDetails({ scope }: { scope: SpendScope }) {
           </Button>
         ) : null}
         <Button variant="outline" size="sm" onClick={() => void read.refetch()}>
-          Retry
+          Try again
         </Button>
       </div>
     );

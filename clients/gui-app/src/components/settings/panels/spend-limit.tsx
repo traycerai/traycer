@@ -217,7 +217,7 @@ function SaveLimitButton({
           testId={undefined}
         />
       ) : null}
-      {retry ? "Retry" : saveLabel}
+      {retry ? "Try again" : saveLabel}
     </Button>
   );
 }

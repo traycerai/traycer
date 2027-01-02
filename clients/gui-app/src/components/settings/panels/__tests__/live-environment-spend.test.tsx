@@ -230,7 +230,7 @@ it.each([
     expect(save.disabled).toBe(true);
     fireEvent.change(input, { target: { value: "0" } });
     fireEvent.click(save);
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    const retry = await screen.findByRole("button", { name: "Try again" });
     expect(input.readOnly).toBe(true);
     expect(input.value).toBe("0");
     fireEvent.click(retry);
@@ -408,7 +408,7 @@ it.each([
   },
 ])("withholds the spend and the editor for $issue", async ({ body }) => {
   openSpend([usage, policy], edit, () => ({ status: 200, body }));
-  await screen.findByRole("button", { name: "Retry" });
+  await screen.findByRole("button", { name: "Try again" });
   expect(screen.queryByLabelText("Monthly spend limit")).toBeNull();
   expect(screen.queryByText("110.000001")).toBeNull();
 });
