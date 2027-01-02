@@ -926,6 +926,10 @@ import {
   hostSandboxUsageSummaryV20,
   hostSandboxUsageSummaryV21,
   hostSandboxUsageSummaryV22,
+  hostSandboxUsageSummaryV30,
+  hostSandboxUsageSummaryUpgradeV22ToV30,
+  hostSandboxUsageSummaryDowngradeV30ToV10,
+  hostSandboxUsageSummaryDowngradeV30ToV22,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
@@ -16936,6 +16940,20 @@ const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
       },
       downgradePathsFromLatest: {
         1: hostSandboxUsageSummaryDowngradeV22ToV10,
+      },
+    },
+    // 2.x has a strict request without an independent booking cursor.
+    3: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxUsageSummaryV30,
+          upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV22ToV30,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostSandboxUsageSummaryDowngradeV30ToV10,
+        2: hostSandboxUsageSummaryDowngradeV30ToV22,
       },
     },
   },

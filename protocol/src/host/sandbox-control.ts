@@ -1,5 +1,7 @@
 import {
   sandboxBookingSchema,
+  sandboxMacCostSchema,
+  type SandboxMacCost,
   sandboxBookingUsageSchema,
   sandboxTermOfferSchema,
   type SandboxBooking,
@@ -203,6 +205,7 @@ export interface SandboxRateLimit {
 export interface SandboxSummary {
   /** Present only while a Mac is attached to its payer's booking. */
   readonly booking?: SandboxBooking;
+  readonly macCost?: SandboxMacCost;
   /**
    * At rest, a compatible client may opt in on Start or Resume. While
    * starting or resuming, only the opted-in operation carries this flag.
@@ -684,6 +687,7 @@ const sandboxSummaryFields = lazySchema(() =>
     // sandbox list; the row then reads as one the server does not say.
     setupBuild: z.boolean().optional().catch(undefined),
     booking: sandboxBookingSchema.optional(),
+    macCost: sandboxMacCostSchema.optional(),
   }),
 );
 
@@ -1513,6 +1517,7 @@ export const sandboxCostSegmentSchema: z.ZodType<SandboxCostSegment> =
  * (`GET /api/sandboxes/:id/cost`, and each row of `GET /api/sandboxes/cost`).
  */
 export interface SandboxCost {
+  readonly macCost?: SandboxMacCost;
   readonly sandboxId: string;
   /** What the row accrues now; 0 while frozen or for a free (Automations) row. */
   readonly currentRateMillicreditsPerHour: number;
@@ -1580,6 +1585,7 @@ export const sandboxHistoryEntrySchema: z.ZodType<SandboxHistoryEntry> =
 export const sandboxCostSchema: z.ZodType<SandboxCost> = lazySchema(() =>
   z.object({
     sandboxId: z.string().min(1),
+    macCost: sandboxMacCostSchema.optional(),
     currentRateMillicreditsPerHour: z.number().nonnegative(),
     state: z.enum(HOST_SANDBOX_STATES),
     frozen: z.boolean(),
@@ -1651,6 +1657,8 @@ const costFields = lazySchema(() =>
     todayByEnvironment: z.array(sandboxEnvironmentTodaySchema).default([]),
   }),
 );
+
+export const SANDBOX_COST_HEADER = "x-traycer-sandbox-cost";
 
 export const userSandboxCostSchema: z.ZodType<UserSandboxCost> = costFields;
 

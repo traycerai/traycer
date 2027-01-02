@@ -459,3 +459,187 @@ export const sandboxBookingUsageSchema = lazySchema(() =>
         ) === BigInt(line.settledAmountMc),
     ),
 );
+
+// Receipt descriptions evolve independently of the accounting identities.
+// A new string must never make the whole receipt unreadable.
+function description<const K extends string>(values: readonly K[]) {
+  return z
+    .string()
+    .transform(
+      (s): K | "unknown" => values.find((value) => value === s) ?? "unknown",
+    );
+}
+
+export const sandboxMacCostSchema = lazySchema(() =>
+  z.union([
+    z.strictObject({
+      state: z.enum(["covered", "ending"]),
+      paidUntilMs: timestamp,
+      workCutoffAtMs: timestamp,
+    }),
+    z.strictObject({ state: z.literal("uncertain") }),
+    z.strictObject({
+      state: z.literal("kept"),
+      diskHourlyMc: z.int().nonnegative(),
+      keptUntilMs: timestamp,
+    }),
+  ]),
+);
+export type SandboxMacCost = z.infer<typeof sandboxMacCostSchema>;
+
+// Only unfamiliar tags may discard unfamiliar fields. A malformed known
+// variant must fail its own decoder instead of falling back to unknown.
+function futureKind(...known: string[]) {
+  return z
+    .string()
+    .refine((kind) => !known.includes(kind))
+    .transform(() => "unknown" as const);
+}
+
+const receiptSource = lazySchema(() => {
+  const amountMc = z.int().positive();
+  return z
+    .strictObject({
+      source: description([
+        "plan",
+        "bonus",
+        "purchase",
+        "referral",
+        "admin_grant",
+        "campaign",
+      ]),
+      capturedMc: amountMc,
+      effects: z.array(
+        z.union([
+          z.strictObject({
+            kind: z.enum(["restored", "granted"]),
+            amountMc,
+            receiptId: identifier,
+            paidAtMs: timestamp,
+            destination: description(["original", "replacement", "free_plan"]),
+            expiry: z.union([
+              z.strictObject({ kind: z.literal("at"), atMs: timestamp }),
+              z.strictObject({ kind: z.enum(["none", "unknown"]) }),
+              z.object({ kind: futureKind("at", "none", "unknown") }),
+            ]),
+          }),
+          z.strictObject({
+            kind: z.literal("void"),
+            amountMc,
+            voidedAtMs: timestamp.nullable(),
+            reason: description(["promo_expired_or_revoked", "seat_ended"]),
+          }),
+          z.strictObject({ kind: z.literal("outstanding"), amountMc }),
+          z.object({
+            kind: futureKind("restored", "granted", "outstanding", "void"),
+            amountMc,
+          }),
+        ]),
+      ),
+    })
+    .refine(
+      (s) => s.effects.reduce((sum, e) => sum + e.amountMc, 0) <= s.capturedMc,
+    );
+});
+
+const receiptTerm = lazySchema(() => {
+  const fields = {
+    termId: identifier,
+    ordinal: z.int().positive(),
+    model: term.shape.model,
+    region: term.shape.region,
+    termDays: term.shape.termDays,
+    wallet: z.union([
+      z.strictObject({ kind: z.literal("personal") }),
+      z.object({ kind: futureKind("personal", "team", "member") }),
+      z.strictObject({
+        kind: z.enum(["team", "member"]),
+        teamName: z.string().nullable(),
+      }),
+    ]),
+    paidFromMs: timestamp.nullable(),
+    paidUntilMs: timestamp.nullable(),
+    returnReason: description(["non_delivery", "mac_loss", "other"]).nullable(),
+  };
+  return z.union([
+    z.strictObject({ ...fields, state: z.enum(["pending", "unavailable"]) }),
+    z.strictObject({
+      ...fields,
+      state: z.literal("refused"),
+      reason: description([
+        "balance",
+        "spend_limit",
+        "stock",
+        "access",
+      ]).nullable(),
+    }),
+    z
+      .strictObject({
+        ...fields,
+        state: z.literal("captured"),
+        capturedAtMs: timestamp,
+        capturedMc: z.int().positive(),
+        returns: z
+          .strictObject({
+            targetMc: z.int().positive(),
+            restoredMc: z.int().nonnegative(),
+            grantedMc: z.int().nonnegative(),
+            voidedMc: z.int().nonnegative(),
+            outstandingMc: z.int().nonnegative(),
+            pending: z.boolean(),
+          })
+          .nullable(),
+        sources: z.array(receiptSource).nullable(),
+      })
+      .refine(({ capturedMc, returns: r, sources }) => {
+        if (
+          r &&
+          (r.targetMc > capturedMc ||
+            r.restoredMc + r.grantedMc + r.voidedMc + r.outstandingMc !==
+              r.targetMc)
+        )
+          return false;
+        if (sources === null) return true;
+        const amounts = {
+          restored: 0,
+          granted: 0,
+          void: 0,
+          outstanding: 0,
+          unknown: 0,
+        };
+        let drawn = 0;
+        for (const source of sources) {
+          drawn += source.capturedMc;
+          for (const effect of source.effects)
+            amounts[effect.kind] += effect.amountMc;
+        }
+        // The known amounts cannot exceed their categories. Requiring all
+        // effects to exhaust the target also forces equality when none are unknown.
+        return (
+          drawn === capturedMc &&
+          amounts.restored +
+            amounts.granted +
+            amounts.void +
+            amounts.outstanding +
+            amounts.unknown ===
+            (r?.targetMc ?? 0) &&
+          amounts.restored <= (r?.restoredMc ?? 0) &&
+          amounts.granted <= (r?.grantedMc ?? 0) &&
+          amounts.void <= (r?.voidedMc ?? 0) &&
+          amounts.outstanding <= (r?.outstandingMc ?? 0)
+        );
+      }),
+  ]);
+});
+
+// A failed booking can have a settled charge. A refused term never does.
+export const sandboxBookingReceiptSchema = lazySchema(() =>
+  z.strictObject({
+    bookingId: identifier,
+    coverage: z.enum(["complete", "partial", "unavailable"]),
+    sandboxLabel: z.string().nullable(),
+    status: z.enum(["pending", "active", "ending", "ended", "failed"]),
+    terms: z.array(receiptTerm),
+  }),
+);
+export type SandboxBookingReceipt = z.infer<typeof sandboxBookingReceiptSchema>;

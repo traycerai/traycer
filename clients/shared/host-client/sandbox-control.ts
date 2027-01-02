@@ -2,6 +2,7 @@ import {
   SANDBOX_BOOKING_PROGRESS_HEADER,
   SANDBOX_BOOKING_PROGRESS_HEADER_VALUE,
   sandboxBookingResponseSchema,
+  sandboxBookingReceiptSchema,
   sandboxBookingListSchema,
   sandboxTermOfferSchema,
   type SandboxBooking,
@@ -25,6 +26,7 @@ import {
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_MACOS_HEADER,
+  SANDBOX_COST_HEADER,
   SANDBOX_MACOS_HEADER_VALUE,
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_CAPACITY_WAIT_CANCELLED,
@@ -309,6 +311,7 @@ type RawCall =
   | { readonly kind: "network-error"; readonly detail: string };
 
 interface CallInit {
+  readonly costVersion?: "2";
   readonly listRead?: ListRead;
   readonly candidateProof?: string | null;
   readonly method: string;
@@ -364,6 +367,7 @@ function requestHeaders(
     proxyToken === null
       ? {}
       : { "Proxy-Authorization": `Bearer ${proxyToken}` };
+  if (init.costVersion) headers[SANDBOX_COST_HEADER] = init.costVersion;
   if (init.listRead)
     headers[LIST_READ_HEADER] = listVolume.header(init.listRead, true);
   if (init.candidateProof != null)
@@ -683,7 +687,7 @@ async function readBookingRows<T extends object>(
   bearerToken: string,
   proxyToken: string | null,
   environmentId: string,
-  path: "/bookings" | "/bookings/offers",
+  path: "/bookings" | "/bookings/offers" | `/bookings/${string}/receipt`,
   schema: z.ZodType<T>,
 ): Promise<({ kind: "ok" } & T) | SandboxControlFailure> {
   if (!environmentId.trim())
@@ -705,6 +709,25 @@ async function readBookingRows<T extends object>(
       detail: "the booking list did not match the contract",
     };
   return { kind: "ok", ...parsed.data };
+}
+
+export function fetchSandboxBookingReceiptViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  environmentId: string,
+  bookingId: string,
+) {
+  return readBookingRows(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    environmentId,
+    `/bookings/${encodeURIComponent(bookingId)}/receipt`,
+    sandboxBookingReceiptSchema.refine(
+      (receipt) => receipt.bookingId === bookingId,
+    ),
+  );
 }
 
 export function fetchSandboxBookingsViaHttp(
@@ -912,7 +935,12 @@ export async function fetchSandboxCostsViaHttp(
 ): Promise<SandboxCostsFetchResult> {
   const raw = await call(
     costUrlWithTimezone(serverBaseUrl, "/cost", timezone),
-    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    {
+      costVersion: "2",
+      method: "GET",
+      body: null,
+      timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+    },
     bearerToken,
     proxyToken,
   );
