@@ -1,5 +1,15 @@
 import { openJoinNotification } from "@/lib/notifications/join-notification";
-import { useScopedTaskLoss } from "@/stores/epics/scoped-task-loss";
+import {
+  allowTask,
+  type TaskCheck,
+  useScopedTaskLoss,
+} from "@/stores/epics/scoped-task-loss";
+import { collectOpenEpicIds } from "@/stores/epics/canvas/store";
+import {
+  currentTaskLossSequence,
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import { use, useCallback, useMemo } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
@@ -50,12 +60,29 @@ export interface NotificationActivationInput {
   readonly onResult: ((outcome: NotificationActivationOutcome) => void) | null;
 }
 
-function refuseBlockedTask(taskId: string, input: NotificationActivationInput) {
+// Closed tabs no longer participate in the coordinator's directory rechecks.
+// Only the denial held at the start of this press can be retired by its grant.
+function acceptTaskGrant(
+  taskId: string,
+  prior: TaskCheck | undefined,
+  sequence: number,
+) {
   const blocked = useScopedTaskLoss.getState().entries.get(taskId);
-  if (!blocked) return false;
-  if (blocked.status === "denied") showDeniedTaskLink(taskId);
-  input.onResult?.("failure");
-  return true;
+  if (!blocked) return true;
+  if (
+    blocked !== prior ||
+    blocked.status !== "denied" ||
+    collectOpenEpicIds().includes(taskId)
+  )
+    return false;
+  const loss = taskLossFor(
+    useTaskLossRegister.getState(),
+    blocked.userId,
+    null,
+    taskId,
+  );
+  if (loss && (loss.sequence > sequence || loss.loss === "gone")) return false;
+  return allowTask(blocked);
 }
 
 export interface NotificationActivationController {
@@ -263,11 +290,16 @@ export function useNotificationActivationWithNavigate(
       if (checkJoin(input)) return;
       const taskId =
         "epicId" in input.payload ? input.payload.epicId : undefined;
+      if (!taskId) {
+        open(input);
+        return;
+      }
       const phone = isMobileApp();
-      if (taskId && refuseBlockedTask(taskId, input)) return;
+      const prior = useScopedTaskLoss.getState().entries.get(taskId);
       if (
-        !taskId ||
-        (!phone && !useAuthStore.getState().contextMetadata?.directory)
+        !prior &&
+        !phone &&
+        !useAuthStore.getState().contextMetadata?.directory
       ) {
         open(input);
         return;
@@ -293,9 +325,11 @@ export function useNotificationActivationWithNavigate(
         useNotificationOpeningStore.setState({ feedId: null });
         return false;
       };
-      const verification = phone
-        ? refreshPhoneEnvironment(binding.auth, queryClient)
-        : Promise.resolve(true);
+      const sequence = currentTaskLossSequence();
+      const verification =
+        phone || prior
+          ? refreshPhoneEnvironment(binding.auth, queryClient)
+          : Promise.resolve(true);
       void verification.then(async (verified) => {
         if (!current()) return;
         const access = verified
@@ -303,9 +337,17 @@ export function useNotificationActivationWithNavigate(
           : "unknown";
         if (!current()) return;
         useNotificationOpeningStore.setState({ feedId: null });
-        if (refuseBlockedTask(taskId, input)) return;
-        if (access !== "allowed" || !phoneEnvironmentReady()) {
-          if (access === "denied") showDeniedTaskLink(taskId);
+        if (
+          access !== "allowed" ||
+          !phoneEnvironmentReady() ||
+          !acceptTaskGrant(taskId, prior, sequence)
+        ) {
+          if (
+            access === "denied" ||
+            useScopedTaskLoss.getState().entries.get(taskId)?.status ===
+              "denied"
+          )
+            showDeniedTaskLink(taskId);
           input.onResult?.("failure");
           return;
         }

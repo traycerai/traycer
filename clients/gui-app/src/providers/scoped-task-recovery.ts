@@ -127,17 +127,36 @@ function directShare(permission: PermissionDto | null) {
   );
 }
 
-function readable(taskId: string, answer: GetTaskContextsResponse) {
+function unstampedTeamGrant(
+  check: TaskCheck,
+  permission: PermissionDto | null,
+) {
+  return (
+    !check.confirmed &&
+    !knownTaskHome(check.taskId, check.userId) &&
+    permission?.accessType === "organization" &&
+    !!permission.organizationId
+  );
+}
+
+function readable(check: TaskCheck, answer: GetTaskContextsResponse) {
+  const { taskId } = check;
   const placement = answer.homeByTaskId?.[taskId];
   const task = answer.tasks[taskId];
   if (
-    !placement ||
-    placement.taskId !== taskId ||
     !isFoundTaskContext(task) ||
     task.task.epic?.light?.id !== taskId ||
     !grantedRole(task.task.epic.permission?.role ?? null)
   )
     return null;
+  // Before backfill, the pool can confirm a team grant without a placement.
+  // Never downgrade a previously scoped task to the legacy redirect path.
+  if (!placement) {
+    return unstampedTeamGrant(check, task.task.epic.permission)
+      ? { id: null, title: task.task.epic.light.title }
+      : null;
+  }
+  if (placement.taskId !== taskId) return null;
   const home = joinedHomes().find(
     (row) => row.id === placement.homeEnvironmentId,
   );
@@ -250,7 +269,7 @@ export function observeTaskLoss(handlers: Handlers) {
       deny(check);
       return;
     }
-    const home = readable(taskId, answer);
+    const home = readable(check, answer);
     if (!home) {
       deferTaskCheck(check);
       return;

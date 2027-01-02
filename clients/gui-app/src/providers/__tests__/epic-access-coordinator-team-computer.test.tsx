@@ -54,6 +54,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { taskLight } from "@/lib/view-replica/__tests__/replica-fixtures";
+import { useScopedTaskLoss } from "@/stores/epics/scoped-task-loss";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -187,7 +194,16 @@ function installCloud(
     findHostById: (id) => (id === poolEntry.hostId ? poolEntry : null),
   });
   hostClient.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "test" }),
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "test",
+      userOverrides: {
+        user: {
+          ...createAuthenticatedUserFixture(undefined).user,
+          id: VIEWER.id,
+        },
+      },
+    }),
   );
   mocks.binding.current = { hostClient };
   return asked;
@@ -437,6 +453,34 @@ describe("the notice when a computer closes a task", () => {
     };
   }
   const found = (): Promise<TaskContextResult> => Promise.resolve(FOUND);
+  it("routes an unstamped team task through the pool after a computer refusal", async () => {
+    recordNegotiatedHostManifest(poolEntry.hostId, {
+      "epic.getTaskContexts": { major: 1, minor: 8 },
+    });
+    onTestFinished(resetNegotiatedManifests);
+    useAuthStore.setState({
+      contextMetadata: {
+        userId: VIEWER.id,
+        username: "viewer",
+        directory: { owners: [], authorized: [], nextCursor: null },
+      },
+    });
+    const task = await coldOpen("restored tab", "missing", () =>
+      Promise.resolve({
+        status: "found",
+        task: { epic: taskLight(EPIC_ID, TEAM.id).epic },
+      }),
+    );
+    await waitFor(() =>
+      expect(task.calls).toEqual([COMPUTER_ID, poolEntry.hostId]),
+    );
+    expect(useScopedTaskLoss.getState().entries.has(EPIC_ID)).toBe(false);
+    act(() => serveTestLaneEpicTask(task.sessions[1]));
+    await waitFor(() =>
+      expect(task.registry.peek(EPIC_ID)?.hostId).toBe(poolEntry.hostId),
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+  });
   it.each(["restored tab", "History"] as const)(
     "opens a personal task from %s on its own computer after a cold start",
     async (source) => {

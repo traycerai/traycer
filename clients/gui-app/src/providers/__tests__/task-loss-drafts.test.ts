@@ -91,4 +91,64 @@ describe("unsentTaskText", () => {
     ]);
     expect(unsentTaskText("user-2", "task-a")).toEqual([]);
   });
+
+  it("keeps indentation and line breaks when a code block is the entire message", () => {
+    const code = "if (ready) {\n  start();\n}";
+    state.drafts = {
+      [chatDraftKey({ epicId: "task-a", chatId: "chat-a" })]: {
+        content: {
+          type: "doc",
+          content: [
+            { type: "codeBlock", content: [{ type: "text", text: code }] },
+          ],
+        },
+      },
+    };
+    expect(unsentTaskText("user-1", "task-a")).toEqual([code]);
+  });
+
+  it("keeps each line of nested lists and mixed drafts without quoted or attached content", () => {
+    const list = {
+      type: "orderedList",
+      content: [
+        {
+          type: "listItem",
+          content: [
+            ...doc("first").content,
+            {
+              type: "bulletList",
+              content: [{ type: "listItem", content: doc("nested").content }],
+            },
+          ],
+        },
+        { type: "listItem", content: doc("second").content },
+      ],
+    };
+    state.drafts = {
+      [chatDraftKey({ epicId: "task-a", chatId: "chat-a" })]: {
+        content: { type: "doc", content: [list] },
+      },
+    };
+    state.fresh = {
+      "task-a": {
+        content: {
+          type: "doc",
+          content: [
+            ...doc("intro").content,
+            { type: "blockquote", content: doc("do not copy").content },
+            list,
+            { type: "attachment", content: doc("hidden").content },
+            {
+              type: "codeBlock",
+              content: [{ type: "text", text: "return 1" }],
+            },
+          ],
+        },
+      },
+    };
+    expect(unsentTaskText("user-1", "task-a")).toEqual([
+      "first\nnested\nsecond",
+      "intro\nfirst\nnested\nsecond\nreturn 1",
+    ]);
+  });
 });

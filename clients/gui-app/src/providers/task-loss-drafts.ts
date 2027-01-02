@@ -5,13 +5,28 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { heldInterviewDrafts } from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 
-function draftText(node: JsonContent): string {
-  if (node.type === "text") return node.text ?? "";
-  if (node.type === "hardBreak") return "\n";
-  if (node.type !== "doc" && node.type !== "paragraph") return "";
-  return (
-    node.content?.map(draftText).join(node.type === "doc" ? "\n" : "") ?? ""
-  );
+function draftText(node: JsonContent): string | null {
+  switch (node.type) {
+    case "text":
+      return node.text ?? "";
+    case "hardBreak":
+      return "\n";
+    case "codeBlock":
+    case "paragraph":
+      return node.content?.map(draftText).join("") ?? "";
+    case "doc":
+    case "bulletList":
+    case "orderedList":
+    case "listItem":
+      return (
+        node.content
+          ?.map(draftText)
+          .filter((part) => part !== null)
+          .join("\n") ?? ""
+      );
+    default:
+      return null;
+  }
 }
 
 // Never copy an attachment, quoted record, another computer's replica or
@@ -29,11 +44,11 @@ export function unsentTaskText(userId: string, taskId: string): string[] {
     )
       continue;
     if (row.draftId && Object.hasOwn(submitted, row.draftId)) continue;
-    messages.push(draftText(row.content));
+    messages.push(draftText(row.content) ?? "");
   }
   const fresh =
     useNewConversationModalStore.getState().draftPatchesByEpicId[taskId];
-  if (fresh?.content) messages.push(draftText(fresh.content));
+  if (fresh?.content) messages.push(draftText(fresh.content) ?? "");
   for (const { address, draft } of heldInterviewDrafts()) {
     if (address.epicId === taskId)
       for (const answer of draft.answers) messages.push(answer.otherText);

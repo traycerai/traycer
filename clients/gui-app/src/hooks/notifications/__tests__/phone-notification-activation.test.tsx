@@ -5,6 +5,12 @@ import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  beginTaskCheck,
+  confirmTaskLoss,
+  useScopedTaskLoss,
+} from "@/stores/epics/scoped-task-loss";
 import { useDeniedTaskLink } from "@/stores/notifications/denied-task-link";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -64,6 +70,7 @@ afterEach(() => {
   activationBinding.value = null;
   usePhoneNotificationDraft.setState({ target: null });
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState());
   useAuthStore.getState().setSignedOut();
   useSelectionAuthorityStore.getState().reset();
@@ -82,8 +89,8 @@ afterEach(() => {
 });
 
 describe("phone notification activation", () => {
-  it.each(["allowed", "denied"])(
-    "revalidates the viewer and checks the task grant before routing a %s press",
+  it.each(["allowed", "denied", "reinstated", "still denied", "newer denial"])(
+    "checks the current grant before routing a notification (%s)",
     async (access) => {
       signIn = await createRealSignInBinding();
       queryClient = new QueryClient({
@@ -94,6 +101,17 @@ describe("phone notification activation", () => {
       const currentSignIn = signIn;
       const currentQueryClient = queryClient;
 
+      const previouslyDenied = access !== "allowed" && access !== "denied";
+      const deny = () =>
+        confirmTaskLoss(beginTaskCheck("user-a", TASK_ID), ["my unsent text"]);
+      if (previouslyDenied) {
+        const canvas = useEpicCanvasStore.getState();
+        const tabId = canvas.openEpicTab(TASK_ID, "Task");
+        expect(deny()).toBe(true);
+        canvas.closeTab(tabId);
+        expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
+      }
+      const refused = access === "denied" || access === "still denied";
       let requestId = 0;
       messenger = new MockHostMessenger<HostRpcRegistry>({
         registry: hostRpcRegistry,
@@ -101,7 +119,8 @@ describe("phone notification activation", () => {
         handlers: {
           "epic.listTaskHosts": () => {
             steps.push("task-access");
-            if (access === "denied")
+            if (access === "newer denial") deny();
+            if (refused)
               throw new HostRpcError({
                 code: "FORBIDDEN",
                 message: "Forbidden",
@@ -170,7 +189,12 @@ describe("phone notification activation", () => {
       await act(async () => {
         outcome = await completion;
       });
-      if (access === "denied") {
+      if (refused || access === "newer denial") {
+        expect(steps).toEqual(["auth", "task-access"]);
+        if (previouslyDenied)
+          expect(
+            useScopedTaskLoss.getState().entries.get(TASK_ID),
+          ).toMatchObject({ status: "denied", drafts: ["my unsent text"] });
         expect(outcome).toBe("failure");
         expect(navigation).toEqual([]);
         expect(usePhoneNotificationDraft.getState().target).toBeNull();
@@ -181,6 +205,7 @@ describe("phone notification activation", () => {
         return;
       }
       expect(outcome).toBe("success");
+      expect(useScopedTaskLoss.getState().entries.has(TASK_ID)).toBe(false);
 
       expect(steps).toEqual(["auth", "task-access", "navigate"]);
       expect(messenger.calls.map((call) => call.method)).toEqual([
