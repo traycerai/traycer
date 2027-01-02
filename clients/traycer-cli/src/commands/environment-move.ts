@@ -1,3 +1,4 @@
+import type { Environment } from "../runner/environment";
 import { environmentKeySchema } from "@traycer/protocol/environment/directory";
 import {
   reclaimSchema,
@@ -65,6 +66,7 @@ function endpoints(
 export async function move(
   session: EnvironmentSession,
   input: Extract<EnvironmentCommand, { kind: "move" }>,
+  freshInstall: Environment | null,
 ) {
   if (
     ![input.from, input.to].every(
@@ -83,7 +85,12 @@ export async function move(
       from: source?.environmentId ?? input.from,
     });
   const pair = endpoints(session, input.from, input.to);
-  return computerMove(session, pair, input.id, null);
+  return computerMove(
+    session,
+    pair,
+    input.id,
+    freshInstall === null ? null : { install: freshInstall, reviewed: null },
+  );
 }
 export async function confirmMove(
   session: EnvironmentSession,
@@ -100,7 +107,7 @@ export async function confirmMove(
   const pair = endpoints(session, from.environmentId, to.environmentId);
   if (!isDeepStrictEqual(pair.from, from) || !isDeepStrictEqual(pair.to, to))
     throw stalePreview();
-  return computerMove(session, pair, hostId, { identity, saved: saved.data });
+  return computerMove(session, pair, hostId, { identity });
 }
 export async function moveStatus(
   session: EnvironmentSession,

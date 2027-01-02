@@ -278,6 +278,7 @@ export function unreachableTaskHost() {
 }
 
 type PlacementMethod =
+  | "host.status"
   | "providers.list"
   | "epic.create"
   | "host.effectiveSettings.read"

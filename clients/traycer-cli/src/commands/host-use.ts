@@ -1,3 +1,4 @@
+import type { Environment } from "../runner/environment";
 import { environmentKeySchema } from "@traycer/protocol/environment/directory";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
 import { resolveEndpoint } from "../internal/host-rpc";
@@ -50,24 +51,29 @@ async function previewNamedMove(selector: string) {
   const session = await openDirectory();
   if (signedIn.userId !== session.personId || session.actingAs !== null)
     throw denied();
-  return previewInstalledMove(session, selector);
+  return previewInstalledMove(session, selector, null);
 }
 
 export async function previewInstalledMove(
   session: EnvironmentSession,
   selector: string,
+  freshInstall: Environment | null,
 ) {
   const destination = resolveEnvironment(session, selector);
   if (!destination.capabilities.includes("moveComputerIn")) throw denied();
   const { hostId, from } = await installedComputer(session);
   const { move } = await import("./environment-move");
-  return move(session, {
-    kind: "move",
-    resource: "host",
-    id: hostId,
-    from,
-    to: destination.environmentId,
-  });
+  return move(
+    session,
+    {
+      kind: "move",
+      resource: "host",
+      id: hostId,
+      from,
+      to: destination.environmentId,
+    },
+    freshInstall,
+  );
 }
 
 export function buildHostUseCommand(team: string): CommandFn {

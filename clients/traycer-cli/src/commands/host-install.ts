@@ -519,12 +519,18 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           handle.state.postSwapError === null &&
           handle.state.postSwapWarning === null
         ) {
-          // A Personal computer registers Local. Its settings change only
-          // after the person confirms the plan for the requested destination.
+          // A reinstall or a service that was already present still needs
+          // explicit confirmation, even if its registration was lost.
           const { previewInstalledMove } = await import("./host-use");
           return await previewInstalledMove(
             scoped.session,
             scoped.environmentId,
+            result.previous === null &&
+              handle.state.priorState === "not-installed" &&
+              handle.state.postSwapAction === "install" &&
+              credentialProvision?.kind === "active"
+              ? ctx.runtime.environment
+              : null,
           );
         }
         const teamResult =

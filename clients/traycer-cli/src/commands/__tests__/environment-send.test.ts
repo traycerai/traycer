@@ -1,7 +1,11 @@
 import * as ownership from "@traycer-clients/shared/host-client/host-ownership";
 import * as signIn from "../../internal/sign-in-environments";
 import * as hostRpc from "../../internal/host-rpc";
-import { buildHostUseCommand } from "../host-use";
+import * as survey from "../../host/chat-store-survey-roots";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { buildHostUseCommand, previewInstalledMove } from "../host-use";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
@@ -544,9 +548,9 @@ it("stops before a quote when the host registry and placement name different own
 });
 
 function computerPlan(input: {
-  direction: "team_to_team" | "local_to_team";
+  direction: "team_to_team" | "local_to_team" | "local_to_personal";
   targetEnvironmentId: string;
-  targetTeamId: string;
+  targetTeamId: string | null;
   sharingGeneration: number;
   sourceSnapshotHash: string;
 }) {
@@ -578,11 +582,13 @@ function computerPlan(input: {
   };
 }
 
-it("host use by Production ID previews this Local computer without accepting the move", async () => {
+async function localComputer(personal: boolean) {
   const session = await directory.openDirectory();
   const { hostId, sharingGeneration } = execution;
   const teamId = "44444444-4444-4444-8444-444444444444";
-  const owner = { kind: "team" as const, teamId };
+  const owner = personal
+    ? { kind: "personal" as const, userId: session.personId }
+    : { kind: "team" as const, teamId };
   const original = directoryEntrySchema.parse({
     ...entry,
     ...taskMoveSchema.parse(JSON.parse(scopedBytes.move)).source,
@@ -595,15 +601,20 @@ it("host use by Production ID previews this Local computer without accepting the
   const destination = directoryEntrySchema.parse({
     ...entry,
     owner,
+    audience: personal ? "personal" : entry.audience,
     capabilities: ["read", "moveComputerIn"],
   });
   session.rows = [original, destination].map((row) => ({
     ...row,
-    label: (row.isDefault ? "Personal" : "Acme") + " / " + row.name,
+    label: (row.isDefault || personal ? "Personal" : "Acme") + " / " + row.name,
     entry: row,
     discovery: null,
   }));
-  session.owners = session.owners.map((record) => ({ ...record, owner }));
+  session.owners = session.owners.map((record) => ({
+    ...record,
+    owner,
+    seatId: personal ? null : record.seatId,
+  }));
   const methods = new Map(session.methods);
   for (const method of ["plan", "accept", "settle"])
     methods.set("scoped.host." + method, { major: 1, minor: 0 });
@@ -635,7 +646,7 @@ it("host use by Production ID previews this Local computer without accepting the
     },
   });
   mocks.transport.mockReset();
-  respond({
+  const placements = {
     bindings: [
       {
         ...execution,
@@ -646,14 +657,14 @@ it("host use by Production ID previews this Local computer without accepting the
         generation: original.generation,
       },
     ],
-  });
+  };
   const sourceSnapshotHash = "a".repeat(64);
   mocks.inventory.mockResolvedValue([
     {
       hostId,
       displayName: "Acme Linux",
       kind: "personal",
-      status: { appVersion: "1.0.0" },
+      status: { appVersion: null },
     },
   ]);
   mocks.placement.mockResolvedValue({
@@ -662,14 +673,38 @@ it("host use by Production ID previews this Local computer without accepting the
     request: mocks.rpc,
     close: vi.fn(),
   });
+  const snapshot = {
+    hostId,
+    bindingKind: "local",
+    environmentId: null,
+    sharingGeneration,
+    snapshotHash: sourceSnapshotHash,
+  };
+  return {
+    session,
+    hostId,
+    sharingGeneration,
+    sourceSnapshotHash,
+    teamId,
+    destination,
+    placements,
+    snapshot,
+  };
+}
+
+it("host use by Production ID previews this Local computer without accepting the move", async () => {
+  const {
+    hostId,
+    sharingGeneration,
+    sourceSnapshotHash,
+    teamId,
+    destination,
+    placements,
+    snapshot,
+  } = await localComputer(false);
+  respond(placements);
   mocks.rpc
-    .mockResolvedValueOnce({
-      hostId,
-      bindingKind: "local",
-      environmentId: null,
-      sharingGeneration,
-      snapshotHash: sourceSnapshotHash,
-    })
+    .mockResolvedValueOnce(snapshot)
     .mockResolvedValueOnce({ activeTurns: 0, terminals: 0 });
   const target = {
     direction: "local_to_team" as const,
@@ -695,6 +730,164 @@ it("host use by Production ID previews this Local computer without accepting the
     "host.effectiveSettings.read",
     "environment.previewLocalFacts",
   ]);
+});
+
+async function freshPersonal() {
+  const {
+    session,
+    sharingGeneration,
+    sourceSnapshotHash,
+    destination,
+    placements,
+    snapshot,
+  } = await localComputer(true);
+  const plan = computerPlan({
+    direction: "local_to_personal",
+    targetEnvironmentId: destination.environmentId,
+    targetTeamId: null,
+    sharingGeneration,
+    sourceSnapshotHash,
+  });
+  const safe = {
+    ...plan,
+    summary: { ...plan.summary, requiresExecutableWrite: false },
+    disclosure: { additionalReaderCount: 0, stoppedChatCount: 0 },
+  };
+  const facts = { activeTurns: 0, terminals: 0 };
+  respond(placements);
+  respond(safe);
+  mocks.rpc.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(facts);
+  const start = () =>
+    previewInstalledMove(session, destination.environmentId, "production");
+  return { placements, snapshot, facts, plan: safe, start };
+}
+
+it("checks two empty surveys and accepts the latest identical plan using live host status before inventory catches up", async () => {
+  const { placements, snapshot, facts, plan, start } = await freshPersonal();
+  const roots = vi.spyOn(survey, "resolveChatStoreSurveyRoots");
+  const planId = "66666666-6666-4666-8666-666666666666";
+  const acceptanceId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  respond(placements);
+  respond({ ...plan, planId });
+  respond({
+    acceptanceId,
+    expiresAt: "2027-01-02T22:00:00.000Z",
+    planHash: plan.planHash,
+    requiresExecutableWrite: false,
+    commit: null,
+  });
+  respond({
+    state: "consumed",
+    acceptanceId,
+    result: {
+      targetKind: "one_plan",
+      commit: {
+        acceptanceId,
+        direction: plan.direction,
+        sharingGeneration: plan.sharingGeneration + 1,
+        environmentId: plan.targetEnvironmentId,
+        targetEnvironmentId: plan.targetEnvironmentId,
+      },
+    },
+  });
+  mocks.rpc
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce(facts)
+    .mockResolvedValueOnce({ hostVersion: "1.2.3" })
+    .mockRejectedValueOnce(new Error("lost reply"));
+  const result = await start();
+  expect(result.data).toMatchObject({
+    status: "committed",
+    to: { environmentId: plan.targetEnvironmentId },
+  });
+  expect(roots).toHaveBeenCalledTimes(2);
+  expect(mocks.transport.mock.calls[4][0].body).toMatchObject({
+    hostVersion: "1.2.3",
+    expectedPlanHash: plan.planHash,
+  });
+  expect(mocks.rpc).toHaveBeenLastCalledWith(
+    "environment.move.execute",
+    expect.objectContaining({ acceptanceId, planId }),
+    expect.anything(),
+  );
+});
+
+it.each([
+  "terminal",
+  "unknown terminal",
+  "active turn",
+  "new reader",
+  "executable",
+  "displacement",
+  "unknown row",
+  "choice",
+  "changed revision",
+  "missing version",
+  "unreadable survey",
+])("keeps a manual review if the second check finds %s", async (reason) => {
+  const { placements, snapshot, facts, plan, start } = await freshPersonal();
+  if (reason === "unreadable survey") {
+    const roots = await survey.resolveChatStoreSurveyRoots("production");
+    vi.spyOn(survey, "resolveChatStoreSurveyRoots")
+      .mockResolvedValueOnce(roots)
+      .mockResolvedValueOnce({ ...roots, enumerationFailed: true });
+  }
+  const activeTurns = reason === "active turn" ? 1 : 0;
+  respond(placements);
+  respond({
+    ...plan,
+    overrideRevision:
+      reason === "changed revision" ? "4" : plan.overrideRevision,
+    disclosure: {
+      additionalReaderCount: reason === "new reader" ? 1 : 0,
+      stoppedChatCount: activeTurns,
+    },
+    summary: {
+      ...plan.summary,
+      requiresExecutableWrite: reason === "executable",
+      replacedCount: reason === "displacement" ? 1 : 0,
+      gainCount: reason === "unknown row" ? 1 : 0,
+    },
+    rows: reason === "unknown row" ? [{ settingKind: "future-setting" }] : [],
+    choosableRowIds: reason === "choice" ? ["key"] : undefined,
+  });
+  mocks.rpc
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce({
+      ...facts,
+      activeTurns,
+      terminals:
+        reason === "terminal" ? 1 : reason === "unknown terminal" ? null : 0,
+    })
+    .mockResolvedValueOnce({
+      hostVersion: reason === "missing version" ? "" : "1.2.3",
+    });
+  const result = await start();
+  expect(result.human).toContain("Confirm with traycer host move --confirm ");
+  expect(mocks.transport).toHaveBeenCalledTimes(4);
+});
+
+it("checks other identity roots for existing disconnected chats before automatic placement", async () => {
+  const { start } = await freshPersonal();
+  const root = await mkdtemp(join(tmpdir(), "install-chats-"));
+  try {
+    const chat = join(root, "epic-state", "old-task", "chat");
+    await mkdir(chat, { recursive: true });
+    await writeFile(join(chat, "chat.db"), "");
+    vi.spyOn(survey, "resolveChatStoreSurveyRoots").mockResolvedValue({
+      roots: [
+        { label: "new", path: join(root, "empty") },
+        { label: "old", path: root },
+      ],
+      enumerationFailed: false,
+    });
+    expect((await start()).human).toContain(
+      "Confirm with traycer host move --confirm ",
+    );
+    expect(mocks.transport).toHaveBeenCalledTimes(2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("rechecks the computer Move disclosure before recording acceptance", async () => {

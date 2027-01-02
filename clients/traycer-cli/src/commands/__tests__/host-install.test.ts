@@ -717,80 +717,105 @@ describe("buildHostInstallCommand", () => {
     ]);
   });
 
-  it("registers Local and hands the exact Personal environment to Move after credential provisioning", async () => {
-    const directory = await import("../../internal/environment-directory");
-    const use = await import("../host-use");
-    const { directoryEntrySchema } =
-      await import("@traycer/protocol/environment/multi-environment");
-    const fixtures =
-      await import("@traycer/protocol/environment/__tests__/multi-environment-fixtures");
-    const entry = directoryEntrySchema.parse({
-      ...fixtures.directory.authorized[0],
-      owner: { kind: "personal", userId: "user-1" },
-      isDefault: false,
-      name: "Side project",
-      audience: "personal",
-      capabilities: ["read", "installComputer", "moveComputerIn"],
-    });
-    const session = {
-      cloud: {
-        authnBaseUrl: "https://authn.test",
-        onOriginSignIn: () => true,
-        bearer: { kind: "cloud" as const, getBearerToken: () => "test-token" },
-        transport: vi.fn(),
-      },
-      personId: "user-1",
-      actingAs: null,
-      owners: [],
-      teams: new Map(),
-      rows: [
-        { ...entry, entry, label: "Personal / Side project", discovery: null },
-      ],
-      methods: new Map(
-        ["directory", "plan", "accept", "settle"].map((method) => [
-          "scoped.host." + method,
-          { major: 1, minor: 0 },
-        ]),
-      ),
-    };
-    const open = vi
-      .spyOn(directory, "openDirectory")
-      .mockResolvedValue(session);
-    const preview = vi
-      .spyOn(use, "previewInstalledMove")
-      .mockImplementation(async () => {
-        mocks.callOrder.push("preview");
-        return {
-          data: { operationId: "move" },
-          human: "Confirm with traycer host move --confirm move",
-          exitCode: 0,
-        };
+  it.each([
+    { priorState: "not-installed", previous: null, environment: "production" },
+    { priorState: "running", previous: null, environment: null },
+    {
+      priorState: "not-installed",
+      previous: sampleRecord("1.0.0"),
+      environment: null,
+    },
+  ] as const)(
+    "allows automatic Personal placement only after fresh credential provisioning ($priorState, $environment)",
+    async ({ priorState, previous, environment }) => {
+      const directory = await import("../../internal/environment-directory");
+      const use = await import("../host-use");
+      const { directoryEntrySchema } =
+        await import("@traycer/protocol/environment/multi-environment");
+      const fixtures =
+        await import("@traycer/protocol/environment/__tests__/multi-environment-fixtures");
+      const entry = directoryEntrySchema.parse({
+        ...fixtures.directory.authorized[0],
+        owner: { kind: "personal", userId: "user-1" },
+        isDefault: false,
+        name: "Side project",
+        audience: "personal",
+        capabilities: ["read", "installComputer", "moveComputerIn"],
       });
-    try {
-      mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
-      mocks.createServiceInstallLifecycleMock.mockReturnValue(
-        sampleLifecycleHandle(),
-      );
-      mocks.commitHostInstallSourceMock.mockResolvedValue({
-        record: sampleRecord("2.0.0"),
-        previous: null,
-        installGeneration: "id:install-2.0.0",
-      });
-      const result = await buildHostInstallCommand(
-        baseArgs({ environmentSelector: entry.environmentId }),
-      )(fakeCtx());
-      expect(result.human).toContain("Confirm with traycer host move");
-      expect(preview).toHaveBeenCalledWith(session, entry.environmentId);
-      expect(mocks.callOrder.slice(-2)).toEqual([
-        "credential-provision",
-        "preview",
-      ]);
-      expect(mocks.teamTokenPreparationMock).not.toHaveBeenCalled();
-    } finally {
-      open.mockRestore();
-      preview.mockRestore();
-    }
-  });
+      const session = {
+        cloud: {
+          authnBaseUrl: "https://authn.test",
+          onOriginSignIn: () => true,
+          bearer: {
+            kind: "cloud" as const,
+            getBearerToken: () => "test-token",
+          },
+          transport: vi.fn(),
+        },
+        personId: "user-1",
+        actingAs: null,
+        owners: [],
+        teams: new Map(),
+        rows: [
+          {
+            ...entry,
+            entry,
+            label: "Personal / Side project",
+            discovery: null,
+          },
+        ],
+        methods: new Map(
+          ["directory", "plan", "accept", "settle"].map((method) => [
+            "scoped.host." + method,
+            { major: 1, minor: 0 },
+          ]),
+        ),
+      };
+      const open = vi
+        .spyOn(directory, "openDirectory")
+        .mockResolvedValue(session);
+      const preview = vi
+        .spyOn(use, "previewInstalledMove")
+        .mockImplementation(async () => {
+          mocks.callOrder.push("preview");
+          return {
+            data: { operationId: "move" },
+            human: "Confirm with traycer host move --confirm move",
+            exitCode: 0,
+          };
+        });
+      const handle = sampleLifecycleHandle();
+      try {
+        mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+        mocks.createServiceInstallLifecycleMock.mockReturnValue({
+          ...handle,
+          state: { ...handle.state, priorState },
+        });
+        mocks.commitHostInstallSourceMock.mockResolvedValue({
+          record: sampleRecord("2.0.0"),
+          previous,
+          installGeneration: "id:install-2.0.0",
+        });
+        const result = await buildHostInstallCommand(
+          baseArgs({ environmentSelector: entry.environmentId }),
+        )(fakeCtx());
+        expect(result.human).toContain("Confirm with traycer host move");
+        expect(preview).toHaveBeenCalledWith(
+          session,
+          entry.environmentId,
+          environment,
+        );
+        expect(mocks.callOrder.slice(-2)).toEqual([
+          "credential-provision",
+          "preview",
+        ]);
+        expect(mocks.teamTokenPreparationMock).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+        preview.mockRestore();
+      }
+    },
+  );
 
   it("sends a successful --team install on a machine with a registered host through the shared team completion step", async () => {
     registerHostOnMachine();
