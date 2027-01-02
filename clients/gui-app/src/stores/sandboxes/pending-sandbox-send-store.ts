@@ -219,10 +219,12 @@ export interface PendingSandboxSend {
    * A durable withdrawal: its copy and roots remain until recovery settles.
    * `destination` is the sandbox a draft it lands in keeps, decided when the
    * withdrawal began: whoever finishes it keeps that decision. Absent on
-   * legacy records, which keep no sandbox.
+   * legacy records, which keep no sandbox. `inChat`: its computer had a new
+   * owner, so it stays in the chat as "Not sent", not in Drafts.
    */
   readonly returnRequested?: {
     readonly saveInDrafts: boolean;
+    readonly inChat?: true;
     readonly destination?: ReturnedSandbox | null;
   };
   /** Absent on legacy records; once claimed, only the original request may retry. */
@@ -256,6 +258,7 @@ interface PendingSandboxSendStoreState {
     id: string,
     saveInDrafts: boolean,
     destination: ReturnedSandbox | null,
+    inChat: boolean,
   ) => boolean;
   readonly holdObservation: (
     id: string,
@@ -1068,7 +1071,7 @@ export const usePendingSandboxSendStore =
               sends: { ...state.sends, [id]: { ...send, epicConfirmed: true } },
             };
           }),
-        beginReturn: (id, saveInDrafts, destination) => {
+        beginReturn: (id, saveInDrafts, destination, inChat) => {
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
@@ -1080,17 +1083,21 @@ export const usePendingSandboxSendStore =
             ).effects.includes("remove")
           )
             return false;
+          const recorded = send.returnRequested;
+          // A return to the chat can still learn that its computer moved.
           if (
-            send.returnRequested !== undefined &&
-            (send.returnRequested.saveInDrafts || !saveInDrafts)
+            recorded !== undefined &&
+            (recorded.saveInDrafts ||
+              (!saveInDrafts && (!inChat || recorded.inChat === true)))
           )
             return true;
           const requested = {
             saveInDrafts,
+            ...(inChat ? { inChat: true as const } : {}),
             destination:
-              send.returnRequested === undefined
+              recorded === undefined
                 ? destination
-                : (send.returnRequested.destination ?? null),
+                : (recorded.destination ?? null),
           };
           try {
             set({

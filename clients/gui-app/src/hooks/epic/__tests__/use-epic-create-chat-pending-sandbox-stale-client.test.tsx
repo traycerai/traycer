@@ -38,7 +38,10 @@ vi.mock("sonner", () => ({
 const { putDraftBlobs } = vi.hoisted(() => ({
   putDraftBlobs: vi.fn<() => Promise<void>>(() => Promise.resolve()),
 }));
-vi.mock("@/lib/drafts/draft-blob-transport", () => ({
+vi.mock("@/lib/drafts/draft-blob-transport", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/drafts/draft-blob-transport")
+  >()),
   currentDraftBlobOwnerId: () => "user-1",
   invalidateDraftBlobConfirmations: vi.fn(),
   putDraftBlobs,
@@ -208,6 +211,7 @@ function markedInput(input: {
 }): PendingChatMutationInput {
   return {
     request: createRequest(),
+    onLeft: null,
     issueCurrent: (executing) => {
       input.checked.push(executing);
       return (
@@ -404,6 +408,7 @@ describe("useEpicCreateChatForPendingSandbox issue fence over the real transport
     const actual = await requestBytesOf(pendingHook.send, legacy, {
       request: createRequest(),
       issueCurrent: null,
+      onLeft: null,
     });
 
     expect(actual).toBe(expected);

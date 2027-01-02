@@ -47,3 +47,45 @@ export function readHostOwner(hostId: string): HostOwnerRead | null {
     })?.state.data?.owner ?? null
   );
 }
+
+/** Why a message that waited came back instead of going out. */
+export const HOST_OWNER_CHANGED_MESSAGE =
+  "This computer has a new owner, so your message wasn't sent.";
+
+/**
+ * Whether `hostId` has another owner than when a message was pressed. A
+ * message saved without an owner, and an owner that cannot be read now, are
+ * not a change.
+ */
+export function hostOwnerChanged(
+  saved: HostOwnerRead | null | undefined,
+  hostId: string,
+): boolean {
+  if (!saved) return false;
+  const now = readHostOwner(hostId);
+  return now !== null && (now.kind !== saved.kind || now.id !== saved.id);
+}
+
+/** The owner to keep with a message, without the name a directory row adds. */
+export function hostOwnerAtPress(hostId: string): HostOwnerRead | null {
+  const owner = readHostOwner(hostId);
+  return owner === null ? null : { kind: owner.kind, id: owner.id };
+}
+
+/** The computer a send was pressed for, with its owner then. */
+export interface PressedHost {
+  readonly hostId: string | null;
+  readonly owner: HostOwnerRead | null;
+}
+
+export function pressedHost(hostId: string | null): PressedHost {
+  return { hostId, owner: hostId === null ? null : hostOwnerAtPress(hostId) };
+}
+
+/** The owner to keep with a send to `hostId`: the press's, unless it named another computer. */
+export function pressedHostOwner(
+  pressed: PressedHost | undefined,
+  hostId: string,
+): HostOwnerRead | null {
+  return pressed?.hostId === hostId ? pressed.owner : hostOwnerAtPress(hostId);
+}

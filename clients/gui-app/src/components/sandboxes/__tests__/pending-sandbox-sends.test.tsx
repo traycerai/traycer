@@ -7402,7 +7402,10 @@ describe("a message for an existing chat whose sandbox rests", () => {
       mocks.lackedFiles = [file.hash];
       seed({
         ...SEEDED,
-        target: RESUME_TARGET,
+        target: {
+          ...RESUME_TARGET,
+          configuration: { kind: "team", teamId: "team-1", teamName: "Team" },
+        },
         send: { id: SEND_ID, request: MESSAGE_REQUEST, content },
         phase: "handoff",
         created: true,
@@ -8388,7 +8391,9 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     const sibling = modal.getState().draftPatchesByEpicId["epic-1"];
     if (!sibling?.draftId) throw new Error("Missing occupied draft");
     expect(
-      usePendingSandboxSendStore.getState().beginReturn(SEND_ID, false, null),
+      usePendingSandboxSendStore
+        .getState()
+        .beginReturn(SEND_ID, false, null, false),
     ).toBe(true);
     const key = "@user-1/epic-1";
     const field = "draftPatchesByEpicId";

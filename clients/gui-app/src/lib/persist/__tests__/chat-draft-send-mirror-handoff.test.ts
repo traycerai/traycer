@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
   DesktopStateTestAuthSession,
@@ -260,11 +260,15 @@ it("keeps a non-authored draft editable and sendable on a previously sent chat a
 });
 
 it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point or downgraded after_turn while rejecting unauthorized mutations", async () => {
-  const { main, renderer } = await harness.start();
+  const { main, ledger, renderer } = await harness.start();
   const opening =
     await import("@/components/epic-canvas/renderers/chat-tile-opening");
   const handoffStore =
     await import("@/stores/epics/initial-chat-handoff-store");
+  const { installHostDirectoryRows, resetHostDirectoryRows, sandboxHostEntry } =
+    await import("@/lib/sandboxes/__tests__/sandbox-host-directory-fixture");
+  onTestFinished(resetHostDirectoryRows);
+  installHostDirectoryRows([sandboxHostEntry(target.hostId, null)]);
   const scope = {
     hostId: target.hostId,
     userId: target.accountId,
@@ -437,4 +441,28 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
     [focusedFollowUp.messageId, "after_safe_point"],
     [detailedFollowUp.messageId, "after_turn"],
   ]);
+
+  // A fresh start reads back who owned the computer at Send.
+  await openRenderer(main, ledger, "w2");
+  const reopened = await import("@/stores/epics/initial-chat-handoff-store");
+  expect(reopened.useInitialChatHandoffStore).not.toBe(
+    handoffStore.useInitialChatHandoffStore,
+  );
+  const restored = reopened.selectInitialChatHandoff(
+    reopened.useInitialChatHandoffStore.getState(),
+    scope,
+  )?.followUps?.[0];
+  expect(restored?.messageId).toBe(focusedFollowUp.messageId);
+  const { hostOwnerChanged } = await import("@/lib/host/host-owner");
+  const directory =
+    await import("@/lib/sandboxes/__tests__/sandbox-host-directory-fixture");
+  onTestFinished(directory.resetHostDirectoryRows);
+  const changedFor = (team: { id: string; name: string } | null) => {
+    directory.installHostDirectoryRows([
+      directory.sandboxHostEntry(target.hostId, team),
+    ]);
+    return hostOwnerChanged(restored?.hostOwner, target.hostId);
+  };
+  expect(changedFor(null)).toBe(false);
+  expect(changedFor({ id: "team-1", name: "Team" })).toBe(true);
 });

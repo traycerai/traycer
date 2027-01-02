@@ -74,13 +74,19 @@ export function fileComputer(input: {
   return {
     client,
     put,
-    supply: (content, press) =>
+    supply: (content, press, hostOwner) =>
       supplyMessageFiles({
         content,
         press,
         put,
         signal: null,
-        target: { hostId: input.hostId, client, epicId: null, chatId: null },
+        target: {
+          hostId: input.hostId,
+          hostOwner,
+          client,
+          epicId: null,
+          chatId: null,
+        },
         readHeld: (hash) =>
           Promise.resolve(input.held.find((file) => file.hash === hash)?.bytes),
       }),

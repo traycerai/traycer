@@ -31,6 +31,7 @@ import type {
   SandboxSetupBuildLogPage,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { PutFileBlobVariables } from "@/lib/composer/file-attachment-upload";
 import type { ExternalToast } from "sonner";
 import {
@@ -458,7 +459,10 @@ const mocks = vi.hoisted(() => ({
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
   /** Holds every pending-send create, then answers each with its own chat. */
   createChatGate: null as Promise<void> | null,
-  beforeCreateIssue: null as (() => Promise<void>) | null,
+  /** Waits in the queue. May ask, as the queue does, whether it still goes. */
+  beforeCreateIssue: null as
+    | ((issueCurrent: () => boolean) => Promise<void>)
+    | null,
   /** Simulates a `missing-attachment-bytes` re-upload window before redispatch. */
   createChatMissingAttachmentRetry: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
@@ -666,6 +670,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
+          options: { readonly dispatchSignal?: AbortSignal | null },
         ) => Promise<unknown>;
       }
     >(),
@@ -683,7 +688,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       hostId,
       getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
-        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
         mocks.taskLookups.push(hostId);
@@ -709,7 +713,11 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
           | { readonly sha256: string }
           | { readonly epicId: string | null }
           | PutFileBlobVariables["request"],
+        options: { readonly dispatchSignal?: AbortSignal | null },
       ) => {
+        if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+          return Promise.reject(new Error("not sent"));
+        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (!("sha256" in params)) {
           mocks.wire.push(method);
           return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
@@ -927,6 +935,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     mutateAsync: ({
       request: input,
       issueCurrent,
+      onLeft,
     }: PendingChatMutationInput) => {
       const recordIssue = () => {
         if (issueCurrent?.(client as never) === false) {
@@ -943,19 +952,23 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
           input,
           issueGuarded: issueCurrent !== null,
         });
+        onLeft?.(true);
       };
       if (mocks.beforeCreateIssue !== null)
-        return mocks.beforeCreateIssue().then(() => {
-          recordIssue();
-          if (mocks.createChatError !== null) throw mocks.createChatError;
-          return { chatId: input.chatId, initialTurnStarted: true };
-        });
+        return mocks
+          .beforeCreateIssue(() => issueCurrent?.(client as never) !== false)
+          .then(() => {
+            recordIssue();
+            if (mocks.createChatError !== null) throw mocks.createChatError;
+            return { chatId: input.chatId, initialTurnStarted: true };
+          });
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
         input,
         issueGuarded: issueCurrent !== null,
       });
+      onLeft?.(true);
       if (mocks.createChatError !== null) {
         return Promise.reject(mocks.createChatError);
       }
@@ -963,6 +976,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       if (mocks.createChatMissingAttachmentRetry !== null) {
         const retryGate = mocks.createChatMissingAttachmentRetry;
         mocks.createChatMissingAttachmentRetry = null;
+        onLeft?.(false);
         return retryGate.then(() => {
           recordIssue();
           return {

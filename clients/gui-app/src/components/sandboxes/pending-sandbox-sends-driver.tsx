@@ -5,6 +5,14 @@ import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
  * import of a chat's parts here puts them back into the app's first download.
  */
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
+import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
+import { heldBackAnswer } from "@/lib/chats/held-back-message";
+import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
+import {
+  stagedSandboxOwner,
+  stagedSandboxOwnerChanged,
+  stageUnderNewOwner,
+} from "@/lib/sandboxes/sandbox-owner-change";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   finishSandboxDelivery,
@@ -113,7 +121,10 @@ import {
 } from "@/hooks/host/use-host-client-for-host-id";
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { recordRecoveredSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import {
+  recordCancelledSandboxSend,
+  recordRecoveredSandboxSend,
+} from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import { type SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -175,7 +186,11 @@ import {
   dropSourcePresentMarkedSend,
   dropTakenSourceMarkedSend,
   markedSourceStillPresent,
+  afterSandboxReturn,
+  cameBack,
+  returnPendingSandboxMessage,
   returnPendingSandboxSend,
+  returnPendingSandboxSendToSandbox,
   resumePendingSandboxMessageReturn,
   resumePendingSandboxMessageReturnAfterCurrent,
   resumePendingSandboxMessageReturnOnMount,
@@ -316,6 +331,8 @@ import {
   isCurrentHandoff,
   CAPTURE_HOST_UPDATE_LINE,
   confirmedClaimEpisodes,
+  mayHaveIssued,
+  returnedSandboxPick,
   usePendingSandboxRowFacts,
   sandboxEnvironment,
   claimSettingsReady,
@@ -497,18 +514,26 @@ function useStagedTeamAttach(
       ? stage.target.configuration.teamId
       : null;
   const teamId = sandboxTeamId === taskTeamId ? null : sandboxTeamId;
-  const { epicId } = send;
+  const { epicId, id } = send;
   return useMemo(
     () =>
       teamId === null || taskAttachedThisRun(epicId, teamId)
         ? null
-        : () =>
-            attachEnvironment({
+        : () => {
+            const readStage = () =>
+              readStagedSandbox(pendingSendSurfaceKey(id));
+            const asked = readStage();
+            return attachEnvironment({
               epicId,
               teamId,
               operation: takeOperation === null ? null : takeOperation(),
-            }),
-    [attachEnvironment, epicId, takeOperation, teamId],
+              // The send can go back, and its stage with it, before this ends.
+              ownerKept: () =>
+                readPendingSandboxSend(id) !== null &&
+                !stagedSandboxOwnerChanged(readStage() ?? asked),
+            });
+          },
+    [attachEnvironment, epicId, id, takeOperation, teamId],
   );
 }
 
@@ -570,6 +595,11 @@ function AttachedMarkedSendDriver(props: {
       },
       (error: unknown) => {
         if (!isCurrent()) return;
+        // Its own driver gives it back, and says why.
+        if (sendOwnerChanged(send.id)) {
+          setChecked(true);
+          return;
+        }
         if (!stagedAttachRefused(error)) {
           retryIn(ATTACH_RECHECK_MS);
           return;
@@ -603,20 +633,32 @@ interface MarkedReturnNotice {
   readonly line: string;
 }
 
+/** A send going back to Drafts, and whether its sandbox's new owner is why. */
+interface RecoveredReturn {
+  readonly send: PendingSandboxSend;
+  readonly newOwner: boolean;
+}
+
 /**
  * Sends going back to Drafts with nobody at the keyboard. Whichever finishes
- * the return, its caller or the return driver, says where the message went.
+ * the return, its caller or the return driver, says where the message went,
+ * and that a new owner sent it back.
  */
-const recoveredReturns = new Map<string, PendingSandboxSend>();
+const recoveredReturns = new Map<string, RecoveredReturn>();
+
+function signedInAs(userId: string | null): boolean {
+  return (useAuthStore.getState().profile?.userId ?? null) === userId;
+}
 
 function recordRecoveredReturn(
   id: string,
   returned: ReturnedPendingSandboxSend,
 ): void {
-  const send = recoveredReturns.get(id);
-  if (send === undefined || returned.kind !== "landing-draft") return;
+  const back = recoveredReturns.get(id);
+  if (back === undefined || returned.kind !== "landing-draft") return;
   recoveredReturns.delete(id);
-  recordRecoveredSandboxSend(send, returned);
+  recordRecoveredSandboxSend(back.send, returned);
+  if (back.newOwner && signedInAs(back.send.userId)) tellHostOwnerChanged();
 }
 
 /**
@@ -626,11 +668,13 @@ function recordRecoveredReturn(
 async function returnMarkedSendToDrafts(
   send: PendingSandboxSend,
   stage: StagedSandbox | null,
-  notice: MarkedReturnNotice | null,
+  notice: MarkedReturnNotice | "new-owner" | null,
 ): Promise<boolean> {
-  const sameAccount = (): boolean =>
-    (useAuthStore.getState().profile?.userId ?? null) === send.userId;
-  recoveredReturns.set(send.id, send);
+  const sameAccount = (): boolean => signedInAs(send.userId);
+  const newOwner = notice === "new-owner";
+  // A return under way already keeps its own entry.
+  const underWay = recoveredReturns.has(send.id);
+  if (!underWay) recoveredReturns.set(send.id, { send, newOwner });
   const end = await endMarkedPendingSandboxSend(
     send.id,
     {
@@ -641,10 +685,10 @@ async function returnMarkedSendToDrafts(
   );
   logLandingSendStop("left-send", { pendingId: send.id, step: "return", end });
   if (end === "held") {
-    recoveredReturns.delete(send.id);
+    if (!underWay) recoveredReturns.delete(send.id);
     return false;
   }
-  if (notice !== null && sameAccount())
+  if (notice !== null && !newOwner && sameAccount())
     toastSendRefusal(notice.error, notice.line);
   if (end === "returned")
     recordRecoveredReturn(send.id, {
@@ -706,7 +750,7 @@ function settleLeftMarkedSend(input: {
   // A draft main proves another send took is not given back as a second copy.
   const giveBack = (
     reason: string,
-    notice: MarkedReturnNotice | null,
+    notice: MarkedReturnNotice | "new-owner" | null,
   ): void => {
     logLandingSendStop("left-send", {
       pendingId: send.id,
@@ -715,7 +759,14 @@ function settleLeftMarkedSend(input: {
     });
     void dropTakenSourceMarkedSend(send.id, sameAccount).then(
       async (dropped) => {
-        if (dropped || (await returnMarkedSendToDrafts(send, stage, notice)))
+        const destination =
+          notice === "new-owner" && stage !== null
+            ? stageUnderNewOwner(stage)
+            : stage;
+        if (
+          dropped ||
+          (await returnMarkedSendToDrafts(send, destination, notice))
+        )
           return;
         retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
       },
@@ -777,7 +828,8 @@ function settleLeftMarkedSend(input: {
           current: isCurrent(),
         });
         if (!isCurrent()) return;
-        if (stagedAttachRefused(error))
+        if (sendOwnerChanged(send.id)) giveBack("new-owner", "new-owner");
+        else if (stagedAttachRefused(error))
           giveBack("attach-refused", {
             error,
             line: stagedAttachRefusalLine(error),
@@ -1988,6 +2040,10 @@ function prepareAndDeliverSend(input: {
   const running = usePreparingDeliveries.getState();
   if (running.has(send.id) || !isCurrentHandoff(surfaceKey, input.stage))
     return;
+  if (stagedSandboxOwnerChanged(input.stage)) {
+    returnForNewOwner(send.id);
+    return;
+  }
   // A message to a chat its tile reads as on an older computer is not
   // delivered: that tile takes none. Its line keeps the text, with Retry and
   // give back, and the person is told what the tile says.
@@ -2019,6 +2075,7 @@ function prepareAndDeliverSend(input: {
     true,
   );
   const stillPreparing = () =>
+    !stagedSandboxOwnerChanged(input.stage) &&
     input.opening?.current() !== false &&
     isCurrentHandoff(surfaceKey, input.stage) &&
     preparingSendCurrent(send) &&
@@ -2026,7 +2083,8 @@ function prepareAndDeliverSend(input: {
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
   markSandboxDelivery(send.id, "prepare");
-  void preparePendingChatContent(hostId, input.client, send.content, {
+  const images = queueOwnerBlobClient(input.client, send.userId, input.stage);
+  void preparePendingChatContent(hostId, images, send.content, {
     browserAnnotations,
     ownerUserId: send.userId,
   })
@@ -2057,6 +2115,7 @@ function prepareAndDeliverSend(input: {
         client: input.client,
         epicId: send.epicId,
         chatId: send.request.kind === "message" ? send.request.chatId : null,
+        hostOwner: stagedSandboxOwner(input.stage, send.userId),
       });
       if (!stillPreparing()) return;
       const content = heldContentToDeliver(prepared.content, outcome);
@@ -2099,7 +2158,117 @@ function prepareAndDeliverSend(input: {
       const next = new Map(usePreparingDeliveries.getState());
       next.delete(send.id);
       usePreparingDeliveries.setState(next, true);
+      returnForNewOwner(send.id);
     });
+}
+
+/**
+ * Whether the claim is this window's own first one and nothing of it left:
+ * only then is a stop for a new owner known to be unsent. Any other claim
+ * stays uncertain, as today.
+ */
+function claimNeverIssued(send: PendingSandboxSend): boolean {
+  return (
+    confirmedClaimEpisodes.has(send.id) &&
+    send.retryHandledId === undefined &&
+    !mayHaveIssued.has(send.id)
+  );
+}
+
+function sendOwnerChanged(id: string): boolean {
+  return stagedSandboxOwnerChanged(
+    readStagedSandbox(pendingSendSurfaceKey(id)),
+  );
+}
+
+/**
+ * {@link createSandboxChat} for the sandbox's owner at the press. Its claim
+ * counts as issued once the create is handed over, not while it is queued.
+ */
+async function createForOwner(
+  send: PendingSandboxSend,
+  input: CreateChatMutationInput,
+  createChat: CreateChatAsync,
+  issueCurrent: NonNullable<PendingChatMutationInput["issueCurrent"]>,
+): Promise<CreateChatResponseV17> {
+  const create = { left: false };
+  try {
+    return await createSandboxChat(send, input, createChat, {
+      issueCurrent: (executing) =>
+        issueCurrent(executing) &&
+        (send.request.kind === "fork" || !sendOwnerChanged(send.id)),
+      onLeft: (left) => {
+        create.left = left;
+      },
+    });
+  } finally {
+    if (create.left) mayHaveIssued.add(send.id);
+  }
+}
+
+/** Whether a send its sandbox's new owner stopped is known to be unsent. */
+function heldBackUnsent(send: PendingSandboxSend): boolean {
+  return (
+    sendOwnerChanged(send.id) &&
+    heldBackAnswer({
+      hasWords: send.request.kind !== "fork",
+      mayHaveArrived: !claimNeverIssued(send),
+    }) === "return"
+  );
+}
+
+/**
+ * Gives a message back that waited while its sandbox changed owner: one to a
+ * chat stays there as "Not sent", a first message goes to its box, still on
+ * that sandbox. A claimed one is not touched, and a terminal or a fork carries
+ * no message.
+ */
+function returnForNewOwner(id: string): void {
+  const send = readPendingSandboxSend(id);
+  const stage = readStagedSandbox(pendingSendSurfaceKey(id));
+  if (
+    send === null ||
+    stage === null ||
+    send.dispatch ||
+    send.delivery ||
+    !stagedSandboxOwnerChanged(stage)
+  )
+    return;
+  if (Object.hasOwn(send, "landingSource")) {
+    void returnMarkedSendToDrafts(send, stageUnderNewOwner(stage), "new-owner");
+    return;
+  }
+  if (send.request.kind === "message") {
+    void returnPendingSandboxMessage(id, false, false).then(
+      (returned) => afterSandboxReturn(id, returned, tellCameBack),
+      () => undefined,
+    );
+    return;
+  }
+  const { request } = send;
+  // A return already asked for keeps its own reason.
+  if (request.kind !== "chat" || send.returnRequested !== undefined) return;
+  const named = stageUnderNewOwner(stage);
+  const returned =
+    named === null
+      ? returnPendingSandboxSend(id)
+      : returnPendingSandboxSendToSandbox(
+          id,
+          returnedSandboxPick(send, named, "awake"),
+        );
+  afterSandboxReturn(id, returned, (completed) => {
+    // One with a capture is put in Drafts later, by then out of sight.
+    if (
+      completed.kind === "landing-draft" &&
+      (request.browserAnnotations?.length ?? 0) > 0
+    )
+      recordCancelledSandboxSend(send, completed);
+    tellCameBack(completed);
+  });
+}
+
+function tellCameBack(returned: ReturnedPendingSandboxSend): void {
+  if (cameBack(returned)) tellHostOwnerChanged();
 }
 
 /**
@@ -2159,7 +2328,7 @@ function reportPendingCapturePreparationFailure(
 
 async function preparePendingChatContent(
   hostId: string,
-  client: HostClient<HostRpcRegistry>,
+  client: DraftBlobClient,
   content: JsonContent,
   input: {
     readonly browserAnnotations: readonly BrowserAnnotationRecord[];
@@ -2216,7 +2385,7 @@ function notSent(surfaceKey: string): void {
  */
 async function contentForHost(
   hostId: string,
-  client: HostClient<HostRpcRegistry>,
+  client: DraftBlobClient,
   content: JsonContent,
   ownerUserId: string | null,
 ): Promise<{
@@ -2233,7 +2402,7 @@ async function contentForHost(
     createAttachmentsByHashSupported(hostId, "epic.createChat")
       ? await confirmAttachmentsByHash({
           hostId,
-          client: queueOwnerBlobClient(client, ownerUserId),
+          client,
           plan,
           ownerUserId,
           onProgress: null,
@@ -2506,7 +2675,7 @@ function PendingCreateDispatchDriver(props: {
           return runPendingDispatch(send, dispatch, {
             environment: policy.environment,
             create: (current) =>
-              createSandboxChat(
+              createForOwner(
                 send,
                 dispatch.input,
                 createChatAsync,
@@ -2521,9 +2690,12 @@ function PendingCreateDispatchDriver(props: {
             finish: (response) =>
               finishDispatchUi(send, dispatch, response, navigateNestedFocus),
             refusal: pendingDispatchRefusal,
-            fail: (error, boundary) =>
-              handlePendingDispatchFailure(send, dispatch, error, boundary),
-          });
+            fail: (error, boundary) => {
+              if (heldBackUnsent(send)) refusePendingDispatch(send, dispatch);
+              else
+                handlePendingDispatchFailure(send, dispatch, error, boundary);
+            },
+          }).then(() => returnForNewOwner(send.id));
         }
       })
       .catch(() => {
@@ -2889,7 +3061,7 @@ function MarkedPendingDispatchDriver(props: {
           },
           recordCurrent: reservation,
           create: (issueCurrent) =>
-            createSandboxChat(
+            createForOwner(
               send,
               dispatch.input,
               createChatAsync,
@@ -2902,12 +3074,13 @@ function MarkedPendingDispatchDriver(props: {
           register: () => registerDispatchHandoff(send, dispatch),
           finish: (response) =>
             finishDispatchUi(send, dispatch, response, navigateNestedFocus),
-          refusal: pendingDispatchRefusal,
+          refusal: (error) =>
+            heldBackUnsent(send) || pendingDispatchRefusal(error),
           reportRefusal: (error, reportNotSent) => {
             if (reportNotSent) showDispatchNotSent(send, dispatch);
             if (error !== null) sayPendingDispatchRefusal(send, error);
           },
-        });
+        }).then(() => returnForNewOwner(send.id));
       })
       .catch(() => {
         appLogger.errorWithFields("[pending-send] dispatch did not finish", {
@@ -3120,6 +3293,17 @@ function PendingMessageDispatchSession(props: {
       null
     )
       return;
+    if (sendOwnerChanged(send.id)) {
+      if (heldBackUnsent(send)) {
+        refusePendingDispatch(send, dispatch);
+        returnForNewOwner(send.id);
+      } else
+        usePendingSandboxSendStore
+          .getState()
+          .markDispatchUncertain(send.id, dispatch);
+      return;
+    }
+    mayHaveIssued.add(send.id);
     attempt.current = { handle, epoch: state.connectionEpoch };
     markSandboxDelivery(send.id, "issue");
     if (!sendPendingMessage(state, send, dispatch, message)) {
@@ -3218,6 +3402,7 @@ function settlePendingMessage(input: {
   refusePendingDispatch(send, dispatch);
   sayChatRefusal(state, message.clientActionId, pendingSendChatKind(send));
   state.ackRetainedRejectedSend(message.clientActionId);
+  returnForNewOwner(send.id);
   return true;
 }
 
@@ -3310,6 +3495,11 @@ function sendPendingMessage(
   if (send.request.kind !== "message") return false;
   return (
     state.sendSeededUserMessage({
+      hostOwner:
+        stagedSandboxOwner(
+          readStagedSandbox(pendingSendSurfaceKey(send.id)),
+          send.userId,
+        ) ?? undefined,
       draftDeliveries: send.draftDeliveries,
       messageId: message.messageId,
       clientActionId: message.clientActionId,
@@ -3583,7 +3773,7 @@ async function createSandboxChat(
   send: PendingSandboxSend,
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
-  issueCurrent: PendingChatMutationInput["issueCurrent"],
+  watch: Omit<PendingChatMutationInput, "request">,
 ): Promise<CreateChatResponseV17> {
   const { initialMessage, hostId, epicId, chatId } = input;
   const accountId = send.userId;
@@ -3593,7 +3783,7 @@ async function createSandboxChat(
     initialMessage === undefined ||
     initialMessage === null
   )
-    return createChat({ request: input, issueCurrent });
+    return createChat({ request: input, ...watch });
   const scope =
     accountId === null ? null : { hostId, epicId, chatId, accountId };
   const { messageId } = initialMessage;
@@ -3613,7 +3803,7 @@ async function createSandboxChat(
   )
     throw new Error("Draft send association was not saved");
 
-  const response = await createChat({ request: input, issueCurrent });
+  const response = await createChat({ request: input, ...watch });
   // The host has answered. A draft receipt that fails now stays owed to main;
   // it must not read as a failed create, which would offer Retry.
   try {
@@ -3732,6 +3922,10 @@ function registerDispatchHandoff(
   if (initialMessage === undefined || initialMessage === null) return;
   const { chatId, hostId } = dispatch.input;
   const { placement } = send.request;
+  const hostOwner = stagedSandboxOwner(
+    readStagedSandbox(pendingSendSurfaceKey(send.id)),
+    send.userId,
+  );
   // The chat's opening tile leaves its box to the chat's own, never in the
   // middle of a word. A handoff registered before that would open the chat a
   // second time.
@@ -3758,6 +3952,7 @@ function registerDispatchHandoff(
           : { draftDeliveries: send.draftDeliveries }),
         messageId: initialMessage.messageId,
         clientActionId: initialMessage.clientActionId,
+        hostOwner,
         createdAt: Date.now(),
       });
     } finally {

@@ -1,3 +1,4 @@
+import type { PressedHost } from "@/lib/host/host-owner";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   observeHostDirectory,
@@ -941,6 +942,8 @@ export type StagedResubmit = boolean | "not-sent" | Promise<boolean | "stale">;
 
 /** The account evidence captured at the gesture that took a staged Send. */
 export interface StagedSendScope {
+  /** The computer Send was pressed for, with its owner then. */
+  readonly host?: PressedHost | undefined;
   readonly auth: AuthService | null;
   readonly signIn: PressSignIn | null;
   readonly accountId: string | null;

@@ -5,6 +5,8 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { readHostOwner } from "@/lib/host/host-owner";
 
 import {
   attachFileAttachment,
@@ -65,6 +67,7 @@ function targetOn(
 ): MessageFilesTarget {
   return {
     hostId,
+    hostOwner: null,
     client: { ...UNUSED_REQUESTER, requestWithOptions },
     epicId: "epic-files",
     chatId: "chat-files",
@@ -430,6 +433,52 @@ describe("supplyMessageFiles", () => {
       expect(put).not.toHaveBeenCalled();
     },
   );
+
+  describe("whose computer changes owner", () => {
+    const MOVED = [sandboxHostEntry(PERSON_HOST, { id: "team-1", name: "T" })];
+
+    async function supplyAcross(rows: typeof MOVED) {
+      const file = await deviceFile("a.txt");
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<Answer>();
+      const put = okPut();
+      const outcome = supplyMessageFiles({
+        content: docOfDeviceFiles([file]),
+        target: {
+          ...targetOn(
+            PERSON_HOST,
+            fakeQuestion().mockImplementation(() => {
+              asked.resolve();
+              return answer.promise;
+            }),
+          ),
+          hostOwner: readHostOwner(PERSON_HOST),
+        },
+        readHeld: () => Promise.resolve(file.bytes),
+        put,
+        press: testWritePress().press,
+        signal: null,
+      });
+      await asked.promise;
+      installHostDirectoryRows(rows);
+      answer.resolve({ missing: [file.hash], unread: [] });
+      return { outcome: await outcome, put };
+    }
+
+    it("uploads nothing to the new owner", async () => {
+      const { outcome, put } = await supplyAcross(MOVED);
+      expect(outcome).toEqual({ kind: "new-owner" });
+      expect(put).not.toHaveBeenCalled();
+    });
+
+    it("stops an upload that has not left yet", async () => {
+      const { put } = await supplyAcross([sandboxHostEntry(PERSON_HOST, null)]);
+      const signal = put.mock.calls[0][0].signal;
+      expect(hostDispatchIsCurrent(signal)).toBe(true);
+      installHostDirectoryRows(MOVED);
+      expect(hostDispatchIsCurrent(signal)).toBe(false);
+    });
+  });
 
   it("returns ended instead of failed when the sign-in ends while an upload is running", async () => {
     const file = await deviceFile("a.txt");

@@ -323,7 +323,7 @@ it("keeps one copy after a deferred setup failure until Send again, then keeps i
       await store.getState().recoverUnsentMessage(messageId, {
         kind: "retry",
         prepare: (dispatch, { settings }) =>
-          dispatch(sendable(MESSAGE_CONTENT), settings),
+          dispatch(sendable(MESSAGE_CONTENT), settings, null),
       }),
     ).toBe(true);
   });

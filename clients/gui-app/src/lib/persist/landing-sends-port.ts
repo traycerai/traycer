@@ -819,6 +819,21 @@ export function returnDesktopDraftTake(
   return returned;
 }
 
+/** Where main has a refused send's draft now; `null` while it cannot say. */
+export function readDesktopDraftReturn(
+  scope: ChatDraftSendScope,
+  messageId: string,
+  clientActionId: string,
+) {
+  const answer = callLandingRetirement({
+    kind: "read-chat-draft-return",
+    scope,
+    messageId,
+    clientActionId,
+  });
+  return answer.kind === "chat-draft-return" ? answer.returned : null;
+}
+
 export function prepareDesktopChatImageRetry(
   scope: ChatDraftSendScope | null,
   messageId: string,

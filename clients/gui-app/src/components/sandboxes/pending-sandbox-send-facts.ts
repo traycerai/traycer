@@ -593,12 +593,16 @@ function useAdmission(row: SandboxSummary | null) {
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 export const confirmedClaimEpisodes = new Map<string, string>();
 
+/** Claims of which something left this window, so their arrival is not known; cleared with the claim. */
+export const mayHaveIssued = new Set<string>();
+
 usePendingSandboxSendStore.subscribe((next, prev) => {
   for (const id of confirmedClaimEpisodes.keys()) {
     const current = Object.hasOwn(next.sends, id) ? next.sends[id] : undefined;
     const hadDispatch = Boolean(prev.sends[id]?.dispatch);
     if (current === undefined || (hadDispatch && !current.dispatch)) {
       confirmedClaimEpisodes.delete(id);
+      mayHaveIssued.delete(id);
     }
   }
 });

@@ -1,3 +1,16 @@
+import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerChanged,
+  pressedHost,
+  pressedHostOwner,
+  type PressedHost,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
+import {
+  heldBackForNewOwner,
+  stoppedForNewOwner,
+  tellHostOwnerChanged,
+} from "@/lib/host/host-owner-notice";
 import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
@@ -13,7 +26,11 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { stagedSandboxOwnerChanged } from "@/lib/sandboxes/sandbox-owner-change";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import {
   newChatDraftTakeSource,
@@ -259,7 +276,10 @@ import {
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { hostCreatesChatWithAnnotations } from "@/lib/host/read-negotiated-method-version";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
-import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import {
+  currentDraftBlobOwnerId,
+  guardedBlobClient,
+} from "@/lib/drafts/draft-blob-transport";
 import {
   confirmAttachmentsByHash,
   createAttachmentsByHashSupported,
@@ -429,13 +449,20 @@ async function confirmCreateAttachmentHashes(input: {
    */
   readonly ownerUserId: string | null;
   readonly press: WritePress;
+  readonly hostOwner: HostOwnerRead | null;
 }): Promise<ReadonlySet<string>> {
   // No progress surface here: the modal disables its own Send and shows the
   // attachment strip, and a create from it carries far fewer images than a
   // landing submit does.
   const confirmed = await confirmAttachmentsByHash({
     ...input,
-    client: blobClientOnPress(input.press, input.client),
+    client: blobClientOnPress(
+      input.press,
+      guardedBlobClient(
+        input.client,
+        () => !hostOwnerChanged(input.hostOwner, input.hostId),
+      ),
+    ),
     onProgress: null,
   });
   return confirmed.byHash;
@@ -646,9 +673,18 @@ function refuseModalCreate(
   scope: ChatDraftSendScope | null,
   handoff: ModalFirstMessageHandoff,
   sent: NewConversationModalDraftPatch | undefined,
-  accountChosen: boolean,
+  {
+    accountChosen,
+    lifetime,
+    onBack,
+  }: {
+    readonly accountChosen: boolean;
+    readonly lifetime: AccountWriteLifetime;
+    readonly onBack: () => void;
+  },
 ): void {
-  if (scope !== null)
+  if (scope === null) applyAccountWrite(lifetime, onBack);
+  else
     returnRefusedNewBotMessage(
       scope,
       {
@@ -659,6 +695,8 @@ function refuseModalCreate(
         ...(accountChosen ? {} : { accountFollowsDefault: true as const }),
       },
       sent?.draftId ?? null,
+      lifetime,
+      onBack,
     );
   failModalHandoff(handoff);
   // The sweep of tabs without a bot leaves those of another computer alone.
@@ -671,6 +709,8 @@ function refuseModalCreate(
 }
 
 interface SuppliedDraftBytes {
+  /** The computer Send was pressed for. */
+  readonly pressed: PressedHost;
   /**
    * Whether the document still carries hash-only image nodes for the host to
    * materialize out of this account's draft-blob tier -
@@ -1331,6 +1371,19 @@ interface SubmitReentry {
   readonly account: ComposerSubmitAccount;
   readonly draftId: string | null;
   readonly press: WritePress;
+  readonly host: PressedHost;
+}
+
+function profileUserId(): string | null {
+  return useAuthStore.getState().profile?.userId ?? null;
+}
+
+/** An automatic re-entry keeps the host of the press it repeats. */
+function reentryHost(
+  reentry: SubmitReentry | null,
+  hostId: string | null,
+): PressedHost {
+  return reentry === null ? pressedHost(hostId) : reentry.host;
 }
 
 export type NewBotSent =
@@ -2401,6 +2454,15 @@ function ComputerNewConversationModalBody(
         records: browserAnnotations,
         crops,
       } = prepared;
+      const hostOwner = pressedHostOwner(supplied.pressed, activeHostId);
+      if (hostOwnerChanged(hostOwner, activeHostId)) {
+        raiseHostNotice({
+          kind: "refused",
+          message: HOST_OWNER_CHANGED_MESSAGE,
+          action: null,
+        });
+        return;
+      }
       const content = buildSubmittedChatJSONContent(
         appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
@@ -2411,8 +2473,7 @@ function ComputerNewConversationModalBody(
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
-      const profile = useAuthStore.getState().profile;
-      const userId = profile?.userId ?? null;
+      const userId = profileUserId();
       // Two presses can reach this point before the mutation observer renders.
       if (
         queryClient.isMutating({
@@ -2462,6 +2523,7 @@ function ComputerNewConversationModalBody(
         );
         const handoff: ModalFirstMessageHandoff = {
           hostId: activeHostId,
+          hostOwner,
           userId,
           epicId,
           chatId,
@@ -2535,6 +2597,7 @@ function ComputerNewConversationModalBody(
           modalDraft: modalDraftIdentity(userId, submittedDraft),
           epicId,
           hostId: activeHostId,
+          hostOwner,
           parentId,
           title: "",
           chatId,
@@ -2563,12 +2626,11 @@ function ComputerNewConversationModalBody(
             // Handle refusal like rejection so the eager tab doesn't spin.
             // The mutation handles reporting.
             if (response.refusal !== undefined) {
-              refuseModalCreate(
-                draftScope,
-                handoff,
-                submittedDraft,
-                toolbar.accountChosen,
-              );
+              refuseModalCreate(draftScope, handoff, submittedDraft, {
+                accountChosen: toolbar.accountChosen,
+                lifetime,
+                onBack: () => undefined,
+              });
               return;
             }
             applyAccountWrite(lifetime, () => {
@@ -2608,14 +2670,18 @@ function ComputerNewConversationModalBody(
             if (
               error instanceof HostRpcError &&
               hostWriteFailureOutcome(error, activeHostId) !== "unknown"
-            )
-              refuseModalCreate(
-                draftScope,
-                handoff,
-                submittedDraft,
-                toolbar.accountChosen,
+            ) {
+              const newOwner = heldBackForNewOwner(
+                error,
+                hostOwner,
+                activeHostId,
               );
-            else failModalHandoff(handoff);
+              refuseModalCreate(draftScope, handoff, submittedDraft, {
+                accountChosen: toolbar.accountChosen,
+                lifetime,
+                onBack: newOwner ? tellHostOwnerChanged : () => undefined,
+              });
+            } else failModalHandoff(handoff);
           });
         // The toast (with the host's reason) is the shared create hook's, which
         // is mutation-level and so survives this close.
@@ -2850,6 +2916,7 @@ function ComputerNewConversationModalBody(
       const reentry = startingReentry.current;
       startingReentry.current = null;
       if (reentry === null) submitReentryAttempt.current = 0;
+      const pressed = reentryHost(reentry, resolvedHostId);
       const readDraftId = (): string | null =>
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.draftId ?? null;
@@ -2926,15 +2993,21 @@ function ComputerNewConversationModalBody(
         attach: NonNullable<typeof attachTarget>,
       ) => {
         if (placedHostOrTold() !== resolvedHostId) return false;
+        const hostOwner =
+          resolvedHostId === null
+            ? null
+            : pressedHostOwner(pressed, resolvedHostId);
         draftImagePrepFlight.current = true;
         setPreparingSend(true);
         const current = () =>
           !writePressEnded(press) && accountWriteLifetimeCurrent(lifetime);
-        const attached = await attach(current).finally(() => {
+        const attached = await attach(current, hostOwner).finally(() => {
           draftImagePrepFlight.current = false;
           setPreparingSend(false);
         });
-        if (!attached || !current()) return false;
+        if (!current() || stoppedForNewOwner(hostOwner, resolvedHostId))
+          return false;
+        if (!attached) return false;
         if (
           placedHostOrTold() !== resolvedHostId ||
           readDraftId() !== pressedDraftId ||
@@ -2983,7 +3056,7 @@ function ComputerNewConversationModalBody(
       if (pending.length === 0 && messageFiles(captured).length === 0) {
         void submitPreparedDraftRef.current(
           editorContent,
-          { attachmentsByHash: false, files: NO_FILES },
+          { attachmentsByHash: false, files: NO_FILES, pressed },
           lifetime,
           press,
         );
@@ -3050,6 +3123,7 @@ function ComputerNewConversationModalBody(
               hostId: byHashHostId,
               client: byHashClient,
               press,
+              hostOwner: pressedHostOwner(pressed, byHashHostId),
               plan,
               ownerUserId: currentDraftBlobOwnerId(),
             });
@@ -3067,6 +3141,7 @@ function ComputerNewConversationModalBody(
                       client: submitTarget.client,
                       epicId,
                       chatId: null,
+                      hostOwner: pressedHostOwner(pressed, flightHostId),
                     },
               press,
               signal: supplyEnd.signal,
@@ -3147,7 +3222,7 @@ function ComputerNewConversationModalBody(
               }
               void submitPreparedDraftRef.current(
                 inlined,
-                { attachmentsByHash: wireHashes.length > 0, files },
+                { attachmentsByHash: wireHashes.length > 0, files, pressed },
                 lifetime,
                 press,
               );
@@ -3177,6 +3252,7 @@ function ComputerNewConversationModalBody(
             account: submittedAccount,
             draftId: pressedDraftId,
             press,
+            host: pressed,
           };
           setSubmitReentryTick((tick) => tick + 1);
         },
@@ -3433,18 +3509,24 @@ function useStagedTaskAttachment(input: {
             stageCurrent: stageCurrent(),
           },
         ).effects.includes("handoff");
+      // A terminal, which has no `stale`, sends no message.
+      const ownerKept = () =>
+        stale === null || !stagedSandboxOwnerChanged(staged);
       stageAttachmentRef.current = staged;
       await attachEnvironmentAsync({
         epicId,
         teamId: configuration.teamId,
         operation,
+        ownerKept,
       })
         .then(() => {
           if (stillCurrent()) hand();
           else stale?.();
         })
         .catch((error: unknown) => {
-          if (isAttachEnvironmentUnsupported(error)) {
+          if (error instanceof HostRequestAbortedError && !ownerKept())
+            tellHostOwnerChanged();
+          else if (isAttachEnvironmentUnsupported(error)) {
             if (stillCurrent()) hand();
             else stale?.();
           }

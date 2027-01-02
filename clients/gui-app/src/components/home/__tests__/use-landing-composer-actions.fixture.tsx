@@ -289,6 +289,7 @@ function useTestPlacementTargetFor(
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
     error: vi.fn(),
+    warning: vi.fn(),
     info: vi.fn(),
     dismiss: vi.fn(),
   }),

@@ -873,6 +873,8 @@ import type { NextStepSend } from "@/components/chat/segments/next-steps-action-
 import { UnsentPersonMessagesProvider } from "@/components/chat/segments/unsent-person-messages";
 import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import { promptWithFileContent } from "@/lib/composer/file-attachments";
+import { hostOwnerAtPress, type HostOwnerRead } from "@/lib/host/host-owner";
+import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import { withFileOnDevice } from "@/lib/composer/landing-image-store";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
@@ -6519,6 +6521,7 @@ function useStartSideChatFromComposer(tile: {
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,
+        hostOwner: input.hostOwner,
         files: input.files,
         settings: input.settings,
         historyOverride: input.historyOverride,
@@ -7679,7 +7682,7 @@ function useChatTileSessionViewModel(
   const takeWritePress = useWritePress();
   const supplyMessageFiles = useSupplyMessageFiles();
   const supplyChatFiles = useCallback<ChatFilesSupply>(
-    (content, press) =>
+    (content, press, hostOwner) =>
       supplyMessageFiles({
         content,
         target:
@@ -7690,6 +7693,7 @@ function useChatTileSessionViewModel(
                 client: tabHostClient,
                 epicId: currentEpicId,
                 chatId: node.id,
+                hostOwner,
               },
         press,
         signal: null,
@@ -8542,6 +8546,9 @@ function useChatTileSessionViewModel(
       if (!canAct) return false;
       if (profile === null) return false;
       if (parked === null && !maySubmit(input, profile.userId)) return false;
+      // A waiting message is given back by the queue that holds it.
+      if (parked === null && stoppedForNewOwner(input.hostOwner, activeHostId))
+        return false;
       const content = sendableOrTold(input.content, input.files);
       if (content === null) return false;
       const sender: UserMessageSender = {
@@ -8568,6 +8575,7 @@ function useChatTileSessionViewModel(
       const sent = chatActions.sendMessage({
         desktopAttempt: input.desktopAttempt,
         submittedAt: parked === null ? input.submittedAt : undefined,
+        hostOwner: parked === null ? input.hostOwner : parked.hostOwner,
         ...(parked?.session === undefined
           ? {}
           : {
@@ -8594,6 +8602,7 @@ function useChatTileSessionViewModel(
       return true;
     },
     [
+      activeHostId,
       canAct,
       chatActions,
       handle.store,
@@ -8775,9 +8784,11 @@ function useChatTileSessionViewModel(
       message: UnsentMessage,
       content: SendableContent,
       dispatch: () => boolean,
+      hostOwner: HostOwnerRead | null,
     ): boolean | Promise<boolean> =>
       submitThroughRebindGate({
         submit: {
+          hostOwner,
           content,
           files: NO_FILES,
           contentText: "",
@@ -8807,8 +8818,10 @@ function useChatTileSessionViewModel(
     ],
   );
   const supplyUnsentFiles = useCallback(
-    (content: Parameters<ChatFilesSupply>[0]) =>
-      supplyChatFiles(content, takeWritePress()),
+    (
+      content: Parameters<ChatFilesSupply>[0],
+      hostOwner: HostOwnerRead | null,
+    ) => supplyChatFiles(content, takeWritePress(), hostOwner),
     [supplyChatFiles, takeWritePress],
   );
   const unconfirmedIds = useMemo(
@@ -9428,7 +9441,7 @@ function useChatTileSessionViewModel(
   // chat is asked of this computer at once, whatever this chat waits for, unless
   // its sandbox sleeps: the press then starts that and leaves the question here.
   const supplyComposerFiles = useCallback<ComposerFilesSupply>(
-    (content, press, toSideChat) => {
+    (content, press, hostOwner, toSideChat) => {
       const live = handle.store.getState();
       const held = toSideChat
         ? props.restingSandbox?.kind === "resting"
@@ -9439,7 +9452,7 @@ function useChatTileSessionViewModel(
             evictedSend?.awaitingAck === true ||
             (canHoldHere &&
               (waitingForEarlier || waitingForChatConnection(live))));
-      return held ? null : supplyChatFiles(content, press);
+      return held ? null : supplyChatFiles(content, press, hostOwner);
     },
     [
       activeEditingQueueItemId,
@@ -9512,7 +9525,11 @@ function useChatTileSessionViewModel(
       const accepted =
         messageFiles(content).length === 0
           ? deliver(NO_FILES)
-          : supplyChatFiles(content, takeWritePress()).then((outcome) => {
+          : supplyChatFiles(
+              content,
+              takeWritePress(),
+              send.hostOwner ?? null,
+            ).then((outcome) => {
               // A closed tile gave the message back to the composer meanwhile.
               if (!evictedSend.holds(send)) return false;
               const live = handle.store.getState();
@@ -9524,7 +9541,8 @@ function useChatTileSessionViewModel(
                 return false;
               }
               if (outcome.kind === "supplied") return deliver(outcome.files);
-              if (outcome.kind !== "ended")
+              // Settling it unsent gives it back for its new owner.
+              if (outcome.kind !== "ended" && outcome.kind !== "new-owner")
                 evictedSend.returnForFiles(send, outcome);
               return false;
             });
@@ -9665,6 +9683,7 @@ function useChatTileSessionViewModel(
             )
           : triedEventContent(step.tried, step.prompt);
       const submit: ChatComposerSubmitInput = {
+        hostOwner: hostOwnerAtPress(activeHostId),
         content,
         files: NO_FILES,
         contentText: step.prompt,
@@ -9693,7 +9712,11 @@ function useChatTileSessionViewModel(
         return submitHeldMessage(submit, "deferred-action");
       };
       const supplyAndSend = async (press: WritePress): Promise<boolean> => {
-        const outcome = await supplyChatFiles(content, press);
+        const outcome = await supplyChatFiles(
+          content,
+          press,
+          submit.hostOwner ?? null,
+        );
         const files = suppliedOrTold(outcome, "message");
         if (files === null) return false;
         const refusal = nextStepSendRefusal();
@@ -9714,6 +9737,7 @@ function useChatTileSessionViewModel(
       });
     },
     [
+      activeHostId,
       accountChangeRefusal,
       canSendNextStep,
       dispatchUserSend,
@@ -9764,6 +9788,7 @@ function useChatTileSessionViewModel(
       slashCatalog,
     );
     const submit: ChatComposerSubmitInput = {
+      hostOwner: hostOwnerAtPress(activeHostId),
       content,
       files: NO_FILES,
       contentText: "Implement the plan above.",
@@ -9784,6 +9809,7 @@ function useChatTileSessionViewModel(
     return outcome.kind === "dispatched" && outcome.accepted;
   }, [
     accountChangeRefusal,
+    activeHostId,
     canSendNextStep,
     dispatchUserSend,
     nextStepSendRefusal,

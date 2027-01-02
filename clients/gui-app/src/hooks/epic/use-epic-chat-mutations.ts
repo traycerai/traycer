@@ -28,7 +28,10 @@ import type {
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
@@ -103,6 +106,7 @@ import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
+  guardedBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import {
@@ -121,6 +125,8 @@ import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
+import { hostOwnerChanged, type HostOwnerRead } from "@/lib/host/host-owner";
+import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   blobClientOnPress,
@@ -144,6 +150,8 @@ function placesItsThread(request: CreateChatRequestV18): boolean {
 }
 
 type SendChatDraftRequest = CreateChatRequestV18 & {
+  /** Who owned `hostId` at the press. Client-only. */
+  readonly hostOwner?: HostOwnerRead | null;
   readonly initialMessage?: SendableMessage | null | undefined;
 };
 
@@ -179,10 +187,16 @@ export function useEpicSendChatDraft(
         throw new Error(
           "Reconnect to the computer and account that started this draft.",
         );
-      return request;
+      const { hostOwner: _hostOwner, ...wire } = request;
+      return wire;
     },
     dispatchSignalFor: (request) =>
-      guardHostDispatch(AbortSignal.any([]), () => current(request)),
+      guardHostDispatch(
+        AbortSignal.any([]),
+        () =>
+          current(request) &&
+          !hostOwnerChanged(request.hostOwner, request.hostId),
+      ),
     options: {
       mutationKey: epicMutationKeys.createChat(),
       retry: false,
@@ -236,6 +250,8 @@ export function useEpicSendChatDraft(
  */
 export type CreateChatMutationInput = CreateChatRequestV16 & {
   readonly initialMessage?: SendableMessage | null | undefined;
+  /** Who owned `hostId` when its message was pressed. Client-only. */
+  readonly hostOwner?: HostOwnerRead | null;
   /** The viewer who started a clone, carried on both attempts. Client-only. */
   readonly expectedViewerUserId?: string | null;
   /** The clone's dispatch fence. Client-only. */
@@ -282,6 +298,11 @@ export interface PendingChatMutationInput {
   readonly issueCurrent:
     | ((executing: HostClient<HostRpcRegistry> | null) => boolean)
     | null;
+  /**
+   * Told `true` each time a transport takes the create, which may run from
+   * then on, and `false` when the host answers that it made nothing of it.
+   */
+  readonly onLeft: ((left: boolean) => void) | null;
 }
 
 interface CreateChatDispatchInput extends PendingChatMutationInput {
@@ -489,6 +510,7 @@ export function useEpicCreateChatForHostClient(
     const { expectedViewerUserId, cloneDispatchGuard } = request;
     return {
       request,
+      onLeft: null,
       issueCurrent:
         expectedViewerUserId === undefined && cloneDispatchGuard === undefined
           ? null
@@ -523,9 +545,20 @@ export function useEpicCreateChatForPendingSandbox(
 
 function useCreateChatForClient<TVariables>(
   client: HostClient<HostRpcRegistry> | null,
-  dispatchInput: (variables: TVariables) => CreateChatDispatchInput,
+  readInput: (variables: TVariables) => CreateChatDispatchInput,
 ) {
   const queryClient = useQueryClient();
+  const dispatchInput = (variables: TVariables): CreateChatDispatchInput => {
+    const input = readInput(variables);
+    const { hostId, hostOwner } = input.request;
+    if (!hostOwner) return input;
+    return {
+      ...input,
+      issueCurrent: (executing) =>
+        !hostOwnerChanged(hostOwner, hostId) &&
+        (input.issueCurrent?.(executing) ?? true),
+    };
+  };
   const ownerAway = (expectedOwnerUserId: string | null | undefined): boolean =>
     expectedOwnerUserId !== undefined &&
     !sendsAsQueueOwner(client, expectedOwnerUserId);
@@ -580,6 +613,7 @@ function useCreateChatForClient<TVariables>(
         expectedViewerUserId: _viewer,
         cloneDispatchGuard: _cloneDispatchGuard,
         inlineHistoryRefusal: _inlineHistory,
+        hostOwner: _hostOwner,
         ...request
       } = params;
       return request;
@@ -599,7 +633,10 @@ function useCreateChatForClient<TVariables>(
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
+      tellNothingMade(input);
       const finish = (result: typeof response): typeof response => {
+        if (result.refusal?.kind === "missing-attachment-bytes")
+          tellNothingMade(input);
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
           !ownerAway(input.expectedOwnerUserId) &&
@@ -628,7 +665,13 @@ function useCreateChatForClient<TVariables>(
       try {
         await putDraftBlobs(
           hostId,
-          blobClientOnPress(press, client),
+          blobClientOnPress(
+            press,
+            guardedBlobClient(
+              client,
+              () => input.issueCurrent?.(client) ?? true,
+            ),
+          ),
           hashes,
           currentDraftBlobOwnerId(),
         );
@@ -644,10 +687,14 @@ function useCreateChatForClient<TVariables>(
     // written, for the first send and for the redispatch above. The create
     // carries no signal of its own, so the check rides a fresh one.
     dispatchSignalFor: (variables) => {
-      const { issueCurrent } = dispatchInput(variables);
-      return issueCurrent === null
-        ? undefined
-        : guardHostDispatch(AbortSignal.any([]), () => issueCurrent(client));
+      const { issueCurrent, onLeft } = dispatchInput(variables);
+      if (issueCurrent === null) return undefined;
+      const signal = guardHostDispatch(AbortSignal.any([]), () =>
+        issueCurrent(client),
+      );
+      return onLeft === null
+        ? signal
+        : onHostHandoff(signal, () => onLeft(true));
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
@@ -733,6 +780,9 @@ function useCreateChatForClient<TVariables>(
         // rejection that can have armed a timer is a lifecycle throw inside the
         // `onSuccess` above, AFTER the arm, and this clear cancels it.
         clearEpicCreateSeedPending(variables.epicId, variables.chatId);
+        // Its caller says so once the message is back.
+        if (heldBackForNewOwner(error, variables.hostOwner, variables.hostId))
+          return;
         if (
           isUnsentClonePublicationWithdrawal(
             error,
@@ -781,6 +831,10 @@ function useCreateChatForClient<TVariables>(
       },
     },
   });
+}
+
+function tellNothingMade(input: PendingChatMutationInput): void {
+  input.onLeft?.(false);
 }
 
 /**

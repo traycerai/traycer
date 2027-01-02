@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
@@ -967,6 +967,25 @@ describe("waitsForOpeningSend", () => {
         [],
       ),
     ).toBe(false);
+  });
+
+  it("waits for, and shows, only the messages behind an opening that is in the chat as not sent", () => {
+    registerOpening(true, null);
+    useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+    queueOpeningFollowUp(CHAT, submit(doc("second"), undefined), true);
+    queueOpeningFollowUp(CHAT, submit(doc("third"), undefined), true);
+    const store = useInitialChatHandoffStore.getState();
+    const handoff = selectInitialChatHandoff(store, SCOPE);
+    if (handoff === null) throw new Error("expected the opening");
+    const before = renderHook(() => useChatTileOpening(CHAT, true));
+    const queued = before.result.current?.rows.followUps;
+    act(() => void store.markNotSent(handoff, "kept"));
+
+    const opening = before.result.current;
+    expect([opening?.rows.message, ...(opening?.rows.followUps ?? [])]).toEqual(
+      queued,
+    );
+    expect(waitsForOpeningSend(opening, liveSession({}), [])).toBe(true);
   });
 
   it("stops waiting once the opening message is already in the transcript with no follow-ups", () => {

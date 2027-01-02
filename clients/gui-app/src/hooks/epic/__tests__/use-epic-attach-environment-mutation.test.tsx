@@ -15,7 +15,10 @@ import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -252,6 +255,46 @@ describe("useEpicAttachEnvironment on the modal surface", () => {
       taskId: "epic-1",
       environmentId: TEAM_ENVIRONMENT.environmentId,
     });
+  });
+
+  it.each([
+    { when: "before", sent: [] },
+    {
+      when: "epic.attachEnvironment",
+      sent: ["epic.attachEnvironment", "auth.listEnvironments"],
+    },
+    {
+      when: "auth.listEnvironments",
+      sent: ["epic.attachEnvironment", "auth.listEnvironments"],
+    },
+  ])(
+    "attaches the task to no team once the computer has another owner, changed at: $when",
+    async ({ when, sent }) => {
+      const view = mountAttach(rig.computerClient);
+
+      const attached = view.result.current.mutateAsync({
+        ...attachRequest(),
+        ownerKept: () => when !== "before" && !events.includes(when),
+      });
+
+      await expect(attached).rejects.toBeInstanceOf(HostRequestAbortedError);
+      expect(events).toEqual(sent);
+      expect(attachTaskEnvironment).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops a prepare request still queued when the computer changes owner", async () => {
+    const view = mountAttach(rig.computerClient);
+    let asked = 0;
+
+    const attached = view.result.current.mutateAsync({
+      ...attachRequest(),
+      // Kept when the request is made, changed by the time it leaves.
+      ownerKept: () => ++asked === 1,
+    });
+
+    await expect(attached).rejects.toBeInstanceOf(HostRequestAbortedError);
+    expect(events).toEqual([]);
   });
 
   it("reads a computer's E_HOST_UNSUPPORTED as a computer that predates the method, and attaches nothing", async () => {

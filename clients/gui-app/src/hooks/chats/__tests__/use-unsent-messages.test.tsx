@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   act,
@@ -8,8 +9,24 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { toast } from "sonner";
+import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+  sandboxHostEntryWithoutOwner,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useStore } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -67,7 +84,10 @@ import {
   userMessage,
   snapshot as windowedSnapshot,
 } from "@/stores/chats/__tests__/held-records-host-fixture";
-import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -849,6 +869,46 @@ describe("Edit", () => {
     expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
   });
 
+  it("puts a message kept for a new owner in the box with its own settings and folders", async () => {
+    const { snapshotHostId: _snapshot, ...chat } = IDENTITY;
+    const kept = keepHeldBackMessage(
+      {
+        ...chat,
+        messageId: "held-back",
+        content: WIRE,
+        restoreContent: TYPED,
+        browserAnnotations: [],
+        sender: { type: "user", userId: IDENTITY.userId },
+        settings: SETTINGS,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+        deliveryPolicy: "auto",
+        worktreeIntent: INTENT,
+        sentAt: 1,
+      },
+      false,
+    );
+    expect(kept).toBe(true);
+    const session = harness.handle.store.getState();
+    session.setCurrentComposerSettings({ ...SETTINGS, model: "picked-since" });
+    const hook = mountUnsent(true);
+    expect(offerFor(hook, "held-back")).toMatchObject({
+      reason: HOST_OWNER_CHANGED_MESSAGE,
+      deliveryUnknown: false,
+    });
+    act(() => offerFor(hook, "held-back").edit());
+    await waitFor(() => expect(hook.result.current.ids).toEqual([]));
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(TYPED);
+    expect(
+      harness.handle.store.getState().currentComposerSettings,
+    ).toMatchObject({
+      model: SETTINGS.model,
+      permissionMode: SETTINGS.permissionMode,
+    });
+    expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
+  });
+
   it("keeps the message, and says why, while a queued message is being edited", () => {
     const messageId = loseToReconnects();
     const hook = mountUnsentWith(true, () => true, suppliedNow, ordinary);
@@ -1302,4 +1362,209 @@ describe("the unsent row", () => {
     );
     expect(hook.result.current.ids).toEqual([]);
   });
+});
+
+describe("Retry while the chat's computer changes owner", () => {
+  const PERSONAL = sandboxHostEntry(IDENTITY.hostId, null);
+  const TEAM = sandboxHostEntry(IDENTITY.hostId, {
+    id: "team-1",
+    name: "Team",
+  });
+
+  beforeEach(() => installHostDirectoryRows([PERSONAL]));
+  afterEach(() => resetHostDirectoryRows());
+
+  const lines = () =>
+    toast.getToasts().map((shown) => ("title" in shown ? shown.title : null));
+
+  async function retryAcross(row: typeof PERSONAL, messageId: string) {
+    const before = sends().length;
+    const files = Promise.withResolvers<MessageFilesOutcome>();
+    const supply = vi.fn(() => files.promise);
+    const view = mountUnsentWith(true, () => false, supply, ordinary);
+    act(() => view.result.current.offers?.get(messageId)?.retry?.());
+    await waitFor(() => expect(supply).toHaveBeenCalledTimes(1));
+    installHostDirectoryRows([row]);
+    await act(async () => {
+      files.resolve({ kind: "supplied", files: NO_FILES });
+      await files.promise;
+    });
+    return { messageId, sentAgain: () => sends().length - before };
+  }
+
+  /** A message the host refused, so it surely never arrived. */
+  function refused(): string {
+    const messageId = loseToReconnects();
+    useUnsentMessageStore.setState(({ messages }) => ({
+      messages: {
+        ...messages,
+        [messageId]: { ...messages[messageId], reason: "The host refused it." },
+      },
+    }));
+    return messageId;
+  }
+
+  it("keeps the message as not sent, and sends nothing", async () => {
+    const messageId = refused();
+    const { sentAgain } = await retryAcross(TEAM, messageId);
+    await waitFor(() => expect(lines()).toEqual([HOST_OWNER_CHANGED_MESSAGE]));
+    expect(sentAgain()).toBe(0);
+    expect(useUnsentMessageStore.getState().messages[messageId]).toMatchObject({
+      content: WIRE,
+      restoreContent: TYPED,
+      settings: SETTINGS,
+    });
+  });
+
+  it("sends again when the owner is the same", async () => {
+    const { sentAgain } = await retryAcross(PERSONAL, loseToReconnects());
+    await waitFor(() => expect(sentAgain()).toBe(1));
+  });
+
+  it("compares with the owner of the press when none can be read as it goes", async () => {
+    const { sentAgain } = await retryAcross(
+      sandboxHostEntryWithoutOwner(IDENTITY.hostId),
+      refused(),
+    );
+    await waitFor(() => expect(sentAgain()).toBe(1));
+    installHostDirectoryRows([TEAM]);
+    expect(hostDispatchIsCurrent(lastSend())).toBe(false);
+  });
+
+  it("offers words that were said again as unconfirmed, also on another Retry", async () => {
+    harness.handle.store.getState().sendMessage({
+      content: sendable(WIRE),
+      sender: { type: "user", userId: "user-1" },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+      spoken: true,
+    });
+    const { messageId } = lastSend();
+    installHostDirectoryRows([TEAM]);
+    reconnect();
+    const view = mountUnsentWith(
+      true,
+      () => false,
+      () => {
+        installHostDirectoryRows([PERSONAL]);
+        return Promise.resolve({ kind: "supplied", files: NO_FILES });
+      },
+      ordinary,
+    );
+    const offer = view.result.current.offers?.get(messageId);
+    expect(offer).toMatchObject({ deliveryUnknown: true, reason: null });
+    act(() => offer?.retry?.());
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        "Couldn't retry this message. Check the chat before trying again.",
+      ]),
+    );
+    expect(sends()).toHaveLength(1);
+  });
+
+  it.each([
+    { how: "the connection drops", lose: () => reconnect(), shown: true },
+    {
+      how: "the chat closes",
+      lose: () => harness.handle.dispose(),
+      shown: undefined,
+    },
+  ])(
+    "keeps words unconfirmed, under their own id, when $how after they went again",
+    async ({ lose, shown }) => {
+      harness.handle.store.getState().sendMessage({
+        content: sendable(WIRE),
+        sender: { type: "user", userId: "user-1" },
+        settings: SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: null,
+        spoken: true,
+      });
+      const { messageId, clientActionId } = lastSend();
+      installHostDirectoryRows([TEAM]);
+      reconnect();
+      const view = mountUnsentWith(
+        true,
+        () => false,
+        () => Promise.resolve({ kind: "supplied", files: NO_FILES }),
+        ordinary,
+      );
+      act(() => view.result.current.offers?.get(messageId)?.retry?.());
+      await waitFor(() => expect(sends()).toHaveLength(2));
+      expect(lastSend()).toMatchObject({ messageId, clientActionId });
+
+      act(() => lose());
+
+      expect(readUnsentMessage(messageId)).toMatchObject({
+        reason: null,
+        unconfirmedActionId: clientActionId,
+      });
+      // A closed chat shows no offer; the next one to open reads the row.
+      expect(view.result.current.offers?.get(messageId)?.deliveryUnknown).toBe(
+        shown,
+      );
+    },
+  );
+
+  it("does not say a message that may have arrived wasn't sent", async () => {
+    const { sentAgain } = await retryAcross(TEAM, loseToReconnects());
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        "Couldn't retry this message. Check the chat before trying again.",
+      ]),
+    );
+    expect(sentAgain()).toBe(0);
+  });
+
+  it.each([
+    { owner: "changed", row: TEAM, again: 0 },
+    { owner: "the same", row: PERSONAL, again: 1 },
+  ])(
+    "takes the owner of the press, before its turn among windows: $owner",
+    async ({ row, again }) => {
+      const turn = Promise.withResolvers<void>();
+      const request = vi.fn(
+        async (
+          _name: string,
+          _options: LockOptions,
+          act: (lock: Lock | null) => Promise<void>,
+        ) => {
+          await turn.promise;
+          await act({ name: "retry", mode: "exclusive" });
+        },
+      );
+      const before = Object.getOwnPropertyDescriptor(navigator, "locks");
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: { request },
+      });
+      onTestFinished(() => {
+        if (before === undefined) Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", before);
+      });
+      const messageId = refused();
+      const sentBefore = sends().length;
+      const view = mountUnsentWith(
+        true,
+        () => false,
+        () => Promise.resolve({ kind: "supplied", files: NO_FILES }),
+        ordinary,
+      );
+      act(() => view.result.current.offers?.get(messageId)?.retry?.());
+      expect(request).toHaveBeenCalled();
+      installHostDirectoryRows([row]);
+      await act(async () => {
+        turn.resolve();
+        await turn.promise;
+      });
+      if (again === 0)
+        await waitFor(() =>
+          expect(lines()).toEqual([HOST_OWNER_CHANGED_MESSAGE]),
+        );
+      await waitFor(() => expect(sends().length - sentBefore).toBe(again));
+    },
+  );
 });

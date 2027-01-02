@@ -1,3 +1,16 @@
+import type { PendingTask } from "@/stores/home/pending-task";
+import { heldBackAnswer } from "@/lib/chats/held-back-message";
+import {
+  hostOwnerAtPress,
+  hostOwnerChanged,
+  pressedHostOwner,
+  type HostOwnerRead,
+  type PressedHost,
+} from "@/lib/host/host-owner";
+import {
+  heldBackForNewOwner,
+  tellHostOwnerChanged,
+} from "@/lib/host/host-owner-notice";
 import {
   awaitsPlacement,
   placementDrain,
@@ -229,6 +242,7 @@ import {
   currentDraftBlobOwnerId,
   DRAFT_BLOB_UPLOAD_CONCURRENCY,
   type DraftBlobClient,
+  guardedBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import {
   blobClientOnPress,
@@ -365,6 +379,8 @@ export interface LandingComposerSubmitArgs {
   /** The exact staged invocation, checked until its create is issued. */
   readonly stagedCurrent?: (() => boolean) | undefined;
   readonly stagedIssueCurrent?: (() => boolean) | undefined;
+  /** The computer Send was pressed for; read at the submission when left out. */
+  readonly pressedHost?: PressedHost | undefined;
 }
 
 /** A dispatch can succeed before the create itself settles. */
@@ -421,6 +437,8 @@ export interface LandingTaskBeginArgs {
   /** The editor's document at the press. */
   readonly content: JsonContent;
   readonly hostId: string;
+  /** The computer Send was pressed for; this call is the press when left out. */
+  readonly pressedHost?: PressedHost | undefined;
   readonly toolbar: LandingComposerSubmitArgs["toolbar"];
   readonly slashCatalog: SlashCommandCatalog | null;
 }
@@ -441,6 +459,8 @@ export interface LandingStagedSandboxTaskArgs {
   readonly owner: LandingOwnerTeam | null;
   /** The message, as the task's first prompt. */
   readonly text: string;
+  /** The computer Send was pressed for, which creates the task. */
+  readonly pressedHost?: () => PressedHost | undefined;
   /**
    * Desktop hands the original draft to a guarded placement. Browser callers
    * hand the message to the new task before it opens. They `confirm` once the
@@ -1068,6 +1088,8 @@ function landingDraftOwner(draftId: string): string | null {
 }
 
 interface StartedLandingArgs extends LandingComposerSubmitArgs {
+  /** Who owned the computer this goes to at the press. */
+  readonly hostOwner: HostOwnerRead | null;
   readonly introAtSend: LandingDraftIntro | null;
   readonly accountContext: AccountContext;
   readonly desktopAtPress: boolean;
@@ -1396,6 +1418,8 @@ export function useLandingComposerActions(
       };
       /** The validated placement host - never re-read off a client here. */
       readonly hostId: string;
+      /** Who owned it when the message was pressed; `null` without one. */
+      readonly hostOwner: HostOwnerRead | null;
       readonly title: string;
       readonly initialUserPrompt: string;
       readonly chat:
@@ -1577,6 +1601,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          hostOwner: input.hostOwner,
           restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
@@ -1684,12 +1709,21 @@ export function useLandingComposerActions(
         attempt,
         args.accountContext,
       );
+      const heldBackUnsent = (): boolean => {
+        args.said?.();
+        return tellHeldBackSend(runtime.pendingTask, attempt);
+      };
       // The folded chat is bound to a device for life. `activeHostId` is the
       // composer's re-validated placement host (see the input's `hostId`), so
       // there is no "no active device" arm left here - a missing/unusable
       // placement was already refused inline before this ran.
       if (refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId)) {
         args.said?.();
+        draftRuntimeRegistry.complete(attempt);
+        return;
+      }
+      if (hostOwnerChanged(args.hostOwner, activeHostId)) {
+        heldBackUnsent();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -2042,10 +2076,7 @@ export function useLandingComposerActions(
           if (!finish()) return;
           if (sameSendingAccount() && !clearPassed()) {
             keepUnsentLandingContent(attempt);
-            runtime.pendingTask.pendingIntent(
-              attempt,
-              "Couldn’t confirm task creation. Retry to check.",
-            );
+            runtime.pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
           }
           discardRetiredLandingEpic({ epicId, chatId });
           draftRuntimeRegistry.complete(attempt);
@@ -2152,6 +2183,12 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
+          if (hostOwnerChanged(args.hostOwner, activeHostId)) {
+            heldBackUnsent();
+            finish();
+            draftRuntimeRegistry.complete(attempt);
+            return false;
+          }
           return true;
         };
         // A message this device did not save is not sent; the draft stays, and
@@ -2163,6 +2200,7 @@ export function useLandingComposerActions(
           if (
             saveInitialChatHandoff({
               hostId: activeHostId,
+              hostOwner: args.hostOwner,
               userId,
               epicId,
               chatId,
@@ -2251,6 +2289,16 @@ export function useLandingComposerActions(
                 discardRetiredLandingEpic({ epicId, chatId });
                 draftRuntimeRegistry.complete(attempt);
               }
+            };
+            const giveBackHeld = (): void => {
+              if (!heldBackUnsent()) {
+                keepUnanswered();
+                return;
+              }
+              runtime.pendingTask.madeNothing(attempt);
+              keepUnsentLandingContent(attempt);
+              dropModelStandIn(chatId);
+              stopUnissued(null);
             };
             const ordinarySendCurrent = (): boolean => {
               const lifetime = workspaceContext.draftLifetime;
@@ -2504,6 +2552,7 @@ export function useLandingComposerActions(
               },
               epicId,
               hostId: activeHostId,
+              hostOwner: args.hostOwner,
               title: epicTitle,
               initialUserPrompt: text,
               workspaceFolders: workspaceContext.workspaceFolders,
@@ -2660,6 +2709,10 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
+                if (heldBackForNewOwner(error, args.hostOwner, activeHostId)) {
+                  giveBackHeld();
+                  return;
+                }
                 if (unansweredOpening(error)) {
                   keepUnanswered();
                   return;
@@ -2941,7 +2994,14 @@ export function useLandingComposerActions(
         if (source === undefined) return Promise.resolve();
         return target === null
           ? Promise.reject(new Error("Could not load setup."))
-          : prepareFixFile(source, resolvedContent, target, stillCurrent);
+          : prepareFixFile(
+              source,
+              resolvedContent,
+              target,
+              () =>
+                stillCurrent() &&
+                !hostOwnerChanged(input.args.hostOwner, hostId),
+            );
       };
       const supplyThenFinalize = async (): Promise<void> => {
         const outcome = stillCurrent()
@@ -2950,7 +3010,12 @@ export function useLandingComposerActions(
               target:
                 target === null
                   ? null
-                  : { ...target, epicId: null, chatId: null },
+                  : {
+                      ...target,
+                      epicId: null,
+                      chatId: null,
+                      hostOwner: input.args.hostOwner,
+                    },
               press,
               signal: attempt.abortController.signal,
               readKept: null,
@@ -2964,11 +3029,17 @@ export function useLandingComposerActions(
           flushThenFinalize({ ...input, files: outcome.files });
           return;
         }
-        draftRuntimeRegistry
-          .getOrHydrate(attempt.draftId)
-          ?.pendingTask.filesStopped(attempt, messageFilesRefusalText(outcome));
+        const runtime = draftRuntimeRegistry.getOrHydrate(attempt.draftId);
         input.args.said?.();
-        showMessageFilesRefusal(outcome, "message");
+        if (outcome.kind === "new-owner") {
+          if (runtime) tellHeldBackSend(runtime.pendingTask, attempt);
+        } else {
+          runtime?.pendingTask.filesStopped(
+            attempt,
+            messageFilesRefusalText(outcome),
+          );
+          showMessageFilesRefusal(outcome, "message");
+        }
         draftRuntimeRegistry.complete(attempt);
       };
       setSupplyingAttemptId(attempt.id);
@@ -2983,16 +3054,20 @@ export function useLandingComposerActions(
             return;
           }
           input.args.said?.();
-          reportableErrorToast(
-            "Could not load setup.",
-            {},
-            {
-              title: "Could not load setup.",
-              message: null,
-              code: null,
-              source: "Sandbox setup",
-            },
-          );
+          const runtime = draftRuntimeRegistry.getOrHydrate(attempt.draftId);
+          if (runtime && hostOwnerChanged(input.args.hostOwner, hostId))
+            tellHeldBackSend(runtime.pendingTask, attempt);
+          else
+            reportableErrorToast(
+              "Could not load setup.",
+              {},
+              {
+                title: "Could not load setup.",
+                message: null,
+                code: null,
+                source: "Sandbox setup",
+              },
+            );
           draftRuntimeRegistry.complete(attempt);
         })
         .finally(() =>
@@ -3080,7 +3155,13 @@ export function useLandingComposerActions(
       }
       submissionInFlightRef.current = attempt.id;
       setPreparing({ retryActionId: null });
-      const pressClient = blobClientOnPress(press, input.client);
+      const pressClient = blobClientOnPress(
+        press,
+        guardedBlobClient(
+          input.client,
+          () => !hostOwnerChanged(input.args.hostOwner, hostId),
+        ),
+      );
       const checkStagedUpload = (): void => {
         if (stagedSubmissionCurrent(input.args)) return;
         attempt.abortController.abort();
@@ -3281,6 +3362,7 @@ export function useLandingComposerActions(
         draftId,
         originalEpoch,
         ...storage,
+        hostOwner: pressedHostOwner(args.pressedHost, hostId),
         // Neither a sync nor a subscription picker change while images upload
         // may redirect the first message.
         introAtSend: introDraftMarker(draftId),
@@ -3539,6 +3621,7 @@ export function useLandingComposerActions(
       const refusal = refuseTaskStart(args, placement.hostId);
       if (refusal !== null) return refusal;
       const hostId = placement.hostId;
+      const hostOwner = stagedPressOwner(args, hostId);
       const epicId = uuidv4();
       const desktopAtPress = args.stagedDesktop === true;
       const desktopNow = (): boolean =>
@@ -3770,11 +3853,12 @@ export function useLandingComposerActions(
           useHostLocalTasksStore.getState().endTaskSync(dispatchUserId, epicId);
         }
       };
-      const refused = (): void => {
+      /** Answers whether the message is back in a draft, as `returnUnissued` does. */
+      const refused = (): boolean => {
         dropSandboxCreateTiming(handed.sendId);
-        if (!sameAccount()) return;
+        if (!sameAccount()) return false;
         forgetCreate();
-        giveBack();
+        return giveBack() !== null;
       };
       /** The unused tab goes, and the draft the person sees next takes its place. */
       const presentReturn = (draftId: string): void =>
@@ -3817,7 +3901,7 @@ export function useLandingComposerActions(
       };
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
-      const returnUnissued = async (): Promise<void> => {
+      const returnUnissued = async (): Promise<boolean> => {
         dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
@@ -3825,7 +3909,7 @@ export function useLandingComposerActions(
           !currentDesktopIssue()
         ) {
           skipSettle("return-unissued");
-          return;
+          return false;
         }
         let draftId: string | null = null;
         try {
@@ -3836,6 +3920,7 @@ export function useLandingComposerActions(
             else reportHeld("recover-unissued-held");
           }
         }
+        return draftId !== null;
       };
       const settleCreated = async (): Promise<void> => {
         if (desktop !== undefined && !currentDesktopIssue()) {
@@ -3943,6 +4028,8 @@ export function useLandingComposerActions(
         await createLandingEpic({
           epicId,
           hostId,
+          // It carries the message's text, for the task's title.
+          hostOwner,
           title: epicTitle,
           issueCurrent: desktop === undefined ? undefined : currentDesktopIssue,
           initialUserPrompt: args.text,
@@ -3973,6 +4060,12 @@ export function useLandingComposerActions(
             await settleCreated();
           },
           async (error: unknown) => {
+            if (heldBackForNewOwner(error, hostOwner, hostId)) {
+              const back =
+                desktop === undefined ? refused() : await returnUnissued();
+              if (back && sameAccount()) tellHostOwnerChanged();
+              return;
+            }
             if (desktop === undefined) {
               refused();
               return;
@@ -4025,6 +4118,7 @@ export function useLandingComposerActions(
       )
         return;
       const press = takeWritePress();
+      const hostOwner = hostOwnerAtPress(hostId);
       const lifetime = captureDraftOwnerLifetime();
       const held = (): InitialChatHandoff | null =>
         openingCanSettle(lifetime, userId) &&
@@ -4056,6 +4150,7 @@ export function useLandingComposerActions(
                   client: submitClient,
                   epicId: row.epicId,
                   chatId: row.chatId,
+                  hostOwner,
                 },
           press,
           signal: null,
@@ -4063,6 +4158,8 @@ export function useLandingComposerActions(
         });
         // Another window may have sent it since.
         if (!current()) return null;
+        // Its first try may have made the task.
+        if (outcome.kind === "new-owner") throw new Error(CREATE_UNCONFIRMED);
         const files = suppliedOrTold(outcome, "message");
         return files === null ? null : sendableOrTold(content, files);
       };
@@ -4073,6 +4170,7 @@ export function useLandingComposerActions(
             ...request,
             openingIntent: true,
             openingRetry: true,
+            hostOwner,
             issueCurrent: createIssueCheck(submitClient, hostId, current),
           });
           const live = held();
@@ -4085,8 +4183,7 @@ export function useLandingComposerActions(
             );
         })
         .catch(() => {
-          if (current())
-            toast.error("Couldn’t confirm task creation. Retry to check.");
+          if (current()) toast.error(CREATE_UNCONFIRMED);
         })
         .finally(() => {
           if (submissionInFlightRef.current === clientActionId) {
@@ -4154,6 +4251,7 @@ export function useLandingComposerActions(
         hostId,
       );
       const createdAt = Date.now();
+      const hostOwner = pressedHostOwner(input.pressedHost, hostId);
       const begun = runtime.pendingTask.begin({
         stopDeadline: input.stopDeadline ?? null,
         content,
@@ -4166,6 +4264,7 @@ export function useLandingComposerActions(
         saveHandoff: (ids) =>
           saveInitialChatHandoff({
             hostId,
+            hostOwner,
             userId,
             epicId: ids.epicId,
             chatId: ids.chatId,
@@ -4955,6 +5054,35 @@ function unresolvedOpeningRefusal(
     : { message: "Retry the previous task before sending another message." };
 }
 
+/** Says what a Send held back for a new owner is; whether nothing of it left. */
+function tellHeldBackSend(
+  pendingTask: PendingTask,
+  attempt: DraftSubmissionAttempt,
+): boolean {
+  const answer = heldBackAnswer({
+    hasWords: true,
+    mayHaveArrived: pendingTask.repeatsUnanswered(attempt),
+  });
+  if (answer !== "return")
+    pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
+  // Its draft can be cleared or deleted since the press, text and all.
+  else if (
+    useLandingDraftStore
+      .getState()
+      .drafts.some((draft) => draft.id === attempt.draftId)
+  )
+    tellHostOwnerChanged();
+  return answer === "return";
+}
+
+/** Who owned the task's computer when its staged send was pressed. */
+function stagedPressOwner(
+  { pressedHost }: LandingStagedSandboxTaskArgs,
+  hostId: string,
+): HostOwnerRead | null {
+  return pressedHostOwner(pressedHost?.(), hostId);
+}
+
 function refuseTaskStart(
   { draftId, owner }: Pick<LandingComposerSubmitArgs, "draftId" | "owner">,
   hostId: string,
@@ -4983,6 +5111,8 @@ function refuseTeamOwner(
   });
   return message === null ? null : { message };
 }
+
+const CREATE_UNCONFIRMED = "Couldn’t confirm task creation. Retry to check.";
 
 const UNKNOWN_HOST_OWNER: IntroHostOwner = { kind: "unknown" };
 

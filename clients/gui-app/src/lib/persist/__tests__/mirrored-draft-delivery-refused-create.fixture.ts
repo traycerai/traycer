@@ -7,7 +7,7 @@ import {
 } from "./mirrored-draft-delivery.fixture";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { FaultyLandingSendsFs } from "./landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
@@ -62,6 +62,17 @@ async function sentNewBot({
     "refused-create",
     sends,
   );
+  const preferences = await import("@/lib/persist/preference-storage");
+  const admitted = () =>
+    vi.waitFor(() =>
+      expect(preferences.installedAccountPreferences()).toBe(target.accountId),
+    );
+  main.setSignedIn(target.accountId, "tester@example.test");
+  preferences.bindAccountPreferences({
+    accountId: target.accountId,
+    legacyEmail: null,
+  });
+  await admitted();
   renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
   const modal = await import("@/stores/epics/new-conversation-modal-store");
   const newBot = modal.useNewConversationModalStore;
@@ -133,8 +144,13 @@ async function sentNewBot({
   const { window } = await openRecoveryDrafts(ledger, "refused-create");
   renderer.port.installDesktopLandingSends(window.landingSends);
   cleanup.push(installFifoTakeLocks().restore);
+  let backs = 0;
+  const onBack = (): void => {
+    backs += 1;
+  };
   const { returnRefusedNewBotMessage } =
     await import("@/lib/epics/returned-new-bot-message");
+  const lifetime = preferences.captureAccountWriteLifetime();
 
   return {
     main,
@@ -162,9 +178,27 @@ async function sentNewBot({
     },
     typeInBox: (text: string) =>
       newBot.getState().setContent(address.epicId, composerDoc(text)),
+    /** How often the window was told that the message is back. */
+    backs: () => backs,
+    mainForgotIt: () =>
+      renderer.port.readDesktopChatDraftTakes(target.accountId)?.length === 0,
+    /** The same account signs out and in again, in the same window. */
+    signInAgain: async () => {
+      main.setSignedOut();
+      await main.flush();
+      main.setSignedIn(target.accountId, "tester@example.test");
+      await main.flush();
+      await admitted();
+    },
     /** As the modal does on a refusal. */
     refuse: () => {
-      returnRefusedNewBotMessage(scope, message, patch.draftId);
+      returnRefusedNewBotMessage(
+        scope,
+        message,
+        patch.draftId,
+        lifetime,
+        onBack,
+      );
       useInitialChatHandoffStore
         .getState()
         .markFailedByAction(
@@ -173,6 +207,30 @@ async function sentNewBot({
           message.clientActionId,
           "Couldn't create the bot.",
         );
+    },
+    /** The same account's other window, where the same driver runs. */
+    openSibling: async () => {
+      await openRendererBeforeSnapshot(main, ledger, "sibling", sends);
+      const sibling = await openRecoveryDrafts(ledger, "sibling");
+      const port = await import("@/lib/persist/landing-sends-port");
+      port.installDesktopLandingSends(sibling.window.landingSends);
+      const { startHeldChatDraftTakes } =
+        await import("@/lib/epics/held-chat-draft-takes");
+      return {
+        drafts: () => sibling.landing.useLandingDraftStore.getState().drafts,
+        /** Its own word that the message was not sent, before this window's. */
+        returns: () =>
+          port.returnDesktopDraftTake(scope, message.messageId, {
+            clientActionId: message.clientActionId,
+          }),
+        start: () =>
+          void cleanup.push(
+            startHeldChatDraftTakes({
+              clientFor: () => null,
+              windowStartedAt: Date.now(),
+            }),
+          ),
+      };
     },
     /** Starts saving what main could not put back, and resolves at its draft. */
     saveDisplaced: async () => {

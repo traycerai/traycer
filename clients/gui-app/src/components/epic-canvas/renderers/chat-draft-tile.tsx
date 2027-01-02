@@ -1,4 +1,13 @@
 import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerChanged,
+  pressedHost,
+  pressedHostOwner,
+  type PressedHost,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
+import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
+import {
   currentLandingDeadline,
   holdReservedChat,
   phoneLandingPress,
@@ -349,6 +358,13 @@ const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
   folders: EMPTY_STRINGS,
   folderInfoByPath: {},
 };
+
+/** A retry's first attempt may have gone out, so it is still unconfirmed. */
+function heldBackProblem(draft: ChatDraft): string {
+  return draft.submission === null
+    ? HOST_OWNER_CHANGED_MESSAGE
+    : "Couldn't confirm the send. Try again.";
+}
 
 function draftStagingKey(
   hostId: string,
@@ -2487,8 +2503,9 @@ function draftFilesToSupply(input: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly press: WritePress;
+  readonly hostOwner: HostOwnerRead | null;
 }): SupplyFilesInput {
-  const { current, written, hostClient, epicId, press } = input;
+  const { current, written, hostClient, epicId, press, hostOwner } = input;
   const { submission } = current;
   const attached = submission?.files ?? current.files;
   return {
@@ -2501,6 +2518,7 @@ function draftFilesToSupply(input: {
             client: hostClient,
             epicId,
             chatId: submission === null ? null : current.chatId,
+            hostOwner,
           },
     press,
     signal: null,
@@ -2926,7 +2944,7 @@ function DraftEditor(props: {
     local.show(next);
     setExpanded(false);
   };
-  const submit = () => {
+  const submit = (pressedFor: PressedHost) => {
     if (!canSubmit) return;
     const release = slot.take("send");
     if (!release) return;
@@ -3009,6 +3027,7 @@ function DraftEditor(props: {
         setProblem("Check the model and task folders before sending.");
         return;
       }
+      const hostOwner = pressedHostOwner(pressedFor, submitHostId);
       // A refused attachment must leave a draft, without sending its files
       // or recording a first-send attempt.
       const prepareTarget = async (
@@ -3018,12 +3037,17 @@ function DraftEditor(props: {
         const team = readHostOwner(submitHostId);
         const stillSelected = () =>
           currentTarget(submitHostId) &&
+          !hostOwnerChanged(hostOwner, submitHostId) &&
           team?.kind === "team" &&
           readHostOwner(submitHostId)?.id === team.id;
-        const attached = await attach(stillSelected);
+        const attached = await attach(stillSelected, hostOwner);
         if (!stillSelected()) {
           if (!writePressEnded(press))
-            setProblem("Reconnect to this computer and retry.");
+            setProblem(
+              hostOwnerChanged(hostOwner, submitHostId)
+                ? heldBackProblem(current)
+                : "Reconnect to this computer and retry.",
+            );
           return false;
         }
         return attached;
@@ -3033,12 +3057,21 @@ function DraftEditor(props: {
         current.content,
         pickerStore.getState().knownSlashCommands,
       );
-      const files = suppliedOrTold(
-        await supplyMessageFiles(
-          draftFilesToSupply({ current, written, hostClient, epicId, press }),
-        ),
-        "message",
+      const supplied = await supplyMessageFiles(
+        draftFilesToSupply({
+          current,
+          written,
+          hostClient,
+          epicId,
+          press,
+          hostOwner,
+        }),
       );
+      if (hostOwnerChanged(hostOwner, submitHostId)) {
+        setProblem(heldBackProblem(current));
+        return;
+      }
+      const files = suppliedOrTold(supplied, "message");
       if (files === null) return;
       if (!stillReady()) {
         setProblem("Check the model before sending.");
@@ -3118,10 +3151,21 @@ function DraftEditor(props: {
             throw new FirstSendValidationError(
               "Check the model before sending.",
             );
-          return create.mutateAsync({
-            ...request,
-            initialMessage: { ...request.initialMessage, content },
-          });
+          return create
+            .mutateAsync({
+              ...request,
+              hostOwner,
+              initialMessage: { ...request.initialMessage, content },
+            })
+            .catch((error: unknown) => {
+              // A retry's first attempt may have gone out: still unconfirmed.
+              if (
+                current.submission !== null ||
+                !heldBackForNewOwner(error, hostOwner, targetHostId)
+              )
+                throw error;
+              throw new FirstSendValidationError(HOST_OWNER_CHANGED_MESSAGE);
+            });
         },
       }).finally(() => {
         if (draft.fork === null) {
@@ -3170,6 +3214,7 @@ function DraftEditor(props: {
         release();
       });
   };
+  const pressSubmit = () => submit(pressedHost(activeHostId));
   useSendOnceReady({
     draftId: draft.id,
     toolbarStore,
@@ -3227,7 +3272,7 @@ function DraftEditor(props: {
       draft={draft}
       settingsPending={settingsPending}
       problem={problem}
-      retry={isMobile ? () => phoneLandingPress(submit) : submit}
+      retry={isMobile ? () => phoneLandingPress(pressSubmit) : pressSubmit}
       canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
@@ -3350,7 +3395,7 @@ function DraftEditor(props: {
           terminalLoginSurface={null}
           onSubmit={() => {
             if (!sent) {
-              if (canSendOpening) submit();
+              if (canSendOpening) pressSubmit();
               return;
             }
             setSendingFollowUps((count) => count + 1);

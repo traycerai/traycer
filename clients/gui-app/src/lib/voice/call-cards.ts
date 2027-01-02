@@ -6,7 +6,7 @@ import {
   type VoiceAnswerRequest,
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import type { ChatRequestFieldValue } from "@traycer/protocol/persistence/epic/content-blocks";
-import { showsNow } from "@/lib/voice/call-conversation";
+import { showsNow, type CallWords } from "@/lib/voice/call-conversation";
 import {
   confirmationWords,
   leastSpeechMs,
@@ -55,8 +55,7 @@ import {
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 /** One thing the person said on the call, closed by the voice's acknowledgement. */
-export interface CallUtterance {
-  readonly said: string;
+export interface CallUtterance extends CallWords {
   /** The transcript it was cut from, whose first character stands at `from`. */
   readonly transcript: string;
   /** An input position: how much the person had said on the call before it. */
@@ -82,7 +81,7 @@ export interface CallCardsDeps {
    */
   readonly onRouting: (routing: boolean) => void;
   /** Words that are not for a card go to the bot, in the order they were said. */
-  readonly toBot: (said: string) => void;
+  readonly toBot: (words: CallWords) => void;
   /** Whether a card taken up on the call can interrupt its reply hold line. */
   readonly onCardOpen: (open: boolean) => void;
   /** The card being read or answered was settled on screen, or by someone else. */
@@ -118,12 +117,12 @@ export interface CallCards {
   /** Takes the words held, if the chat is back. */
   readonly resume: () => void;
   /** Removes words still waiting on a card so an ending call can keep them. */
-  readonly takeBlockedWords: () => ReadonlyArray<string>;
+  readonly takeBlockedWords: () => ReadonlyArray<CallWords>;
   /**
    * The call takes no more answers. Returns what the person said and nothing
    * has been made of yet, oldest first: it is still theirs to be sent.
    */
-  readonly close: () => ReadonlyArray<string>;
+  readonly close: () => ReadonlyArray<CallWords>;
 }
 
 /**
@@ -266,7 +265,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   /** Cards the call left open after taking them up. */
   const leftOpen = new Set<string>();
   let cardOpen = false;
-  let blockedWords: string[] = [];
+  let blockedWords: CallWords[] = [];
   let blockers = new Set<string>();
   let blockerLeadDue = false;
   let speechSerial = 0;
@@ -693,7 +692,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
    * the bot makes of them, so no read-back given before them counts any more,
    * nor one that is still being said.
    */
-  const toBot = (said: string): void => {
+  const toBot = (words: CallWords): void => {
     if (active !== null && active.candidate !== null) {
       active.candidate = { ...active.candidate, heard: null };
     }
@@ -701,7 +700,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     const pending = state === null ? [] : holdingCards(state, blockers);
     const alreadyKept = blockedWords.length > 0;
     if (!alreadyKept && !pending.some(({ key }) => canRetake(key))) {
-      deps.toBot(said);
+      deps.toBot(words);
       return;
     }
     if (state !== null && (!alreadyKept || active === null)) {
@@ -709,7 +708,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       blockerLeadDue = true;
       reopenBlockers(pending);
     }
-    blockedWords.push(said);
+    blockedWords.push(words);
     look();
   };
 
@@ -765,7 +764,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       beganBefore(utterance, held.from) ||
       utterance.said.length > VOICE_ANSWER_LIMITS.said
     ) {
-      toBot(utterance.said);
+      toBot(utterance);
       return;
     }
     const wanted = askedToHear(utterance.said);
@@ -803,7 +802,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         routing = null;
         if (deps.takesWords()) {
           deps.onRouting(false);
-          apply(held, utterance.said, outcome, isToIt);
+          apply(held, utterance, outcome, isToIt);
         } else {
           // The chat went away meanwhile: they are taken for what it shows
           // once it is back.
@@ -816,7 +815,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         // Words can wait behind it for a chat that went away meanwhile.
         deps.onRouting(false);
         if (outcome === null || outcome.outcome === "other") {
-          toBot(utterance.said);
+          toBot(utterance);
         }
         pump();
       }
@@ -825,7 +824,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   const apply = (
     held: Answerable,
-    said: string,
+    words: CallWords,
     outcome: VoiceAnswerOutcome | null,
     isToIt: boolean,
   ): void => {
@@ -839,7 +838,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     }
     switch (outcome.outcome) {
       case "other":
-        toBot(said);
+        toBot(words);
         return;
       case "repeat":
         sayAgain(held);
@@ -863,7 +862,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         return;
       case "answer":
       case "decision":
-        choose(held, said, outcome, isToIt);
+        choose(held, words.said, outcome, isToIt);
         return;
     }
   };
@@ -1052,7 +1051,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       outlived = null;
       routing = null;
       unheard = [];
-      return left.map(({ said }) => said);
+      return left;
     },
   };
 }

@@ -146,6 +146,7 @@ import { HostTransportFailureError } from "@traycer-clients/shared/host-transpor
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import { z } from "zod";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import {
   applyDesktopClear,
   installedAccountPreferences,
@@ -414,6 +415,66 @@ describe("useLandingComposerActions: the first message's files", () => {
         (method) => method === "drafts.findFiles" || method === "epic.create",
       ),
     ).toEqual(["drafts.findFiles", "epic.create"]);
+    queryClient.clear();
+  });
+
+  it("sends no setup log to a computer's new owner, and says why once", async () => {
+    const file = await deviceFile("setup.log");
+    installHostDirectoryRows([sandboxHostEntry(TEST_HOST_ID, null)]);
+    const preparation = deferred<void>();
+    fixFileMocks.prepare.mockReturnValue(preparation.promise);
+    useLandingDraftStore.getState().createDraftWithId("draft-fix-moved", null);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) => ({
+        ...draft,
+        sandboxSetupFixFile: {
+          environmentId: "env-1",
+          versionId: "version-1",
+          buildId: "build-1",
+          nodeId: "node-1",
+        },
+      })),
+    }));
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: "draft-fix-moved",
+        editor: editorWithFile(file),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => expect(fixFileMocks.prepare).toHaveBeenCalledTimes(1));
+    const stillCurrent = z
+      .function({ input: [], output: z.boolean() })
+      .parse(fixFileMocks.prepare.mock.calls[0][3]);
+    expect(stillCurrent()).toBe(true);
+
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    expect(stillCurrent()).toBe(false);
+    const told = vi.mocked(toast.warning).mock.calls.length;
+    await act(async () => {
+      preparation.reject(new Error("Could not load setup."));
+      await preparation.promise.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(toast.warning)
+          .mock.calls.slice(told)
+          .map(([line]) => line),
+      ).toEqual([HOST_OWNER_CHANGED_MESSAGE]),
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(methodsSent()).not.toContain("epic.create");
     queryClient.clear();
   });
 

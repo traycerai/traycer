@@ -7,6 +7,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { hostOwnerAtPress, type HostOwnerRead } from "@/lib/host/host-owner";
+import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -61,6 +68,7 @@ const USER_ID = "user-1";
 
 type SendableChatCreate = CreateChatRequestV18 & {
   readonly initialMessage: SendableMessage;
+  readonly hostOwner?: HostOwnerRead | null;
 };
 
 const REQUEST: SendableChatCreate = {
@@ -268,6 +276,29 @@ describe("useEpicSendChatDraft", () => {
     expect(fixture.received[0]?.thread).toBeUndefined();
     expect(fixture.received[0]?.overrideMask).toBeUndefined();
   });
+
+  it.each([
+    { owner: "another owner", team: { id: "team-1", name: "Team" } },
+    { owner: "the same owner", team: null },
+  ])(
+    "holds back, as never sent, only what was pressed for an earlier owner: $owner",
+    async ({ team }) => {
+      onTestFinished(resetHostDirectoryRows);
+      const { fixture, hook } = mount(8, USER_ID, undefined);
+      installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+      const hostOwner = hostOwnerAtPress(HOST_ID);
+      installHostDirectoryRows([sandboxHostEntry(HOST_ID, team)]);
+
+      const failure = await attempt(hook, { ...REQUEST, hostOwner });
+
+      expect(heldBackForNewOwner(failure, hostOwner, HOST_ID)).toBe(
+        team !== null,
+      );
+      expect(fixture.messenger.dispatched).toEqual(
+        team === null ? ["epic.createChat"] : [],
+      );
+    },
+  );
 
   function draftSession(parentChatId: string | null) {
     const { epicId } = REQUEST;

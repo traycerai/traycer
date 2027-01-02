@@ -60,7 +60,7 @@ it.each(["crash", "delete failure"] as const)(
       await b.session.handle.store.getState().recoverUnsentMessage(id, {
         kind: "retry",
         prepare: (dispatch, { settings }) =>
-          dispatch(sendable(MESSAGE_CONTENT), settings),
+          dispatch(sendable(MESSAGE_CONTENT), settings, null),
       }),
     ).toBe(false);
     await act(() => Promise.resolve(next.press("edit")));

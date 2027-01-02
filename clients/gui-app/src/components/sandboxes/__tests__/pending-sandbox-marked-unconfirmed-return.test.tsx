@@ -45,6 +45,31 @@ import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { PendingSandboxSendDispatch } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+
+const shown = vi.hoisted(() => ({ lines: [] as string[] }));
+vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/reportable-error-toast")>()),
+  reportableWarningToast: (line: string) => void shown.lines.push(line),
+}));
+
+/** The sandbox goes to another team while its task's computer prepares the attachment. */
+function changesOwnerWhilePreparing(): void {
+  shown.lines.length = 0;
+  const ownedBy = (id: string, name: string): void =>
+    installHostDirectoryRows([sandboxHostEntry(SANDBOX_HOST, { id, name })]);
+  onTestFinished(resetHostDirectoryRows);
+  ownedBy("team-9", "Acme");
+  mocks.attachPrepare = () => {
+    ownedBy("team-next", "Next");
+    return Promise.resolve({ attached: true });
+  };
+}
 
 /** How long a held check or a lookup that could not tell waits before it asks again. */
 const RETRY_MS = 30_000;
@@ -354,6 +379,20 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
     },
   );
 
+  it("goes back to Drafts once, attached to no team, when its sandbox changes owner meanwhile", async () => {
+    changesOwnerWhilePreparing();
+    const { row, said } = await leftOnTeamSandbox(Date.now());
+
+    await waitFor(() => {
+      expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+    });
+    expect(main.commits).toBe(1);
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    expect(main.raw(row.pendingKey)).toBe("null");
+    expect(mocks.attachTask).not.toHaveBeenCalled();
+    expect(said).not.toHaveBeenCalled();
+  });
+
   it("goes back to Drafts when the task's computer predates the attachment", async () => {
     mocks.attachPrepare = () =>
       Promise.reject(
@@ -455,6 +494,46 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
     },
   );
 
+  it.each(["team-9", "team-next"])(
+    "is attached to no team by a computer that answers after it went back, its sandbox then owned by %s",
+    async (owner) => {
+      onTestFinished(resetHostDirectoryRows);
+      const ownedBy = (id: string): void =>
+        installHostDirectoryRows([
+          sandboxHostEntry(SANDBOX_HOST, { id, name: "Team" }),
+        ]);
+      ownedBy("team-9");
+      const prepared = deferred<{ readonly attached: true }>();
+      let prepares = 0;
+      mocks.attachPrepare = () => {
+        prepares += 1;
+        return prepared.promise;
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const { row } = await leftOnTeamSandbox(Date.now());
+      while (prepares === 0) await act(() => vi.advanceTimersByTimeAsync(1));
+      ownedBy(owner);
+      await act(() =>
+        vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS),
+      );
+      await vi.waitFor(() => {
+        expect(main.raw(row.pendingKey)).toBe("null");
+      });
+      expect(main.commits).toBe(1);
+
+      await act(async () => {
+        prepared.resolve({ attached: true });
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      expect(mocks.attachTask).not.toHaveBeenCalled();
+      expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    },
+  );
+
   it("goes back to Drafts when its task exists but nothing names its sandbox", async () => {
     mocks.taskLookup = "found";
     const row = await seedUnconfirmedMarkedAt(Date.now(), TEAM_TARGET);
@@ -541,6 +620,19 @@ describe("a marked send an older version confirmed before its task was attached"
       expect(createChatCalls()).toHaveLength(0);
     },
   );
+
+  it("goes back to Drafts once, attached to no team, when its sandbox changes owner meanwhile", async () => {
+    changesOwnerWhilePreparing();
+    const { row, said } = await leftConfirmed("unclaimed");
+
+    await waitFor(() => {
+      expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+    });
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    expect(mocks.attachTask).not.toHaveBeenCalled();
+    expect(createChatCalls()).toHaveLength(0);
+    expect(said).not.toHaveBeenCalled();
+  });
 
   it("is delivered only once its task is attached", async () => {
     const checked = deferred<TaskEnvironmentAttachmentResult>();

@@ -23,8 +23,18 @@
  */
 import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   HostClient,
@@ -52,6 +62,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const resolveMocks = vi.hoisted(() => ({
@@ -103,11 +118,17 @@ const TAB_CLIENT = {
     Promise.reject(
       new Error("unexpected request call"),
     )) as HostRequester<HostRpcRegistry>["request"],
-  requestWithOptions: ((method: string, params: unknown) => {
+  requestWithOptions: ((
+    method: string,
+    params: unknown,
+    options: { readonly dispatchSignal?: AbortSignal | null },
+  ) => {
     if (method !== "drafts.putBlob") {
       return Promise.reject(new Error(`unexpected method ${method}`));
     }
     const sha256 = (params as { readonly sha256: string }).sha256;
+    if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+      return Promise.reject(new Error("not sent"));
     clientMocks.putBlobCalls.push(sha256);
     return Promise.resolve(
       clientMocks.ackedHashes.has(sha256)
@@ -728,6 +749,109 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
 
     expect(editUserMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { owner: "changed", team: { id: "team-1", name: "Team" }, sends: 0 },
+    { owner: "is the same", team: null, sends: 1 },
+  ])(
+    "sends $sends edits when its computer's owner $owner during the read",
+    async ({ team, sends }) => {
+      installHostDirectoryRows([sandboxHostEntry("host-1", null)]);
+      const read = Promise.withResolvers<Uint8Array>();
+      resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
+      // The Save ends by sending, or by saying why it did not.
+      const ended = Promise.withResolvers<void>();
+      const told = vi.spyOn(toast, "warning").mockImplementation(() => {
+        ended.resolve();
+        return "told";
+      });
+      onTestFinished(() => told.mockRestore());
+      const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => {
+        ended.resolve();
+        return { clientActionId: "ca-1", messageId: "m-1" };
+      });
+      const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+      const { result } = renderHook(
+        () =>
+          useChatMessageActions(
+            baseInput({
+              dispatchUi,
+              activeInlineEdit: inlineEdit({
+                currentContent: docWithImageAndText(ADDED_IMAGE_HASH, "typing"),
+                initialContent: docWithText("typing"),
+              }),
+              chatActions: fakeChatActions(editUserMessage),
+            }),
+          ),
+        { wrapper },
+      );
+      act(() => result.current.revertOnEdit.onDontRevert());
+      dispatchUi.mockClear();
+      installHostDirectoryRows([sandboxHostEntry("host-1", team)]);
+      await act(async () => {
+        read.resolve(IMAGE_BYTES);
+        await ended.promise;
+      });
+
+      expect(editUserMessage).toHaveBeenCalledTimes(sends);
+      // Nothing closes the editor, so the text typed there stays.
+      if (sends === 0) expect(dispatchUi).not.toHaveBeenCalled();
+      resetHostDirectoryRows();
+    },
+  );
+
+  it.each([
+    { owner: "changed", team: { id: "team-1", name: "Team" }, goes: [] },
+    { owner: "is the same", team: null, goes: [ADDED_IMAGE_HASH] },
+  ])(
+    "uploads an edit's image only when the owner $owner during the read",
+    async ({ team, goes }) => {
+      onTestFinished(() => resetHostDirectoryRows());
+      installHostDirectoryRows([sandboxHostEntry("host-1", null)]);
+      const reading = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<Uint8Array>();
+      imageStoreMocks.getImageBytes.mockImplementation(() => {
+        reading.resolve();
+        return read.promise;
+      });
+      resolveMocks.resolveDraftImageBytes.mockResolvedValue(IMAGE_BYTES);
+      clientMocks.ackedHashes.add(ADDED_IMAGE_HASH);
+      const ended = Promise.withResolvers<void>();
+      const told = vi.spyOn(toast, "warning").mockImplementation(() => {
+        ended.resolve();
+        return "told";
+      });
+      onTestFinished(() => told.mockRestore());
+      const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => {
+        ended.resolve();
+        return { clientActionId: "ca-1", messageId: "m-1" };
+      });
+      const { result } = renderHook(
+        () =>
+          useChatMessageActions(
+            baseInput({
+              activeInlineEdit: inlineEdit({
+                currentContent: docWithImageAndText(ADDED_IMAGE_HASH, "typing"),
+                initialContent: docWithText("typing"),
+              }),
+              chatActions: fakeChatActions(editUserMessage),
+              getDraftBlobBridgeSupported: () => true,
+            }),
+          ),
+        { wrapper },
+      );
+      act(() => result.current.revertOnEdit.onDontRevert());
+      await reading.promise;
+      installHostDirectoryRows([sandboxHostEntry("host-1", team)]);
+      await act(async () => {
+        read.resolve(IMAGE_BYTES);
+        await ended.promise;
+      });
+
+      expect(clientMocks.putBlobCalls).toEqual(goes);
+      expect(editUserMessage).toHaveBeenCalledTimes(goes.length);
+    },
+  );
 
   it("abandons the send when the target message id changes mid-flight", async () => {
     let release: (() => void) | null = null;

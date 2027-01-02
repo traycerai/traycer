@@ -27,6 +27,7 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { UseHostMutationOptions } from "@/hooks/host/use-host-query";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
+  installHostDirectoryRows,
   resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -34,6 +35,7 @@ import {
 // module this file mocks.
 import type { ImageReclaimOutcome } from "@/lib/composer/landing-image-store";
 import { useHostClient } from "@/lib/host";
+import { HOST_OWNER_CHANGED_MESSAGE, pressedHost } from "@/lib/host/host-owner";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   createLandingAttachmentFixture,
@@ -248,6 +250,12 @@ interface OpenDraftToastOptions {
   readonly action: { readonly label: string; readonly onClick: () => void };
 }
 
+const shown = vi.hoisted(() => ({ lines: [] as string[] }));
+vi.mock("@/lib/host/host-owner-notice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/host-owner-notice")>()),
+  tellHostOwnerChanged: () => void shown.lines.push(HOST_OWNER_CHANGED_MESSAGE),
+}));
+
 const { toastMessage } = vi.hoisted(() => ({
   toastMessage:
     vi.fn<
@@ -393,6 +401,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     resetNegotiatedManifests();
     useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
     landingMocks.request.mockReset();
+    shown.lines.length = 0;
     landingMocks.recordMutations.length = 0;
     landingMocks.navigate.mockReset();
     landingMocks.getRequestContextUserId.mockReset();
@@ -924,6 +933,89 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         setupEpicId: send.epicId,
       },
     });
+    queryClient.clear();
+  });
+
+  it.each([
+    { owner: "another", team: { id: "team-1", name: "Team" }, creates: 0 },
+    { owner: "the same", team: null, creates: 1 },
+  ])(
+    "sends the message's text only to the owner it was pressed for ($owner owner)",
+    async ({ team, creates }) => {
+      installHostDirectoryRows([sandboxHostEntry(TEST_HOST_ID, null)]);
+      const pressed = pressedHost(TEST_HOST_ID);
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const queryClient = newQueryClient();
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      installHostDirectoryRows([sandboxHostEntry(TEST_HOST_ID, team)]);
+      act(() => {
+        void result.current.startTaskOnStagedSandbox({
+          draftId: null,
+          owner: null,
+          pressedHost: () => pressed,
+          text: SUBMITTED_PROMPT,
+          hand,
+        });
+      });
+
+      if (creates === 0) {
+        await waitFor(() =>
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+        );
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          { content: MESSAGE_CONTENT },
+        ]);
+        expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+      } else {
+        await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
+        expect(shown.lines).toEqual([]);
+      }
+      expect(hasEpicCreateRequest()).toBe(creates === 1);
+      queryClient.clear();
+    },
+  );
+
+  it("says nothing of a new owner when the message did not go back to a draft", async () => {
+    installHostDirectoryRows([sandboxHostEntry(TEST_HOST_ID, null)]);
+    const pressed = pressedHost(TEST_HOST_ID);
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const giveBack = vi.fn(() => null);
+    act(() => {
+      void result.current.startTaskOnStagedSandbox({
+        draftId: null,
+        owner: null,
+        pressedHost: () => pressed,
+        text: SUBMITTED_PROMPT,
+        hand: (epicId) => {
+          const handed = hand(epicId);
+          return handed === null ? null : { ...handed, giveBack };
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .map(({ state }) => state.status),
+      ).toEqual(["error"]),
+    );
+    await waitFor(() => expect(giveBack).toHaveBeenCalledTimes(1));
+    expect(hasEpicCreateRequest()).toBe(false);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(shown.lines).toEqual([]);
     queryClient.clear();
   });
 

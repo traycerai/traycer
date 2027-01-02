@@ -8,11 +8,25 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hostOwnerChanged, type PressedHost } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
@@ -50,13 +64,15 @@ const fakes = vi.hoisted(() => {
     draftTaskBot:
       vi.fn<(taskId: string, message: unknown) => Promise<ChatDraftTileRef>>(),
     closeChatDraft: vi.fn<(userId: string, id: string) => Promise<undefined>>(),
-    sendDraftOnceReady: vi.fn<(draftId: string, permission: string) => void>(),
+    sendDraftOnceReady:
+      vi.fn<(draftId: string, permission: string, host: PressedHost) => void>(),
     installHostLandingDraft: vi.fn<(input: unknown) => string | null>(),
     openHostLandingDraft: vi.fn<(navigate: unknown, id: string) => boolean>(),
     closeSystemOverlay: vi.fn<() => void>(),
     activateTabIntent: vi.fn<(...args: unknown[]) => boolean>(),
     openInBotsPane: vi.fn<(taskId: string, tab: unknown) => void>(),
     calls: [] as string[],
+    directory: [] as string[],
   };
   function change(): void {
     world.version += 1;
@@ -107,6 +123,20 @@ vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
     },
   };
 });
+
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  // The picker's list, which can be behind the directory itself.
+  useHostDirectoryList: () => ({ data: [] }),
+}));
+
+vi.mock("@/lib/host/runtime", async (load) => ({
+  ...(await load<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    directory: {
+      snapshot: () => fakes.world.directory.map((hostId) => ({ hostId })),
+    },
+  }),
+}));
 
 vi.mock("@/hooks/host/use-composer-surface-host-pin", async () => {
   const { useSyncExternalStore } = await import("react");
@@ -185,6 +215,8 @@ const EDITABLE = [
   task("task-release", "Ship the release", { permissionRole: "owner" }),
   task("task-nightly", "Fix the nightly run", { permissionRole: "editor" }),
 ];
+
+const TEAM = { id: "team-1", name: "Team" };
 
 function botTab(id: string): ChatDraftTileRef {
   return {
@@ -276,6 +308,7 @@ function held<T>() {
 beforeEach(() => {
   const { world } = fakes;
   world.version = 0;
+  world.directory = ["host-a"];
   world.tasks.items = [];
   world.tasks.hasNextPage = false;
   world.tasks.isFetchingNextPage = false;
@@ -758,6 +791,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledWith(
       "bot-draft",
       "full_access",
+      { hostId: "host-a", owner: null },
     );
     expect(fakes.world.calls).toEqual(["ask", "close", "task", "bot"]);
     expect(fakes.world.activateTabIntent.mock.calls[0][1]).toEqual({
@@ -769,6 +803,53 @@ describe("NewBotWindow: sending into a task", () => {
       botTab("bot-draft"),
     );
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { title: "has another owner by then", team: TEAM, changed: true },
+    { title: "has the same owner", team: null, changed: false },
+  ])(
+    "sends for the computer's owner at the press when it $title",
+    async ({ team, changed }) => {
+      installHostDirectoryRows([sandboxHostEntry("host-a", null)]);
+      const saving = held<ChatDraftTileRef>();
+      fakes.world.draftTaskBot.mockReturnValue(saving.promise);
+      await openTask("Look into it");
+      await userEvent.click(sendButton());
+
+      installHostDirectoryRows([sandboxHostEntry("host-a", team)]);
+      await act(() => {
+        saving.resolve(botTab("bot-draft"));
+        return Promise.resolve();
+      });
+
+      expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
+      const [, , host] = fakes.world.sendDraftOnceReady.mock.calls[0];
+      expect(hostOwnerChanged(host.owner, "host-a")).toBe(changed);
+      resetHostDirectoryRows();
+    },
+  );
+
+  it("has no owner to compare when its computer was not known at the press", async () => {
+    fakes.world.directory = [];
+    resetHostDirectoryRows();
+    onTestFinished(resetHostDirectoryRows);
+    const saving = held<ChatDraftTileRef>();
+    fakes.world.draftTaskBot.mockReturnValue(saving.promise);
+    await openTask("Look into it");
+    await userEvent.click(sendButton());
+
+    installHostDirectoryRows([sandboxHostEntry("host-a", TEAM)]);
+    await act(() => {
+      saving.resolve(botTab("bot-draft"));
+      return Promise.resolve();
+    });
+
+    expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledExactlyOnceWith(
+      "bot-draft",
+      "auto",
+      { hostId: "host-a", owner: null },
+    );
   });
 
   it("waits for the task to be read when Send is pressed early, then sends once", async () => {
@@ -979,6 +1060,7 @@ describe("NewBotWindow: sending into a new task", () => {
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledWith(
       "landing-draft",
       "auto",
+      { hostId: "host-a", owner: null },
     );
     expect(fakes.world.closeSystemOverlay).toHaveBeenCalledOnce();
     expect(fakes.world.openHostLandingDraft.mock.calls[0][1]).toBe(

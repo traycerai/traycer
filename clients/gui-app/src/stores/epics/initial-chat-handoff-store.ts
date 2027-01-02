@@ -14,6 +14,7 @@ import {
   type EpicCreateIntentSummary,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
+import { pressedHost, type HostOwnerRead } from "@/lib/host/host-owner";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -122,6 +123,8 @@ export interface TaskOpening {
 export type OpeningFollowUpDeliveryPolicy = "after_turn" | "after_safe_point";
 
 export interface TaskFollowUp {
+  /** Who owned the chat's computer at the press. Absent on older queues. */
+  readonly hostOwner?: HostOwnerRead | null;
   readonly settings?: ChatRunSettings;
   readonly content?: JsonContent;
   /** Older queues used the opening message's billing choice. */
@@ -142,7 +145,15 @@ export interface TaskFollowUp {
 
 export interface InitialChatHandoff extends InitialChatHandoffScope {
   readonly opening?: TaskOpening;
+  /** Who owned `hostId` at the press. Absent on older records. */
+  readonly hostOwner?: HostOwnerRead | null;
   readonly followUps?: readonly TaskFollowUp[];
+  /**
+   * The opening was held back for its computer's new owner and never goes out.
+   * `"kept"`: it is in the chat as "Not sent", and only its follow-ups are
+   * left. `"saving"`: that could not be saved yet.
+   */
+  readonly notSent?: "saving" | "kept";
   readonly key: string;
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
@@ -198,6 +209,8 @@ export interface InitialChatHandoff extends InitialChatHandoffScope {
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
   readonly opening?: TaskOpening;
+  /** Who owned `hostId` at the press; read now when left out. */
+  readonly hostOwner?: HostOwnerRead | null;
   /**
    * Client-generated chat id. Lets the renderer pre-populate the canvas tab
    * and dispatch chat-stream subscribes optimistically before the host's
@@ -268,6 +281,11 @@ interface InitialChatHandoffStore {
     handoff: InitialChatHandoff,
     clientActionIds: readonly string[],
   ) => void;
+  /** Answers whether that is saved; while it isn't, asking again retries. */
+  markNotSent: (
+    handoff: InitialChatHandoff,
+    notSent: "saving" | "kept",
+  ) => boolean;
   markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
   markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
   markSending: (
@@ -663,6 +681,10 @@ const handoffState: StateCreator<
                 ...(input.accountContext === undefined
                   ? {}
                   : { accountContext: input.accountContext }),
+                hostOwner:
+                  input.hostOwner === undefined
+                    ? pressedHost(input.hostId).owner
+                    : input.hostOwner,
                 settings: input.settings,
                 worktreeIntent: input.worktreeIntent,
                 ...(input.workspaceBindings === undefined
@@ -799,6 +821,31 @@ const handoffState: StateCreator<
           next.set(key, nextIds);
           return { settledFollowUpIds: next };
         });
+      },
+      markNotSent: (handoff, notSent) => {
+        const marked = () => {
+          const stored = readStoredHandoff(handoff);
+          return (
+            stored?.messageId === handoff.messageId &&
+            stored.notSent === notSent
+          );
+        };
+        if (handoff.notSent === notSent && marked()) return true;
+        try {
+          updateHandoff(set, handoff, (current) => {
+            if (current !== handoff) return null;
+            if (current.notSent === notSent) return current;
+            // It is back unsent, so no answer is coming for it.
+            const status =
+              notSent === "saving" && current.status === "sending"
+                ? "waitingChat"
+                : current.status;
+            return { ...current, notSent, status };
+          });
+        } catch {
+          // This window goes by its memory, and storage is read back below.
+        }
+        return marked();
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
@@ -1135,6 +1182,14 @@ export function isOpeningPendingConsume(
 ): boolean {
   const key = handoff === null ? null : settledFollowUpKey(handoff);
   return key !== null && state.pendingConsumeKeys.has(key);
+}
+
+/** Whether only the opening's follow-ups, if any, are left to settle. */
+export function isOpeningSettled(
+  state: Pick<InitialChatHandoffStore, "pendingConsumeKeys">,
+  handoff: InitialChatHandoff | null,
+): boolean {
+  return handoff?.notSent === "kept" || isOpeningPendingConsume(state, handoff);
 }
 
 /**
@@ -2132,6 +2187,7 @@ function sameMessageCarryOver(
   readonly followUps?: readonly TaskFollowUp[];
   readonly opening?: TaskOpening;
   readonly createdAt?: number;
+  readonly hostOwner?: HostOwnerRead | null | undefined;
 } {
   if (
     previous === null ||
@@ -2143,6 +2199,8 @@ function sameMessageCarryOver(
     return {};
   return {
     createdAt: previous.createdAt,
+    // The press is the first one's, even where it kept no owner.
+    hostOwner: previous.hostOwner,
     ...(previous.followUps === undefined
       ? {}
       : { followUps: previous.followUps }),

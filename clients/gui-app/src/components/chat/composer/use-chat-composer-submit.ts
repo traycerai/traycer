@@ -28,6 +28,8 @@ import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
 import { parkReconnectDraft } from "@/hooks/chats/reconnect-draft-return";
+import { pressedHost, type HostOwnerRead } from "@/lib/host/host-owner";
+import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import {
   type QueuedMessageStages,
   QueuedMessageStagesContext,
@@ -185,6 +187,7 @@ function stopDisposition(
 export type ComposerFilesSupply = (
   content: JsonContent,
   press: WritePress,
+  hostOwner: HostOwnerRead | null,
   toSideChat: boolean,
 ) => Promise<MessageFilesOutcome> | null;
 
@@ -344,6 +347,8 @@ export interface ChatComposerSideChatInput {
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
   /** The prompt with the command token stripped; may be empty (bare `/btw`). */
   readonly content: JsonContent;
+  /** Who owned the chat's computer at the press. */
+  readonly hostOwner: HostOwnerRead | null;
   readonly files: SuppliedFiles;
   readonly settings: ChatRunSettings;
   /** The person's own pick where `settings` stand in for it. */
@@ -411,6 +416,7 @@ interface PendingSteerConflict {
   readonly draftStillCurrent: () => boolean;
   readonly automaticAccount: ComposerSubmitAccount | null;
   readonly press: WritePress;
+  readonly hostOwner: HostOwnerRead | null;
   // The submit INTENT only - deliberately NOT the resolved `deliveryPolicy`. The
   // policy is re-resolved from the CURRENT connection/turn state at confirmation
   // time (see `onRestart`), so a host reconnect/downgrade or turn-end while the
@@ -669,6 +675,7 @@ export function useChatComposerSubmit(
     readonly afterStop?: LocalStop;
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
+    readonly hostOwner: HostOwnerRead | null;
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
@@ -1041,11 +1048,12 @@ export function useChatComposerSubmit(
         resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
         automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
+        hostOwner: pressedHost(targetHostId).owner,
         source,
         account: null,
         press: takeWritePress(),
       };
-      const { submittedAt, press, automaticAccount } = sendPress;
+      const { submittedAt, press, automaticAccount, hostOwner } = sendPress;
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -1104,10 +1112,13 @@ export function useChatComposerSubmit(
         // captured predicate would send the prompt and clear the composer
         // against a block that is already in force. Same reason the deferred
         // staged-conflict continuation reads the ref.
-        if (submitBlockedRef.current(toolbar)) {
+        const stillSends = (): boolean => {
+          if (!submitBlockedRef.current(toolbar))
+            return !stoppedForNewOwner(hostOwner, targetHostId);
           noteRefusedSubmit("after-attachments");
-          return;
-        }
+          return false;
+        };
+        if (!stillSends()) return;
         // Typing during an image read changes the revision and can trigger
         // another preparation pass. Read the live document here so clearing
         // the editor after a send cannot discard those edits.
@@ -1247,6 +1258,7 @@ export function useChatComposerSubmit(
                 command: sideChat.command,
                 browserAnnotations: liveAnnotationRecords,
                 content: sideChat.rest,
+                hostOwner,
                 files,
                 settings,
                 historyOverride: picked,
@@ -1288,6 +1300,7 @@ export function useChatComposerSubmit(
         });
         const sendInput: ChatComposerSubmitInput = {
           submittedAt,
+          hostOwner,
           content: submittedContent,
           files,
           contentText: liveContentText,
@@ -1348,6 +1361,7 @@ export function useChatComposerSubmit(
               },
               automaticAccount,
               press,
+              hostOwner,
               content: submittedContent,
               files,
               contentText: liveContentText,
@@ -1531,7 +1545,12 @@ export function useChatComposerSubmit(
             return;
           }
           const supplied = hasFiles
-            ? await supplyFiles(editorContent, press, sideChatPreflight)
+            ? await supplyFiles(
+                editorContent,
+                press,
+                hostOwner,
+                sideChatPreflight,
+              )
             : null;
           const files =
             supplied === null ? NO_FILES : suppliedOrTold(supplied, "message");
@@ -1859,6 +1878,7 @@ export function useChatComposerSubmit(
       if (
         finalizeSend(
           {
+            hostOwner: pendingConflict.hostOwner,
             content: pendingConflict.content,
             files: pendingConflict.files,
             contentText: pendingConflict.contentText,

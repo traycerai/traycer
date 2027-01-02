@@ -1,5 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
@@ -49,6 +66,12 @@ vi.mock("@/lib/host/runtime", () => ({
   getHostBindingSnapshot: () => ({
     directory: { getLocalHostId: hostRuntimeMocks.getLocalHostId },
   }),
+}));
+
+const shown = vi.hoisted(() => ({ lines: [] as string[] }));
+vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/reportable-error-toast")>()),
+  reportableWarningToast: (line: string) => void shown.lines.push(line),
 }));
 
 const EPIC_ID = "epic-side-chat";
@@ -133,6 +156,7 @@ function baseArgs(overrides: Partial<StartSideChatArgs>): StartSideChatArgs {
     epicId: EPIC_ID,
     tabId: TAB_ID,
     hostId: HOST_ID,
+    hostOwner: null,
     userId: USER_ID,
     sourceChatId: SOURCE_CHAT_ID,
     sourceChatTitle: "",
@@ -197,6 +221,23 @@ describe("startSideChat", () => {
   });
 
   describe("a non-empty question", () => {
+    it.each([null, threadOf("bot-1")])(
+      "keeps the computer's owner with the waiting question and its create",
+      (thread) => {
+        const recorder = createChatRecorder();
+        const hostOwner = { kind: "user", id: USER_ID } as const;
+        startSideChat(
+          baseArgs({ createChat: recorder.createChat, hostOwner, thread }),
+        );
+        const { request } = recorder.calls[0];
+        expect(request.hostOwner).toEqual(hostOwner);
+        expect(
+          selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope)
+            ?.hostOwner,
+        ).toEqual(hostOwner);
+      },
+    );
+
     it("notes no model for a side chat the host refused", () => {
       const recorder = createChatRecorder();
       startSideChat(
@@ -281,7 +322,11 @@ describe("startSideChat", () => {
         files: [file],
         held: [file],
       });
-      const outcome = await computer.supply(content, testWritePress().press);
+      const outcome = await computer.supply(
+        content,
+        testWritePress().press,
+        null,
+      );
       if (outcome.kind !== "supplied") throw new Error("not supplied");
       const recorder = createChatRecorder();
 
@@ -515,6 +560,7 @@ describe("startSideChat", () => {
       expect(request).toEqual({
         epicId: EPIC_ID,
         hostId: HOST_ID,
+        hostOwner: null,
         parentId: BOT_CHAT_ID,
         title: "Side - why is it slow?",
         chatId: request.chatId,
@@ -794,6 +840,40 @@ describe("startSideChat", () => {
 
       await expect(started?.created).resolves.toBe(false);
     });
+
+    it.each([
+      { left: "never left", mayHaveDispatched: false },
+      { left: "may have left", mayHaveDispatched: true },
+    ])(
+      "is false for a new owner, and a create that $left",
+      async ({ mayHaveDispatched }) => {
+        shown.lines.length = 0;
+        onTestFinished(resetHostDirectoryRows);
+        installHostDirectoryRows([
+          sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" }),
+        ]);
+        const recorder = createChatRecorder();
+        const started = startSideChat(
+          baseArgs({
+            createChat: recorder.createChat,
+            hostOwner: { kind: "user", id: USER_ID },
+          }),
+        );
+        recorder.calls[0].onError(
+          new HostRequestAbortedError({
+            method: "epic.createChat",
+            message: "Withdrawn before dispatch",
+            requestId: "held-back",
+            mayHaveDispatched,
+          }),
+        );
+
+        await expect(started?.created).resolves.toBe(false);
+        expect(shown.lines).toEqual(
+          mayHaveDispatched ? [] : [HOST_OWNER_CHANGED_MESSAGE],
+        );
+      },
+    );
 
     it("is true when the fork's recoverable refusal is followed by a success without history", async () => {
       const recorder = createChatRecorder();

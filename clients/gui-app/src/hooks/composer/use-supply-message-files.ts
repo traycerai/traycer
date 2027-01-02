@@ -5,6 +5,7 @@ import {
   usePutFileBlob,
 } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import type { WritePress } from "@/hooks/use-write-press";
+import type { HostOwnerRead } from "@/lib/host/host-owner";
 import {
   readDeviceFile,
   supplyMessageFiles,
@@ -32,6 +33,7 @@ export type SupplyFiles = (
 export type ChatFilesSupply = (
   content: JsonContent,
   press: WritePress,
+  hostOwner: HostOwnerRead | null,
 ) => Promise<MessageFilesOutcome>;
 
 /** The step every message takes before it goes out (`supplyMessageFiles`). */

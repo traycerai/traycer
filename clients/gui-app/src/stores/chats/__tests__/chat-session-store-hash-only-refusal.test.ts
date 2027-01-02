@@ -7,7 +7,21 @@
  */
 import { windowedSnapshotWith } from "./request-test-support";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueuedManagedCommandItem,
@@ -582,7 +596,7 @@ describe("a resent message refused for its missing image", () => {
         .recoverUnsentMessage(original.messageId, {
           kind: "retry",
           prepare: (dispatch, { settings }) =>
-            dispatch(sendable(hashOnlyContent(hash)), settings),
+            dispatch(sendable(hashOnlyContent(hash)), settings, null),
         }),
     ).toBe(true);
     expect(target.sent).toHaveLength(2);
@@ -717,7 +731,7 @@ describe("a resent message refused for its missing image", () => {
         .recoverUnsentMessage(original.messageId, {
           kind: "retry",
           prepare: (dispatch, { settings }) =>
-            dispatch(sendable(inline.content), settings),
+            dispatch(sendable(inline.content), settings, null),
         }),
     ).toBe(true);
     expect(target.sent[2]).toMatchObject({
@@ -756,7 +770,7 @@ describe("a resent message refused for its missing image", () => {
       await target.handle.store.getState().recoverUnsentMessage(messageId, {
         kind: "retry",
         prepare: (dispatch, { settings }) =>
-          dispatch(sendable(unsent), settings),
+          dispatch(sendable(unsent), settings, null),
       }),
     ).toBe(true);
     reconnect(target);
@@ -768,7 +782,7 @@ describe("a resent message refused for its missing image", () => {
       await target.handle.store.getState().recoverUnsentMessage(messageId, {
         kind: "retry",
         prepare: (dispatch, { settings }) =>
-          dispatch(sendable(unsent), settings),
+          dispatch(sendable(unsent), settings, null),
       }),
     ).toBe(true);
 
@@ -796,6 +810,96 @@ describe("a resent message refused for its missing image", () => {
     await vi.waitFor(() => expect(recoveries()).toEqual([]));
     expectUnsent(target, messageId);
     expect(target.sent).toHaveLength(2);
+  });
+
+  it("has one copy, in the chat, when that could not be saved again", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const { clientActionId, messageId } = await retryLostImage(target, hash);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    const write = localStorage.setItem.bind(localStorage);
+    const refused: string[] = [];
+    const save = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (!key.startsWith(persistKey(STORE_KEYS.unsentMessages))) {
+          write(key, value);
+          return;
+        }
+        refused.push(key);
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    onTestFinished(() => save.mockRestore());
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    await vi.waitFor(() => expect(refused).not.toEqual([]));
+    save.mockRestore();
+
+    const state = target.handle.store.getState();
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.lastCopyPrompts).toEqual({});
+    expect(readUnsentMessage(messageId)).not.toBeNull();
+  });
+});
+
+describe("an image sent again after its computer got another owner", () => {
+  const OWNER_LINE =
+    "This computer has a new owner, so your message wasn't sent.";
+
+  async function refusedThenMoved(sends: number) {
+    const hash = await seedConfirmedImage();
+    installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+    onTestFinished(() => resetHostDirectoryRows());
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const sent = Array.from({ length: sends }, () =>
+      sendHashOnlyMessage(target, hash),
+    );
+    for (const { clientActionId } of sent)
+      rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const state = () => target.handle.store.getState();
+    await vi.waitFor(() => expect(state().hashOnlyRecoveries).toEqual({}));
+    expect(target.sent).toHaveLength(sends);
+    return { state, ids: sent.map(({ messageId }) => messageId) };
+  }
+
+  it("stays in the chat as not sent, with its folders, and so does the one behind it", async () => {
+    const key: WorktreeStagingKey = {
+      surface: "owner",
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      ownerKind: "chat",
+      ownerId: CHAT_ID,
+    };
+    const folders: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    useWorktreeIntentStagingStore.getState().setIntent(key, folders);
+    onTestFinished(() =>
+      useWorktreeIntentStagingStore.getState().resetForTests(),
+    );
+    const { state, ids } = await refusedThenMoved(2);
+
+    expect(ids.map((id) => readUnsentMessage(id)?.reason)).toEqual([
+      OWNER_LINE,
+      OWNER_LINE,
+    ]);
+    expect(readUnsentMessage(ids[0])?.worktreeIntent).toEqual(folders);
+    expect(readStagedWorktreeIntent(key)).toBeNull();
+    expect(state().failedSendRestoration).toBeNull();
+    expect(state().lastCopyPrompts).toEqual({});
   });
 });
 

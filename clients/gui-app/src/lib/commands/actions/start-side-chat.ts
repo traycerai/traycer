@@ -1,3 +1,4 @@
+import type { HostOwnerRead } from "@/lib/host/host-owner";
 import { v4 as uuidv4 } from "uuid";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -33,6 +34,10 @@ import {
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  heldBackForNewOwner,
+  tellHostOwnerChanged,
+} from "@/lib/host/host-owner-notice";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -91,6 +96,8 @@ export interface StartSideChatArgs {
   readonly tabId: string;
   /** The source tab's bound host, which the side chat is bound to for life. */
   readonly hostId: string;
+  /** Who owned `hostId` when the question was pressed. */
+  readonly hostOwner: HostOwnerRead | null;
   readonly userId: string;
   readonly sourceChatId: string;
   /** The source's RAW stored title (`""` when untitled), for the fallback. */
@@ -174,6 +181,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
   if (hasMessage) {
     const saved = registerInitialChatHandoff({
       ...scope,
+      hostOwner: args.hostOwner,
       chatId,
       content: args.content,
       browserAnnotations: args.browserAnnotations,
@@ -237,6 +245,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
         ? {
             epicId: args.epicId,
             hostId: args.hostId,
+            hostOwner: args.hostOwner,
             parentId: args.sourceChatId,
             title,
             chatId,
@@ -252,6 +261,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
         : {
             epicId: args.epicId,
             hostId: args.hostId,
+            hostOwner: args.hostOwner,
             parentId: thread.botChatId,
             title,
             chatId,
@@ -348,6 +358,9 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
               );
           }
           settleCreated(false);
+          // The composer kept the question.
+          if (heldBackForNewOwner(error, args.hostOwner, args.hostId))
+            tellHostOwnerChanged();
         },
       },
     );

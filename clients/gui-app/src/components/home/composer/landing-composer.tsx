@@ -1,3 +1,5 @@
+import { pressedHost } from "@/lib/host/host-owner";
+import { stagedSandboxOwner } from "@/lib/sandboxes/sandbox-owner-change";
 import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import { toast } from "sonner";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
@@ -3296,6 +3298,7 @@ function ComputerLandingComposer(
             draftId: draftId ?? createdUnboundDraftIdRef.current,
             onCreated: captureSetupTaskOrigin(staged),
             owner: sandboxOwner,
+            pressedHost: () => scope?.host,
             text,
             hand: (epicId, taskHostId) => {
               const sentDraftId = draftId ?? createdUnboundDraftIdRef.current;
@@ -3439,6 +3442,7 @@ function ComputerLandingComposer(
           toolbar,
           owner,
           settled,
+          pressedHost: scope?.host,
           worktreeWait: scope?.answer?.worktreeWait,
           said: scope?.answer?.said,
         });
@@ -3622,6 +3626,7 @@ function ComputerLandingComposer(
       };
       return {
         press,
+        host: pressedHost(placement.hostId),
         stopDeadline: currentLandingDeadline(),
         stagedSource,
         auth: admissionAuth,
@@ -3709,10 +3714,11 @@ function ComputerLandingComposer(
       const pressed = retryPressedDraft(ownerId);
       if (pressed === null) return null;
       const namedHost = pressed.draft?.namedHostId ?? null;
-      const pressedHost = namedHost ?? placementPin.readResolvedHostId();
+      const placedHost = namedHost ?? placementPin.readResolvedHostId();
       const selection = surfaceSelection(windowSurfaceKey);
       return {
         press,
+        host: pressedHost(stage.createdHostId),
         auth: retry.auth,
         signIn: press.signIn,
         accountId: retry.account,
@@ -3738,7 +3744,7 @@ function ComputerLandingComposer(
             retryDraftStillOpen(pressed, liveDraft) &&
             liveNamedHost === namedHost &&
             (liveNamedHost ?? placementPin.readResolvedHostId()) ===
-              pressedHost &&
+              placedHost &&
             (namedHost !== null ||
               surfaceSelection(windowSurfaceKey) === selection)
           );
@@ -3858,6 +3864,7 @@ function ComputerLandingComposer(
             runtime: source,
             content: editorRef.current.getJSON(),
             hostId: resolvedHostId,
+            pressedHost: authority.host,
             toolbar: liveSubmitToolbar(toolbarStore),
             slashCatalog: pickerStore.getState().knownSlashCommands,
             worktreeWait: authority.answer?.worktreeWait,
@@ -4126,6 +4133,7 @@ function ComputerLandingComposer(
         ) {
           check = attempt({
             ...liveAdmission.current.captureManualAuthority(true),
+            host: original.host,
             answer: original.answer,
           });
           accepted = await run(check, true);
@@ -4417,7 +4425,8 @@ function ComputerLandingComposer(
     toolbarStore,
     ready: canSubmit,
     dictating,
-    send: () => void handleSubmit(undefined, undefined),
+    send: (host) =>
+      void handleSubmit(undefined, { ...captureManualAuthority(true), host }),
   });
 
   useLayoutEffect(() => {
@@ -4463,8 +4472,18 @@ function ComputerLandingComposer(
       );
       const captured = retry ?? captureManualAuthority(false);
       const issueSignIn = captured.press.signIn;
+      const { createdHostId } = stage;
       const authority = {
         ...captured,
+        // The press was for the sandbox as it was chosen, before it existed.
+        ...(retry === null
+          ? {
+              host: {
+                hostId: createdHostId,
+                owner: stagedSandboxOwner(stage, signedInUserId()),
+              },
+            }
+          : {}),
         freshStagedSend: false,
         current: () => current() && captured.current(),
         issueCurrent: () =>

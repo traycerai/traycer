@@ -186,6 +186,19 @@ export function keepUnsentMessage(message: UnsentMessage): boolean {
 }
 
 /**
+ * {@link keepUnsentMessage} for a message whose source is still saved
+ * elsewhere: one that could not be saved here leaves no row, so the source
+ * stays its only copy.
+ */
+export function moveToUnsentMessages(message: UnsentMessage): boolean {
+  if (keepUnsentMessage(message)) return true;
+  const { messageId } = message;
+  if (useUnsentMessageStore.getState().unsavedIds.has(messageId))
+    dropUnsentMessages([messageId]);
+  return false;
+}
+
+/**
  * The folders the message was to run in, or `null` once its chat has moved to
  * another computer: it then runs in the folders the chat has there.
  */

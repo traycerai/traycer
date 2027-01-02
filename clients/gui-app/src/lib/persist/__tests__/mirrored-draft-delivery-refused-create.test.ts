@@ -3,7 +3,8 @@ import {
   OTHER,
   sentNewBot,
 } from "./mirrored-draft-delivery-refused-create.fixture";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { DesktopStateTestBridge } from "./desktop-state-test-bridge";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -41,6 +42,7 @@ it("puts a refused new bot's message, settings and folder in the box at once and
 
   o.refuse();
 
+  expect(o.backs()).toBe(1);
   expect(o.box()).toMatchObject(sent);
   const reopened = useNewConversationModalOpenStore.getState().request;
   expect(reopened).toMatchObject(request);
@@ -177,9 +179,11 @@ it.each([
     o.typeInBox(OTHER);
 
     o.refuse();
+    expect(o.backs()).toBe(0);
     driver.start();
     await driver.saved;
     await o.main.flush();
+    await vi.waitFor(() => expect(o.backs()).toBe(1));
 
     expect(o.box()?.content).toEqual(composerDoc(OTHER));
     expect(o.drafts()).toHaveLength(1);
@@ -236,3 +240,105 @@ it.each([
     expect(content).not.toContain("not confirmed after reconnect");
   },
 );
+
+it.each([
+  { session: "goes on", again: "never", backs: 1 },
+  { session: "ended before the refusal", again: "before", backs: 0 },
+  { session: "ended before the save", again: "after", backs: 0 },
+])(
+  "saves the refused message to Drafts once, and says so only in the session it was sent in: it $session",
+  async ({ again, backs }) => {
+    const o = await sentNewBot(PICKED_AT_SEND);
+    const driver = await o.saveDisplaced();
+    o.typeInBox(OTHER);
+    if (again === "before") await o.signInAgain();
+    o.refuse();
+    if (again === "after") await o.signInAgain();
+    driver.start();
+    await driver.saved;
+    await o.main.flush();
+    await new Promise((done) => setImmediate(done));
+    await o.main.flush();
+
+    expect(o.drafts()).toHaveLength(1);
+    expect(JSON.stringify(o.drafts())).toContain("fix the login bug");
+    expect(o.backs()).toBe(backs);
+  },
+);
+
+it("tells the window that was refused once the account's other window has saved the message to Drafts", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  const sibling = await o.openSibling();
+  o.typeInBox(OTHER);
+  // The sibling asks for the message's lock first.
+  sibling.start();
+  o.refuse();
+  await Promise.resolve();
+  driver.start();
+  expect(o.backs()).toBe(0);
+
+  await vi.waitFor(() => expect(o.backs()).toBe(1));
+  expect(o.drafts()).toEqual([]);
+  expect(JSON.stringify(sibling.drafts())).toContain("fix the login bug");
+  await o.main.flush();
+  expect(o.backs()).toBe(1);
+});
+
+it("tells nothing when the person clears the drafts before any window has saved the message", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  o.typeInBox(OTHER);
+  o.refuse();
+  await o.main.service.clear({ requestId: "clear-before-save" });
+  driver.start();
+  await o.main.flush();
+  await new Promise((done) => setImmediate(done));
+
+  expect(o.mainForgotIt()).toBe(true);
+  expect(o.backs()).toBe(0);
+  expect(o.drafts()).toEqual([]);
+});
+
+it("tells nothing once main has taken a clear that this window has not heard of", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  const sibling = await o.openSibling();
+  o.typeInBox(OTHER);
+  o.refuse();
+  sibling.start();
+  await vi.waitFor(() => expect(sibling.drafts()).toHaveLength(1));
+  await o.main.flush();
+  const taken = o.main.bridge.currentClearRevision() + 1;
+  const clears = vi
+    .spyOn(DesktopStateTestBridge.prototype, "currentClearRevision")
+    .mockReturnValue(taken);
+  onTestFinished(() => clears.mockRestore());
+  driver.start();
+  await new Promise((done) => setImmediate(done));
+
+  expect(o.mainForgotIt()).toBe(true);
+  expect(o.backs()).toBe(0);
+});
+
+it("tells the window that was refused when the account's other window saved the message first", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const sibling = await o.openSibling();
+  o.typeInBox(OTHER);
+  await o.main.flush();
+  expect(sibling.returns()).toBe("displaced");
+  sibling.start();
+  await vi.waitFor(() => expect(sibling.drafts()).toHaveLength(1));
+  await o.main.flush();
+  expect(o.backs()).toBe(0);
+
+  o.refuse();
+
+  expect(o.backs()).toBe(1);
+  expect(o.box()?.content).toEqual(composerDoc(OTHER));
+  await o.main.flush();
+  expect(o.backs()).toBe(1);
+  expect(o.drafts()).toEqual([]);
+  expect(sibling.drafts()).toHaveLength(1);
+  expect(JSON.stringify(sibling.drafts())).toContain("fix the login bug");
+});

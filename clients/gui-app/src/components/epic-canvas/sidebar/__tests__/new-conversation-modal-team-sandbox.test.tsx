@@ -59,6 +59,12 @@ import {
   HostRpcError,
   HostTransportFailureError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -128,7 +134,7 @@ const imageStore = vi.hoisted(() => ({
 }));
 /** One toast the person was shown, in the order it was shown. */
 interface ShownToast {
-  readonly via: "toast" | "error" | "info";
+  readonly via: "toast" | "error" | "info" | "warning";
   readonly message: string;
 }
 
@@ -170,6 +176,10 @@ vi.mock("sonner", async (importOriginal) => {
         },
         info: (message: string): string => {
           toastLog.push({ via: "info", message });
+          return message;
+        },
+        warning: (message: string): string => {
+          toastLog.push({ via: "warning", message });
           return message;
         },
       },
@@ -242,6 +252,8 @@ function usablePlacement(): PlacementTargetShape {
     client: {
       getActiveHostId: () => "host-a",
       request: (method, payload) => testState.hostRequest(method, payload),
+      requestWithOptions: (method, payload) =>
+        testState.hostRequest(method, payload),
     },
     hostLabel: "Studio Mac",
     isPinned: false,
@@ -313,6 +325,8 @@ const testState = vi.hoisted(() => ({
       client: {
         getActiveHostId: () => "host-a",
         request: (method: string, payload: unknown) =>
+          testState.hostRequest(method, payload),
+        requestWithOptions: (method: string, payload: unknown) =>
           testState.hostRequest(method, payload),
       },
       hostLabel: "Studio Mac",
@@ -659,6 +673,8 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 const stubHostClient = {
   request: (method: string, payload: unknown): Promise<unknown> =>
+    testState.hostRequest(method, payload),
+  requestWithOptions: (method: string, payload: unknown): Promise<unknown> =>
     testState.hostRequest(method, payload),
   getActiveHostId: () => "host-a",
   getRequestContext: () => null,
@@ -2296,9 +2312,10 @@ describe("new-conversation modal's team send on the client that serves the task"
     rig.dispose();
   });
 
-  async function sendFrom(
+  async function openFrom(
     sessionClient: HostClient<HostRpcRegistry>,
     heldPost: Promise<TaskEnvironmentAttachmentResult>,
+    beforeOpen: () => void,
   ): Promise<AttachmentAuthFixture> {
     const fixture = await createAttachmentAuthBinding(heldPost, []);
     useAuthStore.getState().setSignedIn(
@@ -2310,6 +2327,7 @@ describe("new-conversation modal's team send on the client that serves the task"
       { userId: "modal-user", username: "Modal User" },
       [],
     );
+    beforeOpen();
     render(
       <EpicSessionHostClientContext.Provider value={sessionClient}>
         <HostRuntimeContext.Provider value={fixture.binding}>
@@ -2318,13 +2336,65 @@ describe("new-conversation modal's team send on the client that serves the task"
       </EpicSessionHostClientContext.Provider>,
       { wrapper: QueryWrapper },
     );
+    act(() => testState.installEditor?.());
+    return fixture;
+  }
+
+  async function sendFrom(
+    sessionClient: HostClient<HostRpcRegistry>,
+    heldPost: Promise<TaskEnvironmentAttachmentResult>,
+  ): Promise<AttachmentAuthFixture> {
+    const fixture = await openFrom(sessionClient, heldPost, () => undefined);
     act(() => {
-      testState.installEditor?.();
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
       testState.bodySubmit?.();
     });
     return fixture;
   }
+
+  it.each([
+    { to: "the team's computer", hostId: "host-a", staged: false },
+    { to: "its sandbox, already made,", hostId: "made-host", staged: true },
+  ])(
+    "keeps the message and says why when $to changes owner during the attachment",
+    async ({ hostId, staged }) => {
+      const ownedBy = (id: string, name: string): void =>
+        installHostDirectoryRows([sandboxHostEntry(hostId, { id, name })]);
+      onTestFinished(resetHostDirectoryRows);
+      toastLog.length = 0;
+      rig.prepareAnswer.current = () => {
+        ownedBy("team-next", "Next");
+        return Promise.resolve({ prepared: true });
+      };
+      const fixture = await openFrom(
+        rig.computerClient,
+        Promise.resolve({ kind: "ok" }),
+        () => ownedBy("team-9", "Acme"),
+      );
+      act(() => {
+        if (staged) {
+          const stages = useStagedSandboxStore.getState();
+          stages.stage(SANDBOX_SURFACE, TEAM_SANDBOX);
+          stages.report(SANDBOX_SURFACE, { createdHostId: hostId });
+        }
+        testState.bodySubmit?.();
+      });
+      await waitFor(() => expect(toastLog).toHaveLength(1));
+      await waitFor(() => expect(testState.bodySubmitting).toBe(false));
+
+      expect(toastLog).toEqual([
+        { via: "warning", message: HOST_OWNER_CHANGED_MESSAGE },
+      ]);
+      expect(rig.frames).toEqual(["epic.attachEnvironment"]);
+      expect(
+        fixture.authnCalls.filter(({ kind }) => kind === "attach"),
+      ).toEqual([]);
+      expect(draftSurvived()).toBe(true);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(testState.createChat).not.toHaveBeenCalled();
+      expect(testState.onSubmitted).not.toHaveBeenCalled();
+    },
+  );
 
   const ATTACH_CALL = {
     kind: "attach",
@@ -2334,6 +2404,36 @@ describe("new-conversation modal's team send on the client that serves the task"
       environmentId: MODAL_TEAM_ENVIRONMENT.environmentId,
     },
   } as const;
+
+  it("still opens a terminal, which sends no message, when its sandbox changes owner during the attachment", async () => {
+    onTestFinished(resetHostDirectoryRows);
+    toastLog.length = 0;
+    rig.prepareAnswer.current = () => {
+      installHostDirectoryRows([
+        sandboxHostEntry("made-host", { id: "team-next", name: "Next" }),
+      ]);
+      return Promise.resolve({ prepared: true });
+    };
+    const fixture = await openFrom(
+      rig.computerClient,
+      Promise.resolve({ kind: "ok" }),
+      () => undefined,
+    );
+    act(() => {
+      const stages = useStagedSandboxStore.getState();
+      stages.stage(SANDBOX_SURFACE, TEAM_SANDBOX);
+      stages.report(SANDBOX_SURFACE, { createdHostId: "made-host" });
+    });
+    act(() => testState.openTerminalInstead?.());
+
+    await waitFor(() => {
+      expect(onlyPendingSend()).toMatchObject({
+        request: { kind: "terminal" },
+      });
+    });
+    expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+    expect(toastLog).toEqual([]);
+  });
 
   it("attaches the owner's task on their sign-in, then hands the draft to the sandbox", async () => {
     const held = deferred<TaskEnvironmentAttachmentResult>();

@@ -53,6 +53,7 @@ import {
 } from "./landing-composer-real-actions-harness";
 import * as actionsModule from "@/components/home/hooks/use-landing-composer-actions";
 import { sendDraftOnceReady } from "@/hooks/composer/use-send-once-ready";
+import { pressedHost } from "@/lib/host/host-owner";
 import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -429,7 +430,7 @@ describe("a message another window asked to send", () => {
     expect(createEpic).not.toHaveBeenCalled();
 
     // The composer's own permission is supervised.
-    sendDraftOnceReady(DRAFT_ID, "full_access");
+    sendDraftOnceReady(DRAFT_ID, "full_access", pressedHost(null));
     await advance(0);
 
     expect(createEpic).toHaveBeenCalledTimes(1);

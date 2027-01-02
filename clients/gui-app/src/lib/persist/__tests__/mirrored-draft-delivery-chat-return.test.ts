@@ -359,6 +359,66 @@ it.each([
   },
 );
 
+it("keeps a message held back for its computer's new owner in its chat, not in Drafts, when a newer draft has its box and no pane shows it", async () => {
+  const { main, ledger, renderer } = await start();
+  const { composer, port, session } = renderer;
+  const [directory, transport, unsent, landing, takes] = await Promise.all([
+    import("@/lib/sandboxes/__tests__/sandbox-host-directory-fixture"),
+    import("@traycer/protocol/host-transport/dispatch-lifetime"),
+    import("@/stores/chats/unsent-message-store"),
+    import("@/stores/home/landing-draft-store"),
+    import("@/lib/epics/held-chat-draft-takes"),
+  ]);
+  const ownedBy = (team: { id: string; name: string } | null): void =>
+    directory.installHostDirectoryRows([
+      directory.sandboxHostEntry(target.hostId, team),
+    ]);
+  ownedBy(null);
+  cleanup.push(directory.resetHostDirectoryRows);
+  const drafts = composer.useComposerDraftStore.getState();
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+  const messageId = dispatchCaptured(renderer);
+  const frame = session.sent.find((action) => action.kind === "send");
+  const withdrawal =
+    frame === undefined ? undefined : transport.hostWithdrawal(frame);
+  if (frame === undefined || withdrawal === undefined)
+    throw new Error("expected a Send the writer can withdraw");
+  transport.awaitHostHandoff(withdrawal);
+  drafts.replaceDraft(address, editedContent, null);
+  composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const stop = takes.startHeldChatDraftTakes({ clientFor: () => null });
+  cleanup.push(stop);
+
+  ownedBy({ id: "team-1", name: "Team" });
+  expect(transport.hostDispatchIsCurrent(frame)).toBe(false);
+  await vi.waitFor(
+    async () => {
+      await main.flush();
+      expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+    },
+    { interval: 5 },
+  );
+  ledger.clock.advance(1_000);
+  await main.flush();
+
+  expect(
+    Object.values(unsent.useUnsentMessageStore.getState().messages),
+  ).toMatchObject([
+    {
+      messageId,
+      content: MESSAGE_CONTENT,
+      reason: "This computer has a new owner, so your message wasn't sent.",
+    },
+  ]);
+  expect(landing.useLandingDraftStore.getState().drafts).toEqual([]);
+  expect(session.handle.store.getState().failedSendRestoration).toBeNull();
+  expect(composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+});
+
 it("restores a refused chat draft while the already loaded ledger is unreadable", async () => {
   const { main, ledger, renderer } = await start();
   renderer.composer.useComposerDraftStore

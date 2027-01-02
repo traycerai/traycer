@@ -6,30 +6,29 @@ import {
   planAttachmentsByHash,
 } from "@/lib/composer/attachments-by-hash";
 import {
+  guardedBlobClient,
   putDraftBlobs,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import type { HostRpcRegistry } from "@/lib/host";
+import { stagedSandboxOwnerChanged } from "@/lib/sandboxes/sandbox-owner-change";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
-/** `client`, sending only while the account that queued the message is signed in. */
+/** `client`, sending only while the message's account and sandbox owner last. */
 export function queueOwnerBlobClient(
   client: HostClient<HostRpcRegistry>,
   ownerUserId: string | null,
+  stage: Pick<StagedSandbox, "createdHostId" | "target">,
 ): DraftBlobClient {
-  return {
-    request: (method, params) =>
-      sendsAsQueueOwner(client, ownerUserId)
-        ? client.request(method, params)
-        : Promise.reject(new Error("Queued send account changed")),
-    requestWithOptions: (method, params, options) =>
-      sendsAsQueueOwner(client, ownerUserId)
-        ? client.requestWithOptions(method, params, options)
-        : Promise.reject(new Error("Queued send account changed")),
-  };
+  return guardedBlobClient(
+    client,
+    () =>
+      sendsAsQueueOwner(client, ownerUserId) &&
+      !stagedSandboxOwnerChanged(stage),
+  );
 }
 
 /** Delivery adds these as inline images, and one inline image inlines them all. */
@@ -58,7 +57,7 @@ export function useEarlyImageUpload(
   client: HostClient<HostRpcRegistry> | null,
 ): void {
   const { content, userId } = send;
-  const hostId = stage.createdHostId;
+  const { createdHostId: hostId, target } = stage;
   const applying =
     stage.target.kind === "new" &&
     stage.target.configuration.kind === "personal" &&
@@ -82,7 +81,7 @@ export function useEarlyImageUpload(
     if (plan.hasInlineHashedNode) return;
     void putDraftBlobs(
       hostId,
-      queueOwnerBlobClient(client, userId),
+      queueOwnerBlobClient(client, userId, { createdHostId: hostId, target }),
       plan.eligible,
       userId,
     ).catch((error: unknown) => {
@@ -90,5 +89,14 @@ export function useEarlyImageUpload(
         error: describeLogError(error),
       });
     });
-  }, [applying, captured, client, content, createVersion, hostId, userId]);
+  }, [
+    applying,
+    captured,
+    client,
+    content,
+    createVersion,
+    hostId,
+    target,
+    userId,
+  ]);
 }

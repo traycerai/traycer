@@ -1,3 +1,5 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -83,6 +85,7 @@ import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { messageFiles } from "@/lib/composer/message-files";
 import {
   installHostDirectoryRows,
+  resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -421,7 +424,10 @@ type FakePlacementClient = {
   readonly requestWithOptions: (
     method: string,
     params: { readonly sha256: string },
-    options: { readonly signal: AbortSignal | undefined },
+    options: {
+      readonly signal: AbortSignal | undefined;
+      readonly dispatchSignal?: AbortSignal | null;
+    },
   ) => Promise<unknown>;
 };
 
@@ -454,8 +460,17 @@ function makePlacementTarget(
       getActiveHostId: () => hostId,
       request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
       requestWithOptions: vi.fn(
-        (method: string, params: { readonly sha256: string }) => {
+        (
+          method: string,
+          params: { readonly sha256: string },
+          options: {
+            readonly signal: AbortSignal | undefined;
+            readonly dispatchSignal?: AbortSignal | null;
+          },
+        ) => {
           if (method !== "drafts.putBlob") return Promise.resolve({});
+          if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+            return Promise.reject(new Error("not sent"));
           testState.putBlobCalls.push({ sha256: params.sha256, hostId });
           return new Promise<{ readonly ok: boolean }>((resolve) => {
             (testState.putBlobResponse ??= []).push(resolve);
@@ -1183,6 +1198,83 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content,
     ).not.toEqual(typed);
+  });
+
+  describe("when its computer changes owner during the upload", () => {
+    const PERSONAL = sandboxHostEntry(HOST_ID, null);
+    const TEAM = sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" });
+    afterEach(() => resetHostDirectoryRows());
+
+    async function sendAcross(row: typeof PERSONAL): Promise<void> {
+      installHostDirectoryRows([PERSONAL]);
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 2 },
+      });
+      imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+      renderModal(byHashImageDoc("first"));
+      act(() => {
+        testState.bodySubmit?.();
+      });
+      await waitFor(() => {
+        expect(testState.putBlobCalls).toHaveLength(1);
+      });
+      installHostDirectoryRows([row]);
+      await act(async () => {
+        releaseOldestPutBlob(true);
+        await flushMicrotasks();
+      });
+    }
+
+    it("creates nothing, keeps the draft with its image, and says why", async () => {
+      await sendAcross(TEAM);
+      expect(
+        await screen.findAllByText(HOST_OWNER_CHANGED_MESSAGE),
+      ).toHaveLength(1);
+      expect(testState.createRequests).toEqual([]);
+      expect(testState.onSubmitted).not.toHaveBeenCalled();
+      expect(testState.editor?.getJSON()).toEqual(byHashImageDoc("first"));
+
+      // Sending again is the person's own press, for the owner now.
+      await submitAndSettle();
+      expect(testState.createRequests).toHaveLength(1);
+    });
+
+    it.each([TEAM, PERSONAL])(
+      "uploads an image still being read only to the same owner",
+      async (row) => {
+        installHostDirectoryRows([PERSONAL]);
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.createChat": { major: 1, minor: 2 },
+        });
+        const reading = Promise.withResolvers<void>();
+        const read = Promise.withResolvers<Uint8Array>();
+        imageStoreMocks.getImageBytes.mockImplementation(() => {
+          reading.resolve();
+          return read.promise;
+        });
+        renderModal(byHashImageDoc("first"));
+        act(() => {
+          testState.bodySubmit?.();
+        });
+        await reading.promise;
+        installHostDirectoryRows([row]);
+        await act(async () => {
+          read.resolve(IMAGE_BYTES);
+          await flushMicrotasks();
+        });
+        if (row === TEAM)
+          await screen.findAllByText(HOST_OWNER_CHANGED_MESSAGE);
+        else
+          await waitFor(() => expect(testState.putBlobCalls).toHaveLength(1));
+        expect(testState.putBlobCalls).toHaveLength(row === TEAM ? 0 : 1);
+        expect(testState.createRequests).toEqual([]);
+      },
+    );
+
+    it("creates the chat when the owner is the same", async () => {
+      await sendAcross(PERSONAL);
+      expect(testState.createRequests).toHaveLength(1);
+    });
   });
 
   it("leaves a replacement draft unsent when the host deletes the pressed draft during preparation", async () => {

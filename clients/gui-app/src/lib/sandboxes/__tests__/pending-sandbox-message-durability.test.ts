@@ -382,7 +382,9 @@ describe("returnPendingSandboxMessage into an existing chat's composer, when the
     async ({ change }) => {
       const release = await holdOwnedMessage();
       const pending = usePendingSandboxSendStore;
-      expect(pending.getState().beginReturn(SEND_ID, false, null)).toBe(true);
+      expect(pending.getState().beginReturn(SEND_ID, false, null, false)).toBe(
+        true,
+      );
       // The composer commit lands, then the process ends before the removal.
       const remove = pending.getState().remove;
       try {
@@ -417,7 +419,9 @@ describe("returnPendingSandboxMessage into an existing chat's composer, when the
   it("keeps independently typed identical text and its selection when no claim was saved", async () => {
     const release = await holdOwnedMessage();
     expect(
-      usePendingSandboxSendStore.getState().beginReturn(SEND_ID, false, null),
+      usePendingSandboxSendStore
+        .getState()
+        .beginReturn(SEND_ID, false, null, false),
     ).toBe(true);
     const selection = { from: 2, to: 4 };
     useComposerDraftStore

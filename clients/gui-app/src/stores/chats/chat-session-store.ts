@@ -47,6 +47,8 @@ import {
   currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import { heldBackAnswer } from "@/lib/chats/held-back-message";
+import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   acknowledgeDesktopDraftRestore,
@@ -584,6 +586,14 @@ import {
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { hostRunsOlderTraycer } from "@/lib/host/older-host";
+import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerAtPress,
+  hostOwnerChanged,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
+import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
+import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type {
   ChatKind,
   ChatRevisionedHistoryFact,
@@ -1505,6 +1515,8 @@ export interface InterviewDeliveryRetryIdentity {
 }
 
 export interface PendingChatAction {
+  /** For a message: who owned this computer when the person pressed Send. */
+  readonly hostOwner?: HostOwnerRead | null | undefined;
   /** Local to one typed attempt. A later press can reuse both wire ids. */
   readonly withdrawal?: AbortController;
   readonly clientActionId: string;
@@ -1775,6 +1787,8 @@ export interface EditUserMessageInput {
   // checked-by-default "Also revert N artifacts" opt-out). Ignored when
   // revertFileChanges is false.
   readonly revertArtifacts: boolean;
+  /** Who owned this computer when the edit was saved; read now when left out. */
+  readonly hostOwner?: HostOwnerRead | null | undefined;
 }
 
 export interface AcceptedChatAction {
@@ -3126,6 +3140,8 @@ export interface ChatSessionState extends ChatEventFacts {
             dispatch: (
               content: SendableContent,
               settings: ChatRunSettings,
+              /** Who owned this computer at the press; `undefined` reads it now. */
+              hostOwner: HostOwnerRead | null | undefined,
             ) => boolean,
             message: UnsentMessage,
           ) => boolean | Promise<boolean>;
@@ -3169,6 +3185,7 @@ export interface ChatSessionState extends ChatEventFacts {
    * `epic.createChat`'s `initialMessage`, so the same message never double-runs.
    */
   sendSeededUserMessage: (input: {
+    readonly hostOwner?: HostOwnerRead | null | undefined;
     readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
     readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
     readonly deliveryPolicy?: ChatQueueDeliveryPolicy;
@@ -6336,9 +6353,16 @@ function buildChatSessionStore(
       input.pending.restore?.draftDeliveries !== undefined
     )
       settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    retireUnsentAction(input.set, clientActionId);
+  };
+
+  const retireUnsentAction = (
+    set: ChatSessionSetState,
+    clientActionId: string,
+  ): void => {
     forgetSentPictures(options, { clientActionId });
     retireSweptEvidence(clientActionId);
-    input.set((state) => ({
+    set((state) => ({
       pendingActions: withoutPendingAction(
         state.pendingActions,
         clientActionId,
@@ -6365,18 +6389,32 @@ function buildChatSessionStore(
     return live !== null && live.submittedAt === submittedAt;
   };
 
+  /** The frames that carry what the person wrote, or said. */
+  const carriesMessage = (frame: ChatOwnerActionFrame): boolean =>
+    frame.kind === "send" || frame.kind === "editUserMessage";
+
+  /** Gives back a message no transport has taken; set with the store. */
+  let returnToPresser: (pending: PendingChatAction) => void = () => undefined;
+  let withdrawForNewOwner: () => void = () => undefined;
+  let unsubscribeHostOwner: (() => void) | null = null;
+
   const guardedActionFrame = (
     input: SendActionInput,
     pending: PendingChatAction,
   ): ChatOwnerActionFrame => {
     // Losing access alone cannot recall a submitted action.
+    const sends = carriesMessage(input.frame);
     const typed = input.frame.kind === "send" && !pending.spoken;
-    if (!typed && input.transportIsCurrent === undefined) return input.frame;
+    if (!sends && input.transportIsCurrent === undefined) return input.frame;
     const { clientActionId, submittedAt } = pending;
     return withHostWithdrawal(
       guardHostDispatch({ ...input.frame }, () => {
         if (typed && !stillPending(input.get, clientActionId, submittedAt))
           return false;
+        if (hostOwnerChanged(pending.hostOwner, options.hostId)) {
+          queueMicrotask(() => returnToPresser(pending));
+          return false;
+        }
         if (input.transportIsCurrent?.() !== false) return true;
         // The scheduler drops the frame unsent. Settle the expired account
         // write outside its queue scan so a subscriber cannot end the stream.
@@ -6400,9 +6438,13 @@ function buildChatSessionStore(
     input: SendActionInput,
     worktreeWriteLifetime: AccountWriteLifetime,
   ): PendingChatAction => {
+    if (carriesMessage(input.frame))
+      unsubscribeHostOwner ??= subscribeAnyHostRowChanged(() =>
+        withdrawForNewOwner(),
+      );
     return {
       ...input.pending,
-      ...(input.frame.kind === "send" && !input.pending.spoken
+      ...(carriesMessage(input.frame)
         ? { withdrawal: new AbortController() }
         : {}),
       restore:
@@ -6414,12 +6456,23 @@ function buildChatSessionStore(
     };
   };
 
+  /** The owner a message was pressed under; a press that names none is now. */
+  const ownerForSend = ({
+    pending,
+    frame,
+  }: SendActionInput): HostOwnerRead | null | undefined =>
+    pending.hostOwner === undefined && carriesMessage(frame)
+      ? hostOwnerAtPress(options.hostId)
+      : pending.hostOwner;
+
   const sendAction = (input: SendActionInput): string | null => {
     if (!canSendInput(input)) return null;
     const client = streamClient;
     if (client === null) return null;
     const submissionEpoch = connectionEpoch;
+    const hostOwner = ownerForSend(input);
     const submissionIsCurrent = (): boolean =>
+      !hostOwnerChanged(hostOwner, options.hostId) &&
       input.transportIsCurrent?.() !== false &&
       (input.requiresConnectionGrant !== true ||
         (streamClient === client &&
@@ -6459,7 +6512,10 @@ function buildChatSessionStore(
             ),
             worktreeWriteLifetime,
           };
-    const pending = stampPendingAction(input, worktreeWriteLifetime);
+    const pending = {
+      ...stampPendingAction(input, worktreeWriteLifetime),
+      hostOwner,
+    };
     const publishPending = () => {
       input.set((state) => ({
         unconfirmedSendActionIds: withoutUnconfirmedSend(
@@ -8874,6 +8930,7 @@ function buildChatSessionStore(
           // document. A retry rebuilt from the restore document delivered
           // the prompt with the annotation screenshot silently missing.
           wireContent: frame.content,
+          hostOwner: input.hostOwner,
           submittedAt: input.submittedAt ?? Date.now(),
           afterMessageId: placementState.messages.at(-1)?.messageId,
           createdAt: sentAt,
@@ -8915,6 +8972,7 @@ function buildChatSessionStore(
     const resendPending = (
       send: PendingChatAction,
       source: "speech" | "manual",
+      pressedBy: HostOwnerRead | null | undefined,
     ): boolean => {
       const client = streamClient;
       const original = resendableContent(send);
@@ -8923,8 +8981,16 @@ function buildChatSessionStore(
       const { clientActionId } = send;
       if (get().pendingActions[clientActionId] !== send) return false;
       const submittedAt = source === "manual" ? Date.now() : send.submittedAt;
-      const withdrawal = source === "manual" ? new AbortController() : null;
-      if (withdrawal !== null) {
+      const withdrawal = new AbortController();
+      if (source === "speech") {
+        // Said once and lost: from here it is a message that may have arrived.
+        set((state) => ({
+          pendingActions: {
+            ...state.pendingActions,
+            [clientActionId]: { ...send, resent: true, withdrawal },
+          },
+        }));
+      } else {
         send.withdrawal?.abort();
         set((state) => ({
           pendingActions: {
@@ -8932,6 +8998,11 @@ function buildChatSessionStore(
             [clientActionId]: {
               ...send,
               submittedAt,
+              // The person pressed Retry, so the owner then is the one meant.
+              hostOwner:
+                pressedBy === undefined
+                  ? hostOwnerAtPress(options.hostId)
+                  : pressedBy,
               resent: true,
               withdrawal,
             },
@@ -8956,11 +9027,22 @@ function buildChatSessionStore(
               worktreeIntent: send.restoreWorktreeIntent,
               browserAnnotations: [...restoreAnnotationsOf(restore)],
             },
-            () =>
-              source === "speech" ||
-              stillPending(get, clientActionId, submittedAt),
+            () => {
+              // It may have arrived the first time, so nothing says it did not.
+              const live = pendingActionForId(
+                get().pendingActions,
+                clientActionId,
+              );
+              // The chat has settled it since, or a later Retry took over.
+              if (live === null || live.submittedAt !== submittedAt)
+                return false;
+              if (!hostOwnerChanged(live.hostOwner, options.hostId))
+                return true;
+              queueMicrotask(() => returnToPresser(live));
+              return false;
+            },
           ),
-          withdrawal?.signal,
+          withdrawal.signal,
         ),
       );
       if (stillPending(get, clientActionId, submittedAt))
@@ -8968,7 +9050,7 @@ function buildChatSessionStore(
           options,
           { clientActionId, messageId: original.messageId },
           wireContent,
-          withdrawal?.signal,
+          withdrawal.signal,
         );
       armUnconfirmedSendDeadline({ get, set }, clientActionId, submittedAt);
       return true;
@@ -8978,7 +9060,13 @@ function buildChatSessionStore(
       messageId: string,
       content: SendableContent,
       settings: ChatRunSettings,
-      resent: boolean,
+      {
+        resent,
+        hostOwner,
+      }: {
+        readonly resent: boolean;
+        readonly hostOwner: HostOwnerRead | null | undefined;
+      },
     ): boolean => {
       const live = get();
       if (
@@ -8996,12 +9084,13 @@ function buildChatSessionStore(
           !pending.spoken &&
           pending.connectionEpoch === live.connectionEpoch &&
           unconfirmedSendActionIdsOf(live).has(pending.clientActionId) &&
-          resendPending(pending, "manual")
+          resendPending(pending, "manual", hostOwner)
         );
       }
       const message = readUnsentMessage(messageId);
       if (message === null) return false;
       const sent = dispatchMessage({
+        hostOwner,
         originalSentAt: message.sentAt,
         clientActionId: message.unconfirmedActionId ?? uuidv4(),
         messageId,
@@ -9111,8 +9200,12 @@ function buildChatSessionStore(
         if (action.kind === "retry") {
           if (saved?.editing) return false;
           return action.prepare(
-            (content, settings) =>
-              current() && sendUnsent(messageId, content, settings, true),
+            (content, settings, hostOwner) =>
+              current() &&
+              sendUnsent(messageId, content, settings, {
+                resent: true,
+                hostOwner,
+              }),
             offer,
           );
         }
@@ -9157,12 +9250,16 @@ function buildChatSessionStore(
     };
 
     /**
-     * Leaves a message in the chat as "Not sent". Main lets go of the draft it
-     * holds for the send only once this copy is saved.
+     * Leaves a message in the chat as "Not sent". It keeps its folders, so the
+     * ones its action put back leave the composer: the next message must not
+     * run in them. Main lets go of the draft it holds for the send only once
+     * this copy is saved.
      */
     const keepUnsent = (
+      clientActionId: string | null,
       send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
-    ): void => {
+    ): boolean => {
+      if (clientActionId !== null) releaseStagingRevisionFor(clientActionId);
       const saved = keepUnsentMessage({
         ...send,
         userId: options.userId,
@@ -9171,6 +9268,7 @@ function buildChatSessionStore(
         chatId: options.chatId,
       });
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
+      return saved;
     };
 
     /** {@link settingsPaidNow}, as an open view of this chat shows who pays. */
@@ -9194,14 +9292,14 @@ function buildChatSessionStore(
      */
     const spokenWhileAway = new Map<
       string,
-      Pick<SendChatSessionMessageInput, "content" | "settings">
+      Pick<SendChatSessionMessageInput, "content" | "settings" | "hostOwner">
     >();
     const keepSpokenMessage = (
       input: SendChatSessionMessageInput,
       retry: "resume" | "manual",
     ): void => {
       const messageId = uuidv4();
-      keepUnsent({
+      keepUnsent(null, {
         messageId,
         content: input.content,
         spoken: true,
@@ -9214,22 +9312,39 @@ function buildChatSessionStore(
         deliveryPolicy: input.deliveryPolicy,
         worktreeIntent: null,
         sentAt: Date.now(),
-        reason: null,
+        reason: hostOwnerChanged(input.hostOwner, options.hostId)
+          ? HOST_OWNER_CHANGED_MESSAGE
+          : null,
       });
       const { transcriptBaselineEpoch, connectionEpoch } = get();
       if (
         retry === "resume" &&
         (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch)
       ) {
-        spokenWhileAway.set(messageId, input);
+        spokenWhileAway.set(messageId, {
+          ...input,
+          hostOwner:
+            input.hostOwner === undefined
+              ? hostOwnerAtPress(options.hostId)
+              : input.hostOwner,
+        });
       }
     };
     const sendSpokenWhileAway = (): void => {
       for (const [messageId, said] of spokenWhileAway) {
+        if (hostOwnerChanged(said.hostOwner, options.hostId)) {
+          const kept = readUnsentMessage(messageId);
+          if (kept !== null)
+            keepUnsentMessage({ ...kept, reason: HOST_OWNER_CHANGED_MESSAGE });
+          continue;
+        }
         const settings = paidByChatNow(said.settings);
         // While who pays is not known, it stays for the person to retry.
         if (settings !== null)
-          sendUnsent(messageId, said.content, settings, false);
+          sendUnsent(messageId, said.content, settings, {
+            resent: false,
+            hostOwner: said.hostOwner,
+          });
       }
       spokenWhileAway.clear();
     };
@@ -9248,22 +9363,28 @@ function buildChatSessionStore(
     const keepUnsentSend = (
       send: PendingChatAction,
       reason: string | null,
-    ): void => {
+    ): boolean => {
       const message = recoverableSend(send, reason);
-      if (message !== null) keepUnsent(message);
+      return message !== null && keepUnsent(send.clientActionId, message);
     };
 
-    /** The same for a resent message whose image recovery was given up. */
-    const keepUnsentRecovery = (
+    /** The same for one that may have arrived: Retry asks under its own id. */
+    const keepUnconfirmed = (send: PendingChatAction): void => {
+      const message = recoverableSend(send, null);
+      if (message !== null)
+        keepUnsent(send.clientActionId, {
+          ...message,
+          unconfirmedActionId: send.clientActionId,
+        });
+    };
+
+    /** The same for a message held by its recovery record. */
+    const keepRecovery = (
       recovery: HashOnlyRecoveryState,
       reason: string,
-    ): boolean => {
-      if (
-        recovery.resent !== true ||
-        !draftWriteStillCurrent(recovery.lifetime)
-      )
-        return false;
-      keepUnsent({
+    ): boolean =>
+      draftWriteStillCurrent(recovery.lifetime) &&
+      keepUnsent(recovery.clientActionId, {
         messageId: recovery.messageId,
         content: recovery.wireContent,
         restoreContent: recovery.restore.content,
@@ -9277,8 +9398,6 @@ function buildChatSessionStore(
         sentAt: recovery.sentAt,
         reason,
       });
-      return true;
-    };
 
     /**
      * What was said and the host had not recorded when this session ends,
@@ -9287,18 +9406,15 @@ function buildChatSessionStore(
      */
     const keepUnrecordedSpeech = (): void => {
       const { pendingActions, acceptedActions, messageDelivery } = get();
-      const unrecorded = [
-        ...Object.values(pendingActions).filter(
-          (send) => send.spoken === true && !send.messageConfirmedByHost,
-        ),
-        ...Object.values(acceptedActions).flatMap((accepted) =>
-          accepted.confirmedByHost ? [] : (accepted.spokenSend ?? []),
-        ),
-      ];
-      for (const send of unrecorded) {
-        if (!messageDeliveryNames(messageDelivery, send.messageId)) {
-          keepUnsentSend(send, null);
-        }
+      const unnamed = (send: PendingChatAction): boolean =>
+        !messageDeliveryNames(messageDelivery, send.messageId);
+      Object.values(pendingActions)
+        .filter((send) => send.spoken === true && !send.messageConfirmedByHost)
+        .filter(unnamed)
+        .forEach(keepUnconfirmed);
+      for (const accepted of Object.values(acceptedActions)) {
+        const send = accepted.confirmedByHost ? undefined : accepted.spokenSend;
+        if (send !== undefined && unnamed(send)) keepUnsentSend(send, null);
       }
     };
 
@@ -9310,11 +9426,20 @@ function buildChatSessionStore(
      */
     const settleLostSends = (lost: LostSends | undefined): void => {
       if (lost === undefined) return;
+      for (const send of lost.unconfirmed) {
+        retireSweptEvidence(send.clientActionId);
+        keepUnconfirmed(send);
+      }
       for (const send of lost.unsent) {
         retireSweptEvidence(send.clientActionId);
         keepUnsentSend(send, null);
       }
-      for (const send of lost.resent) resendPending(send, "speech");
+      for (const send of lost.resent) {
+        if (hostOwnerChanged(send.hostOwner, options.hostId)) {
+          keepUnconfirmed(send);
+          retireUnsentAction(set, send.clientActionId);
+        } else resendPending(send, "speech", undefined);
+      }
     };
 
     const returnReconciledDraftSends = (
@@ -16752,13 +16877,15 @@ function buildChatSessionStore(
       // A prompt the host's delivery view names is recorded, not lost: the view
       // hands it back itself, so stashing it would be a second copy.
       const delivery = state.messageDelivery;
+      // A held sandbox send is its own copy, and returns by itself.
+      const restoration = state.failedSendRestoration;
       for (const source of unrecordedPromptSources({
-        restoration: messageDeliveryNames(
-          delivery,
-          state.failedSendRestoration?.messageId ?? null,
-        )
-          ? null
-          : state.failedSendRestoration,
+        restoration:
+          restoration === null ||
+          messageDeliveryNames(delivery, restoration.messageId) ||
+          pendingSandboxMessageOwnsAction(restoration.clientActionId)
+            ? null
+            : restoration,
         actions: Object.values(state.pendingActions).filter(
           (action) =>
             !(
@@ -16772,7 +16899,9 @@ function buildChatSessionStore(
         ),
         // Delivery can remove text-only entries. Keep annotated entries even
         // after delivery because the notice never showed their sidecars.
-        lastCopies: Object.values(state.lastCopyPrompts),
+        lastCopies: Object.values(state.lastCopyPrompts).filter(
+          (copy) => !pendingSandboxMessageOwnsAction(copy.clientActionId),
+        ),
         chatNoun: chatNounNow(),
         // An edit to a queued prompt still in custody: not handed back, and
         // not yet answered for both frames, so this store is the only holder
@@ -17125,9 +17254,25 @@ function buildChatSessionStore(
       const state = get();
       if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
         return;
-      const alreadyRecorded =
-        messageDeliveryNames(state.messageDelivery, recovery.messageId) ||
-        keepUnsentRecovery(recovery, reason);
+      const heldBack =
+        (reason === HOST_OWNER_CHANGED_MESSAGE ||
+          hostOwnerChanged(recovery.hostOwner, options.hostId)) &&
+        !pendingSandboxMessageOwnsAction(recovery.clientActionId) &&
+        // A draft main has put back already is the message's one copy.
+        peekMainDraftHandBack(recovery.messageId, recovery.clientActionId) ===
+          null;
+      const hostHasIt = messageDeliveryNames(
+        state.messageDelivery,
+        recovery.messageId,
+      );
+      const staysInChat =
+        !hostHasIt &&
+        (recovery.resent === true || heldBack) &&
+        draftWriteStillCurrent(recovery.lifetime);
+      // A row that could not be saved still shows here, so nothing else does.
+      if (staysInChat)
+        keepRecovery(recovery, heldBack ? HOST_OWNER_CHANGED_MESSAGE : reason);
+      const alreadyRecorded = hostHasIt || staysInChat;
       const mainDisplaced =
         !alreadyRecorded &&
         recovery.restore.draftDeliveries !== undefined &&
@@ -17260,6 +17405,77 @@ function buildChatSessionStore(
     };
 
     /**
+     * A message whose computer changed owner before any transport took it
+     * stays in the chat as "Not sent". The text of an edit is still in its
+     * editor, and a held sandbox send returns by itself.
+     */
+    returnToPresser = (held) => {
+      const { clientActionId, messageId, restore } = held;
+      // An opening message holds its words in `restore` alone.
+      const pending = {
+        ...held,
+        wireContent: held.wireContent ?? restore?.content ?? null,
+      };
+      if (get().pendingActions[clientActionId] !== held) return;
+      if (pending.action === "editUserMessage") {
+        // Its text never left the open edit, which takes changes again.
+        const stagingKey: WorktreeStagingKey = {
+          surface: "owner",
+          hostId: options.hostId,
+          epicId: options.epicId,
+          ownerKind: "chat",
+          ownerId: options.chatId,
+        };
+        if (stagedWorktreeIntentAwaitsDispatchFrom(stagingKey, clientActionId))
+          recordStagedRevisionFor(
+            pending,
+            restoreStagedWorktreeIntent(pending, stagingKey),
+          );
+        retireUnsentAction(set, clientActionId);
+        tellHostOwnerChanged();
+        return;
+      }
+      const answer = heldBackAnswer({
+        hasWords: restore !== null || pending.spoken === true,
+        mayHaveArrived: pending.resent === true,
+      });
+      const recovery =
+        answer !== "return" || pending.spoken === true
+          ? null
+          : recoveryOf(pending, messageId, restore, HOST_OWNER_CHANGED_MESSAGE);
+      if (recovery === null) {
+        if (answer === "unconfirmed") keepUnconfirmed(pending);
+        if (answer === "return")
+          keepUnsentSend(pending, HOST_OWNER_CHANGED_MESSAGE);
+        retireUnsentAction(set, clientActionId);
+        return;
+      }
+      set((state) => ({
+        hashOnlyRecoveries: {
+          ...state.hashOnlyRecoveries,
+          [clientActionId]: recovery,
+        },
+      }));
+      retireUnsentAction(set, clientActionId);
+      abandonHashOnlyRecovery(recovery, HOST_OWNER_CHANGED_MESSAGE, false);
+    };
+
+    /** A write can wait in the relay after its check. Withdraw it there too. */
+    withdrawForNewOwner = () => {
+      for (const pending of Object.values(get().pendingActions)) {
+        const { withdrawal } = pending;
+        if (
+          withdrawal === undefined ||
+          !hostHandoffPending(withdrawal.signal) ||
+          !hostOwnerChanged(pending.hostOwner, options.hostId)
+        )
+          continue;
+        withdrawal.abort();
+        returnToPresser(pending);
+      }
+    };
+
+    /**
      * The silent half of the hash-only refusal path: re-inline the refused
      * content and send it once more, carrying its bytes.
      *
@@ -17369,6 +17585,7 @@ function buildChatSessionStore(
           // The marker that makes this the LAST attempt: a second refusal of
           // this record surfaces instead of retrying again.
           hashOnlyRetry: true,
+          hostOwner: recovery.hostOwner,
           submittedAt: recovery.submittedAt,
           afterMessageId: recovery.afterMessageId,
           ...(recovery.resent === true ? { resent: true } : {}),
@@ -17615,9 +17832,6 @@ function buildChatSessionStore(
             "The message was not accepted.",
           ),
         );
-        // The message keeps its folders; the composer's next one must not run
-        // in them.
-        releaseStagingRevisionFor(frame.clientActionId);
         // The row says it; the host's own notice for it would say it again.
         suppressNoticeAfterDispatch(frame.clientActionId);
         return "unsent";
@@ -21688,6 +21902,7 @@ function buildChatSessionStore(
             sentContentHashes: null,
             restoreWorktreeIntent: input.worktreeIntent,
             displayWorktreeIntent: input.worktreeIntent,
+            hostOwner: input.hostOwner,
             messageConfirmedByHost: false,
             // The DISPATCHED context, not a default. A Team-billed first
             // message that strands would otherwise report that it was going
@@ -21844,6 +22059,7 @@ function buildChatSessionStore(
             deliveryPolicy: null,
             hashOnlyRetry: false,
             wireContent: null,
+            hostOwner: input.hostOwner,
             createdAt: Date.now(),
           },
           pendingUserMessage: null,
@@ -23290,6 +23506,7 @@ function buildChatSessionStore(
         transcripts?.dispose();
         clearSuppressedNotices();
         unsubscribeSweptObserver();
+        unsubscribeHostOwner?.();
         stickySweptByAction.clear();
         steersAwaitingAck.clear();
         savedSecrets.dispose();
@@ -25115,6 +25332,8 @@ export function disposingForIdentityTeardown(run: () => void): void {
  */
 export interface SendChatSessionMessageInput {
   readonly submittedAt?: number | undefined;
+  /** Who owned this computer at the press; read now when left out. */
+  readonly hostOwner?: HostOwnerRead | null | undefined;
   /** A waiting row already has an identity, before its first wire dispatch. */
   readonly parkedIdentity?: SentChatMessageAction & {
     readonly timestamp: number;
@@ -25156,6 +25375,7 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
  */
 interface HashOnlyRecoveryState {
   readonly submittedAt?: number | undefined;
+  readonly hostOwner?: HostOwnerRead | null | undefined;
   readonly afterMessageId?: string | undefined;
   /** `PendingChatAction.resent` of the refused send, kept by its retry. */
   readonly resent?: true;
@@ -25316,18 +25536,34 @@ function hashOnlyRetryForRejection(
     return null;
   }
   if (pending.action !== "send") return null;
-  const restore = pending.restore;
-  const messageId = pending.messageId;
-  if (restore === null || messageId === null) return null;
   // The memo said this host held these digests and it does not. Drop those
   // claims BEFORE the re-inline, so the resolver actually goes looking for
   // bytes instead of the gate trusting the same wrong answer on the way out.
-  invalidateDraftBlobConfirmations(hostId, decision.hashes);
+  const retry = recoveryOf(
+    pending,
+    pending.messageId,
+    pending.restore,
+    frame.reason ?? "The host could not attach the image.",
+  );
+  if (pending.restore !== null && pending.messageId !== null)
+    invalidateDraftBlobConfirmations(hostId, decision.hashes);
+  return retry;
+}
+
+/** The record that carries an unanswered message until it goes out or back. */
+function recoveryOf(
+  pending: PendingChatAction,
+  messageId: string | null,
+  restore: ChatSendRestore | null,
+  reason: string,
+): HashOnlyRecoveryState | null {
   const { sender, settings, wireContent, accountContext } = pending;
-  // A send always has all four. Bailing rather than defaulting: a retry that
-  // invented a sender, settings, an account context or a document would be a
-  // different message from the one the user sent.
+  // A send always has all of these. Bailing rather than defaulting: a retry
+  // that invented a sender, settings, an account context or a document would
+  // be a different message from the one the user sent.
   if (
+    restore === null ||
+    messageId === null ||
     sender === null ||
     settings === null ||
     wireContent === null ||
@@ -25337,9 +25573,10 @@ function hashOnlyRetryForRejection(
     return null;
   }
   return {
-    clientActionId: frame.clientActionId,
+    clientActionId: pending.clientActionId,
     sentAt: pending.createdAt,
     submittedAt: pending.submittedAt ?? pending.createdAt,
+    hostOwner: pending.hostOwner,
     afterMessageId: pending.afterMessageId,
     lifetime: pending.worktreeWriteLifetime,
     messageId,
@@ -25356,7 +25593,7 @@ function hashOnlyRetryForRejection(
     sentFromHostId: pending.sentFromHostId,
     pendingUserMessage: null,
     hadOptimisticQueueRow: false,
-    reason: frame.reason ?? "The host could not attach the image.",
+    reason,
   };
 }
 

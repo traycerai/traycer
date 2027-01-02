@@ -15,6 +15,12 @@ import {
   pressSend,
   recordingGuest,
 } from "./landing-composer-stage-fixture";
+import { pressedHost } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import * as prestart from "@/lib/epics/new-chat-prestart";
 import { ACCOUNT_PROBE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
@@ -82,6 +88,30 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     const started = await begun.promise;
     expect(begin).toHaveBeenCalledTimes(1);
     expect(started.stopDeadline).toBe(pressTime + 500);
+  });
+
+  it("keeps the owner its computer had at Send through an account wait", async ({
+    signal,
+  }) => {
+    const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+    const begun = Promise.withResolvers<LandingTaskBeginArgs>();
+    host.realBeginTask = (input) => {
+      begun.resolve(input);
+      return true;
+    };
+    onTestFinished(() => resetHostDirectoryRows());
+    installHostDirectoryRows([sandboxHostEntry("guest-awake", null)]);
+    const atPress = pressedHost("guest-awake");
+    pressSend();
+    installHostDirectoryRows([
+      sandboxHostEntry("guest-awake", { id: "team-1", name: "Team" }),
+    ]);
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+
+    expect(atPress.owner).not.toBeNull();
+    expect((await begun.promise).pressedHost).toEqual(atPress);
   });
 
   it.for([true, false])(

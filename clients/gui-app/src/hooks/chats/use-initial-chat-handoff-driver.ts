@@ -1,3 +1,4 @@
+import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
 import {
   requireAccountStorageLock,
   supportsExclusiveDraftWrites,
@@ -18,6 +19,7 @@ import {
 import {
   acknowledgeDesktopDraftRestore,
   consumeMainDraftHandBack,
+  observeDesktopChatDraftSends,
   peekMainDraftHandBack,
   type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
@@ -46,7 +48,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   refreshInitialHandoff,
-  isOpeningPendingConsume,
+  isOpeningSettled,
   interruptedOpening,
   trackSeedUpload,
   releaseRestoredFollowUps,
@@ -111,6 +113,17 @@ import {
   type QueuedWriteSender,
 } from "@/lib/auth/queued-write-owner";
 import { useHostBinding } from "@/lib/host/runtime";
+import {
+  HOST_OWNER_CHANGED_MESSAGE,
+  hostOwnerChanged,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  dropUnsentMessages,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -185,10 +198,16 @@ export function useInitialChatHandoffDriver(
               ? selectUnsettledFollowUps(state, current).at(0)
               : undefined,
           interrupted: interruptedOpening(state, current) !== undefined,
-          openingSettled: isOpeningPendingConsume(state, current),
+          openingSettled: isOpeningSettled(state, current),
         };
       }),
     );
+  const notSentRow = useUnsentMessageStore((state) => {
+    const id = handoff?.chatId === nodeId ? handoff.messageId : null;
+    if (id === null || !Object.hasOwn(state.messages, id)) return null;
+    if (state.messages[id].reason !== HOST_OWNER_CHANGED_MESSAGE) return null;
+    return state.unsavedIds.has(id) ? "unsaved" : "saved";
+  });
   // A chat can confirm the folded first message before the task has a
   // snapshot. Its canvas and sidebar still need this window's opening.
   const taskReady = useMaybeEpicStore((state) => state.snapshotLoaded, true);
@@ -275,6 +294,14 @@ export function useInitialChatHandoffDriver(
       )
     )
       return;
+    // Its row can be edited away before the follow-ups have gone.
+    // Written again while storage refuses it: its row can go before then.
+    if (handoff?.notSent === "kept" && handoff.chatId === nodeId)
+      useInitialChatHandoffStore.getState().markNotSent(handoff, "kept");
+    if (notSentRow !== null && !openingSettled && handoff !== null) {
+      settleNotSentOpening(handoff, notSentRow);
+      return;
+    }
     const draftAddress = draftTarget.resolve();
     const step = nextHandoffTransition(handoff, {
       nodeId,
@@ -330,6 +357,7 @@ export function useInitialChatHandoffDriver(
     handle.store,
     handoff,
     isQueueEditOpen,
+    notSentRow,
     lifetime,
     messages,
     nodeId,
@@ -396,17 +424,22 @@ function seededMessage(
   },
 ) {
   if (handoff === null || stopping || interrupted) return null;
-  if (handoff.opening === undefined && !messageOut) return handoff;
+  if (handoff.opening === undefined && !messageOut)
+    return handoff.notSent === undefined ? handoff : null;
   if (first?.content === undefined) return null;
   return {
     key: handoff.key,
     hostId: handoff.hostId,
     clientActionId: first.clientActionId,
     content: first.content,
+    hostOwner: first.hostOwner,
   };
 }
 
-type SupplySeedFiles = (content: JsonContent) => Promise<MessageFilesOutcome>;
+type SupplySeedFiles = (
+  content: JsonContent,
+  hostOwner: HostOwnerRead | null,
+) => Promise<MessageFilesOutcome>;
 
 /**
  * The computer is asked about files only once the chat there can take the
@@ -418,7 +451,7 @@ function useSeedFilesSupply(
 ): SupplySeedFiles | null {
   const takeWritePress = useWritePress();
   const supply = useCallback<SupplySeedFiles>(
-    (content) => supplyFiles(content, takeWritePress()),
+    (content, hostOwner) => supplyFiles(content, takeWritePress(), hostOwner),
     [supplyFiles, takeWritePress],
   );
   return chatTakesMessage ? supply : null;
@@ -497,7 +530,7 @@ function seededSendOf(content: JsonContent, files: SuppliedFiles): SeededSend {
 function useSeededSend(
   handoff: Pick<
     InitialChatHandoff,
-    "key" | "clientActionId" | "hostId" | "content"
+    "key" | "clientActionId" | "hostId" | "content" | "hostOwner"
   > | null,
   nodeId: string,
   getDraftBlobBridgeSupported: () => boolean,
@@ -505,6 +538,7 @@ function useSeededSend(
   supplyFiles: SupplySeedFiles | null,
 ): SeededSend | null {
   const content = handoff?.content ?? null;
+  const hostOwner = handoff?.hostOwner ?? null;
   // The per-REGISTRATION identity, and deliberately not `handoff.key`. The key
   // is `[userId, epicId]`, and a second create in the same epic REPLACES the
   // entry under that same key - so a key match is true across exactly the
@@ -603,7 +637,7 @@ function useSeededSend(
     if (!hasFiles) prepareImages(NO_FILES);
     else if (supply !== null) {
       done = trackSeedUpload(identity);
-      void supply(content).then((outcome) => {
+      void supply(content, hostOwner).then((outcome) => {
         done?.();
         if (cancelled || outcome.kind === "ended") return;
         if (outcome.kind === "supplied") prepareImages(outcome.files);
@@ -623,6 +657,7 @@ function useSeededSend(
     getDraftBlobBridgeSupported,
     hasFiles,
     hostId,
+    hostOwner,
     identity,
     nodeId,
     signIn,
@@ -796,10 +831,7 @@ function followUpSend(
   index: number,
   input: ApplyInitialChatHandoffStepInput,
 ): SeededSend | null {
-  const content = item.content ?? {
-    type: "doc",
-    content: plainTextParagraphs(item.text),
-  };
+  const content = followUpContent(item);
   const sendable = sendableContent(content, NO_FILES);
   if (sendable !== null && hashOnlyImageHashes(content).length === 0)
     return { kind: "ready", content: sendable };
@@ -835,6 +867,94 @@ function giveBackFollowUps(
   return true;
 }
 
+function ownerChangedSince(
+  saved: InitialChatHandoff["hostOwner"],
+  { hostId }: Pick<InitialChatHandoff, "hostId">,
+): boolean {
+  return hostId !== null && hostOwnerChanged(saved, hostId);
+}
+
+/**
+ * Keeps a message of the handoff in the chat as "Not sent", with the choices
+ * it was sent with. `false` where that could not be saved.
+ */
+function keepHandoffMessage(
+  handoff: InitialChatHandoff,
+  message: Pick<
+    InitialChatHandoff,
+    "content" | "settings" | "accountContext" | "browserAnnotations"
+  > & {
+    readonly messageId: string;
+    readonly deliveryPolicy: ChatQueueDeliveryPolicy;
+  },
+): boolean {
+  const { userId, hostId, chatId, epicId } = handoff;
+  if (userId === null || hostId === null || chatId === null) return false;
+  const { content, settings, accountContext } = message;
+  return keepHeldBackMessage(
+    {
+      messageId: message.messageId,
+      userId,
+      hostId,
+      epicId,
+      chatId,
+      content,
+      restoreContent: content,
+      browserAnnotations: message.browserAnnotations ?? [],
+      sender: { type: "user", userId },
+      settings,
+      accountContext: accountContext ?? readMessageAccount(settings, hostId),
+      sentFromHostId: readLocalHostIdSnapshot(),
+      deliveryPolicy: message.deliveryPolicy,
+      // The chat already runs in the folders it was created with.
+      worktreeIntent: null,
+      sentAt: Date.now(),
+    },
+    false,
+  );
+}
+
+/**
+ * Keeps the first of `unsent`, typed under an earlier owner, in the chat as
+ * "Not sent", and answers what is left on the handoff. `null` where either
+ * could not be saved.
+ */
+function keepFollowUpNotSent(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  unsent: readonly TaskFollowUp[],
+): readonly TaskFollowUp[] | null {
+  const item = unsent[0];
+  if (
+    handoff.messageId === null ||
+    !keepHandoffMessage(handoff, {
+      ...followUpSeed(item, handoff),
+      content: followUpContent(item),
+      browserAnnotations: undefined,
+      deliveryPolicy: item.deliveryPolicy ?? "after_turn",
+    })
+  )
+    return null;
+  const rest = unsent.slice(1);
+  releaseRestoredFollowUps(handoff, [item]);
+  const store = useInitialChatHandoffStore.getState();
+  store.markFollowUpsSettled(handoff, [item.clientActionId]);
+  return store.attachFollowUps(
+    input.scope,
+    input.nodeId,
+    handoff.messageId,
+    rest,
+  )
+    ? rest
+    : null;
+}
+
+function followUpContent(item: TaskFollowUp): JsonContent {
+  return (
+    item.content ?? { type: "doc", content: plainTextParagraphs(item.text) }
+  );
+}
+
 function followUpPolicy(
   item: TaskFollowUp,
   steerSupported: boolean,
@@ -844,8 +964,22 @@ function followUpPolicy(
     : "after_turn";
 }
 
+/** What a follow-up's send takes from it as it was typed. */
+function followUpSeed(item: TaskFollowUp, handoff: InitialChatHandoff) {
+  return {
+    ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
+    hostOwner: item.hostOwner ?? null,
+    messageId: item.messageId,
+    clientActionId: item.clientActionId,
+    settings: item.settings ?? handoff.settings,
+    accountContext: item.accountContext ?? handoff.accountContext,
+    worktreeIntent: null,
+  };
+}
+
 /**
- * Sends the follow-ups in order. One that cannot go out puts it and the rest
+ * Sends the follow-ups in order. One typed under an earlier owner stays in the
+ * chat as "Not sent" at its turn. One that cannot go out puts it and the rest
  * back in the composer; while that composer cannot take them, the unsent
  * suffix stays on the handoff for the next pass, and the opening is not
  * consumed.
@@ -859,6 +993,15 @@ function deliverFollowUps(
   const { sender } = input;
   for (const [index, item] of items.entries()) {
     const unsent = items.slice(index);
+    if (
+      sendsAsQueueOwner(sender, owner) &&
+      ownerChangedSince(item.hostOwner, handoff)
+    ) {
+      const rest = keepFollowUpNotSent(input, handoff, unsent);
+      return rest === null
+        ? keepUnsentFollowUps(input, handoff, unsent, index > 0)
+        : deliverFollowUps(input, owner, rest, handoff);
+    }
     const live = input.readState();
     if (
       !sendsAsQueueOwner(sender, owner) ||
@@ -879,14 +1022,9 @@ function deliverFollowUps(
     if (openingStopFor(useInitialChatHandoffStore.getState(), handoff))
       return keepUnsentFollowUps(input, handoff, unsent, index > 0);
     const sent = live.sendSeededUserMessage({
-      ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
-      messageId: item.messageId,
-      clientActionId: item.clientActionId,
+      ...followUpSeed(item, handoff),
       content: prepared.content,
       sender: { type: "user", userId: owner },
-      settings: item.settings ?? handoff.settings,
-      accountContext: item.accountContext ?? handoff.accountContext,
-      worktreeIntent: null,
       deliveryPolicy,
     });
     if (sent !== null) {
@@ -931,7 +1069,7 @@ function maySendSeed(
   const state = useInitialChatHandoffStore.getState();
   return (
     !openingStopFor(state, row) &&
-    !isOpeningPendingConsume(state, row) &&
+    !isOpeningSettled(state, row) &&
     selectInitialChatHandoff(state, input.scope) === row
   );
 }
@@ -985,7 +1123,15 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
   // the whole point of the `null`: the transition fires again when that
   // settles.
   const { seededSend } = input;
-  if (seededSend === null || !maySendSeed(input, input.handoff)) return;
+  if (!maySendSeed(input, input.handoff)) return;
+  if (
+    input.handoff.notSent !== undefined ||
+    ownerChangedSince(input.handoff.hostOwner, input.handoff)
+  ) {
+    keepOpeningNotSent(input.handoff, input.handoff.messageId);
+    return;
+  }
+  if (seededSend === null) return;
   const live = input.readState();
   if (
     live.connectionStatus !== "open" ||
@@ -1005,6 +1151,7 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
   // idempotency gate) rather than rendering a second user message.
   const sent = live.sendSeededUserMessage({
     draftDeliveries: input.handoff.draftDeliveries,
+    hostOwner: input.handoff.hostOwner ?? null,
     messageId: input.handoff.messageId,
     clientActionId: input.handoff.clientActionId,
     content: seededSend.content,
@@ -1023,6 +1170,46 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
       sent.clientActionId,
       sent.messageId,
     );
+}
+
+/**
+ * Keeps the opening in the chat as "Not sent"; its follow-ups then settle
+ * under their own choices. Left on the handoff while it could not be saved,
+ * to be tried again and never sent.
+ */
+function keepOpeningNotSent(
+  handoff: InitialChatHandoff,
+  messageId: string,
+): void {
+  const { userId: accountId, hostId, epicId, chatId } = handoff;
+  if (accountId === null || hostId === null || chatId === null) return;
+  const kept = keepHandoffMessage(handoff, {
+    ...handoff,
+    messageId,
+    deliveryPolicy: "auto",
+  });
+  if (!kept) {
+    useInitialChatHandoffStore.getState().markNotSent(handoff, "saving");
+    return;
+  }
+  // Main lets go of the draft it holds for the send.
+  observeDesktopChatDraftSends({ accountId, hostId, epicId, chatId }, [
+    messageId,
+  ]);
+}
+
+/**
+ * An opening with a "Not sent" row is done with. A row that could not be saved
+ * gives way to the handoff once that is, which then tries again.
+ */
+function settleNotSentOpening(
+  handoff: InitialChatHandoff,
+  row: "saved" | "unsaved",
+): void {
+  const { markNotSent } = useInitialChatHandoffStore.getState();
+  if (row === "saved") markNotSent(handoff, "kept");
+  else if (handoff.messageId !== null && markNotSent(handoff, "saving"))
+    dropUnsentMessages([handoff.messageId]);
 }
 
 /** Ends an opening that was stopped for its files as a refused send ends. */

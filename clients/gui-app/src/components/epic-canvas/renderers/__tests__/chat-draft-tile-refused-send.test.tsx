@@ -41,8 +41,21 @@ import {
   type DeviceFile,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import { messageFiles } from "@/lib/composer/message-files";
+import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { queryClient } from "@/lib/query-client";
 import { authQueryKeys } from "@/lib/query-keys";
+
+/** An upload a case holds open. */
+const heldUpload = { current: Promise.resolve(), asked: false };
+beforeEach(() => {
+  heldUpload.current = Promise.resolve();
+  heldUpload.asked = false;
+});
 
 /** Holds the draft's lock, as another window sending it does. */
 function holdDraftLock(draftId: string): () => void {
@@ -434,7 +447,9 @@ describe("ChatDraftTile: a draft's files", () => {
           return { missing: stored ? [] : [file.hash], unread: [] };
         },
         "drafts.readFile": () => ({ ok: false, reason: "missing" }),
-        "drafts.putBlob": () => {
+        "drafts.putBlob": async () => {
+          heldUpload.asked = true;
+          await heldUpload.current;
           stored = true;
           return { ok: true };
         },
@@ -443,7 +458,11 @@ describe("ChatDraftTile: a draft's files", () => {
   }
 
   /** A draft whose box names `file`, keeping its bytes where `keeps` says so. */
-  async function sendDraftWithFile(file: DeviceFile, keeps: boolean) {
+  async function sendDraftWithFile(
+    file: DeviceFile,
+    keeps: boolean,
+    beforeSend: () => void,
+  ) {
     const creates = heldCreates();
     const computer = fileComputerHandlers(file);
     const rig = await mountDraftTile(
@@ -468,6 +487,7 @@ describe("ChatDraftTile: a draft's files", () => {
       [],
       { ...creates.handlers, ...computer.handlers },
     );
+    beforeSend();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     return { ...rig, creates, computer };
   }
@@ -477,6 +497,7 @@ describe("ChatDraftTile: a draft's files", () => {
     const { draft, messenger, creates, computer } = await sendDraftWithFile(
       file,
       true,
+      () => undefined,
     );
     await untilClockless(() => creates.requests.length === 1);
 
@@ -507,12 +528,62 @@ describe("ChatDraftTile: a draft's files", () => {
       owner: { kind: "team", id: "team-1" },
     });
     const file = await deviceFile("a.csv");
-    const { draft, creates } = await sendDraftWithFile(file, false);
+    const { draft, creates } = await sendDraftWithFile(
+      file,
+      false,
+      () => undefined,
+    );
 
     await untilClockless(() => toasts.error.mock.calls.length === 1);
 
     expect(toasts.error.mock.calls[0][0]).toBe("a.csv isn't available.");
     expect(creates.requests).toEqual([]);
     expect((await readChatDraft(USER, draft.id))?.submission).toBeNull();
+  });
+
+  describe("when the computer changes owner while a file goes up", () => {
+    const PERSONAL = sandboxHostEntry(HOST, null);
+    const TEAM = sandboxHostEntry(HOST, { id: "team-1", name: "Team" });
+    afterEach(() => resetHostDirectoryRows());
+
+    async function sendAcross(row: typeof PERSONAL) {
+      const upload = Promise.withResolvers<void>();
+      const file = await deviceFile("a.csv");
+      heldUpload.current = upload.promise;
+      // Mounting installs its own computers, so the owner is set after it.
+      const rig = await sendDraftWithFile(file, true, () =>
+        installHostDirectoryRows([PERSONAL]),
+      );
+      await untilClockless(() => heldUpload.asked);
+      installHostDirectoryRows([row]);
+      await act(async () => {
+        upload.resolve();
+        await upload.promise;
+      });
+      return { ...rig, file };
+    }
+
+    it("creates nothing, keeps the draft ready to send, and says why once", async () => {
+      const { draft, creates, file } = await sendAcross(TEAM);
+      await untilClockless(
+        () => screen.queryAllByText(HOST_OWNER_CHANGED_MESSAGE).length > 0,
+      );
+      await untilClockless(sendLocksFree);
+
+      expect(creates.requests).toEqual([]);
+      const kept = await readChatDraft(USER, draft.id);
+      expect(kept?.submission).toBeNull();
+      expect(
+        messageFiles(kept?.content ?? { type: "doc" }).map(({ hash }) => hash),
+      ).toEqual([file.hash]);
+      expect(screen.getAllByText(HOST_OWNER_CHANGED_MESSAGE)).toHaveLength(1);
+      expect(toasts.error).not.toHaveBeenCalled();
+    });
+
+    it("creates the chat when the owner is the same", async () => {
+      const { draft, creates } = await sendAcross(PERSONAL);
+      await untilClockless(() => creates.requests.length === 1);
+      await answerCreated(creates.answers[0], draft.chatId);
+    });
   });
 });

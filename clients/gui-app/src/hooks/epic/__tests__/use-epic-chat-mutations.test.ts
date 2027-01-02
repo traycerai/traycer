@@ -1,4 +1,7 @@
-import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  hostDispatchIsCurrent,
+  noteHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   afterEach,
   beforeEach,
@@ -166,7 +169,10 @@ vi.mock("@/lib/chats/pending-chat-creations", async (importOriginal) => {
     clearPendingChatCreation,
   };
 });
-vi.mock("@/lib/drafts/draft-blob-transport", () => ({
+vi.mock("@/lib/drafts/draft-blob-transport", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/drafts/draft-blob-transport")
+  >()),
   currentDraftBlobOwnerId: () => "user-1",
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
@@ -948,6 +954,7 @@ function pendingCreateVariables(): PendingChatMutationInput {
       },
     },
     issueCurrent: null,
+    onLeft: null,
   };
 }
 
@@ -1174,6 +1181,31 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(putDraftBlobs).toHaveBeenCalledTimes(1);
     expect(redispatched).toHaveLength(1);
     expect(hostDispatchIsCurrent(redispatched[0] ?? null)).toBe(false);
+  });
+
+  it("says the create left only when a transport takes it, and that nothing was made when its bytes were missing", async () => {
+    const mutation = getCapturedMutationAfter(() =>
+      mountPendingCreate(pendingOwner),
+    );
+    const left: boolean[] = [];
+    const variables: PendingChatMutationInput = {
+      ...pendingCreateVariables(),
+      issueCurrent: () => true,
+      onLeft: (now) => void left.push(now),
+    };
+    const signal = mutation.dispatchSignalFor?.(variables) ?? null;
+    expect(hostDispatchIsCurrent(signal)).toBe(true);
+    expect(left).toEqual([]);
+    noteHostHandoff(signal);
+    expect(left).toEqual([true]);
+
+    await mutation.resolveResponse(
+      MISSING_BYTES,
+      variables,
+      () => Promise.resolve({ chatId: "chat-2" }),
+      currentPress(),
+    );
+    expect(left).toEqual([true, false]);
   });
 
   it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {

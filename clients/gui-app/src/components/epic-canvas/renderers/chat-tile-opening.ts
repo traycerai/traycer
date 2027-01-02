@@ -37,6 +37,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { hostOwnerAtPress } from "@/lib/host/host-owner";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
@@ -214,7 +215,12 @@ function openingMessageStarted(
 
 type OpeningFields = Pick<
   InitialChatHandoff,
-  "content" | "browserAnnotations" | "settings" | "createdAt" | "followUps"
+  | "content"
+  | "browserAnnotations"
+  | "settings"
+  | "createdAt"
+  | "followUps"
+  | "notSent"
 > & {
   readonly messageId: string;
   readonly userId: string;
@@ -231,8 +237,9 @@ function openingFieldsOf(
   return {
     awaitingDispatch:
       handoff.opening === undefined
-        ? handoff.status !== "sending"
+        ? handoff.notSent === "kept" || handoff.status !== "sending"
         : handoff.opening.intent?.kind !== "delivered",
+    notSent: handoff.notSent,
     messageId: handoff.messageId,
     userId: handoff.userId,
     content: handoff.content,
@@ -269,38 +276,41 @@ export function useChatTileOpening(
       settled === undefined || fields.followUps === undefined
         ? (fields.followUps ?? [])
         : fields.followUps.filter((item) => !settled.has(item.clientActionId));
+    const message: OpeningUserRow = {
+      messageId: fields.messageId,
+      content: fields.content,
+      attachments: [
+        ...buildAttachmentsFromJSONContent(fields.content),
+        ...(fields.browserAnnotations ?? []),
+      ],
+      settings: fields.settings,
+      timestamp: fields.createdAt,
+      sender,
+    };
+    // After the first message, in the order they were queued.
+    const followUps = unsettled.map((item, index): OpeningUserRow => ({
+      messageId: item.messageId,
+      // The document the driver sends it as.
+      content: item.content ?? {
+        type: "doc",
+        content: plainTextParagraphs(item.text),
+      },
+      attachments:
+        item.content === undefined
+          ? []
+          : buildAttachmentsFromJSONContent(item.content),
+      settings: item.settings ?? fields.settings,
+      timestamp: fields.createdAt + index + 1,
+      sender,
+    }));
+    // One kept as "Not sent" has its own row; the next one is then the first.
+    const waiting =
+      fields.notSent === "kept" ? followUps : [message, ...followUps];
+    if (waiting.length === 0) return null;
     return {
       awaitingDispatch: fields.awaitingDispatch,
       settings: fields.settings,
-      rows: {
-        message: {
-          messageId: fields.messageId,
-          content: fields.content,
-          attachments: [
-            ...buildAttachmentsFromJSONContent(fields.content),
-            ...(fields.browserAnnotations ?? []),
-          ],
-          settings: fields.settings,
-          timestamp: fields.createdAt,
-          sender,
-        },
-        // After the first message, in the order they were queued.
-        followUps: unsettled.map((item, index) => ({
-          messageId: item.messageId,
-          // The document the driver sends it as.
-          content: item.content ?? {
-            type: "doc",
-            content: plainTextParagraphs(item.text),
-          },
-          attachments:
-            item.content === undefined
-              ? []
-              : buildAttachmentsFromJSONContent(item.content),
-          settings: item.settings ?? fields.settings,
-          timestamp: fields.createdAt + index + 1,
-          sender,
-        })),
-      },
+      rows: { message: waiting[0], followUps: waiting.slice(1) },
     };
   }, [fields]);
 }
@@ -464,6 +474,7 @@ type FollowUpInput = Pick<
   | "attachments"
   | "restartConfirmed"
   | "deliveryPolicy"
+  | "hostOwner"
 >;
 
 function refuseOpening(chat: OpeningChat, reason: string): false {
@@ -544,6 +555,10 @@ function tryEnqueueFollowUp(
     return refuseOpening(chat, "draft-address");
   const deliveryPolicy = followUpPolicy(chat, handoff, steer);
   const item: TaskFollowUp = {
+    hostOwner:
+      input.hostOwner === undefined
+        ? hostOwnerAtPress(chat.hostId)
+        : input.hostOwner,
     text,
     ...(handoff.opening === undefined && !draft ? {} : { content }),
     ...(draft ? { settings: input.settings } : {}),
