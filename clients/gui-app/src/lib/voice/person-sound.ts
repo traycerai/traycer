@@ -47,7 +47,11 @@ export interface PersonSound {
   setTrusted(trusted: boolean): void;
 }
 
-export function createPersonSound(now: () => number): PersonSound {
+/** `onPastVoice`: a sound outlasted the voice, and is over without a word. */
+export function createPersonSound(
+  now: () => number,
+  onPastVoice: () => void,
+): PersonSound {
   let trusted = false;
   let voiceSounds = false;
   let sounding = false;
@@ -55,6 +59,18 @@ export function createPersonSound(now: () => number): PersonSound {
   /** From when the sound counts, or the last word in it; `null` for none that does. */
   let countsFrom: number | null = null;
   let noSpeech = false;
+  /** When the voice ended under the sound going on; `null` once a word came. */
+  let pastVoiceSince: number | null = null;
+
+  const settlePastVoice = (): void => {
+    if (pastVoiceSince === null) return;
+    const isOver =
+      now() - lastSoundAt >= SOUND_COUNTS_AFTER_MS ||
+      now() - pastVoiceSince >= LAST_LEVEL_WITHOUT_WORDS_MS;
+    if (!isOver) return;
+    pastVoiceSince = null;
+    onPastVoice();
+  };
 
   return {
     until() {
@@ -76,6 +92,7 @@ export function createPersonSound(now: () => number): PersonSound {
         if (quietMs >= NO_SPEECH_ENDS_AFTER_MS) noSpeech = false;
         if (quietMs >= SOUND_COUNTS_AFTER_MS) countsFrom = null;
       }
+      settlePastVoice();
       if (voiceSounds || countsFrom === null) return;
       if (now() - countsFrom < LAST_LEVEL_WITHOUT_WORDS_MS) return;
       countsFrom = null;
@@ -84,11 +101,13 @@ export function createPersonSound(now: () => number): PersonSound {
     noteWord() {
       countsFrom = now();
       noSpeech = false;
+      pastVoiceSince = null;
     },
     noteVoice(next) {
       if (voiceSounds && !next) {
         countsFrom = sounding && !noSpeech ? now() : null;
-      }
+        pastVoiceSince = sounding ? now() : null;
+      } else if (next) pastVoiceSince = null;
       voiceSounds = next;
     },
     setTrusted(next) {
@@ -98,6 +117,7 @@ export function createPersonSound(now: () => number): PersonSound {
       lastSoundAt = -Infinity;
       countsFrom = null;
       noSpeech = false;
+      pastVoiceSince = null;
     },
   };
 }

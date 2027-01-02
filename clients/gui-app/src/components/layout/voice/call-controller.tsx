@@ -95,7 +95,7 @@ import { createBrowserGptLiveEngine } from "@/lib/voice/gpt-live-engine";
 import {
   confirmationWords,
   createSpeechScheduler,
-  type SoundHolds,
+  type SpeechCounts,
   type SpeechItem,
   type SpeechScheduler,
 } from "@/lib/voice/scheduler";
@@ -864,7 +864,10 @@ export function CallController(): ReactNode {
   const finishLocal = useCallback(
     (reason: VoiceEndReason | null): void => {
       releaseAudio();
-      logSoundHolds(speechRef.current?.soundHolds());
+      logCounts(
+        speechRef.current?.counts(),
+        cardsRef.current?.fencedYeses() ?? 0,
+      );
       sendLastWords();
       releaseLocal();
       useVoiceSessionStore.getState().sessionEnded(reason);
@@ -1179,7 +1182,7 @@ export function CallController(): ReactNode {
                 useVoiceSessionStore.getState().inputHeard,
               );
             },
-            onOutputTranscriptDelta: (text, endedAt) => {
+            onOutputTranscriptDelta: (text, beganAt, endedAt) => {
               ensureBoundary().settle();
               if (!owns()) return;
               cardsRef.current?.noteOutput(endedAt);
@@ -1198,7 +1201,7 @@ export function CallController(): ReactNode {
               );
               attempt.sentence = heard.sentence;
               current.pushCaptionLine({ direction: "output", text });
-              ensureSpeech().noteOutputTranscript(text);
+              ensureSpeech().noteOutputTranscript(text, beganAt, endedAt);
               if (!attempt.started) return;
               for (const began of heard.closes) {
                 ensureBoundary().acknowledged(began);
@@ -1863,16 +1866,13 @@ function watchCapture(stream: MediaStream, onLost: () => void): void {
   });
 }
 
-/** Counts only: what the microphone's level held back in a call, and whether it could. */
-function logSoundHolds(holds: SoundHolds | undefined): void {
-  if (holds === undefined) return;
-  const { texts, endedByLimit, longestMs, wasReliable } = holds;
-  appLogger.info("[voice] held back while the person was heard", {
-    texts,
-    endedByLimit,
-    longestMs,
-    wasReliable,
-  });
+/** Counts only: nothing that was said, and no level. */
+function logCounts(
+  speech: SpeechCounts | undefined,
+  fencedYeses: number,
+): void {
+  if (speech === undefined) return;
+  appLogger.info("[voice] counted in the call", { ...speech, fencedYeses });
 }
 
 function isPermissionRefusal(error: unknown): boolean {

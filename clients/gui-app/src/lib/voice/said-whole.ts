@@ -394,7 +394,7 @@ function canPrecede(front: string, { lines, text }: MayPrecede): boolean {
 }
 
 /** A text the voice has said whole, and what else it had said by then. */
-interface SaidWhole {
+export interface SaidWhole {
   readonly front: string;
   /** The text as the voice said it. */
   readonly own: string;
