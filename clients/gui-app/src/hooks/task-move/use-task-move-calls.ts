@@ -174,10 +174,9 @@ function unresolvedStartNotice(attempt: StartAttempt, move: TaskMove | null) {
     (move.state !== "done" && move.state !== "cancelled")
   )
     return null;
-  // After reload, the newest finished move could predate or replace ours.
-  if (!attempt.previousMoveId)
-    return () => toast("We couldn't confirm this move. Check the task.");
-  return move.moveId === attempt.previousMoveId ? failed : null;
+  // A different finished move can hide the outcome of this start.
+  if (move.moveId === attempt.previousMoveId) return failed;
+  return () => toast("We couldn't confirm this move. Check the task.");
 }
 
 function settleRead(
