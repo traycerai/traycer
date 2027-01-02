@@ -503,6 +503,126 @@ describe("the notice when a computer closes a task", () => {
     });
   }
 
+  function joinProduction() {
+    useAuthStore.setState({
+      contextMetadata: {
+        userId: VIEWER.id,
+        username: "viewer",
+        directory: directoryPageSchema.parse({
+          ...directory,
+          authorized: [
+            {
+              ...directory.authorized[0],
+              name: "Production",
+              isDefault: false,
+              role: "editor",
+              capabilities: ["read", "createWork"],
+            },
+          ],
+        }),
+      },
+      shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+    });
+  }
+  function watchRecovery(refresh: () => void) {
+    const user = createAuthenticatedUserFixture(undefined);
+    mocks.binding.current = {
+      ...mocks.binding.current,
+      auth: {
+        revalidateEnvironmentDirectory: () => {
+          refresh();
+          return Promise.resolve({
+            kind: "valid",
+            user: { ...user, user: { ...user.user, id: VIEWER.id } },
+          });
+        },
+      },
+    };
+    __resetTabNavigationControllerForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    const queryClient = new QueryClient();
+    const denied = Promise.withResolvers<string>();
+    const admitted = Promise.withResolvers<string>();
+    const observer = observeTaskLoss({
+      queryClient,
+      moving: () => false,
+      checking: vi.fn(),
+      deleted: vi.fn(),
+      denied: denied.resolve,
+      admitted: admitted.resolve,
+    });
+    onTestFinished(() => {
+      observer.dispose();
+      queryClient.clear();
+      __resetTabSyncCoordinatorForTesting();
+      __resetTabNavigationControllerForTesting();
+    });
+    return { observer, denied, admitted };
+  }
+
+  it.each([
+    { reason: "stale once", restoreAt: 2, times: [0, 1500] },
+    { reason: "stale twice", restoreAt: 3, times: [0, 1500, 5000] },
+    { reason: "still missing", restoreAt: 0, times: [0, 1500, 5000, 15000] },
+    { reason: "pool denial", restoreAt: 0, times: [0] },
+    { reason: "changed account", restoreAt: 0, times: [0] },
+    { reason: "closed tab", restoreAt: 0, times: [0] },
+    { reason: "lost focus", restoreAt: 0, times: [0] },
+    { reason: "signed out", restoreAt: 0, times: [0] },
+  ])(
+    "bounds membership refresh after a single History click ($reason)",
+    async ({ reason, restoreAt, times }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      enableScopedTaskLookup();
+      const asked = installCloud(
+        () =>
+          Promise.resolve<TaskContextResult>(
+            reason === "pool denial"
+              ? { status: "unknown", reason: "denied" }
+              : {
+                  status: "found",
+                  task: { epic: taskLight(EPIC_ID, "team").epic },
+                },
+          ),
+        false,
+        directory.authorized[0].environmentId,
+      );
+      const started = Date.now();
+      const refreshes: number[] = [];
+      const { admitted } = watchRecovery(() => {
+        refreshes.push(Date.now() - started);
+        if (refreshes.length === restoreAt) joinProduction();
+      });
+      openTask(TEAM);
+      confirmTaskLoss(beginTaskCheck(VIEWER.id, EPIC_ID), ["keep this draft"]);
+      const first = Promise.withResolvers<void>();
+      onTestFinished(
+        useScopedTaskLoss.subscribe(({ entries }) => {
+          if (entries.get(EPIC_ID)?.status === "denied") first.resolve();
+        }),
+      );
+      openEpicFromList(mocks.navigate, EPIC_ID, "/epics", {
+        title: "You don’t have access to this task.",
+        source: "direct_ui",
+      });
+      await first.promise;
+      expect(taskTurnBlocked(EPIC_ID)).toBe(true);
+      if (reason === "closed tab")
+        useEpicCanvasStore.getState().closeTab(TAB_ID);
+      if (reason === "lost focus")
+        useTabsStore.setState({ activeItemId: null });
+      if (reason === "signed out") useAuthStore.getState().setSignedOut();
+      if (reason === "changed account") signIn("another-user");
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(refreshes).toEqual(times);
+      expect(asked).toHaveBeenCalledTimes(times.length);
+      if (restoreAt) {
+        expect(await admitted.promise).toBe(EPIC_ID);
+        expect(taskTurnBlocked(EPIC_ID)).toBe(false);
+      }
+    },
+  );
+
   it.each([
     ["direct grant", "History"],
     ["membership", "History"],
@@ -533,59 +653,9 @@ describe("the notice when a computer closes a task", () => {
         false,
         home.environmentId,
       );
-      function joinProduction() {
-        useAuthStore.setState({
-          contextMetadata: {
-            userId: VIEWER.id,
-            username: "viewer",
-            directory: directoryPageSchema.parse({
-              ...directory,
-              authorized: [
-                {
-                  ...home,
-                  name: "Production",
-                  isDefault: false,
-                  role: "editor",
-                  capabilities: ["read", "createWork"],
-                },
-              ],
-            }),
-          },
-          shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
-        });
-      }
       if (moved) joinProduction();
-      const user = createAuthenticatedUserFixture(undefined);
-      mocks.binding.current = {
-        ...mocks.binding.current,
-        auth: {
-          revalidateEnvironmentDirectory: () => {
-            if (member) joinProduction();
-            return Promise.resolve({
-              kind: "valid",
-              user: { ...user, user: { ...user.user, id: VIEWER.id } },
-            });
-          },
-        },
-      };
-      __resetTabNavigationControllerForTesting();
-      installTabSyncCoordinator({ readyPromise: Promise.resolve() });
-      const queryClient = new QueryClient();
-      const denied = Promise.withResolvers<string>();
-      const admitted = Promise.withResolvers<string>();
-      const observer = observeTaskLoss({
-        queryClient,
-        moving: () => false,
-        checking: vi.fn(),
-        deleted: vi.fn(),
-        denied: denied.resolve,
-        admitted: admitted.resolve,
-      });
-      onTestFinished(() => {
-        observer.dispose();
-        queryClient.clear();
-        __resetTabSyncCoordinatorForTesting();
-        __resetTabNavigationControllerForTesting();
+      const { observer, denied, admitted } = watchRecovery(() => {
+        if (member) joinProduction();
       });
       const title = "You don’t have access to this task.";
       if (!member) openTask(moved ? TEAM : VIEWER);
