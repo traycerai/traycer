@@ -214,6 +214,30 @@ function renderMarkdownWithBrowserRoutingAndLinkPolicy(
   );
 }
 
+function renderFileLink(href: string) {
+  const openFileLink = vi.fn(() => true);
+  render(
+    <RunnerHostContext.Provider value={createRunnerHost()}>
+      <MarkdownLinkContext.Provider
+        value={{ openFileLink, supersedePendingFileLink: () => undefined }}
+      >
+        <TraycerMarkdown
+          className={null}
+          proseSize="normal"
+          components={null}
+          remarkPlugins={null}
+          rehypePlugins={null}
+          quotable={false}
+          isStreaming={false}
+        >
+          {`[App](${href})`}
+        </TraycerMarkdown>
+      </MarkdownLinkContext.Provider>
+    </RunnerHostContext.Provider>,
+  );
+  return openFileLink;
+}
+
 describe("MarkdownAnchor", () => {
   it("routes web-safe links through the runner host", async () => {
     const host = createRunnerHost();
@@ -449,27 +473,7 @@ describe("MarkdownAnchor", () => {
   it.each(["/a/b.ts:1177", "/a/b.ts#L1177", "/a/b.ts:1177-1180"])(
     "opens the file at the line the link %s names",
     (href) => {
-      const host = createRunnerHost();
-      const openFileLink = vi.fn(() => true);
-      render(
-        <RunnerHostContext.Provider value={host}>
-          <MarkdownLinkContext.Provider
-            value={{ openFileLink, supersedePendingFileLink: () => undefined }}
-          >
-            <TraycerMarkdown
-              className={null}
-              proseSize="normal"
-              components={null}
-              remarkPlugins={null}
-              rehypePlugins={null}
-              quotable={false}
-              isStreaming={false}
-            >
-              {`[App](${href})`}
-            </TraycerMarkdown>
-          </MarkdownLinkContext.Provider>
-        </RunnerHostContext.Provider>,
-      );
+      const openFileLink = renderFileLink(href);
 
       fireEvent.click(screen.getByRole("link", { name: "App" }));
 
@@ -482,6 +486,41 @@ describe("MarkdownAnchor", () => {
       });
     },
   );
+
+  it.each([
+    ["README.md:42", "./README.md", 42],
+    ["README.md:42-60", "./README.md", 42],
+    ["release%20notes.md:7", "./release notes.md", 7],
+    [".env:3", "./.env", 3],
+  ])("opens a file in the top folder from the link %s", (href, path, line) => {
+    const openFileLink = renderFileLink(href);
+
+    fireEvent.click(screen.getByRole("link", { name: "App" }));
+
+    expect(openFileLink).toHaveBeenCalledWith({
+      path,
+      line,
+      col: null,
+      isDirectory: false,
+      mustExist: false,
+    });
+  });
+
+  it.each([
+    "javascript:1",
+    "tel:112",
+    "localhost:3000",
+    "127.0.0.1:3000",
+    "vbscript.x:alert(1)",
+    "README.md:42-",
+    "README.md:42:",
+  ])("leaves %s without a target", (href) => {
+    renderFileLink(href);
+
+    expect(screen.getByText("App").closest("a")?.hasAttribute("href")).toBe(
+      false,
+    );
+  });
 
   it("routes a Windows drive link through the surface policy end to end", () => {
     // Render through sanitization. An empty href would silently disable

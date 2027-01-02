@@ -56,7 +56,7 @@ export function classifyHref(rawHref: string): ClassifiedHref {
 // (line:col) or a range from either (`:1177-1180`), anchored to the end so a
 // drive colon (`C:\…`) or a mid-path / host port (`http://host:8080`, which
 // never reaches this branch) is untouched.
-const LINE_SUFFIX_PATTERN = /:(\d+)(?::(\d+))?(?:-\d+(?::\d+)?)?$/;
+export const LINE_SUFFIX_PATTERN = /:(\d+)(?::(\d+))?(?:-\d+(?::\d+)?)?$/;
 
 // The same location as GitHub and GitLab write it: `#L42`, `#L42C5`,
 // `#L42-L60`, `#L42-60`. Any other fragment (`#heading`) names no line.
