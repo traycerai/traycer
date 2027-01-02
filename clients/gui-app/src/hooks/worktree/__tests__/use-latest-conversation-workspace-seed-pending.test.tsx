@@ -146,6 +146,21 @@ afterEach(() => {
 });
 
 describe("useLatestConversationWorkspaceSeed's pending", () => {
+  it("does not read an archived conversation's folder for a new bot", () => {
+    const { chats } = projectionOf(HOST_ID);
+    world.projection = {
+      chats: {
+        ...chats,
+        byId: { "chat-1": { ...chats.byId["chat-1"], archivedAt: 2 } },
+      },
+    };
+    const host = controllableHost();
+    const { result } = mountSeed(host);
+
+    expect(result.current).toEqual({ seed: null, pending: false });
+    expect(host.reads).toHaveLength(0);
+  });
+
   it("is true while the binding of a readable owner loads, and false, with the seed, once it lands", async () => {
     const host = controllableHost();
     const { result } = mountSeed(host);

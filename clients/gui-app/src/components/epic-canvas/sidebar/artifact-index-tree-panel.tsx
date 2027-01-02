@@ -46,6 +46,7 @@ import {
 } from "@/stores/epics/panel-header-search-store";
 import { cn } from "@/lib/utils";
 import { useArtifactRowHeight } from "./artifact-tree-surface";
+import { PagedArtifactReadError } from "./epic-sidebar-artifact-type-results";
 import { ArtifactPanelSearchShell } from "./epic-sidebar-artifact-search";
 import {
   ArtifactFolderRow,
@@ -99,7 +100,11 @@ export function ArtifactIndexTreePanelBody(props: {
             : "Creating artifacts…"}
         </div>
       ) : null}
-      <ArtifactPanelSearchShell epicId={props.epicId} tabId={props.tabId}>
+      <ArtifactPanelSearchShell
+        epicId={props.epicId}
+        tabId={props.tabId}
+        disableScrollAnchoring={index.paged !== null}
+      >
         <IndexTreeViewport index={index} tabId={props.tabId} />
       </ArtifactPanelSearchShell>
     </div>
@@ -145,11 +150,12 @@ function IndexTreeViewport(props: {
   const { session, sort, tree, expand } = index;
   const rowHeight = useArtifactRowHeight();
   const list = useRef<HTMLDivElement>(null);
+  const readErrorRow = useRef<HTMLDivElement>(null);
   const usesPages = index.paged !== null;
   const window = useScrollAreaWindow(
     list,
     tree.count,
-    AREA_SELECTOR,
+    { selector: AREA_SELECTOR, readErrorRow },
     usesPages ? tree.setWindow : null,
   );
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
@@ -290,7 +296,12 @@ function IndexTreeViewport(props: {
 
   if (tree.rootTotal !== null && tree.count === 0) return <EmptyArtifacts />;
   if (tree.rootTotal === null && tree.count === 0) {
-    return <Skeleton aria-busy="true" className="mx-2 my-1 h-7" />;
+    return (
+      <PagedArtifactReadError
+        session={session}
+        fallback={<Skeleton aria-busy="true" className="mx-2 my-1 h-7" />}
+      />
+    );
   }
   const rows = offsets.map((offset) => {
     const row = tree.rowAt(offset);
@@ -306,18 +317,25 @@ function IndexTreeViewport(props: {
     );
   });
   return (
-    <div role="tree" aria-label="Task artifacts tree">
-      <div
-        ref={list}
-        className={cn(
-          "relative",
-          index.paged !== null && "[overflow-anchor:none]",
-        )}
-        style={{ height: `${tree.count * rowHeight.rem}rem` }}
-      >
-        {rows}
+    <>
+      <PagedArtifactReadError
+        session={session}
+        fallback={null}
+        ref={readErrorRow}
+      />
+      <div role="tree" aria-label="Task artifacts tree">
+        <div
+          ref={list}
+          className={cn(
+            "relative",
+            index.paged !== null && "[overflow-anchor:none]",
+          )}
+          style={{ height: `${tree.count * rowHeight.rem}rem` }}
+        >
+          {rows}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

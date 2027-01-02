@@ -9,7 +9,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -36,6 +44,7 @@ import {
   clearUsagePageRequest,
   useUsagePageRequestStore,
 } from "@/stores/usage-analytics/usage-page-request-store";
+import { eChartsChart } from "@/components/late-parts";
 import {
   clearEChartsMockInstances,
   getEChartsMockInstances,
@@ -287,6 +296,8 @@ async function advance(ms: number): Promise<void> {
     await vi.advanceTimersByTimeAsync(ms);
   });
 }
+
+beforeAll(() => eChartsChart.preload());
 
 beforeEach(() => {
   Object.assign(host, {

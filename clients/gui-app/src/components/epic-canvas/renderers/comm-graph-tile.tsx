@@ -34,7 +34,7 @@ import type {
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
-import { useEpicHasChats } from "@/lib/epic-selectors";
+import { useTaskChatPresence } from "@/hooks/chats/use-task-chat-presence";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/office-bench";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
@@ -239,7 +239,7 @@ function EmptyCommGraph(props: {
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
   const listed = useCommGraphAgents();
-  const hasChats = useEpicHasChats();
+  const chatPresence = useTaskChatPresence(node.epicId, true);
   // The Epic SESSION's host - the machine this epic tab rides. NOT
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
@@ -461,7 +461,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     held.events.length > 0 || held.older === "more" || held.newer === "more";
   // Not `agents`: where nobody has a place, the canvas still holds an open
   // detail panel, and the bar leads to a position that shows somebody.
-  if (epicAgents.length === 0 && !hasChats && !hasMessages) {
+  if (epicAgents.length === 0 && chatPresence === "empty" && !hasMessages) {
     return (
       <CommGraphTileLayout bar={null}>
         <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />

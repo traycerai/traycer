@@ -3,6 +3,7 @@ import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-suppo
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { EnvironmentArmScopeMount } from "../environment-arm-scope-mount";
 import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -80,7 +81,7 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState());
 });
 
-function openPanel() {
+function openPanel(dialogId: string | undefined) {
   startEnvironmentListClock();
   directory.client = new PoolArmClient();
   const network = {
@@ -146,19 +147,30 @@ function openPanel() {
   onTestFinished(
     subscribeTaskListRecovery(binding, harness.runnerHost, harness.queryClient),
   );
-  const { result } = renderHook(
-    () => useRailTeammates("task", undefined).status,
-    {
-      wrapper: ({ children }) => (
-        <harness.Wrapper>
-          <EpicSessionHostClientContext value={requireTeamHostClient()}>
-            <EnvironmentArmScopeMount />
-            {children}
-          </EpicSessionHostClientContext>
-        </harness.Wrapper>
-      ),
-    },
-  );
+  function useMoveReview() {
+    const query = useCloudChatList({
+      client: requireTeamHostClient(),
+      enabled: true,
+      taskId: "task",
+      ...(dialogId === undefined ? {} : { dialogId }),
+    });
+    if (query.isError) return "failed";
+    return query.isSuccess ? "complete" : "loading";
+  }
+  const useStatus =
+    dialogId === undefined
+      ? () => useRailTeammates("task", undefined).status
+      : useMoveReview;
+  const { result } = renderHook(useStatus, {
+    wrapper: ({ children }) => (
+      <harness.Wrapper>
+        <EpicSessionHostClientContext value={requireTeamHostClient()}>
+          <EnvironmentArmScopeMount />
+          {children}
+        </EpicSessionHostClientContext>
+      </harness.Wrapper>
+    ),
+  });
   const read = async (method: string) => {
     await act(async () => {
       await harness.queryClient.invalidateQueries({
@@ -173,7 +185,7 @@ function openPanel() {
 it.each(["environment.list", "epic.listCloudChats"])(
   "recovers %s after a long cut without changing chats or polling offline",
   async (method) => {
-    const { result, network, read, binding } = openPanel();
+    const { result, network, read, binding } = openPanel(undefined);
     await advanceEnvironmentTime(10);
     expect(result.current).toBe("complete");
     network.offline = true;
@@ -193,7 +205,7 @@ it.each(["environment.list", "epic.listCloudChats"])(
 );
 
 it("reads a failed list after the network returns with the local connection still open", async () => {
-  const { result, network, read } = openPanel();
+  const { result, network, read } = openPanel(undefined);
   await advanceEnvironmentTime(10);
   network.offline = true;
   await read("epic.listCloudChats");
@@ -206,8 +218,22 @@ it("reads a failed list after the network returns with the local connection stil
   expect(network.directoryReads).toBe(1);
 });
 
+it("recovers a private Move review after the network returns", async () => {
+  const { result, network, read } = openPanel("review");
+  await advanceEnvironmentTime(10);
+  expect(result.current).toBe("complete");
+  network.offline = true;
+  await read("epic.listCloudChats");
+  expect(result.current).toBe("failed");
+  network.offline = false;
+  window.dispatchEvent(new Event("online"));
+  await advanceEnvironmentTime(500);
+  expect(result.current).toBe("complete");
+  expect(network.chatReads).toBe(3);
+});
+
 it("leaves a real refusal in place", async () => {
-  const { result, network, read, binding } = openPanel();
+  const { result, network, read, binding } = openPanel(undefined);
   await advanceEnvironmentTime(10);
   network.refused = true;
   await read("epic.listCloudChats");
@@ -220,7 +246,7 @@ it("leaves a real refusal in place", async () => {
 });
 
 it("asks the local record list on pool recovery without a computer reconnect or OS event", async () => {
-  const { network, harness } = openPanel();
+  const { network, harness } = openPanel(undefined);
   const method = "epic.listChatRecords";
   const read = (hostId: string, viewer: string) => {
     const list = new ScriptedRead(
@@ -252,7 +278,7 @@ it("asks the local record list on pool recovery without a computer reconnect or 
 });
 
 it("lets a list already in flight finish and only re-asks if it failed", async () => {
-  const { harness, binding } = openPanel();
+  const { harness, binding } = openPanel(undefined);
   const method = "epic.listChatRecords";
   const held = Promise.withResolvers<string>();
   const list = new ScriptedRead(
@@ -277,7 +303,7 @@ it("lets a list already in flight finish and only re-asks if it failed", async (
 });
 
 it("asks the local list when this viewer's session is verified again", async () => {
-  const { result, network, read, verified } = openPanel();
+  const { result, network, read, verified } = openPanel(undefined);
   await advanceEnvironmentTime(10);
   network.offline = true;
   await read("epic.listCloudChats");
@@ -294,7 +320,7 @@ it("asks the local list when this viewer's session is verified again", async () 
 });
 
 it("does not retry a recovery read again when the same pool also announces availability", async () => {
-  const { harness, binding } = openPanel();
+  const { harness, binding } = openPanel(undefined);
   const method = "epic.listChatRecords";
   const list = new ScriptedRead(
     harness.queryClient,
@@ -324,7 +350,7 @@ it("does not retry a recovery read again when the same pool also announces avail
 it.each(["ready first", "availability first"])(
   "a settled failure consumes only the current pool recovery (%s)",
   async (order) => {
-    const { result, network, read, binding } = openPanel();
+    const { result, network, read, binding } = openPanel(undefined);
     await advanceEnvironmentTime(10);
     network.offline = true;
     await read("epic.listCloudChats");
@@ -364,7 +390,7 @@ it.each([
 ])(
   "rechecks a late failure when a distinct recovery overtakes the retry (%s)",
   async (sequence) => {
-    const { result, network, read, verified } = openPanel();
+    const { result, network, read, verified } = openPanel(undefined);
     await advanceEnvironmentTime(10);
     network.offline = true;
     await read("epic.listCloudChats");

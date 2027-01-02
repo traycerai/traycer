@@ -12,6 +12,7 @@ import {
   cloudChatRowKey,
   cloudRowKeepsChatTileLive,
 } from "@/lib/chats/unified-chat-list";
+import { invalidateAfterRead } from "@/lib/query/invalidate-after-read";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import {
@@ -145,8 +146,8 @@ function placeOf(
  * Reads the viewer's list again when a record delta shows a collaborator's
  * chat other than the cached list holds it: removed, gone private, shared and
  * not yet listed, or once for each difference in place. Only a mismatch reads
- * it again, or a place that a read on its way can be behind, and a read never
- * sends a record delta, so a refetch settles it rather than repeating.
+ * it again when idle. A pending Move review queues one follow-up for any
+ * notice, since the displayed list cannot tell what the pending read saw.
  */
 export function invalidateCloudChatListOnRecordDelta(
   queryClient: QueryClient,
@@ -158,18 +159,58 @@ export function invalidateCloudChatListOnRecordDelta(
   delta: ChatRecordDelta,
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  const queryKey = cloudChatListQueryKey(args);
-  const list = queryClient.getQueryData<CachedCloudChatList>(queryKey);
+  const { ownerUserId } = delta.kind === "upsert" ? delta.record : delta;
+  const prefix = cloudChatListQueryKey(args);
+  for (const [
+    queryKey,
+    list,
+  ] of queryClient.getQueriesData<CachedCloudChatList>({
+    queryKey: prefix,
+  })) {
+    const privateReview = queryKey.length > prefix.length;
+    const refresh = () =>
+      privateReview
+        ? invalidateAfterRead(queryClient, queryKey)
+        : queryClient.invalidateQueries({ queryKey, exact: true });
+    if (
+      privateReview &&
+      queryClient.isFetching({ queryKey, exact: true }) > 0
+    ) {
+      void refresh();
+      continue;
+    }
+    if (ownerUserId === args.viewerUserId) continue;
+    if (list !== undefined) {
+      refreshCloudChatEntryOnRecordDelta(
+        queryClient,
+        { queryKey, list },
+        delta,
+        refresh,
+      );
+    } else if (privateReview) {
+      void refresh();
+    }
+  }
+}
+
+function refreshCloudChatEntryOnRecordDelta(
+  queryClient: QueryClient,
+  {
+    queryKey,
+    list,
+  }: { readonly queryKey: QueryKey; readonly list: CachedCloudChatList },
+  delta: ChatRecordDelta,
+  refresh: () => Promise<void>,
+): void {
   const { ownerUserId, chatId } =
     delta.kind === "upsert" ? delta.record : delta;
-  if (list === undefined || ownerUserId === args.viewerUserId) return;
   const row = list.chats.find(
     (chat) =>
       chat.identity.ownerUserId === ownerUserId &&
       chat.identity.chatId === chatId,
   );
   if (rowMissesRecordDelta(row, delta)) {
-    invalidateCloudChatList(queryClient, args);
+    void refresh();
     return;
   }
   if (row === undefined || delta.kind !== "upsert") return;
@@ -187,7 +228,7 @@ export function invalidateCloudChatListOnRecordDelta(
   // A read on its way can still bring the place from before it went back.
   const isBeingRead = queryClient.isFetching({ queryKey, exact: true }) > 0;
   if (stated !== placeOf(row) || isBeingRead)
-    readForPlaces(queryClient, queryKey, statedPlaces);
+    readForPlaces(queryClient, queryKey, statedPlaces, refresh);
 }
 
 function rowMissesRecordDelta(
@@ -204,11 +245,12 @@ function readForPlaces(
   queryClient: QueryClient,
   queryKey: QueryKey,
   statedPlaces: Map<string, string>,
+  refresh: () => Promise<void>,
 ): void {
   // The entry that is read, never one put in its place meanwhile.
   const query = queryClient
     .getQueryCache()
-    .find<CachedCloudChatList>({ queryKey });
+    .find<CachedCloudChatList>({ queryKey, exact: true });
   const keep = (): void => {
     const list = query?.state.data;
     if (query === undefined || list === undefined) return;
@@ -223,7 +265,7 @@ function readForPlaces(
       query.setState({ data: { ...list, statedPlaces } });
   };
   keep();
-  void queryClient.invalidateQueries({ queryKey }).then(keep);
+  void refresh().then(keep);
 }
 
 /**
@@ -342,7 +384,11 @@ export function matchesCloudChatTaskQueryKey(
   if (!hostQueryKeys.matchesMethodOnAnyHost(key, "epic.listCloudChats")) {
     return false;
   }
-  const params = key[key[1] === "epic.listCloudChats" ? 2 : 3];
+  const paramsIndex = key[1] === LIST_CLOUD_CHATS_METHOD ? 2 : 3;
+  // Move owns its review inventory. Only ordinary list slots feed shared
+  // navigation, chat ownership, and marks.
+  if (key.length !== paramsIndex + 2) return false;
+  const params = key[paramsIndex];
   if (
     typeof params !== "object" ||
     params === null ||

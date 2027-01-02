@@ -5,7 +5,8 @@ import {
   useMemo,
   useRef,
 } from "react";
-import type { QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { invalidateArchivedChatRecords } from "@/hooks/chats/use-archive-window-refresh";
 import type { StoreApi } from "zustand";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -322,12 +323,14 @@ function stampAfterAnswer(
 }
 
 function applyChatRecordAnswer(
-  state: OpenEpicState,
+  handle: OpenEpicStoreHandle,
   answer: ChatRecordListAnswer,
   { kept, ended }: RowsBesideList,
+  queryClient: QueryClient,
 ): boolean {
+  const state = handle.store.getState();
   if (answer.chats !== null) {
-    return state.applyChatRecordSnapshot({
+    const applied = state.applyChatRecordSnapshot({
       revision: answer.publicationRedirectRevision,
       supported: answer.publicationRedirectRevisionSupported,
       answerSequence: answer.answerSequence,
@@ -350,6 +353,8 @@ function applyChatRecordAnswer(
       kept,
       ended,
     });
+    if (applied) invalidateArchivedChatRecords(queryClient, handle.epicId);
+    return applied;
   }
   state.recordChatPublicationRedirectRevision(
     answer.publicationRedirectRevision,
@@ -416,6 +421,7 @@ export function useEpicSyncChatRecords(
   // A session can stay mounted on A while the app switches to B. Only the
   // session client may supply records to that session's store.
   const client = useEpicSessionHostClient();
+  const queryClient = useQueryClient();
   const handle = useMaybeOpenEpicHandle();
   const awaitsConversion = useEpicAwaitsConversion();
   // `hasDocReplica: false` asks the host to serve the doc-resident chats too:
@@ -847,7 +853,12 @@ export function useEpicSyncChatRecords(
     const state = store.getState();
     if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
       const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
-      const tookSnapshot = applyChatRecordAnswer(state, answer, beside);
+      const tookSnapshot = applyChatRecordAnswer(
+        handle,
+        answer,
+        beside,
+        queryClient,
+      );
       const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
       const facts = stampFacts(answer.snapshotFacts, positionGeneration);
       // The worker can still fence out a row. The dispatch counters keep
@@ -893,6 +904,7 @@ export function useEpicSyncChatRecords(
     refsViewerGeneration,
     stamp,
     recovery,
+    queryClient,
   ]);
 
   return poolRouteRows({
@@ -1014,11 +1026,7 @@ export function invalidateTaskChatRecords(
   invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
-      (hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listChatRecords") ||
-        hostQueryKeys.matchesMethodOnAnyHost(
-          queryKey,
-          "epic.listArchivedChatRecords",
-        )) &&
+      hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listChatRecords") &&
       queryKey.at(-1) === ingestFenceIdentity,
   });
 }

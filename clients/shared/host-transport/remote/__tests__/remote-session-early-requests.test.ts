@@ -395,6 +395,17 @@ describe("requests behind the first open", () => {
     expect(relay.openBearers).toHaveLength(1);
   });
 
+  it("fail at once when the host leaves before its answer", async () => {
+    const relay = undecidedHost();
+    const { session } = startSession(relay, new Kept(helloOf(relay)));
+    const extra = ask(session, "host.extra").catch((error: unknown) => error);
+    await expect(ask(session, "host.status")).resolves.toEqual({ ready: true });
+
+    relay.sendHostAttachment("host_detached");
+
+    expect(await extra).toMatchObject({ code: "RPC_ERROR" });
+  });
+
   it("are refused once the host itself answers that it lacks their method", async () => {
     const relay = undecidedHost();
     const { session } = startSession(relay, new Kept(helloOf(relay)));

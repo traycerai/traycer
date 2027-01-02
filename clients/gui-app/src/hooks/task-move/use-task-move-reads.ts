@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -144,7 +145,8 @@ function useAwaitingMoveRead(read: UseQueryResult<unknown, unknown>): boolean {
 }
 
 function completedRead(read: UseQueryResult<unknown, unknown>): boolean {
-  return read.isSuccess && !read.isFetching && !read.isPaused;
+  // The awaited refetch can succeed before a queued follow-up starts fetching.
+  return read.isSuccess;
 }
 
 interface MovePermissions {
@@ -159,10 +161,12 @@ interface MovePermissions {
 }
 
 function useMoveInventory(taskId: string, enabled: boolean) {
+  const dialogId = useId();
   const chatList = useCloudChatList({
     client: useHostClient(),
     taskId,
     enabled,
+    dialogId,
   });
   const awaitingChats = useAwaitingMoveRead(chatList);
   const directory = useHostDirectoryList();

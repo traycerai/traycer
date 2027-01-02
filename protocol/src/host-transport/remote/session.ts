@@ -6827,6 +6827,9 @@ export class RemoteSession<
       return;
     }
     const connection = this.connection;
+    // Calls that wait for the `openAck` this host will not send.
+    if (connection !== null && connection.presumedHello !== null)
+      this.failReadyWaitersHostDetached();
     if (
       connection !== null &&
       connection.resumeNegotiated &&

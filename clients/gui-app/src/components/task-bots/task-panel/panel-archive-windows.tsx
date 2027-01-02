@@ -15,7 +15,6 @@ import {
   type ArchivedChatGroup,
   type ArchivedChatPageRow,
   type ArchivedChatPagesRequest,
-  type ArchivedChatPagesResponse,
 } from "@traycer/protocol/host/epic/archived-chat-pages";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
@@ -23,7 +22,7 @@ import { ChevronRight } from "lucide-react";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useArchiveWindowRefresh } from "@/hooks/chats/use-archive-window-refresh";
 import { useHoldChats } from "@/hooks/chats/use-chat-lookups";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -32,7 +31,6 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { WorkerFoldButton } from "./panel-workers";
@@ -184,19 +182,13 @@ function ArchiveSourceState(props: {
 function useArchiveQuery(request: ArchivedChatPagesRequest) {
   const client = useEpicSessionHostClient();
   const scope = useEpicStore((state) => state.ingestFenceIdentity);
-  return useHostQuery<
-    HostRpcRegistry,
-    typeof METHOD,
-    ArchivedChatPagesResponse
-  >({
+  return useArchiveWindowRefresh({
     client,
-    method: METHOD,
     params: request,
     cacheKeyIdentity: [scope],
     options: {
       staleTime: 5_000,
       gcTime: 5_000,
-      retry: false,
       refetchOnMount: request.kind === "window" ? "always" : true,
     },
   });

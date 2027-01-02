@@ -19,7 +19,13 @@ function clamp(value: number, low: number, high: number): number {
 export function useScrollAreaWindow(
   list: RefObject<HTMLElement | null>,
   count: number,
-  areaSelector: string,
+  {
+    selector: areaSelector,
+    readErrorRow,
+  }: {
+    readonly selector: string;
+    readonly readErrorRow?: RefObject<HTMLElement | null>;
+  },
   onScrollWindow: ((window: IndexLevelWindow | null) => void) | null,
 ): IndexLevelWindow {
   const [window, setWindow] = useState<IndexLevelWindow>(FIRST_WINDOW);
@@ -31,7 +37,10 @@ export function useScrollAreaWindow(
       const measure = element.getBoundingClientRect();
       if (count === 0 || measure.height === 0 || area.clientHeight === 0)
         return;
-      const top = area.getBoundingClientRect().top - measure.top;
+      // Showing the read error must not change the demand that failed.
+      const errorHeight =
+        readErrorRow?.current?.getBoundingClientRect().height ?? 0;
+      const top = area.getBoundingClientRect().top - measure.top + errorHeight;
       const rowHeight = measure.height / count;
       const start = clamp(Math.floor(top / rowHeight) - OVERSCAN, 0, count);
       const end = clamp(
@@ -56,7 +65,7 @@ export function useScrollAreaWindow(
       resize.disconnect();
       area.removeEventListener("scroll", onScroll);
     };
-  }, [list, count, areaSelector, onScrollWindow]);
+  }, [list, count, areaSelector, onScrollWindow, readErrorRow]);
   return useMemo(
     () => ({
       start: Math.min(window.start, count),

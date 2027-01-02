@@ -1,5 +1,6 @@
 import { FileText, LocateFixed, SearchX } from "lucide-react";
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode, type Ref } from "react";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { EpicArtifactIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -127,6 +128,77 @@ export function ArtifactTypePage({
   );
 }
 
+function ArtifactReadError(props: {
+  readonly retry: (() => void) | null;
+  readonly testId: string;
+}) {
+  return (
+    <SidebarPanelEmptyState
+      icon={SearchX}
+      title={
+        props.retry === null
+          ? "Artifacts aren’t available yet."
+          : "Couldn’t load artifacts."
+      }
+      description={null}
+      action={
+        props.retry === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.retry}
+          >
+            Retry
+          </Button>
+        )
+      }
+      testId={props.testId}
+    />
+  );
+}
+
+const noPageSubscription = () => () => undefined;
+
+export function PagedArtifactReadError({
+  session,
+  fallback,
+  ref,
+}: {
+  readonly session: ArtifactIndexSession;
+  readonly fallback: ReactNode;
+  readonly ref?: Ref<HTMLDivElement>;
+}) {
+  const { pages } = session;
+  const failed = useSyncExternalStore(
+    pages?.store.subscribe ?? noPageSubscription,
+    () => pages?.store.getState().status === "unavailable",
+  );
+  return (
+    <div ref={ref} className="shrink-0 [overflow-anchor:none]">
+      {pages !== undefined && failed ? (
+        <div
+          role="status"
+          data-testid="epic-artifact-page-read-error"
+          className="flex items-center justify-between gap-2 px-1 pb-1 text-ui-sm text-muted-foreground"
+        >
+          <span>Couldn’t load artifacts.</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => pages.refresh()}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : (
+        fallback
+      )}
+    </div>
+  );
+}
+
 function TypePageBody({
   page,
   children,
@@ -150,32 +222,13 @@ function TypePageBody({
       </div>
     );
   }
-  if (page.state === "error" || page.state === "unavailable") {
+  if (page.state === "error" || page.state === "unavailable")
     return (
-      <SidebarPanelEmptyState
-        icon={SearchX}
-        title={
-          page.state === "error"
-            ? "Couldn’t load artifacts."
-            : "Artifacts aren’t available yet."
-        }
-        description={null}
-        action={
-          page.state === "error" ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={page.retry}
-            >
-              Retry
-            </Button>
-          ) : null
-        }
+      <ArtifactReadError
+        retry={page.state === "error" ? page.retry : null}
         testId="epic-artifact-type-results-error"
       />
     );
-  }
   if (page.state !== "ready") return null;
   if (page.results.length === 0) {
     return (

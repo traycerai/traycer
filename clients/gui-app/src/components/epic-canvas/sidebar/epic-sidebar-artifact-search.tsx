@@ -113,6 +113,7 @@ const ARTIFACTS_PANEL_ID = "artifacts";
 interface ArtifactPanelSearchShellProps {
   readonly epicId: string;
   readonly tabId: string;
+  readonly disableScrollAnchoring?: boolean;
   /** The artifact tree; kept mounted (just hidden) while results are shown. */
   readonly children: ReactNode;
 }
@@ -224,6 +225,7 @@ export function ArtifactPanelSearchShell(props: ArtifactPanelSearchShellProps) {
           // takes its height from its rows, which a flex column would shrink
           // to fit. The padding is the sidebar group's.
           "no-scrollbar min-h-0 flex-1 overflow-auto px-2 py-1",
+          props.disableScrollAnchoring && "[overflow-anchor:none]",
           resultsActive && "hidden",
         )}
         data-testid="epic-artifact-tree-region"

@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import {
-  latestCreatedConversationOwner,
-  latestCreatedConversationOwnerForHost,
-} from "@/hooks/worktree/use-latest-conversation-workspace-seed";
+import { latestCreatedConversationOwner } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 function chat(
@@ -43,7 +40,9 @@ function projectionOf(
 
 describe("latestCreatedConversationOwner", () => {
   it("returns null when the epic has no chats", () => {
-    expect(latestCreatedConversationOwner(projectionOf([]))).toBeNull();
+    expect(
+      latestCreatedConversationOwner(projectionOf([]), "host-1"),
+    ).toBeNull();
   });
 
   it("selects the most recently created chat", () => {
@@ -53,6 +52,7 @@ describe("latestCreatedConversationOwner", () => {
     expect(
       latestCreatedConversationOwner(
         projectionOf([olderUpdatedChat, newerChat]),
+        "host-1",
       ),
     ).toEqual({
       id: newerChat.id,
@@ -67,7 +67,10 @@ describe("latestCreatedConversationOwner", () => {
     const laterId = chat("b-chat", 1, 1);
 
     expect(
-      latestCreatedConversationOwner(projectionOf([earlierId, laterId])),
+      latestCreatedConversationOwner(
+        projectionOf([earlierId, laterId]),
+        "host-1",
+      ),
     ).toEqual({
       id: laterId.id,
       ownerKind: "chat",
@@ -77,13 +80,13 @@ describe("latestCreatedConversationOwner", () => {
   });
 });
 
-describe("latestCreatedConversationOwnerForHost", () => {
+describe("latestCreatedConversationOwner", () => {
   const onHost = chat("on-host", 1, 1);
   const newerElsewhere = { ...chat("elsewhere", 2, 2), hostId: "host-2" };
 
   it("passes over a newer chat on another computer", () => {
     expect(
-      latestCreatedConversationOwnerForHost(
+      latestCreatedConversationOwner(
         projectionOf([onHost, newerElsewhere]),
         "host-1",
       )?.id,
@@ -94,19 +97,31 @@ describe("latestCreatedConversationOwnerForHost", () => {
     const legacy = { ...chat("legacy", 3, 3), hostId: null };
 
     expect(
-      latestCreatedConversationOwnerForHost(
-        projectionOf([onHost, legacy]),
+      latestCreatedConversationOwner(projectionOf([onHost, legacy]), "host-1")
+        ?.id,
+    ).toBe(legacy.id);
+  });
+
+  it("keeps archived settings on the chosen computer while that chat is held", () => {
+    const archived = { ...chat("archived", 3, 4), archivedAt: 4 };
+
+    expect(
+      latestCreatedConversationOwner(
+        projectionOf([onHost, archived, newerElsewhere]),
         "host-1",
       )?.id,
-    ).toBe(legacy.id);
+    ).toBe(archived.id);
+    expect(
+      latestCreatedConversationOwner(
+        projectionOf([onHost, newerElsewhere]),
+        "host-1",
+      )?.id,
+    ).toBe(onHost.id);
   });
 
   it("returns null when every chat is on another computer", () => {
     expect(
-      latestCreatedConversationOwnerForHost(
-        projectionOf([newerElsewhere]),
-        "host-1",
-      ),
+      latestCreatedConversationOwner(projectionOf([newerElsewhere]), "host-1"),
     ).toBeNull();
   });
 });

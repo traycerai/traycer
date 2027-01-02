@@ -144,22 +144,25 @@ export function createStreamFlushCoordinator(
    * fires first. Dropped with the frame everywhere else.
    */
   let fallbackDueAt: number | null = null;
-  /** How long after a flush of visible stores the next one may come. */
-  let visibleIntervalMs = VISIBLE_FLUSH_MIN_INTERVAL_MS;
+  /**
+   * When the rest after the last drawn flush ends. Replaced once no store is
+   * left, so a drawing still being timed ends in the rest it began in and never
+   * holds a store that registers later.
+   */
+  let rest = { until: Number.NEGATIVE_INFINITY };
 
-  /** Times a flush through to the end of its drawing. */
-  function timeDrawing(startedAt: number): void {
+  /**
+   * Rests after a flush for as long as its drawing took. A rest already longer
+   * stands: stores with text have their timers set to it.
+   */
+  function restAfterDrawing(startedAt: number): void {
+    const drawn = rest;
     timers.afterDrawing(() => {
-      const tookMs = timers.now() - startedAt;
-      visibleIntervalMs = Math.max(
-        VISIBLE_FLUSH_MIN_INTERVAL_MS,
-        tookMs + Math.min(tookMs, VISIBLE_FLUSH_MAX_REST_MS),
-      );
-      // Text buffered since the flush was armed under the interval before.
       const now = timers.now();
-      for (const entry of entries) {
-        if (entry.hasPending()) armFor(entry, now);
-      }
+      drawn.until = Math.max(
+        drawn.until,
+        now + Math.min(now - startedAt, VISIBLE_FLUSH_MAX_REST_MS),
+      );
     });
   }
 
@@ -185,7 +188,10 @@ export function createStreamFlushCoordinator(
     if (isDrawn(entry)) {
       return entry.lastFlushAt === null
         ? Number.NEGATIVE_INFINITY
-        : entry.lastFlushAt + visibleIntervalMs;
+        : Math.max(
+            entry.lastFlushAt + VISIBLE_FLUSH_MIN_INTERVAL_MS,
+            rest.until,
+          );
     }
     // A hidden store that never flushed waits out a full interval from
     // registration, so a hidden stream never fans out on its first delta.
@@ -273,7 +279,7 @@ export function createStreamFlushCoordinator(
       entry.lastFlushAt = now;
       entry.flush();
     }
-    if (drew && source === "frame") timeDrawing(now);
+    if (drew && source === "frame") restAfterDrawing(now);
     rearm();
   }
 
@@ -307,7 +313,9 @@ export function createStreamFlushCoordinator(
           if (!entry.active) return;
           entry.active = false;
           entries.delete(entry);
-          if (entries.size === 0) disarm();
+          if (entries.size > 0) return;
+          disarm();
+          rest = { until: Number.NEGATIVE_INFINITY };
         },
       };
     },

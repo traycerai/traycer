@@ -59,6 +59,7 @@ function renderList(
   viewerAnswer: ViewerAnswer,
   armRows: readonly (CloudChatSummary | CloudChatSummaryV17)[],
   minor: number,
+  dialogId: string | undefined,
 ) {
   let answer = viewerAnswer;
   const pool = new PoolArmClient();
@@ -107,7 +108,13 @@ function renderList(
   const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, props.children);
   const rendered = renderHook(
-    () => useCloudChatList({ client, taskId: TASK_ID, enabled: true }),
+    () =>
+      useCloudChatList({
+        client,
+        taskId: TASK_ID,
+        enabled: true,
+        ...(dialogId === undefined ? {} : { dialogId }),
+      }),
     { wrapper },
   );
   const [session] = pool.armSessions;
@@ -125,6 +132,7 @@ function renderList(
   receive(armRows);
   return {
     ...rendered,
+    queryClient,
     receive,
     answerWith: (next: ViewerAnswer) => {
       answer = next;
@@ -164,6 +172,7 @@ describe("useCloudChatList with the environment arm", () => {
       [shared],
       [chat("a", VIEWER, "host-1"), chat("m", "member", "sandbox-1")],
       2,
+      undefined,
     );
 
     await waitFor(() => {
@@ -176,9 +185,34 @@ describe("useCloudChatList with the environment arm", () => {
     expect(rendered.result.current.data?.chats[0]).toEqual(shared);
   });
 
+  it("drops the private review inventory when its dialog closes", async () => {
+    const rendered = renderList(
+      [chat("private-review-row", VIEWER, "host-1")],
+      [],
+      2,
+      "review-1",
+    );
+    await waitFor(() => {
+      expect(rendered.result.current.data?.chats[0]?.identity.chatId).toBe(
+        "private-review-row",
+      );
+    });
+    const reads = () =>
+      rendered.queryClient.getQueryCache().findAll({
+        predicate: (query) => query.queryKey.includes("epic.listCloudChats"),
+      });
+    expect(reads().map(({ queryKey }) => queryKey.slice(-3))).toEqual([
+      [VIEWER, "move-review", "review-1"],
+    ]);
+
+    rendered.unmount();
+
+    await waitFor(() => expect(reads()).toHaveLength(0));
+  });
+
   it("accepts a 1.1 snapshot without a public ID field", async () => {
     const { publicId: _publicId, ...legacy } = chat("m", "member", "sandbox-1");
-    const rendered = renderList([], [legacy], 1);
+    const rendered = renderList([], [legacy], 1, undefined);
 
     await waitFor(() => {
       expect(rendered.result.current.data?.chats).toEqual([
@@ -190,7 +224,7 @@ describe("useCloudChatList with the environment arm", () => {
   it("uses a stated 1.2 ID to find the existing tab after a null update", async () => {
     const row = chat("m", "member", "sandbox-1");
     const publicId = "exposed-m";
-    const rendered = renderList([], [row], 2);
+    const rendered = renderList([], [row], 2, undefined);
     await waitFor(() => {
       expect(rendered.result.current.data?.chats[0]).toMatchObject({
         publicId: null,
@@ -230,7 +264,12 @@ describe("useCloudChatList with the environment arm", () => {
 
   it("keeps a held viewer ID across a later null for that record", async () => {
     const row = chat("a", VIEWER, "host-1");
-    const rendered = renderList([{ ...row, publicId: "exposed-a" }], [], 2);
+    const rendered = renderList(
+      [{ ...row, publicId: "exposed-a" }],
+      [],
+      2,
+      undefined,
+    );
     await waitFor(() => {
       expect(rendered.result.current.data?.chats[0]?.publicId).toBe(
         "exposed-a",
@@ -261,6 +300,7 @@ describe("useCloudChatList with the environment arm", () => {
       [chat("a", VIEWER, "host-1")],
       [chat("m", "member", "sandbox-1")],
       2,
+      undefined,
     );
 
     await waitFor(() => {
@@ -281,6 +321,7 @@ describe("useCloudChatList with the environment arm", () => {
       "unsupported",
       [chat("m", "member", "sandbox-1"), chat("gone", "member", "sandbox-1")],
       2,
+      undefined,
     );
 
     await waitFor(() => {
@@ -292,7 +333,7 @@ describe("useCloudChatList with the environment arm", () => {
   });
 
   it("is the plain error when the viewer's list errors and the arm holds nothing", async () => {
-    const rendered = renderList("unsupported", [], 2);
+    const rendered = renderList("unsupported", [], 2, undefined);
 
     await waitFor(() => {
       expect(rendered.result.current.isError).toBe(true);
@@ -305,6 +346,7 @@ describe("useCloudChatList with the environment arm", () => {
       "pending",
       [chat("m", "member", "sandbox-1")],
       2,
+      undefined,
     );
 
     await waitFor(() => {

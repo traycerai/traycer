@@ -1,3 +1,9 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  lookupRow,
+  rowsAnswer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type {
@@ -21,6 +27,7 @@ import {
 import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import { LIST_CHAT_RECORDS_MAX_IDS } from "@traycer/protocol/host/epic/chat-records";
 import type {
   ChatRecordRef,
   ChatRecordRefRemoval,
@@ -47,6 +54,52 @@ const harness = vi.hoisted(() => ({
   chatRecordRefsRemovedAt: {} as Record<string, ChatRecordRefRemoval>,
 }));
 
+interface ExactRead {
+  readonly cacheKeyIdentity?: readonly string[];
+  readonly params: { readonly select: { readonly ids: readonly string[] } };
+}
+
+const namedRows = vi.hoisted(() => ({
+  hold: vi.fn(() => () => undefined),
+  query: vi.fn(),
+  response: undefined as LookupReply | undefined,
+  read: null as ((request: ExactRead) => LookupReply) | null,
+}));
+vi.mock("@/lib/chats/ensure-chats-held", () => ({
+  ensureChatsHeld: namedRows.hold,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : { hostId },
+}));
+vi.mock("@/hooks/host/use-host-queries", () => ({
+  useHostQueries: (args: {
+    options: { enabled: boolean };
+    requests: readonly ExactRead[];
+    combine: (results: { isSuccess: boolean; data: unknown }[]) => unknown;
+  }) => {
+    if (!args.options.enabled) return [];
+    const read = namedRows.read;
+    if (read !== null) {
+      return args.combine(
+        args.requests.map((request) => ({
+          isSuccess: true,
+          data: read(request),
+        })),
+      );
+    }
+    if (namedRows.response === undefined) return [];
+    namedRows.query(args);
+    return args.combine([{ isSuccess: true, data: namedRows.response }]);
+  },
+}));
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
+  useHostMethodSchemaVersion: () => ({ major: 1, minor: 19 }),
+}));
+
 function projectedChat() {
   return {
     id: "chat-turn",
@@ -58,24 +111,28 @@ function projectedChat() {
   };
 }
 
+const registry = vi.hoisted(() => {
+  const handle = {
+    hostId: "host-a",
+    store: {
+      getState: () => ({
+        permissionRole: harness.role,
+        chats: { byId: { "chat-turn": projectedChat() } },
+      }),
+      subscribe: () => () => undefined,
+    },
+  };
+  return {
+    subscribe: () => () => undefined,
+    peek: () => (harness.role === null ? null : handle),
+  };
+});
+
 vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/registries/epic-session-registry")
   >()),
-  getOpenEpicRegistry: () => ({
-    subscribe: () => () => undefined,
-    peek: () =>
-      harness.role === null
-        ? null
-        : {
-            store: {
-              getState: () => ({
-                permissionRole: harness.role,
-                chats: { byId: { "chat-turn": projectedChat() } },
-              }),
-            },
-          },
-  }),
+  getOpenEpicRegistry: () => registry,
 }));
 
 const stream = vi.hoisted(() => ({
@@ -214,6 +271,10 @@ const {
 } = await import("../use-task-move-progress");
 
 beforeEach(() => {
+  namedRows.hold.mockClear();
+  namedRows.query.mockClear();
+  namedRows.response = undefined;
+  namedRows.read = null;
   stream.onServerFrame.mockClear();
   stream.onStatusChange.mockClear();
   stream.close.mockClear();
@@ -363,6 +424,141 @@ describe("useTaskMoveSurroundings", () => {
       "connected",
     );
   }
+
+  it("holds the named move rows while the task is visible", () => {
+    harness.role = "editor";
+    const move = baseMove({ chats: [pending] });
+    renderHook(() => useTaskMoveSurroundings("task-1", move, null, true));
+
+    expect(namedRows.hold).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "host-a" }),
+      ["chat-turn"],
+      "host-a",
+    );
+  });
+
+  it("reads only the move's IDs from the cloud when the task is closed", () => {
+    const chats = [
+      { ...pending, chatId: "first", sourceHostId: "host-a" },
+      { ...pending, chatId: "second", sourceHostId: "host-b" },
+      { ...pending, chatId: "mismatch" },
+    ];
+    namedRows.response = rowsAnswer({
+      chats: [
+        lookupRow("first", {
+          title: "First",
+          originHostId: "host-a",
+          ownerUserId: "user-me",
+        }),
+        lookupRow("second", {
+          title: "Second",
+          originHostId: "host-b",
+          ownerUserId: "user-me",
+        }),
+        lookupRow("mismatch", { ownerUserId: "another-owner" }),
+      ],
+    });
+    const move = baseMove({ chats });
+    const { result } = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+
+    expect(namedRows.query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: { hostId: POOL_HOST_ID },
+        requests: [
+          expect.objectContaining({
+            method: "epic.listChatRecords",
+            params: {
+              epicId: "task-1",
+              hasDocReplica: false,
+              knownRevision: null,
+              select: { kind: "ids", ids: ["first", "mismatch", "second"] },
+            },
+          }),
+        ],
+      }),
+    );
+    expect(result.current.agentTitles.get("first")).toBe("First");
+    expect(result.current.agentTitles.get("second")).toBe("Second");
+    expect(result.current.agentTitles.has("mismatch")).toBe(false);
+  });
+
+  it("reads the rekeyed row again without refreshing an unchanged batch", () => {
+    harness.role = null;
+    const movingJob = { ...pending, chatId: "a-moved" };
+    const jobs = [
+      movingJob,
+      ...Array.from({ length: LIST_CHAT_RECORDS_MAX_IDS }, (_, index) => ({
+        ...pending,
+        chatId: `other-${index}`,
+      })),
+    ];
+    const moving = baseMove({
+      chats: jobs,
+      to: { kind: "team", environmentId: "env-new" },
+      targetHostId: "host-new",
+    });
+    const answers = new Map<string, LookupReply>();
+    const sent: string[][] = [];
+    let atDestination = false;
+    namedRows.read = (request) => {
+      const ids = request.params.select.ids;
+      const key = JSON.stringify([ids, request.cacheKeyIdentity]);
+      const cached = answers.get(key);
+      if (cached !== undefined) return cached;
+      sent.push([...ids]);
+      const answer = rowsAnswer({
+        absent: ids.filter((id) => id !== movingJob.chatId),
+        chats: ids.includes(movingJob.chatId)
+          ? [
+              lookupRow(
+                movingJob.chatId,
+                atDestination
+                  ? {
+                      title: "Destination title",
+                      ownerUserId: "env-new",
+                      originHostId: "host-new",
+                      ownerEpoch: 2,
+                    }
+                  : {
+                      title: "Source title",
+                      ownerUserId: movingJob.fromOwnerUserId,
+                      originHostId: movingJob.sourceHostId,
+                    },
+              ),
+            ]
+          : [],
+      });
+      answers.set(key, answer);
+      return answer;
+    };
+    const view = renderHook(
+      ({ move }: { readonly move: TaskMove }) =>
+        useTaskMoveSurroundings("task-1", move, null, true),
+      { initialProps: { move: moving } },
+    );
+    expect(sent).toHaveLength(2);
+    expect(view.result.current.agentTitles.get(movingJob.chatId)).toBe(
+      "Source title",
+    );
+
+    atDestination = true;
+    view.rerender({
+      move: {
+        ...moving,
+        chats: [
+          { ...movingJob, state: "rekeyed", ownerEpoch: 2 },
+          ...jobs.slice(1),
+        ],
+      },
+    });
+    expect(view.result.current.agentTitles.get(movingJob.chatId)).toBe(
+      "Destination title",
+    );
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toEqual(sent[0]);
+  });
 
   it("only counts a live answer on the source computer even when another has the same chat id", () => {
     const move = baseMove({ chats: [pending] });

@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -21,6 +21,7 @@ import {
   invalidateCloudChatList,
   invalidateCloudChatListOnRecordDelta,
   readCloudKnownChatIds,
+  readCachedCloudChatsForTask,
 } from "@/lib/chats/cloud-chat-list-cache";
 import type { CachedCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -539,6 +540,228 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     const harness = await listWithTheirChat("bot");
 
     expect(apply(harness, delta)).toBe(false);
+  });
+
+  it("updates a dialog-only inventory on a collaborator's share without exposing it to navigation", async () => {
+    let chats = [row("mine", true, LOCAL_HOST)];
+    const harness = createHarness(() => chats);
+    const { result } = renderHook(
+      () =>
+        useCloudChatList({
+          client: harness.client,
+          taskId: TASK_ID,
+          dialogId: "review",
+          enabled: true,
+        }),
+      { wrapper: wrapperFor(harness.queryClient) },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(
+      readCachedCloudChatsForTask(harness.queryClient, TASK_ID, LOCAL_HOST),
+    ).toBeUndefined();
+
+    chats = [...chats, row("shared", false, LOCAL_HOST)];
+    expect(apply(harness, upsert("shared", "someone-else", "task"))).toBe(true);
+    await waitFor(() => expect(result.current.data?.chats).toEqual(chats));
+  });
+
+  function mountReview(harness: Harness) {
+    return renderHook(
+      () =>
+        useCloudChatList({
+          client: harness.client,
+          taskId: TASK_ID,
+          dialogId: "review",
+          enabled: true,
+        }).data?.chats,
+      { wrapper: wrapperFor(harness.queryClient) },
+    );
+  }
+
+  it("shows Move's first answer, then reads the chat shared while it was pending", async () => {
+    const mine = row("mine", true, LOCAL_HOST);
+    const shared = row("shared", false, OTHER_HOST);
+    const initial = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    const followUp = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    let answer = 0;
+    const harness = createHarness(() => {
+      switch (++answer) {
+        case 1:
+          return [mine];
+        case 2:
+          return initial.promise;
+        default:
+          return followUp.promise;
+      }
+    });
+    await mountList(harness);
+    const dialog = mountReview(harness);
+    await waitFor(() => expect(harness.listReads()).toBe(2));
+
+    expect(apply(harness, upsert("shared", "someone-else", "task"))).toBe(true);
+    expect(harness.listReads()).toBe(2);
+    await act(async () => {
+      initial.resolve([mine]);
+      await initial.promise;
+    });
+    await waitFor(() => {
+      expect(dialog.result.current).toEqual([mine]);
+      expect(harness.listReads()).toBe(3);
+    });
+    await act(async () => {
+      followUp.resolve([mine, shared]);
+      await followUp.promise;
+    });
+    await waitFor(() => expect(dialog.result.current).toEqual([mine, shared]));
+  });
+
+  it.each([
+    { withdrawal: "a removal", delta: remove("shared", "someone-else") },
+    {
+      withdrawal: "an upsert to private",
+      delta: upsert("shared", "someone-else", "private"),
+    },
+  ])(
+    "rechecks Move after $withdrawal overtakes the shared answer",
+    async ({ delta }) => {
+      const mine = row("mine", true, LOCAL_HOST);
+      const shared = row("shared", false, LOCAL_HOST);
+      const initial =
+        Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+      const sharedAnswer =
+        Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+      let read = 0;
+      const harness = createHarness(() => {
+        switch (++read) {
+          case 1:
+            return initial.promise;
+          case 2:
+            return sharedAnswer.promise;
+          default:
+            return [mine];
+        }
+      });
+      const dialog = mountReview(harness);
+      await waitFor(() => expect(harness.listReads()).toBe(1));
+
+      apply(harness, upsert("shared", "someone-else", "task"));
+      await act(async () => {
+        initial.resolve([mine]);
+        await initial.promise;
+      });
+      await waitFor(() => {
+        expect(dialog.result.current).toEqual([mine]);
+        expect(harness.listReads()).toBe(2);
+      });
+
+      apply(harness, delta);
+      expect(harness.listReads()).toBe(2);
+      await act(async () => {
+        sharedAnswer.resolve([mine, shared]);
+        await sharedAnswer.promise;
+      });
+      await waitFor(() => {
+        expect(harness.listReads()).toBe(3);
+        expect(dialog.result.current).toEqual([mine]);
+      });
+    },
+  );
+
+  it("reads a chat shared again after a stream gap overtakes Move's pending answer", async () => {
+    const firstChat = row("first", false, LOCAL_HOST);
+    const secondChat = row("second", false, LOCAL_HOST);
+    const held = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    let read = 0;
+    const harness = createHarness(() => {
+      switch (++read) {
+        case 2:
+          return [secondChat];
+        case 3:
+          return held.promise;
+        default:
+          return [firstChat];
+      }
+    });
+    const dialog = mountReview(harness);
+    await waitFor(() => expect(dialog.result.current).toEqual([firstChat]));
+    const shareFirst = upsert("first", "someone-else", "task");
+    expect(apply(harness, shareFirst)).toBe(false);
+
+    // The first chat went private during a gap in the stream. The next list
+    // answer sees that withdrawal, even though its notice never arrived.
+    apply(harness, upsert("second", "someone-else", "task"));
+    await waitFor(() => expect(dialog.result.current).toEqual([secondChat]));
+    apply(harness, remove("second", "someone-else"));
+    await waitFor(() => expect(harness.listReads()).toBe(3));
+
+    apply(harness, shareFirst);
+    expect(harness.listReads()).toBe(3);
+    await act(async () => {
+      held.resolve([]);
+      await held.promise;
+    });
+    await waitFor(() => {
+      expect(harness.listReads()).toBe(4);
+      expect(dialog.result.current).toEqual([firstChat]);
+    });
+  });
+
+  it("settles the Move inventory through steady notices and queues one follow-up per pending read", async () => {
+    const theirs = row("theirs", false, LOCAL_HOST);
+    const initial = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    const followUp = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    let answer = 0;
+    const harness = createHarness(() => {
+      switch (++answer) {
+        case 1:
+          return [theirs];
+        case 2:
+          return initial.promise;
+        case 3:
+          return followUp.promise;
+        default:
+          return [theirs];
+      }
+    });
+    await mountList(harness);
+    const dialog = mountReview(harness);
+    await waitFor(() => expect(harness.listReads()).toBe(2));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const delta = upsert("theirs", "someone-else", "task");
+      if (delta.kind !== "upsert") throw new Error("expected an upsert");
+      const update = (revision: number) =>
+        apply(harness, { ...delta, record: { ...delta.record, revision } });
+      await act(async () => {
+        for (const revision of [2, 3]) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          update(revision);
+        }
+        expect(harness.listReads()).toBe(2);
+        initial.resolve([theirs]);
+        await initial.promise;
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(dialog.result.current).toEqual([theirs]);
+      expect(harness.listReads()).toBe(3);
+
+      await act(async () => {
+        for (const revision of [4, 5]) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          update(revision);
+        }
+        expect(harness.listReads()).toBe(3);
+        followUp.resolve([theirs]);
+        await followUp.promise;
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(dialog.result.current).toEqual([theirs]);
+      expect(harness.listReads()).toBe(4);
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(harness.listReads()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the list again when a collaborator's listed chat changes kind", async () => {

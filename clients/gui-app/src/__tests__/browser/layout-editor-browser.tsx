@@ -379,6 +379,9 @@ function ClipFadeCase(): ReactNode {
  * measure the same whichever of the four members it belongs to, or every
  * switch between two one-line panels moves the composer's upper edge.
  * `chat-dock-panel-row.ts` sets the shared height.
+ * In the dock itself Workers stands taller by the empty space that keeps its
+ * stop buttons clear of the chip (`dock-worker-clearance`); these panels have no
+ * dock around them, so what is compared is the row.
  *
  * jsdom can check that the four rows carry the same class recipe and nothing
  * more; only a browser resolves `min-h-8`, `py-0.5`, a `size-6` control and a

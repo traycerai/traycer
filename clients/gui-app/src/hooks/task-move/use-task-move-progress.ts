@@ -1,4 +1,10 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
@@ -15,20 +21,33 @@ import {
   dialableHostEndpointFor,
   isLocalHostBootingEntry,
 } from "@/lib/host/transport-key";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
+  LIST_CHAT_RECORDS_MAX_IDS,
+  rowsAnswerForIds,
+  type ChatRecordSummaryV116,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { replaceMovedChatTabs } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useMergedNotificationSelector } from "@/stores/notifications/merged-notifications";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
 import { displayTitle } from "@/lib/display-title";
 import {
   releaseMovedChatSessions,
@@ -55,7 +74,11 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { useHostBinding, useOptionalHostClient } from "@/lib/host";
+import {
+  useHostBinding,
+  useOptionalHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { reviewedTeam } from "@/lib/task-move/task-move-end";
 import { rememberedMove } from "@/stores/task-move/task-move-window";
@@ -236,9 +259,116 @@ function toNameOf(
   return names.get(to.environmentId) ?? startedTeamName ?? "the team";
 }
 
+const CHAT_RECORDS = "epic.listChatRecords";
+const EXACT_CHAT_RECORDS = {
+  method: CHAT_RECORDS,
+  version: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR },
+} as const;
+
+function useExactMoveChatRows(
+  taskId: string,
+  move: TaskMove | null,
+  viewerId: string,
+  enabled: boolean,
+): ReadonlyArray<ChatRecordSummaryV116> {
+  // The cloud view can name rows from every source computer in the same move.
+  const hostId = enabled && move !== null ? POOL_HOST_ID : null;
+  const client = useHostClientForHostId(hostId);
+  const version = useHostMethodSchemaVersion(hostId, CHAT_RECORDS);
+  const requestUserId = useRequestContextUserId(client);
+  const chats = move?.chats;
+  const moveId = move?.moveId;
+  const requests = useMemo(() => {
+    if (hostId === null || chats === undefined || moveId === undefined)
+      return [];
+    const jobs = new Map(chats.map((chat) => [chat.chatId, chat]));
+    const ids = [...jobs.keys()].sort();
+    const batches: string[][] = [];
+    for (
+      let index = 0;
+      index < ids.length;
+      index += LIST_CHAT_RECORDS_MAX_IDS
+    ) {
+      batches.push(ids.slice(index, index + LIST_CHAT_RECORDS_MAX_IDS));
+    }
+    return batches.map((ids) => ({
+      method: EXACT_CHAT_RECORDS.method,
+      // A source answer cannot name the destination row once a chat is rekeyed.
+      // Refresh only the batch whose jobs changed, keeping the wire IDs stable.
+      cacheKeyIdentity: [
+        viewerId,
+        "task-move-progress",
+        moveId,
+        JSON.stringify(
+          ids.map((id) => [jobs.get(id)?.state, jobs.get(id)?.ownerEpoch]),
+        ),
+      ],
+      params: {
+        epicId: taskId,
+        hasDocReplica: false,
+        knownRevision: null,
+        select: { kind: "ids" as const, ids },
+      },
+    }));
+  }, [hostId, chats, moveId, taskId, viewerId]);
+  const canRead =
+    enabled &&
+    viewerId.length > 0 &&
+    requestUserId === viewerId &&
+    version !== null &&
+    version.major === 1 &&
+    version.minor >= CHAT_RECORD_SELECT_LIST_MINOR;
+  return useHostQueries<
+    HostRpcRegistry,
+    typeof CHAT_RECORDS,
+    ReadonlyArray<ChatRecordSummaryV116>
+  >({
+    client: hostId === null ? null : client,
+    cacheKeyIdentity: undefined,
+    requests,
+    requiredHostMethodVersion: () => EXACT_CHAT_RECORDS,
+    options: {
+      enabled: canRead,
+      poll: false,
+    },
+    combine: (results) =>
+      canRead
+        ? results.flatMap((result, index) =>
+            result.isSuccess
+              ? (rowsAnswerForIds(
+                  requests[index].params.select.ids,
+                  result.data,
+                )?.chats ?? [])
+              : [],
+          )
+        : [],
+  });
+}
+
+function matchesMoveChatRow(
+  row: ChatRecordSummaryV116,
+  move: TaskMove | null,
+  job: TaskMove["chats"][number] | undefined,
+): boolean {
+  if (move === null || job === undefined) return false;
+  const rekeyed = job.state === "rekeyed";
+  const ownerId = rekeyed
+    ? destinationOwnerKeyOf(move.to)
+    : job.fromOwnerUserId;
+  const hostId = rekeyed ? move.targetHostId : job.sourceHostId;
+  if (
+    row.ownerUserId !== ownerId ||
+    (hostId !== null && row.originHostId !== hostId)
+  )
+    return false;
+  if (!rekeyed || typeof job.ownerEpoch !== "number") return true;
+  return typeof row.ownerEpoch === "number" && row.ownerEpoch >= job.ownerEpoch;
+}
+
 function collectOpenEpicChats(
   move: TaskMove | null,
   projected: Readonly<Record<string, ChatProjection>> | null,
+  exact: ReadonlyArray<ChatRecordSummaryV116>,
 ): {
   readonly agentTitles: ReadonlyMap<string, string>;
   readonly agentAppearances: ReadonlyMap<string, ChatAppearance | null>;
@@ -247,11 +377,14 @@ function collectOpenEpicChats(
   const agentTitles = new Map<string, string>();
   const agentAppearances = new Map<string, ChatAppearance | null>();
   const agentHosts = new Map<string, string>();
-  if (projected === null) {
-    return { agentTitles, agentAppearances, agentHosts };
-  }
   const moving = new Map(move?.chats.map((chat) => [chat.chatId, chat]));
-  for (const chat of Object.values(projected)) {
+  for (const row of exact) {
+    const job = moving.get(row.chatId);
+    if (!matchesMoveChatRow(row, move, job)) continue;
+    agentTitles.set(row.chatId, displayTitle(row.title, "chat"));
+    agentAppearances.set(row.chatId, row.appearance ?? null);
+  }
+  for (const chat of Object.values(projected ?? {})) {
     const source = moving.get(chat.id);
     if (source) {
       const atDestination =
@@ -466,6 +599,22 @@ export function useTaskMoveSurroundings(
   );
   // Only a move names chats. Without one, a chat that changes costs nothing.
   const readsChats = sessionActive && move !== null;
+  const handle = usePeekedOpenEpicHandle(taskId, readsChats);
+  const movingChats = move?.chats;
+  const pausedThreads = move?.pausedThreads;
+  const moveChatIds = useMemo(
+    () => [
+      ...new Set([
+        ...(movingChats?.map((chat) => chat.chatId) ?? []),
+        ...(pausedThreads?.map((thread) => thread.chatId) ?? []),
+      ]),
+    ],
+    [movingChats, pausedThreads],
+  );
+  useEffect(() => {
+    if (handle === null || moveChatIds.length === 0) return;
+    return ensureChatsHeld(handle, moveChatIds, handle.hostId);
+  }, [handle, moveChatIds]);
   const contextProjected = useMaybeEpicStore(
     readsChats ? selectChatsById : selectNoChatsById,
     null,
@@ -477,6 +626,12 @@ export function useTaskMoveSurroundings(
     null,
   );
   const projected = contextProjected ?? peekedProjected;
+  const exact = useExactMoveChatRows(
+    taskId,
+    move,
+    viewerId,
+    readsChats && handle === null,
+  );
   const role = useEpicPermissionRole();
   const binding = useHostBinding();
   const { sources, frames, busyChatIds, recordTurns, stillAnswering } =
@@ -503,6 +658,7 @@ export function useTaskMoveSurroundings(
     const { agentTitles, agentAppearances, agentHosts } = collectOpenEpicChats(
       move,
       projected,
+      exact,
     );
     function stoppable(chat: TaskMove["chats"][number]): boolean {
       return (
@@ -578,6 +734,7 @@ export function useTaskMoveSurroundings(
     environments,
     move,
     projected,
+    exact,
     localStart,
     knownTeam,
     taskId,
