@@ -57,6 +57,7 @@ import {
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
 import { useChatQueueChip } from "@/components/chat/use-chat-queue-chip";
+import { useOpenQueueOnSend } from "@/components/chat/use-open-queue-on-send";
 import { useOpenRequestsShown } from "@/components/chat/open-requests-shown";
 import {
   ChatDockRowLeadContext,
@@ -560,6 +561,7 @@ export function ChatDockLeadLine(props: {
   const folded = useRegionValues("messageQueue").size === "chip";
   const model = useChatQueueChip({ queue, hotspotRef: null });
   const chip = folded ? model : null;
+  useOpenQueueOnSend({ epicId, chatId, items: queued, folded });
   // The chat's own memory of its open list, so the list a person opens here is
   // still open when the chat's own dock takes over.
   const chatKey = chatDockKey(epicId, chatId);
