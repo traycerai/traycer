@@ -25,6 +25,12 @@ import {
   type SandboxCancelWakeResponse,
   sandboxSupportReference,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  scopedSandboxCreateRequestSchema,
+  scopedSandboxCreateResultSchema,
+} from "../../environment/scoped-sandbox";
+import { scopedBytes } from "../../environment/__tests__/environment-operations-fixtures";
+import { taskCreateSchema } from "../../environment/operation-codecs";
 import { SANDBOX_RATE_LIMIT_FIXTURE } from "./sandbox-rate-limit-fixture";
 
 /**
@@ -621,6 +627,68 @@ describe("sandbox control plane mirror", () => {
     });
   });
 
+  it("keeps a standalone sandbox bound to the confirmed target and payer", () => {
+    const { operation } = taskCreateSchema.parse(
+      JSON.parse(scopedBytes.create),
+    );
+    const {
+      os,
+      cpus,
+      memoryMb,
+      diskMb,
+      region,
+      displayName,
+      idleMinutes,
+      burst,
+      createdByHostId,
+      createdByAgentId,
+    } = SANDBOX_VIEW;
+    const request = {
+      os,
+      cpus,
+      memoryMb,
+      diskMb,
+      region,
+      displayName,
+      idleMinutes,
+      burst,
+      createdByHostId,
+      createdByAgentId,
+      environmentId: null,
+      destroyAfterRestingMinutes: 0,
+      createdByTaskId: null,
+      clientRequestId: "create",
+    };
+    const create = {
+      request,
+      operation,
+      payerId: "payer",
+      confirmationRef: "preview",
+    };
+    expect(scopedSandboxCreateRequestSchema.parse(create)).toEqual(create);
+    expect(
+      scopedSandboxCreateRequestSchema.safeParse({
+        ...create,
+        confirmationRef: undefined,
+      }).success,
+    ).toBe(false);
+    expect(
+      scopedSandboxCreateRequestSchema.safeParse({
+        ...create,
+        request: {
+          ...request,
+          environmentId: "env_00000000000000000000000001",
+        },
+      }).success,
+    ).toBe(false);
+    const stale = {
+      operationId: operation.operationId,
+      kind: "stalePreview",
+      changed: ["payer"],
+    };
+    expect(scopedSandboxCreateResultSchema.parse(stale)).toEqual(stale);
+  });
+
   it("parses the 202 create answer with its row", () => {
     const parsed = sandboxCreateAcceptedSchema.parse({
       sandboxId: "sbx_1",
@@ -628,6 +696,7 @@ describe("sandbox control plane mirror", () => {
       sandbox: { ...SANDBOX_VIEW, state: "creating" },
     });
     expect(parsed.sandbox.state).toBe("creating");
+    expect(scopedSandboxCreateResultSchema.parse(parsed)).toEqual(parsed);
   });
 
   it("reads each typed refusal body", () => {
