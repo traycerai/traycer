@@ -77,6 +77,7 @@ import {
 import {
   ArtifactSearchStatus,
   ArtifactTypePage,
+  PagedArtifactReadError,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-type-results";
 import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
 import {
@@ -453,7 +454,10 @@ function IndexedSwitcherBrowse(
     return confirmed && tree.rootTotal === 0 ? (
       <SwitcherArtifactsEmpty />
     ) : (
-      <SwitcherArtifactsLoading />
+      <PagedArtifactReadError
+        session={session}
+        fallback={<SwitcherArtifactsLoading />}
+      />
     );
   }
   return <IndexedSwitcherWindow {...props} tree={tree} />;
@@ -542,6 +546,7 @@ function IndexedSwitcherWindow(
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   return (
     <SwitcherTreeScroller ref={scroller}>
+      <PagedArtifactReadError session={props.session} fallback={null} />
       <div
         className="relative w-full"
         style={{

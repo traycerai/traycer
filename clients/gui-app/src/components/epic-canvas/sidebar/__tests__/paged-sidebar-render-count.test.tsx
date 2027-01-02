@@ -1,3 +1,5 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -175,6 +177,7 @@ async function openSidebar(held: HeldReveal | null) {
   });
   const pages = createArtifactPageSession(EPIC_ID, undefined);
   const binding = pages.attach({
+    hostId: POOL_HOST_ID,
     authorityEpoch: EPOCH,
     current: () => true,
     read,
@@ -247,6 +250,30 @@ describe("compiled paged sidebar row rendering", () => {
 
     expect(sidebar.read).toHaveBeenCalledTimes(reads);
     expect([...rowRenders]).toEqual([]);
+  });
+
+  it("shows the existing read error and retries without discarding drawn rows", async () => {
+    const sidebar = await openSidebar(null);
+    const answer = sidebar.read.getMockImplementation();
+    if (answer === undefined) throw new Error("Missing mock read");
+    sidebar.read.mockRejectedValue(
+      new HostRpcError({
+        code: "MESSAGE_TOO_LARGE",
+        method: "epic.index.read",
+        message: "Index answer exceeds its size limit",
+        requestId: "size-limit",
+        fatalDetails: null,
+      }),
+    );
+    const renamed = sidebar.rename();
+    await screen.findByText("Couldn’t load artifacts.");
+    expect(screen.queryByText(IDS[1])).not.toBeNull();
+
+    sidebar.read.mockImplementation(answer);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await renamed;
+    await screen.findByText("Renamed row");
+    expect(screen.queryByText("Couldn’t load artifacts.")).toBeNull();
   });
 
   it("reveals and highlights a row while Artifacts shares the sidebar with the selected Bots panel", async () => {

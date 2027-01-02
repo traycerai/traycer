@@ -4244,39 +4244,53 @@ describe("oversized cloud artifact pages", () => {
     }
   });
 
-  it("keeps the drawing when a view still exceeds the limit after dropping read-ahead", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { cloud, pages, attachment } = setup();
-    const view = Symbol();
-    pages.setViewportDemand(view, viewport(0));
-    finish(await cloud.nextRead(), 1);
-    await stateMatching(pages, ({ status }) => status === "ready");
-    attachment.notice(notice(revision(2), [], false));
-    await (await cloud.nextRead()).fail(tooLarge());
-    const withoutReadAhead = await cloud.nextRead();
-    expect(withoutReadAhead.request.windows).toEqual([root(0, 100)]);
-    await withoutReadAhead.fail(tooLarge());
-    expect(pages.store.getState().status).toBe("unavailable");
-    expect(rootRows(pages.store.getState())).toContainEqual(
-      artifactRow("root-80-1", null),
-    );
+  it.each(["refresh", "notice", "viewport"] as const)(
+    "keeps the drawing after a size refusal and retries on %s",
+    async (trigger) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { cloud, pages, attachment } = setup();
+      const view = Symbol();
+      pages.setViewportDemand(view, viewport(0));
+      finish(await cloud.nextRead(), 1);
+      await stateMatching(pages, ({ status }) => status === "ready");
+      attachment.notice(notice(revision(2), [], false));
+      await (await cloud.nextRead()).fail(tooLarge());
+      const withoutReadAhead = await cloud.nextRead();
+      expect(withoutReadAhead.request.windows).toEqual([root(0, 100)]);
+      await withoutReadAhead.fail(tooLarge());
+      expect(pages.store.getState().status).toBe("unavailable");
+      expect(rootRows(pages.store.getState())).toContainEqual(
+        artifactRow("root-80-1", null),
+      );
 
-    attachment.notice(notice(revision(3), [], false));
-    attachment.notice(notice(revision(4), [], false));
-    pages.retryMissing();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(cloud.read).toHaveBeenCalledTimes(3);
-    expect(pages.store.getState().status).toBe("unavailable");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cloud.read).toHaveBeenCalledTimes(3);
 
-    pages.setViewportDemand(view, viewport(300));
-    const changed = await cloud.nextRead();
-    expect(changed.request.windows).toEqual([root(300, 100), root(400, 100)]);
-    finish(changed, 4);
-    await stateMatching(pages, ({ status }) => status === "ready");
-    attachment.close();
-  });
+      let expected = [root(0, 100)];
+      if (trigger === "refresh") pages.refresh();
+      else if (trigger === "viewport") {
+        const changed = viewport(300);
+        pages.setViewportDemand(view, changed);
+        expected = changed.windows;
+      } else {
+        attachment.notice(notice(revision(3), [], false));
+        attachment.notice(notice(revision(4), [], false));
+        await vi.advanceTimersByTimeAsync(999);
+        expect(cloud.read).toHaveBeenCalledTimes(3);
+        expect(pages.store.getState().status).toBe("unavailable");
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cloud.read).toHaveBeenCalledTimes(4);
+      const next = await cloud.nextRead();
+      expect(next.request.windows).toEqual(expected);
+      finish(next, 4);
+      await stateMatching(pages, ({ status }) => status === "ready");
+      attachment.close();
+    },
+  );
 
-  it("parks an oversized singleton lookup instead of resending it", async () => {
+  it("settles a refused singleton with a notice pending and waits before retrying", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { cloud, pages, attachment } = setup();
     const readers = createArtifactPageReaders("epic", pages);
@@ -4285,11 +4299,16 @@ describe("oversized cloud artifact pages", () => {
       const lookup = readers.awaitPinAnswer("file", "content", null);
       const singleton = await cloud.nextRead();
       expect(singleton.request).toMatchObject({ windows: [], ids: ["file"] });
+      attachment.notice(notice(revision(2), [], false));
       await singleton.fail(tooLarge());
       expect(await lookup).toEqual({ state: "cancelled" });
-      attachment.notice(notice(revision(2), [], false));
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(999);
       expect(cloud.read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cloud.read).toHaveBeenCalledTimes(2);
+      await (await cloud.nextRead()).fail(tooLarge());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cloud.read).toHaveBeenCalledTimes(2);
     } finally {
       release();
       readers.dispose();
@@ -4311,7 +4330,6 @@ describe("oversized cloud artifact pages", () => {
     const combined = await cloud.nextRead();
     expect(combined.request).toMatchObject({ windows, ids: ["target"] });
     await combined.fail(tooLarge());
-    attachment.notice(notice(revision(3), [], false));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(pages.store.getState().status).toBe("unavailable");
     expect(rootRows(pages.store.getState())).toEqual(rootRows(drawn));

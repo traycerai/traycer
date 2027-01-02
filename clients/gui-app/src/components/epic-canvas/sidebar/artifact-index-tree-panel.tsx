@@ -46,6 +46,7 @@ import {
 } from "@/stores/epics/panel-header-search-store";
 import { cn } from "@/lib/utils";
 import { useArtifactRowHeight } from "./artifact-tree-surface";
+import { PagedArtifactReadError } from "./epic-sidebar-artifact-type-results";
 import { ArtifactPanelSearchShell } from "./epic-sidebar-artifact-search";
 import {
   ArtifactFolderRow,
@@ -290,7 +291,12 @@ function IndexTreeViewport(props: {
 
   if (tree.rootTotal !== null && tree.count === 0) return <EmptyArtifacts />;
   if (tree.rootTotal === null && tree.count === 0) {
-    return <Skeleton aria-busy="true" className="mx-2 my-1 h-7" />;
+    return (
+      <PagedArtifactReadError
+        session={session}
+        fallback={<Skeleton aria-busy="true" className="mx-2 my-1 h-7" />}
+      />
+    );
   }
   const rows = offsets.map((offset) => {
     const row = tree.rowAt(offset);
@@ -306,18 +312,21 @@ function IndexTreeViewport(props: {
     );
   });
   return (
-    <div role="tree" aria-label="Task artifacts tree">
-      <div
-        ref={list}
-        className={cn(
-          "relative",
-          index.paged !== null && "[overflow-anchor:none]",
-        )}
-        style={{ height: `${tree.count * rowHeight.rem}rem` }}
-      >
-        {rows}
+    <>
+      <PagedArtifactReadError session={session} fallback={null} />
+      <div role="tree" aria-label="Task artifacts tree">
+        <div
+          ref={list}
+          className={cn(
+            "relative",
+            index.paged !== null && "[overflow-anchor:none]",
+          )}
+          style={{ height: `${tree.count * rowHeight.rem}rem` }}
+        >
+          {rows}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
