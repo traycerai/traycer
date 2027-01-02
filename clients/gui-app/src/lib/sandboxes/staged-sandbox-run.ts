@@ -1,3 +1,8 @@
+import {
+  createQuotedSandbox,
+  needsSandboxPreview,
+  sandboxPlacement,
+} from "./scoped-sandbox";
 import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
 import {
   creditsOfAccount,
@@ -209,7 +214,11 @@ export interface StagedSandboxRunDeps {
     Partial<
       Pick<
         AuthService,
-        "getSandbox" | "getStagedCreateCleanupOwner" | "supportsCapacityWait"
+        | "scopedTaskRequest"
+        | "environmentCloud"
+        | "getSandbox"
+        | "getStagedCreateCleanupOwner"
+        | "supportsCapacityWait"
       >
     >;
   readonly directory: HostDirectoryService;
@@ -812,7 +821,7 @@ async function prepareRun(
   const prepared: PreparedCreate | null =
     sandboxAlreadyMade(stage, fresh, run.resume) === null
       ? await prepareCreate(
-          stage.target,
+          { target: stage.target, preview: stage.sandboxPreview },
           deps,
           attempt?.budgetMs ?? null,
           fallbackBudgetMs,
@@ -893,12 +902,23 @@ function raiseRunBudget(
 }
 
 async function prepareCreate(
-  target: Extract<StagedSandboxTarget, { kind: "new" }>,
+  {
+    target,
+    preview,
+  }: {
+    target: Extract<StagedSandboxTarget, { kind: "new" }>;
+    preview: StagedSandbox["sandboxPreview"];
+  },
   deps: StagedSandboxRunDeps,
   retainedBudgetMs: number | null,
   fallbackBudgetMs: number,
 ): Promise<PreparedCreate | null> {
-  const environmentId = await environmentIdFor(target, deps);
+  if (!preview && (target.environmentId !== undefined || needsSandboxPreview()))
+    return null;
+  const environmentId =
+    preview === undefined
+      ? await environmentIdFor(target, deps)
+      : preview.operation.target.environmentId;
   if (environmentId === undefined) return null;
   if (retainedBudgetMs !== null)
     return {
@@ -1354,13 +1374,14 @@ async function startTarget(
     )
       return null;
   }
+  const stage = readStagedSandbox(surfaceKey);
   const request = stagedSandboxCreateRequest(
     target.shape,
     name,
     environmentId,
     taskId,
     clientRequestId,
-    readStagedSandbox(surfaceKey)?.createAccount,
+    stage?.createAccount,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   markSandboxCreate(run.createTiming, "boundary");
@@ -1518,7 +1539,12 @@ function createSandbox(
           pendingId === null
             ? undefined
             : draftCreates.get(run.clientRequestId);
-        if (draft !== undefined) {
+        const currentStage = readStagedSandbox(run.surfaceKey);
+        if (currentStage?.sandboxPreview !== undefined) {
+          result = await createQuotedSandbox(auth, currentStage, request);
+        } else if (needsSandboxPreview()) {
+          return { kind: "unauthorized" };
+        } else if (draft !== undefined) {
           if (
             !sandboxSessionCurrent(draft.session, auth) ||
             !jsonValuesEqual(draft.request, request)
@@ -1526,16 +1552,7 @@ function createSandbox(
             return { kind: "network-error", detail: "draft start changed" };
           result = await draft.answer;
         } else if (isComposerPickSurface(run.surfaceKey)) {
-          const stage = readStagedSandbox(run.surfaceKey);
-          // A returned key may already be in use. Its answer can be shared
-          // with Send, but cancellation cannot claim it for cleanup.
-          const answer =
-            stage?.keptCreateRequestId === run.clientRequestId
-              ? auth.createSandbox(request)
-              : retainCreateForCleanup(run, request, deps);
-          if (stage !== null && preparingDraft(stage))
-            rememberDraftCreate(run, request, answer);
-          result = await answer;
+          result = await startComposerCreate(run, request, deps);
         } else result = await auth.createSandbox(request);
         if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
         return result;
@@ -1569,6 +1586,23 @@ function createSandbox(
     }))
     .then((result) => ({ result, missingRowAfter }))
     .finally(unsubscribe);
+}
+
+function startComposerCreate(
+  run: StagedRun,
+  request: SandboxCreateRequest,
+  deps: StagedSandboxRunDeps,
+) {
+  const stage = readStagedSandbox(run.surfaceKey);
+  // A returned key may already be in use. Its answer can be shared
+  // with Send, but cancellation cannot claim it for cleanup.
+  const answer =
+    stage?.keptCreateRequestId === run.clientRequestId
+      ? deps.auth.createSandbox(request)
+      : retainCreateForCleanup(run, request, deps);
+  if (stage !== null && preparingDraft(stage))
+    rememberDraftCreate(run, request, answer);
+  return answer;
 }
 
 /** Only a never-used draft can authorize a Stop before the answer arrives. */
@@ -1999,11 +2033,26 @@ async function settleRow(
   return settleRegistration(input);
 }
 
-function settleRegistration(input: SandboxSettlement) {
+async function settleRegistration(input: SandboxSettlement) {
   const { started, deps } = input;
   const refreshed = askListing("registration", () =>
     refreshDirectoryPaced(deps.directory, deps.now()),
   );
+  const stage = readStagedSandbox(input.surfaceKey);
+  if (stage?.sandboxPreview !== undefined) {
+    const binding = await sandboxPlacement(
+      deps.auth,
+      deps.queryClient,
+      stage,
+      started.hostId,
+    );
+    if (!stillCurrent(input.surfaceKey, input.clientRequestId))
+      return "finished" as const;
+    if (!binding) return "host" as const;
+    useStagedSandboxStore
+      .getState()
+      .report(input.surfaceKey, { sandboxBinding: binding });
+  }
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     started.newSend?.needsListing(deps.directory, refreshed, "registration");

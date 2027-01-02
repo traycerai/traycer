@@ -1,3 +1,10 @@
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import {
+  DraftPreviewChanged,
+  draftCreateTarget,
+  replayDraftTarget,
+  currentDraftPreview,
+} from "@/hooks/environment/draft-preview";
 import {
   awaitsPlacement,
   placementDrain,
@@ -1070,6 +1077,7 @@ function landingDraftOwner(draftId: string): string | null {
 }
 
 interface StartedLandingArgs extends LandingComposerSubmitArgs {
+  readonly preview: SendPreview | null;
   readonly introAtSend: LandingDraftIntro | null;
   readonly accountContext: AccountContext;
   readonly desktopAtPress: boolean;
@@ -1387,7 +1395,9 @@ export function useLandingComposerActions(
   // built identically and cannot drift between the entry points.
   const createLandingEpic = useCallback(
     async (input: {
+      readonly preview: SendPreview | null;
       readonly epicId: string;
+      readonly draftId: string | null;
       readonly pending?: {
         readonly runtime: DraftRuntime;
         readonly launch: NewChatLaunch;
@@ -1570,7 +1580,17 @@ export function useLandingComposerActions(
                 return result;
               },
             );
-      const issue = () => {
+      const issue = async () => {
+        const target = draftCreateTarget(
+          {
+            draftId: input.draftId,
+            taskId: input.epicId,
+            hostId,
+            teamId: input.owner?.teamId ?? null,
+          },
+          input.preview,
+          input.chat === null,
+        );
         if (pending?.intentOpening) {
           if (!pending.saveOpening(request))
             return Promise.reject(
@@ -1579,6 +1599,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          ...(target ? { target } : {}),
           restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
@@ -2414,6 +2435,8 @@ export function useLandingComposerActions(
               supportsOpeningIntent(activeHostId) &&
               (stagedCheck === undefined || stagedCheck());
             const created = createLandingEpic({
+              preview: args.preview,
+              draftId: attempt.draftId,
               pending: {
                 runtime,
                 attempt,
@@ -2648,6 +2671,14 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
+                if (error instanceof DraftPreviewChanged) {
+                  stopUnissued(() => {
+                    if (!sameSendingAccount() || clearPassed()) return;
+                    keepUnsentLandingContent(attempt);
+                    toast.error(error.message);
+                  });
+                  return;
+                }
                 if (unansweredOpening(error)) {
                   keepUnanswered();
                   return;
@@ -3265,6 +3296,7 @@ export function useLandingComposerActions(
       runtime.pendingTask.attach(attempt, hostId);
       const exactArgs = {
         ...args,
+        preview: currentDraftPreview(draftId),
         call,
         draftId,
         originalEpoch,
@@ -3527,6 +3559,7 @@ export function useLandingComposerActions(
       const refusal = refuseTaskStart(args, placement.hostId);
       if (refusal !== null) return refusal;
       const hostId = placement.hostId;
+      const preview = currentDraftPreview(args.draftId);
       const epicId = uuidv4();
       const desktopAtPress = args.stagedDesktop === true;
       const desktopNow = (): boolean =>
@@ -3929,6 +3962,8 @@ export function useLandingComposerActions(
         }
         desktop?.markCreateIssued();
         await createLandingEpic({
+          preview,
+          draftId: args.draftId,
           epicId,
           hostId,
           title: epicTitle,
@@ -4057,8 +4092,16 @@ export function useLandingComposerActions(
       await openingReplay(row, opening, hostId, supply)
         .then(async (request) => {
           if (request === null || !current()) return;
+          const target = replayDraftTarget({
+            draftId: opening.draftId,
+            taskId: row.epicId,
+            hostId,
+            teamId:
+              request.owner?.kind === "team" ? request.owner.teamId : null,
+          });
           const response = await createEpicMutateAsync({
             ...request,
+            ...(target ? { target } : {}),
             openingIntent: true,
             openingRetry: true,
             issueCurrent: createIssueCheck(submitClient, hostId, current),

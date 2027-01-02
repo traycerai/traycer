@@ -345,6 +345,7 @@ export function createFakeRunnerHost(
           ? { kind: "ok", answer: { op: request.op, discord: null } }
           : { kind: "unauthorized" },
       ),
+    scopedTask: () => Promise.resolve(null),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),

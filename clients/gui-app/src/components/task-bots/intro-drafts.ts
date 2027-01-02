@@ -89,19 +89,22 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
-  options: { readonly replace: boolean } | undefined,
+  options:
+    | { readonly replace: boolean; readonly onCreated?: (id: string) => void }
+    | undefined,
 ): void {
   if (deferDraftUntilBound(() => openIntroDraft(navigate, options))) return;
+  const navigation = options && { replace: options.replace };
   const existing = openNewTaskDraftId();
   if (existing !== null) {
-    navigateToTabIntent(navigate, draftTabIntent(existing), options);
+    navigateToTabIntent(navigate, draftTabIntent(existing), navigation);
     return;
   }
   const before = new Set(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
-  navigateToTabIntent(navigate, newMarkedDraftTabIntent(), options);
-  claimOpenedDraft(before);
+  navigateToTabIntent(navigate, newMarkedDraftTabIntent(), navigation);
+  claimOpenedDraft(before, options?.onCreated);
 }
 
 /**
@@ -351,10 +354,14 @@ export function markOpenedDraftAsNewTask(draftId: string): void {
  * first draft it opens ends the claim, marked or not, so no later draft is
  * taken for it.
  */
-function claimOpenedDraft(before: ReadonlySet<string>): void {
+function claimOpenedDraft(
+  before: ReadonlySet<string>,
+  onCreated: ((id: string) => void) | undefined,
+): void {
   const opened = openedDraftId(before);
   if (opened !== null) {
     markUntouchedDraft(opened);
+    onCreated?.(opened);
     return;
   }
   let unsubscribe: () => void = () => undefined;
@@ -369,6 +376,7 @@ function claimOpenedDraft(before: ReadonlySet<string>): void {
     if (later === null) return;
     stop();
     markUntouchedDraft(later);
+    onCreated?.(later);
   });
   timer = window.setTimeout(stop, DRAFT_CLAIM_WAIT_MS);
 }

@@ -118,7 +118,7 @@ export async function computerPlacements(
     (binding) => binding.kind !== "sandbox",
   );
 }
-async function environmentBindings(
+export async function environmentBindings(
   cloud: EnvironmentCloud,
   identity: DirectoryIdentity,
   id: string,

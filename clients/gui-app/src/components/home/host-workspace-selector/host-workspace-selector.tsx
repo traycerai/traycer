@@ -1,3 +1,7 @@
+import { use } from "react";
+import { CurrentDraftTarget } from "@/components/environments/draft-destination";
+import { TaskDestination } from "@/components/environments/task-destination";
+import { cn } from "@/lib/utils";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWriteLifetimeCurrent,
@@ -385,6 +389,15 @@ interface HomeSurfaceProps {
   readonly disabled: boolean;
 }
 
+function draftHost(
+  hostId: string | null,
+  candidates: ReadonlySet<string> | null | undefined,
+) {
+  return hostId !== null && candidates && !candidates.has(hostId)
+    ? null
+    : hostId;
+}
+
 function HomeSurface(props: HomeSurfaceProps) {
   // Must be the SAME host `ActiveHostWorkspaceControls` resolves for the
   // scope below - the staged slot and the folder rows it stages into have to
@@ -394,7 +407,8 @@ function HomeSurface(props: HomeSurfaceProps) {
   const namedHostId = useLandingDraftNamedHostId(props.draftId);
   const namedHostClient = useHostClientForHostId(namedHostId);
   const pinnedHostId = useComposerSurfaceHostPin().resolvedHostId;
-  const landingHostId = namedHostId ?? pinnedHostId;
+  const onlyHostIds = use(CurrentDraftTarget)?.candidateHostIds ?? null;
+  const landingHostId = namedHostId ?? draftHost(pinnedHostId, onlyHostIds);
   // The same staging surface as its composer.
   const surfaceKey = useLandingDraftSandboxSurfaceKey(
     props.draftId,
@@ -423,7 +437,7 @@ function HomeSurface(props: HomeSurfaceProps) {
       folderless={false}
       hostScope={
         namedHostId === null
-          ? { kind: "active" }
+          ? { kind: "active", onlyHostIds }
           : { kind: "fixed", hostId: namedHostId, hostClient: namedHostClient }
       }
       disabled={props.disabled}
@@ -480,7 +494,7 @@ function useScopedHost(
   const composerPin = useComposerSurfaceHostPin();
   const active = hostScope.kind === "active";
   const activeHostId = active
-    ? composerPin.resolvedHostId
+    ? draftHost(composerPin.resolvedHostId, hostScope.onlyHostIds)
     : hostWorkspaceControlsScopeHostId(hostScope);
   const poolUnavailable = usePoolComputerUnavailable(activeHostId);
   // Only the serving computer is read through the client that follows it.
@@ -495,7 +509,9 @@ function useScopedHost(
     activeHostClient:
       poolUnavailable || activeHostId === null ? null : scopedClient,
     /** Nothing picked: the chip can stand for this machine while it starts. */
-    unpicked: active && composerPin.honoredSelection === null,
+    unpicked:
+      active && !hostScope.onlyHostIds && composerPin.honoredSelection === null,
+    awaitingChoice: active && !!hostScope.onlyHostIds && activeHostId === null,
   };
 }
 
@@ -506,8 +522,13 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  const { composerPin, activeHostId, activeHostClient, unpicked } =
-    useScopedHost(props.hostScope);
+  const {
+    composerPin,
+    activeHostId,
+    activeHostClient,
+    unpicked,
+    awaitingChoice,
+  } = useScopedHost(props.hostScope);
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
@@ -522,20 +543,25 @@ export function ActiveHostWorkspaceControls(
     hostOptions,
     surface: props.stagingKey.surface,
   });
-  const staging = useSandboxStaging({
-    surface: props.sandboxStaging,
-    memoryHostId: activeHostId,
-    hosts: hostOptions.hosts,
-  });
-  const foldersHidden = [props.folderless, sandboxIsStaged(staging)].some(
-    Boolean,
-  );
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
     activeRows.listed,
     activeRows.hosts,
   );
+  const staging = useSandboxStaging({
+    surface: props.sandboxStaging,
+    memoryHostId: activeHostId,
+    hosts:
+      props.hostScope.kind === "active" && props.hostScope.onlyHostIds
+        ? visibleHostOptions
+        : hostOptions.hosts,
+  });
+  const foldersHidden = [
+    props.folderless,
+    awaitingChoice,
+    sandboxIsStaged(staging),
+  ].some(Boolean);
   const homeWorkspaceSource = useHomeWorkspaceSource(
     props.stagingKey,
     props.workspaceSeed,
@@ -572,7 +598,8 @@ export function ActiveHostWorkspaceControls(
   const pickerDisabled = disabled || scope.kind === "fixed";
   const canPickAtDispatch = (hostId: string): boolean => {
     if (pickerDisabled) return false;
-    if (scope.kind === "active") return true;
+    if (scope.kind === "active")
+      return scope.onlyHostIds?.has(hostId) !== false;
     return (
       (scope.onlyHostIds === null || scope.onlyHostIds.has(hostId)) &&
       !scope.refusalByHostId.has(hostId) &&
@@ -1573,22 +1600,36 @@ function HomeWorkspaceSummaryControl(props: {
       !firstTaskImportPending(state.imports) &&
       firstTaskImports(state.imports).length === 0,
   );
+  const target = use(CurrentDraftTarget);
+  const sandbox = target?.preview.sandbox;
   const reviewWorkspace = useFirstTaskGuideStore(
     (state) => state.reviewWorkspace,
   );
   return (
     <div
-      className="flex w-full max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden"
+      className={cn(
+        "flex w-full max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden",
+        target && "max-md:flex-wrap max-md:gap-y-0.5",
+      )}
       data-testid="home-workspace-summary-control"
     >
+      <TaskDestination disabled={props.disabled} />
       {props.hostSlot === null ? null : (
         <div
           data-testid="host-workspace-selector-host-slot"
-          className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50cqw,50vw)] overflow-hidden"
+          className={cn(
+            "w-fit min-w-0 flex-[0_1_auto] overflow-hidden",
+            !sandbox && "max-w-[min(50cqw,50vw)]",
+          )}
         >
           {props.hostSlot}
         </div>
       )}
+      {sandbox && sandbox.limit !== null && !target.preview.refusal ? (
+        <span className="shrink-0 whitespace-pre-line text-ui-xs text-muted-foreground">
+          {sandbox.used} of {sandbox.limit} credits{"\n"}used this month
+        </span>
+      ) : null}
       {props.foldersHidden ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl

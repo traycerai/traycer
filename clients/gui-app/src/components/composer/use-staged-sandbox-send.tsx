@@ -1,3 +1,4 @@
+import { useSandboxReview } from "@/hooks/sandboxes/use-sandbox-review";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   observeHostDirectory,
@@ -483,16 +484,33 @@ export function useStagedSandboxSend(input: {
   const stage = useStagedSandbox(surfaceKey ?? "");
   const verb = useSandboxVerb(stage?.createdSandboxId ?? "");
   const runner = useStagedSandboxRunner();
-
+  const { reviewStage, dialog } = useSandboxReview(taskId);
   const run = useCallback(
     (fresh: boolean): void => {
       if (surfaceKey === null) return;
-      runner(surfaceKey, fresh, {
-        taskId,
-        resume: false,
+      const current = readStagedSandbox(surfaceKey);
+      if (!current) return;
+      const begin = () => runner(surfaceKey, fresh, { taskId, resume: false });
+      const review = reviewStage(current, fresh);
+      if (!review) return begin();
+      void review.then((preview) => {
+        if (readStagedSandbox(surfaceKey) !== current) return;
+        const store = useStagedSandboxStore.getState();
+        if (!preview) {
+          store.report(surfaceKey, {
+            draftStart: false,
+            openTerminal: false,
+            sendTaken: false,
+            chatLaunch: null,
+            pressedAccount: undefined,
+          });
+          return;
+        }
+        store.report(surfaceKey, { sandboxPreview: preview });
+        begin();
       });
     },
-    [runner, surfaceKey, taskId],
+    [reviewStage, runner, surfaceKey, taskId],
   );
   // A line action on a stage whose sending draft is gone (its modal's tab or
   // its start page closed) is this composer's. The handoff resubmits the send
@@ -680,7 +698,14 @@ export function useStagedSandboxSend(input: {
 
   return {
     intercept,
-    line,
+    line: dialog ? (
+      <>
+        {dialog}
+        {line}
+      </>
+    ) : (
+      line
+    ),
     preparation: facts?.costLine ? { run, costLine: facts.costLine } : null,
   };
 }

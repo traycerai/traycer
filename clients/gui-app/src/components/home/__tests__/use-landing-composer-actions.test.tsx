@@ -4239,6 +4239,35 @@ describe("useLandingComposerActions", () => {
       }
     });
 
+    it("keeps the message and asks to check a changed preview before dispatch", async () => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 8 },
+      });
+      const draftId = markedDraft("draft-preflight", TASK_INTRO, "Plan it");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(queryClient);
+      useAuthStore.setState({
+        contextMetadata: {
+          userId: "user-landing",
+          username: "U",
+          directoryIncomplete: true,
+        },
+      });
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          "Check the environment and computer before sending.",
+        ),
+      );
+      expect(createPayload()).toBeUndefined();
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(TASK_INTRO);
+      expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
+      queryClient.clear();
+    });
+
     it("keeps the draft and its marker when the create is refused", async () => {
       const draftId = markedDraft("draft-refused", TASK_INTRO, "Plan it");
       landingMocks.request.mockImplementation((method) =>

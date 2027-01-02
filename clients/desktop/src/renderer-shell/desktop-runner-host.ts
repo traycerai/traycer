@@ -1,3 +1,4 @@
+import type { ScopedTaskExchange } from "@traycer-clients/shared/host-client/scoped-task";
 import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
@@ -362,6 +363,7 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  readonly scopedTask: ScopedTaskExchange;
   taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
@@ -1663,6 +1665,8 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.botConnectorSettings(bearerToken, request);
   }
 
+  readonly scopedTask: ScopedTaskExchange = (bearerToken, call) =>
+    this.bridge.scopedTask(bearerToken, call);
   taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
     return this.bridge.taskMove(bearerToken, call);
   }
