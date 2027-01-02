@@ -35,8 +35,10 @@ export interface AskedPage {
     readonly payer: AccountContext;
     readonly act: number;
   } | null;
-  /** The row or tab the page goes to, until it has gone there. */
+  /** The row or tab the page goes to. */
   readonly part: AddressedPart | null;
+  /** The page went there. The part stays, to go back into the address. */
+  readonly partTaken: boolean;
 }
 
 /** Navigation is independent of the host selection. */
@@ -109,7 +111,9 @@ export function askAddressedPage(
   if (payer === null && part === null) return;
   const act = startPageFollow();
   const account = payer === null ? null : { payer, act };
-  useSettingsScopeStore.setState({ asked: { section, act, account, part } });
+  useSettingsScopeStore.setState({
+    asked: { section, act, account, part, partTaken: false },
+  });
 }
 
 /** What the open page was asked for, while it is the person's latest act. */
@@ -137,13 +141,21 @@ export function retireAskedAccount(): void {
   useSettingsScopeStore.setState({ credits: null, asked: null });
 }
 
+/** Whether the address of `section` asked for a row or tab not yet gone to. */
+export function useAskedPartWaits(section: AskedPage["section"]): boolean {
+  return useSettingsScopeStore(
+    ({ asked }) =>
+      asked?.section === section && asked.part !== null && !asked.partTaken,
+  );
+}
+
 /** The row or tab of `section` its address asked for. Answers it once. */
 export function takeAskedPart(
   section: AskedPage["section"],
 ): AddressedPart | null {
   const { asked } = useSettingsScopeStore.getState();
-  if (asked?.section !== section || asked.part === null) return null;
-  useSettingsScopeStore.setState({ asked: { ...asked, part: null } });
+  if (asked?.section !== section || asked.partTaken) return null;
+  useSettingsScopeStore.setState({ asked: { ...asked, partTaken: true } });
   return asked.act === useSettingsEnvironmentPickStore.getState().acts
     ? asked.part
     : null;

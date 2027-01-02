@@ -1,9 +1,10 @@
 /**
- * A Settings address that names an account, opened on the website with a saved
- * sign-in that the server then refuses. The real router, route bridge, auth
+ * A Settings address that names an account or a tab, opened on the website with a
+ * saved sign-in that the server then refuses. The real router, route bridge, auth
  * service, auth store and `WebTokenStore` on the browser's own address; only
  * authn (`fetch`), Web Locks and the act of leaving the page are doubled.
- * Only what the person still wants goes back into the address.
+ * Only what the person still wants goes back into the address. The app is a
+ * placeholder, except where a case draws the real Sandboxes page.
  */
 import "fake-indexeddb/auto";
 import type { ReactNode } from "react";
@@ -46,6 +47,7 @@ import {
   __resetTabNavigationHydrationForTesting,
 } from "@/lib/tab-navigation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { SettingsShell } from "@/lib/tab-navigation/__tests__/settings-address-test-shell";
 import { RootSurface } from "@/routes/root-route-components";
 import { bindAuthInvalidation, type AppRouterContext } from "@/router";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -58,6 +60,14 @@ vi.mock("@/lib/windows/browser-unload-protection", async (importOriginal) => ({
     typeof import("@/lib/windows/browser-unload-protection")
   >()),
   leavePageOnPurpose: left,
+}));
+
+// The page's source frame reads computers and the cloud configuration, which
+// have their own suites; it takes no part of the address.
+vi.mock("@/components/settings/personal/personal-page-frame", () => ({
+  PersonalPageFrame: (props: { readonly children: ReactNode }) =>
+    props.children,
+  PersonalPageHeaderStatus: () => null,
 }));
 
 const AUTHN = "http://localhost:5005";
@@ -76,7 +86,19 @@ const accepted = () =>
     headers: { "x-traycer-user-record-version": "1.0" },
   });
 
-function open(address: string) {
+/** The app with nothing in it: no page takes the address's `#` part. */
+const NO_PAGE = <TabNavigationRouteBridge />;
+
+/** The app with the real Settings panel, drawing Sandboxes for its address. */
+const SANDBOXES_PAGE = (
+  <SettingsShell
+    draws={new Set(["sandboxes"])}
+    pages={{ "/settings/sandboxes": "sandboxes" }}
+    onModal={() => undefined}
+  />
+);
+
+function open(address: string, app: ReactNode) {
   const host = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: AUTHN,
@@ -100,7 +122,7 @@ function open(address: string) {
       const { admitted, refusal } = useShellLocalPlaneAdmission();
       return admitted ? (
         <>
-          <TabNavigationRouteBridge />
+          {app}
           <p>The app</p>
         </>
       ) : (
@@ -196,8 +218,8 @@ afterEach(() => {
 });
 
 /** Opens `address`, and waits for the app to take the account out of it. */
-async function openAndTake(address: string) {
-  const opened = open(address);
+async function openAndTake(address: string, app: ReactNode) {
+  const opened = open(address, app);
   await screen.findByText("The app", undefined, SLOW);
   await vi.waitFor(
     () =>
@@ -230,7 +252,7 @@ describe("a Settings address whose saved sign-in is refused after the app opened
     [PHONE_WIDTH, "/settings/usage?account=personal"],
   ])("is come back to with its account (%i, %s)", async (width, address) => {
     setWindowWidth(width);
-    const { unbind } = await openAndTake(address);
+    const { unbind } = await openAndTake(address, NO_PAGE);
 
     await serverAnswers(refused());
 
@@ -239,13 +261,37 @@ describe("a Settings address whose saved sign-in is refused after the app opened
   });
 
   it.each([
+    "/settings/sandboxes?account=personal#network",
+    "/settings/sandboxes#network",
+  ])(
+    "is come back to with the tab its page had already opened (%s)",
+    async (address) => {
+      setWindowWidth(PHONE_WIDTH);
+      const { router, unbind } = await openAndTake(address, SANDBOXES_PAGE);
+      expect(
+        await screen.findByRole(
+          "tab",
+          { name: "Network", selected: true },
+          SLOW,
+        ),
+      ).toBeTruthy();
+      expect(router.state.location.hash).toBe("");
+
+      await serverAnswers(refused());
+
+      await expectLeftFor(address);
+      unbind();
+    },
+  );
+
+  it.each([
     [`/settings/credits?account=${TEAM}`, "/settings/credits"],
     [`/settings/sandboxes?account=${TEAM}#network`, "/settings/sandboxes"],
   ])(
     "is come back to without %s's account after a later pick",
     async (address, bare) => {
       setWindowWidth(PHONE_WIDTH);
-      const { unbind } = await openAndTake(address);
+      const { unbind } = await openAndTake(address, NO_PAGE);
       act(() => {
         useSettingsEnvironmentPickStore.getState().startFollow();
       });
@@ -264,7 +310,7 @@ describe("a Settings address whose saved sign-in is refused after the app opened
     "leaves %s's account behind on a sign-out in another tab",
     async (address, bare) => {
       setWindowWidth(PHONE_WIDTH);
-      const { unbind } = await openAndTake(address);
+      const { unbind } = await openAndTake(address, NO_PAGE);
       await serverAnswers(accepted());
       await vi.waitFor(
         () => expect(useAuthStore.getState().status).toBe("signed-in"),
@@ -307,6 +353,7 @@ describe("a Settings address whose saved sign-in is refused after the app opened
     });
     const { router, unbind } = await openAndTake(
       `/settings/credits?account=${TEAM}`,
+      NO_PAGE,
     );
 
     await serverAnswers(refused());

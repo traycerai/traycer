@@ -8,7 +8,7 @@ import {
 } from "@/stores/sandboxes/sandboxes-page-store";
 import {
   takeAskedPart,
-  useSettingsScopeStore,
+  useAskedPartWaits,
 } from "@/stores/settings/settings-scope-store";
 import {
   useSettingsSearchStore,
@@ -58,10 +58,7 @@ export function useSandboxesTab(configurationKey: string): {
     const revealTab = tabForAnchor(pendingReveal.anchor);
     if (revealTab !== null) selectSandboxesTab(configurationKey, revealTab);
   }, [pendingReveal, configurationKey]);
-  const asked = useSettingsScopeStore(
-    (state) =>
-      state.asked?.section === "sandboxes" && state.asked.part !== null,
-  );
+  const asked = useAskedPartWaits("sandboxes");
   useLayoutEffect(() => {
     if (asked && takeAskedPart("sandboxes") === "network")
       selectSandboxesTab(configurationKey, "network");

@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   githubItem,
@@ -19,6 +19,7 @@ import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   askAddressedPage,
+  useAskedPartWaits,
   useSettingsScopeStore,
 } from "@/stores/settings/settings-scope-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -44,7 +45,9 @@ async function openAtGithubRow() {
   return { harness, read };
 }
 
-const asked = () => useSettingsScopeStore.getState().asked?.part;
+/** Whether a row the address asked for still waits to be gone to. */
+const waits = () =>
+  renderHook(() => useAskedPartWaits("mcp-servers")).result.current;
 const reveal = () => useSettingsSearchStore.getState().pendingReveal;
 
 afterEach(() => {
@@ -56,7 +59,7 @@ describe("the row an address asks Connectors for", () => {
   it("is gone to only once the connector list is read", async () => {
     const { harness, read } = await openAtGithubRow();
     expect(reveal()).toBeNull();
-    expect(asked()).toBe("github");
+    expect(waits()).toBe(true);
 
     read.release(null);
     await githubItem();
@@ -66,7 +69,16 @@ describe("the row an address asks Connectors for", () => {
       section: "mcp-servers",
       anchor: connectorAnchor("github"),
     });
-    expect(asked()).toBeNull();
+    expect(waits()).toBe(false);
+
+    act(() => useSettingsSearchStore.setState({ pendingReveal: null }));
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      }),
+    );
+    await settled(harness);
+    expect(reveal()).toBeNull();
   });
 
   it("waits while the list on screen is being read again", async () => {
@@ -84,7 +96,7 @@ describe("the row an address asks Connectors for", () => {
     await reread.asked();
     act(askForGithub);
     expect(reveal()).toBeNull();
-    expect(asked()).toBe("github");
+    expect(waits()).toBe(true);
 
     reread.release(null);
     await waitFor(() =>
@@ -117,7 +129,7 @@ describe("the row an address asks Connectors for", () => {
     await settled(harness);
 
     // The ask was looked at and dropped, not still waiting.
-    expect(asked()).toBeNull();
+    expect(waits()).toBe(false);
     expect(reveal()).toBeNull();
   });
 });

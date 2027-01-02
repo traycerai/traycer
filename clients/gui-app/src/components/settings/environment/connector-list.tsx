@@ -26,7 +26,7 @@ import { nearestScrollingAncestor } from "@/components/settings/use-settings-anc
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import {
   takeAskedPart,
-  useSettingsScopeStore,
+  useAskedPartWaits,
 } from "@/stores/settings/settings-scope-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useIsTeamViewer } from "./configuration-source";
@@ -149,10 +149,7 @@ function ConnectorAnnouncements(props: {
 
 /** Goes to the row the page's address asked for, once the list is read. */
 function useGoToAskedConnector(settled: boolean): void {
-  const waits = useSettingsScopeStore(
-    (state) =>
-      state.asked?.section === "mcp-servers" && state.asked.part !== null,
-  );
+  const waits = useAskedPartWaits("mcp-servers");
   useEffect(() => {
     if (!settled || !waits) return;
     const asked = takeAskedPart("mcp-servers");
