@@ -112,6 +112,7 @@ import {
 import {
   macAmount,
   macCostLine,
+  macStartEligible,
   sandboxMemberName,
   sandboxPayerChangeDue,
   sandboxRegionLabel,
@@ -337,7 +338,7 @@ function SandboxPersonalCostSummary(props: {
       (props.state !== null && props.state !== props.summary.state)
     )
       return COST_NOT_KNOWN;
-    return macCostLine(props.summary, now, cost) ?? COST_NOT_KNOWN;
+    return macCostLine(props.summary, now, { cost }) ?? COST_NOT_KNOWN;
   }
   const rate = formatHeaderRate({
     ...props,
@@ -1907,6 +1908,12 @@ function SandboxHeaderActionSet(props: {
       setDialog(action);
       return;
     }
+    if (
+      action === "start" &&
+      summary.os === "macos" &&
+      !macStartEligible(summary, Date.now(), null)
+    )
+      return;
     verb.mutate(action, {
       onSuccess: (outcome) =>
         toastSandboxVerbOutcome(action, outcome, summary.displayName),

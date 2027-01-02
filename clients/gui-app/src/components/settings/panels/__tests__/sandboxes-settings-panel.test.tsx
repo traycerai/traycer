@@ -1,3 +1,4 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import {
   startEnvironmentListClock,
@@ -3318,6 +3319,146 @@ describe("<SandboxesSettingsPanel />", () => {
       renderPanel([row("sbx-a", {})]);
 
       expect(strip().textContent).toContain("$0.50 today");
+    });
+
+    const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
+    const paidUntilMs = workCutoffAtMs + 300_000;
+    const booked: SandboxSummary = {
+      ...BOOKED_MAC_ROW,
+      environmentId: PERSONAL_ENV,
+      state: "stopped",
+      booking: {
+        ...BOOKED_MAC_ROW.booking,
+        workCutoffAt: workCutoffAtMs,
+        paidUntil: paidUntilMs,
+      },
+      macCost: { state: "covered", workCutoffAtMs, paidUntilMs },
+    };
+
+    function showMac(summary: SandboxSummary) {
+      mocks.realActions = true;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.sandboxes = [summary];
+      return renderUi(<SandboxesSettingsPanel />);
+    }
+
+    it.each(["list failure", "cost conflict"] as const)(
+      "withdraws the Mac disk promise on %s with the last list still mounted",
+      (reason) => {
+        const kept = row("sbx-a", {
+          os: "macos",
+          state: "stopped",
+          environmentId: PERSONAL_ENV,
+          priceMcPerHour: null,
+          macCost: {
+            state: "kept",
+            keptUntilMs: paidUntilMs,
+            diskHourlyMc: 16,
+          },
+        });
+        const panel = showMac(kept);
+        expect(rowOf(kept.id).textContent).toContain("Disk kept until");
+        const costs = costsOf([], 16);
+        mocks.listFailed = reason === "list failure";
+        mocks.costs = {
+          ...costs,
+          sandboxes: [
+            {
+              ...costs.sandboxes[0],
+              state: "stopped",
+              macCost: mocks.listFailed ? kept.macCost : { state: "uncertain" },
+            },
+          ],
+        };
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(rowOf(kept.id).textContent).not.toContain("Disk kept until");
+      },
+    );
+
+    it.each(["list failure", "cost conflict"] as const)(
+      "withdraws Mac Start on %s without replacing the listed booking",
+      async (reason) => {
+        const panel = showMac(booked);
+        const menu = await openRowMenu(BOOKED_MAC_ROW.displayName);
+        const start = () =>
+          within(menu).queryByRole("menuitem", { name: "Start" });
+        expect(start()).toBeTruthy();
+        const costs = costsOf([], 0);
+        mocks.listFailed = reason === "list failure";
+        mocks.costs = {
+          ...costs,
+          sandboxes: [
+            {
+              ...costs.sandboxes[0],
+              sandboxId: booked.id,
+              state: "stopped",
+              macCost: mocks.listFailed
+                ? booked.macCost
+                : {
+                    state: "covered",
+                    workCutoffAtMs: workCutoffAtMs + 1,
+                    paidUntilMs,
+                  },
+            },
+          ],
+        };
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(start()).toBeNull();
+        expect(rowOf(booked.id).textContent).not.toContain("Booked until");
+        mocks.listFailed = false;
+        mocks.costs = null;
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(start()).toBeTruthy();
+      },
+    );
+
+    it.each([-1, 0, 1])(
+      "checks the mounted Mac row at dispatch, cutoff offset %i ms",
+      async (offset) => {
+        const clock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(workCutoffAtMs - 1000);
+        onTestFinished(() => {
+          clock.mockRestore();
+        });
+        showMac(booked);
+        const start = within(
+          await openRowMenu(BOOKED_MAC_ROW.displayName),
+        ).getByRole("menuitem", { name: "Start" });
+        clock.mockReturnValue(workCutoffAtMs + offset);
+        await act(async () => {
+          fireEvent.click(start);
+          await Promise.resolve();
+        });
+        expect(
+          mocks.fallbackBinding?.auth.runSandboxVerb,
+        ).toHaveBeenCalledTimes(offset < 0 ? 1 : 0);
+      },
+    );
+
+    it("omits the hourly rate for a team-funded personal Mac alone and counts only a paying peer", () => {
+      const costs = costsOf([], 20);
+      mocks.costs = {
+        ...costs,
+        sandboxes: [
+          ...costs.sandboxes,
+          {
+            ...costs.sandboxes[0],
+            sandboxId: booked.id,
+            todayMillicredits: 420,
+          },
+        ],
+      };
+      const mac = { ...booked, payerTeamId: "team-1", state: "awake" as const };
+      mocks.sandboxes = [mac];
+      const panel = renderUi(<SandboxesSettingsPanel />);
+      expect(rowOf(mac.id)).toBeTruthy();
+      expect(strip().textContent).not.toContain("an hour");
+      expect(strip().textContent).not.toContain("$0.42");
+      mocks.sandboxes = [mac, row("sbx-a", { environmentId: PERSONAL_ENV })];
+      panel.rerender(<SandboxesSettingsPanel />);
+      expect(strip().textContent).toContain("$0.12");
+      expect(strip().textContent).toContain("$0.02 today");
     });
 
     it("excludes team-paid rows from Personal's live rate and fallback day total", () => {

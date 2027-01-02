@@ -1,3 +1,4 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
   afterEach,
@@ -1689,6 +1690,41 @@ describe("verbs", () => {
   function suspend(): void {
     fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
   }
+
+  it.each([-1, 0, 1])(
+    "checks the mounted Mac card at dispatch, cutoff offset %i ms",
+    async (offset) => {
+      const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
+      const paidUntilMs = workCutoffAtMs + 300_000;
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(workCutoffAtMs - 1000);
+      onTestFinished(() => {
+        clock.mockRestore();
+      });
+      renderCard(
+        sandboxOf("stopped", false, {
+          ...BOOKED_MAC_ROW,
+          state: "stopped",
+          booking: {
+            ...BOOKED_MAC_ROW.booking,
+            workCutoffAt: workCutoffAtMs,
+            paidUntil: paidUntilMs,
+          },
+          macCost: { state: "covered", workCutoffAtMs, paidUntilMs },
+        }),
+      );
+      const start = screen.getByTestId("sandbox-card-start");
+      clock.mockReturnValue(workCutoffAtMs + offset);
+      await act(async () => {
+        fireEvent.click(start);
+        await Promise.resolve();
+      });
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(
+        offset < 0 ? 1 : 0,
+      );
+    },
+  );
 
   it("shows the typed start refusal in the card's operation failure", async () => {
     mocks.binding?.auth.runSandboxVerb.mockResolvedValue({

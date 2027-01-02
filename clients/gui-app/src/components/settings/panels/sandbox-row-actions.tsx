@@ -9,6 +9,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { toast } from "sonner";
 import {
   SANDBOX_REFUSAL_CODE_FROZEN,
+  type SandboxCost,
   type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
@@ -73,6 +74,7 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useOpenLink } from "@/lib/links/open-link";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
+  macStartEligible,
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
   sandboxPayerChangeDue,
@@ -136,6 +138,7 @@ interface SandboxRowActionsProps {
   readonly settingsFailed: boolean;
   /** The list's last read failed, so the row may have changed since. */
   readonly listFailed: boolean;
+  readonly cost?: SandboxCost | null;
   readonly facts: SandboxRowFactsStore;
   /**
    * Draws the row, or nothing where the row is not shown. The hooks and the
@@ -733,6 +736,12 @@ function SandboxLifecycleRowActions(
 
   // A team wake no longer asks first: its payer is said where it is picked.
   const wake = (pressed: SandboxLifecycleVerb): void => {
+    if (
+      pressed === "start" &&
+      summary.os === "macos" &&
+      !macStartEligible(summary, Date.now(), props)
+    )
+      return;
     verb.mutate(pressed, {
       onSuccess: (outcome) => toastSandboxVerbOutcome(pressed, outcome, name),
     });

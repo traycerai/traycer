@@ -433,6 +433,16 @@ export function sortSandboxRows(
   });
 }
 
+/** A team may pay for every listed Mac, leaving the personal price inputs empty. */
+export function sandboxesListPrice(
+  listed: readonly SandboxSummary[],
+  paidHere: readonly SandboxSummary[],
+): string | null | undefined {
+  if (listed.length > 0 && listed.every((row) => row.os === "macos"))
+    return undefined;
+  return sandboxesAwakePrice(paidHere);
+}
+
 /**
  * What the awake rows cost an hour together, from their starting sizes to the
  * most they can grow to. `from` where a row has no known price, and `null`
@@ -1402,7 +1412,12 @@ export type SandboxRowOutcome =
   /** A Destroy that left it as it is. */
   | { readonly kind: "destroy-skipped"; readonly reason: string };
 
-export interface SandboxRowStatusInput {
+interface MacRowEvidence {
+  readonly listFailed?: boolean;
+  readonly cost?: SandboxCost | null;
+}
+
+export interface SandboxRowStatusInput extends MacRowEvidence {
   readonly summary: SandboxSummary;
   /** `null` where the row's own state says it all. */
   readonly outcome: SandboxRowOutcome | null;
@@ -1672,18 +1687,27 @@ function sameMacCost(
 }
 
 /** The host list and personal ledger refresh separately. A disagreement leaves the deadline unknown. */
+function matchingMacCost(
+  summary: SandboxSummary,
+  now: number,
+  evidence: MacRowEvidence | null,
+): KnownMacCost | null {
+  if (evidence?.listFailed) return null;
+  const ledger = evidence?.cost;
+  const cost = currentMacCost(summary, now);
+  if (!ledger || !cost) return cost;
+  return ledger.state === summary.state && sameMacCost(cost, ledger.macCost)
+    ? cost
+    : null;
+}
+
 export function macCostLine(
   summary: SandboxSummary,
   now: number,
-  ledger: SandboxCost | null,
+  evidence: MacRowEvidence,
 ): string | null {
-  const cost = currentMacCost(summary, now);
-  if (
-    !cost ||
-    (ledger &&
-      (ledger.state !== summary.state || !sameMacCost(cost, ledger.macCost)))
-  )
-    return null;
+  const cost = matchingMacCost(summary, now, evidence);
+  if (!cost) return null;
   if (cost.state === "kept")
     return `Booking ended · Disk kept until ${macDay.format(cost.keptUntilMs)} · ${macAmount(cost.diskHourlyMc)}/h`;
   const end = `${macDay.format(cost.paidUntilMs)}, ${macTime.format(cost.paidUntilMs)}`;
@@ -1697,6 +1721,7 @@ export function macCostLine(
 export function macStartEligible(
   summary: SandboxSummary,
   now: number,
+  evidence: MacRowEvidence | null,
 ): boolean {
   const { booking } = summary;
   return (
@@ -1708,7 +1733,7 @@ export function macStartEligible(
     booking?.status === "active" &&
     booking.operation?.status !== "pending" &&
     !booking.operation?.cleanupPending &&
-    currentMacCost(summary, now)?.state === "covered"
+    matchingMacCost(summary, now, evidence)?.state === "covered"
   );
 }
 
@@ -1719,7 +1744,7 @@ function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   if (sandboxPayerChangeDue(summary, input.payerLost))
     return warning(TEAM_NO_LONGER_PAYS_CLAUSE);
   if (summary.os === "macos") {
-    const line = macCostLine(summary, now, null);
+    const line = macCostLine(summary, now, input);
     return line === null ? null : plain(line);
   }
   if (summary.frozen) return frozenNextLine(input);
@@ -1879,7 +1904,7 @@ export function sandboxRowActions(
         actions.primary === "retry" ||
         actions.primary === "resume" ||
         (actions.primary === "start" &&
-          !macStartEligible(input.summary, input.now ?? Date.now()))
+          !macStartEligible(input.summary, input.now ?? Date.now(), input))
           ? null
           : actions.primary,
       menu: actions.menu.filter((action) => action !== "idle-settings"),
@@ -1889,7 +1914,7 @@ export function sandboxRowActions(
   return { primary: null, menu: actions.menu };
 }
 
-interface SandboxRowActionInput {
+interface SandboxRowActionInput extends MacRowEvidence {
   readonly now?: number;
   readonly summary: SandboxSummary;
   readonly unreachable: boolean;

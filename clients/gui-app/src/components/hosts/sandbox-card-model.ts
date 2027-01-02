@@ -135,7 +135,7 @@ export function sandboxCardActions(
           action !== "suspend" &&
           action !== "resume" &&
           (action !== "start" ||
-            (typeof now === "number" && macStartEligible(summary, now))),
+            (typeof now === "number" && macStartEligible(summary, now, null))),
       )
     : actions;
 }
