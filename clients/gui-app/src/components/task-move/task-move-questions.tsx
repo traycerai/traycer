@@ -373,7 +373,7 @@ export function SizeQuestion({
   readonly selection: BotSelection;
   readonly onChoices: PickAnswer;
 }): ReactNode {
-  const { count, bots, left } = selection;
+  const { count, bots } = selection;
   const over = count > TASK_MOVE_MAX_ITEMS;
   return (
     <section className="flex flex-col gap-4 text-sm leading-5">
@@ -399,7 +399,7 @@ export function SizeQuestion({
       <ul className="divide-y rounded-lg border">
         {bots.map((tree) => {
           const { root, members } = tree;
-          const checked = !left.has(root.chatId);
+          const checked = !tree.excluded;
           return (
             <li key={root.ownerUserId + "\n" + root.chatId}>
               <label className="flex items-center gap-2.5 px-3.5 py-2">

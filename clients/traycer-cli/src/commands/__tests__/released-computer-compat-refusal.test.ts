@@ -159,20 +159,21 @@ vi.mock("../../host/pid-metadata", async (importOriginal) => {
     }),
   };
 });
-vi.mock("../../store/process-identity", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../store/process-identity")>()),
-  verifyProcessIdentityAsync: async ({ pid }: { readonly pid: number }) =>
-    pid === process.pid && computer.live ? "alive-same" : "dead",
-  getPublishedProcessIdentityVerdict: async (
-    pid: number,
-    stamp: string | null,
-  ) =>
+vi.mock("../../store/process-identity", async (importOriginal) => {
+  const verdict = async (pid: number, stamp: string | null) =>
     pid !== process.pid || stamp !== computer.startIdentity
       ? "mismatch"
       : computer.live
         ? "current"
-        : "dead",
-}));
+        : "dead";
+  return {
+    ...(await importOriginal<typeof import("../../store/process-identity")>()),
+    verifyProcessIdentityAsync: async ({ pid }: { readonly pid: number }) =>
+      pid === process.pid && computer.live ? "alive-same" : "dead",
+    getPublishedProcessIdentityVerdict: verdict,
+    probePublishedProcessIdentity: verdict,
+  };
+});
 vi.mock("../../service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../service")>()),
   createServiceController: () => ({

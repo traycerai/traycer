@@ -896,9 +896,12 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
     inputs.preview?.blockingChats ?? [],
   );
   const { ticked, answers, leaves } = botAnswers(choices);
+  // The server resolves a worker ID to its root. A stored Leave must
+  // never start applying to a different tree after a refresh.
+  const roots = new Set(trees.map((tree) => tree.root));
   for (const [id, chatId] of leaves) {
     const candidate = resolved.candidates.get(id);
-    if (candidate === null) {
+    if (candidate === null || (candidate && !roots.has(candidate))) {
       resolved.clashes.set(id, { chatId, reason: "owner-clash", chat: null });
     } else if (candidate) {
       if (candidate.ownerUserId === inputs.sourceEnvironmentId)
@@ -1199,7 +1202,6 @@ function setupFor(
 
 export interface BotSelection {
   readonly bots: readonly MoveTree[];
-  readonly left: ReadonlySet<string>;
   readonly count: number;
   readonly fixed: number;
   readonly leaveCount: number;
@@ -1214,20 +1216,16 @@ function botSelection(
 ): BotSelection | null {
   const bots = trees.filter((tree) => tree.excluded || inMovePreview(tree));
   if (!bots.length) return null;
-  const left = new Set<string>();
   let count = 0;
   let fixed = 0;
   for (const tree of bots) {
+    if (tree.excluded) continue;
     if (!tree.canExclude) fixed += tree.members.length;
-    else if (tree.excluded) {
-      left.add(tree.root.chatId);
-      continue;
-    }
     count += tree.members.length;
   }
   const editing = count > TASK_MOVE_MAX_ITEMS || choices.editingSize === true;
-  if (!editing && !left.size) return null;
-  return { bots, count, fixed, left, editing, leaveCount };
+  if (!editing && !bots.some((tree) => tree.excluded)) return null;
+  return { bots, count, fixed, editing, leaveCount };
 }
 
 function computerLabels(inputs: MoveInputs) {

@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   // merely that it was handed to the lifecycle (D-15's assertion, upgraded:
   // the real lifecycle actually calls it).
   adoptionPublishedFor: [] as string[],
+  waitForSpawn: vi.fn<() => Promise<void>>(),
   serviceManagerMayRespawnMock: vi.fn(),
 }));
 
@@ -126,7 +127,8 @@ vi.mock("../../host/host-start-adoption", async (importOriginal) => {
     ) => {
       mocks.adoptionPublishedFor.push(serviceLabel);
       return {
-        waitForSpawn: async (): Promise<void> => undefined,
+        waitPauses: { count: 2, ms: 30000 },
+        waitForSpawn: mocks.waitForSpawn,
         cancel: async (): Promise<void> => undefined,
       };
     },
@@ -487,6 +489,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     mocks.busyCheckCalls = 0;
     mocks.verifyCapabilityCalls = 0;
     mocks.adoptionPublishedFor = [];
+    mocks.waitForSpawn.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -546,6 +549,96 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     },
   );
 
+  function update(version: string, downgrade: boolean, force: boolean) {
+    return runHostUpdate(
+      {
+        environment: ENV,
+        logger: makeCtx().runtime.logger,
+        onProgress: vi.fn(),
+        onUpdateLockWait: vi.fn(),
+        lockWaitMs: null,
+        versionRequest: version,
+        allowDowngrade: downgrade,
+        force,
+        acceptStoreFormatLoss: false,
+        ackNonce: null,
+        intent: null,
+        expectAttempt: null,
+        expectGeneration: null,
+        expectSequence: null,
+        registryClient: {
+          fetchManifest: async () => ({
+            schemaVersion: 1,
+            generatedAt: "2026-01-01T00:00:00.000Z",
+            latest: version,
+            versions: [],
+          }),
+          resolveAsset: async () => {
+            throw new Error("unexpected registry lookup");
+          },
+          downloadAndVerify: async () => {
+            throw new Error("unexpected download");
+          },
+        },
+        verifyBudgetMs: 200,
+        verifyPollIntervalMs: 5,
+      },
+      {},
+    );
+  }
+
+  it.each(["supervisor", "windows"] as const)(
+    "reports only the closed %s start evidence after placement",
+    async (source) => {
+      const { SpawnAcknowledgementTimeoutError } =
+        await import("@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error");
+      const { WindowsStartEvidenceTimeout } =
+        await import("../../service/windows-start-evidence");
+      await writeInstall("1.0.0");
+      await writeStaged("2.0.0");
+      const harness = makeController(Promise.resolve());
+      mocks.controller = {
+        ...harness.controller,
+        relaunchAfterRestart: async () => {
+          await atServiceSpawnEdge();
+          if (source === "windows")
+            throw new WindowsStartEvidenceTimeout(
+              "private-task",
+              "267009",
+              15000,
+            );
+        },
+      };
+      const timeout = new SpawnAcknowledgementTimeoutError();
+      timeout.attachProof("pending-ours");
+      timeout.attachSupervisorEvidence("none", "crashed");
+      mocks.waitForSpawn.mockRejectedValueOnce(timeout);
+      const result = await update("2.0.0", false, false).catch(
+        (err: unknown) => err,
+      );
+      expect(result).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+        verification: {
+          pauseCount: 2,
+          pausedMs: 30000,
+          spawn_ack_proof: "pending-ours",
+          spawn_ack_supervisor: "none",
+          spawn_ack_marker: "crashed",
+          ...(source === "windows"
+            ? {
+                windows_start_grant: "timed-out",
+                windows_start_result: "running",
+                windows_start_evidence: "crashed",
+              }
+            : {}),
+        },
+      });
+      if (!(result instanceof Error) || !("verification" in result))
+        throw result;
+      expect(JSON.stringify(result.verification)).not.toContain("private-task");
+    },
+  );
+
   it.each(["update", "downgrade"] as const)(
     "forced %s with a readable Windows task owned by another account",
     async (direction) => {
@@ -555,41 +648,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
       await writeInstall(downgrade ? "2.0.0" : "1.0.0");
       if (downgrade) preparePrivateStage(version);
       else await writeStaged(version);
-      const outcome = runHostUpdate(
-        {
-          environment: ENV,
-          logger: makeCtx().runtime.logger,
-          onProgress: vi.fn(),
-          onUpdateLockWait: vi.fn(),
-          lockWaitMs: null,
-          versionRequest: version,
-          allowDowngrade: downgrade,
-          force: true,
-          acceptStoreFormatLoss: false,
-          ackNonce: null,
-          intent: null,
-          expectAttempt: null,
-          expectGeneration: null,
-          expectSequence: null,
-          registryClient: {
-            fetchManifest: async () => ({
-              schemaVersion: 1,
-              generatedAt: "2026-01-01T00:00:00.000Z",
-              latest: version,
-              versions: [],
-            }),
-            resolveAsset: async () => {
-              throw new Error("unexpected registry lookup");
-            },
-            downloadAndVerify: async () => {
-              throw new Error("unexpected download");
-            },
-          },
-          verifyBudgetMs: 200,
-          verifyPollIntervalMs: 5,
-        },
-        {},
-      );
+      const outcome = update(version, downgrade, true);
       // As on main, --force commits the bytes. With no host running,
       // verification then reports the unavailable service.
       await expect(outcome).rejects.toMatchObject({

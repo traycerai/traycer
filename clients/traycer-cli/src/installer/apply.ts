@@ -39,6 +39,7 @@ import type { ServiceState, UpdateShutdownOptions } from "../service";
 import {
   createServiceInstallLifecycle,
   type ServiceInstallLifecycleHandle,
+  type StartEvidence,
 } from "../service/install-lifecycle";
 import { createMacSwapLifecycle } from "../service/mac-swap-lifecycle";
 import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
@@ -242,6 +243,7 @@ export type ApplyHostOutcome =
       // successful "applied" outcome, never a thrown error - "installed,
       // not converged", never "update ready".
       readonly postSwapError: string | null;
+      readonly startEvidence?: StartEvidence | undefined;
       // A strict stop succeeded but the service declined the relaunch.
       readonly postSwapDeferred?: true;
       // Non-null iff the post-swap re-registration finished without starting
@@ -573,6 +575,9 @@ export async function applyHost(
     installGeneration,
     serviceLifecycle,
     postSwapError,
+    ...(opts.command === "host update" && lifecycleHandle?.state.startEvidence
+      ? { startEvidence: lifecycleHandle.state.startEvidence }
+      : {}),
     ...(lifecycleHandle?.state.postSwapDeferred === true
       ? { postSwapDeferred: true as const }
       : {}),

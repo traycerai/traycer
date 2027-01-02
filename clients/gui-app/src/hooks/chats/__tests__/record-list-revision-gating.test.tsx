@@ -606,6 +606,17 @@ async function quietWindowAfter(
   }
 }
 
+function useNotifyRecordTestRender(): void {
+  useEffect(() => {
+    const listeners = [...targetRenderListeners];
+    queueMicrotask(() => {
+      for (const listener of listeners) {
+        if (targetRenderListeners.has(listener)) listener();
+      }
+    });
+  });
+}
+
 function useFixturePublicationTargets() {
   const handle = useOpenEpicHandle();
   const chatIds = useEpicChatIds();
@@ -625,14 +636,7 @@ function useFixturePublicationTargets() {
     recordListStore: handle.store,
     enabled: true,
   });
-  useEffect(() => {
-    const listeners = [...targetRenderListeners];
-    queueMicrotask(() => {
-      for (const listener of listeners) {
-        if (targetRenderListeners.has(listener)) listener();
-      }
-    });
-  });
+  useNotifyRecordTestRender();
   return result;
 }
 
@@ -2785,6 +2789,77 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     expect(store.getState().chatRecordRefs.byKey).toEqual({});
     expect(view.result.current).toBeNull();
+  });
+
+  it("keeps the accepted pool route rows on a conditional poll", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    handleHostIds.set(fixture.handle, pool.hostId);
+    const { store } = fixture.handle;
+    const repollPoolRecords = () => {
+      void fixture.queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          pool.hostId,
+          "epic.listChatRecords",
+        ),
+      });
+    };
+    const teammateRow = chatRow({
+      chatId: "teammate-worker",
+      ownerUserId: "teammate",
+      origin: "foreign",
+      visibility: "task",
+      chatKind: "agent",
+    });
+    fixture.chatHandler.impl = (params) => {
+      const answer = hostAnswerByStamp(params);
+      return answer.kind === "snapshot"
+        ? { ...answer, chats: [...answer.chats, teammateRow] }
+        : answer;
+    };
+    const answerSequence = store.getState().chatRecordListAnswerSequence;
+    let renderedAnswer = 0;
+    const { result } = renderHook(
+      () => {
+        const rows = useEpicSyncChatRecords(EPIC_ID);
+        useEffect(() => {
+          renderedAnswer = answerSequence.getState();
+        });
+        useNotifyRecordTestRender();
+        return rows;
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    await waitForRecordEvent(() => {
+      expect(store.getState().poolChatList?.chats).toBe(result.current);
+      expect(result.current?.map((row) => row.identity.chatId)).toEqual([
+        "chat-a",
+        "teammate-worker",
+      ]);
+    });
+    expect(store.getState().chats.allIds).not.toContain("teammate-worker");
+    const snapshot = result.current;
+    const answered = renderedAnswer;
+    repollPoolRecords();
+    await waitForRecordEvent(() => {
+      expect(renderedAnswer).toBeGreaterThan(answered);
+      expect(result.current).toBe(snapshot);
+    });
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(QUIET_STAMP);
+
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [],
+    });
+    repollPoolRecords();
+    await waitForRecordEvent(() => {
+      expect(result.current).toEqual([]);
+      expect(store.getState().poolChatList?.chats).toEqual([]);
+    });
   });
 
   it("says who started a team's chat the pool lists as another's", async () => {

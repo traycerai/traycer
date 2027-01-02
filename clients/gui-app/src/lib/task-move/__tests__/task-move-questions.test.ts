@@ -414,13 +414,19 @@ describe("move chat limit", () => {
   });
 });
 
-// The oracle remembers actions independently of which roots a refresh returns.
-function checkSelection(
-  facts: MoveFacts,
-  server: readonly MoveChat[],
-  kept: Set<string>,
-  shared: Set<string>,
-) {
+function serverRoot(server: readonly MoveChat[], id: string) {
+  const chat = server.find((row) => row.chatId === id);
+  if (!chat?.parentChatId) return chat;
+  return (
+    server.find(
+      (row) =>
+        row.ownerUserId === chat.ownerUserId &&
+        row.chatId === chat.parentChatId,
+    ) ?? chat
+  );
+}
+
+function checkBlockedRecovery(facts: MoveFacts) {
   const reason = taskMoveReason(facts, {
     viewerUserId: INPUTS.viewerUserId,
     names: INPUTS.names,
@@ -437,18 +443,39 @@ function checkSelection(
         reason.canChoose ||
         reason.ways.some((way) => way.action !== null),
     ).toBe(true);
-    return;
+    return true;
   }
+  return false;
+}
+
+// The oracle remembers actions independently of which roots a refresh returns.
+function checkSelection(
+  facts: MoveFacts,
+  server: readonly MoveChat[],
+  kept: Set<string>,
+  shared: Set<string>,
+) {
+  if (checkBlockedRecovery(facts)) return;
   const plan = facts.ready.plan;
   if (!plan) return;
+  const left = new Set(plan.leaveChatIds.map((id) => serverRoot(server, id)));
   for (const root of server) {
     if (root.parentChatId !== null) continue;
     const id = root.chatId;
     const moving =
-      !plan.leaveChatIds.includes(id) &&
+      !left.has(root) &&
       (!root.isPrivate ||
         (root.ownerUserId === INPUTS.viewerUserId &&
           plan.privateChatIds.includes(id)));
+    if (left.has(root)) {
+      const tree = facts.trees.find(
+        (t) => t.root.ownerUserId === root.ownerUserId && t.root.chatId === id,
+      );
+      // An absent ID still goes on the wire. A visible worker must
+      // never redirect that Leave to a tree shown as moving.
+      if (tree?.members.some((row) => plan.leaveChatIds.includes(row.chatId)))
+        expect(tree.fate.kind).toBe("stays");
+    }
     if (kept.has(id)) {
       expect(moving).toBe(false);
       expect(plan.cloudCopyChatIds).not.toContain(id);
@@ -509,7 +536,11 @@ it.each([107, 293, 571, 919])(
     press(roots[2].chatId, selectBot(roots[2], true), true);
     press(roots[0].chatId, selectBot(roots[0], false), false);
     let twin: MoveChat | null = null;
-    const server = () => (twin ? [...roots, twin] : roots);
+    let replaced = false;
+    const server = () => {
+      if (!twin) return roots;
+      return [...(replaced ? roots.slice(1) : roots), twin];
+    };
     const inventory = (): MoveInputs => {
       const preview = INPUTS.preview;
       if (!preview) throw new Error("Missing preview");
@@ -549,6 +580,9 @@ it.each([107, 293, 571, 919])(
       const events: Array<() => void> = [
         toggleVisibility,
         () => {
+          replaced = !replaced;
+        },
+        () => {
           twin = twin
             ? null
             : { ...roots[1], chatId: roots[0].chatId, isPrivate: true };
@@ -587,11 +621,10 @@ it.each([107, 293, 571, 919])(
         });
       }
       if (step.kind === "size")
-        for (const { root, canExclude } of step.selection.bots)
+        for (const { root, canExclude, excluded } of step.selection.bots)
           if (canExclude)
             events.push(() => {
-              const include = step.selection.left.has(root.chatId);
-              press(root.chatId, selectBot(root, include), include);
+              press(root.chatId, selectBot(root, excluded), excluded);
             });
       if (step.kind === "offline")
         for (const bot of step.computers.flatMap((group) => group.bots)) {

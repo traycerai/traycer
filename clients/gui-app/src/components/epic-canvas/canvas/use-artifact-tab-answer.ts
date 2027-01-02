@@ -42,9 +42,15 @@ import {
 
 /**
  * What the task can confirm about a tab's artifact. A pending record cannot
- * establish that a saved tab's artifact was removed.
+ * establish that a saved tab's artifact was removed, and neither can one the
+ * computer doesn't hold while the cloud may still have it: `unconfirmed`.
  */
-export type ArtifactTabAnswer = "present" | "pending" | "deleted" | "missing";
+export type ArtifactTabAnswer =
+  | "present"
+  | "pending"
+  | "unconfirmed"
+  | "deleted"
+  | "missing";
 
 /** What keeps a tab's tile drawn whatever its pin says. */
 export interface ArtifactTabProtection {
@@ -69,7 +75,7 @@ export function useArtifactTabAnswer(
     tab,
     isArtifact ? (protection.projectedArtifact ?? null) : null,
   );
-  const { pin, hasSource, confirmed } = useArtifactTabPin(
+  const { pin, hasSource, confirmed, isUnconfirmed } = useArtifactTabPin(
     tab.instanceId,
     isArtifact ? tab.id : null,
     handoff,
@@ -82,16 +88,25 @@ export function useArtifactTabAnswer(
     shown: projected,
     artifact: protection.projectedArtifact ?? null,
   });
-  const whileLoading =
+  const undecided = undecidedArtifactTab(
     protection.isPendingCreate ||
-    protection.bodyHeld ||
-    handoff !== null ||
-    staysDrawn
-      ? "present"
-      : "pending";
+      protection.bodyHeld ||
+      handoff !== null ||
+      staysDrawn,
+    isUnconfirmed,
+  );
   if (pin !== null) return answeredArtifactTab(pin, protection);
-  if (!hasSource) return isArtifact && !projected ? whileLoading : null;
-  return projected && confirmed ? "present" : whileLoading;
+  if (!hasSource) return isArtifact && !projected ? undecided : null;
+  return projected && confirmed ? "present" : undecided;
+}
+
+/** What a tab is taken for until its pin is answered. */
+function undecidedArtifactTab(
+  keepsTile: boolean,
+  isUnconfirmed: boolean,
+): ArtifactTabAnswer {
+  if (keepsTile) return "present";
+  return isUnconfirmed ? "unconfirmed" : "pending";
 }
 
 interface WholeListBodyHandoff {
@@ -264,6 +279,7 @@ function useArtifactTabPin(
   readonly pin: AnsweredPinState | null;
   readonly hasSource: boolean;
   readonly confirmed: boolean;
+  readonly isUnconfirmed: boolean;
 } {
   const active = useArtifactIndexSession();
   const display = useArtifactIndexDisplaySession();
@@ -275,16 +291,21 @@ function useArtifactTabPin(
     active === display &&
     (projectionHasArtifactRecords(null) || answered);
   const answer = confirmed ? pinAnswerForTab(view, handoff) : null;
+  const isUnconfirmed =
+    view?.state === "unknownId" &&
+    !artifactIndexPinConfirmsAbsence(display, view.state);
   const pin = useDrawnTabPin(
     display,
     instanceId,
     id,
-    view?.state === "unknownId" &&
-      !artifactIndexPinConfirmsAbsence(display, view.state)
-      ? null
-      : answer,
+    isUnconfirmed ? null : answer,
   );
-  return { pin, hasSource: view !== null, confirmed };
+  return {
+    pin,
+    hasSource: view !== null,
+    confirmed,
+    isUnconfirmed: confirmed && isUnconfirmed,
+  };
 }
 
 /** Keeps the same tab's answer while its display session is held. */
@@ -323,6 +344,13 @@ function answeredArtifactTab(
     case "live":
       return "present";
   }
+}
+
+/** Whether nothing says yet if the tab's artifact exists. */
+export function isUndecided(
+  answer: ArtifactTabAnswer | null,
+): answer is "pending" | "unconfirmed" {
+  return answer === "pending" || answer === "unconfirmed";
 }
 
 /**
