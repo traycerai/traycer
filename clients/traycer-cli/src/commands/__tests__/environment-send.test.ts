@@ -1,8 +1,13 @@
+import * as ownership from "@traycer-clients/shared/host-client/host-ownership";
+import * as signIn from "../../internal/sign-in-environments";
+import * as hostRpc from "../../internal/host-rpc";
+import { buildHostUseCommand } from "../host-use";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
 import {
   taskCreateSchema,
+  taskMoveSchema,
   spendSummarySchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import {
@@ -11,6 +16,7 @@ import {
 } from "@traycer/protocol/environment/multi-environment";
 import type { EnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import { HostMethodVersionUnsatisfiedError } from "../../../../shared/host-transport/host-messenger";
+import { buildEnvironmentCommand } from "../environment";
 import { buildTaskCreateCommand } from "../task-create";
 import { makeCtx } from "./command-test-helpers";
 import * as directory from "../../internal/environment-directory";
@@ -534,5 +540,601 @@ it("stops before a quote when the host registry and placement name different own
   ]);
   await expect(run(makeCtx())).rejects.toMatchObject({ code: "E_FORBIDDEN" });
   expect(mocks.transport).toHaveBeenCalledTimes(1);
+  expect(mocks.placement).not.toHaveBeenCalled();
+});
+
+function computerPlan(input: {
+  direction: "team_to_team" | "local_to_team";
+  targetEnvironmentId: string;
+  targetTeamId: string;
+  sharingGeneration: number;
+  sourceSnapshotHash: string;
+}) {
+  return {
+    planId: "11111111-1111-4111-8111-111111111111",
+    planHash: "b".repeat(64),
+    direction: input.direction,
+    targetEnvironmentId: input.targetEnvironmentId,
+    targetTeamId: input.targetTeamId,
+    firstMoveToPersonal: false,
+    rows: [],
+    summary: {
+      replacedCount: 0,
+      gainCount: 0,
+      stayCount: 0,
+      moveCount: 0,
+      keepCount: 0,
+      departCount: 0,
+      sameCount: 0,
+      hasRemoteAccessChange: false,
+      offlineWipePending: false,
+      requiresExecutableWrite: true,
+      footerNote: "Files stay on this computer.",
+    },
+    destRevision: "5",
+    overrideRevision: "3",
+    sharingGeneration: input.sharingGeneration,
+    sourceSnapshotHash: input.sourceSnapshotHash,
+  };
+}
+
+it("host use by Production ID previews this Local computer without accepting the move", async () => {
+  const session = await directory.openDirectory();
+  const { hostId, sharingGeneration } = execution;
+  const teamId = "44444444-4444-4444-8444-444444444444";
+  const owner = { kind: "team" as const, teamId };
+  const original = directoryEntrySchema.parse({
+    ...entry,
+    ...taskMoveSchema.parse(JSON.parse(scopedBytes.move)).source,
+    owner: { kind: "personal", userId: session.personId },
+    audience: "personal",
+    name: "Default",
+    isDefault: true,
+    capabilities: ["read", "useComputer", "moveComputerOut"],
+  });
+  const destination = directoryEntrySchema.parse({
+    ...entry,
+    owner,
+    capabilities: ["read", "moveComputerIn"],
+  });
+  session.rows = [original, destination].map((row) => ({
+    ...row,
+    label: (row.isDefault ? "Personal" : "Acme") + " / " + row.name,
+    entry: row,
+    discovery: null,
+  }));
+  session.owners = session.owners.map((record) => ({ ...record, owner }));
+  const methods = new Map(session.methods);
+  for (const method of ["plan", "accept", "settle"])
+    methods.set("scoped.host." + method, { major: 1, minor: 0 });
+  session.methods = methods;
+  vi.spyOn(signIn, "readSignInEnvironments").mockResolvedValue({
+    userId: session.personId,
+    environments: [
+      {
+        ownerId: teamId,
+        ownerKind: "organization",
+        label: "Acme / Production",
+        named: true,
+        environmentId: destination.environmentId,
+      },
+    ],
+  });
+  vi.spyOn(hostRpc, "resolveEndpoint").mockResolvedValue({
+    hostId,
+    websocketUrl: null,
+  });
+  vi.spyOn(ownership, "readHostOwnershipViaHttp").mockResolvedValue({
+    kind: "ok",
+    host: {
+      hostId,
+      sharingGeneration,
+      kind: "personal",
+      owner: { kind: "user", id: session.personId },
+      environmentId: null,
+    },
+  });
+  mocks.transport.mockReset();
+  respond({
+    bindings: [
+      {
+        ...execution,
+        owner: original.owner,
+        mode: "local",
+        boundEnvironmentId: null,
+        environmentId: original.environmentId,
+        generation: original.generation,
+      },
+    ],
+  });
+  const sourceSnapshotHash = "a".repeat(64);
+  mocks.inventory.mockResolvedValue([
+    {
+      hostId,
+      displayName: "Acme Linux",
+      kind: "personal",
+      status: { appVersion: "1.0.0" },
+    },
+  ]);
+  mocks.placement.mockResolvedValue({
+    hostId,
+    sentFromHostId: hostId,
+    request: mocks.rpc,
+    close: vi.fn(),
+  });
+  mocks.rpc
+    .mockResolvedValueOnce({
+      hostId,
+      bindingKind: "local",
+      environmentId: null,
+      sharingGeneration,
+      snapshotHash: sourceSnapshotHash,
+    })
+    .mockResolvedValueOnce({ activeTurns: 0, terminals: 0 });
+  const target = {
+    direction: "local_to_team" as const,
+    targetEnvironmentId: destination.environmentId,
+    targetTeamId: teamId,
+  };
+  respond({
+    ...computerPlan({ ...target, sharingGeneration, sourceSnapshotHash }),
+    disclosure: { additionalReaderCount: 0, stoppedChatCount: 0 },
+  });
+  const result = await buildHostUseCommand(destination.environmentId)(
+    makeCtx(),
+  );
+  expect(mocks.transport.mock.calls[1][0]).toMatchObject({
+    method: "POST",
+    url: "https://authn.example.test/api/v3/hosts/" + hostId + "/move-plan",
+    body: { ...target, activeTurns: 0, isThisHost: true },
+  });
+  expect(result.human).toContain("Acme Linux · Local → Acme / Production.");
+  expect(result.human).toContain("Confirm with traycer host move --confirm ");
+  expect(mocks.transport).toHaveBeenCalledTimes(2);
+  expect(mocks.rpc.mock.calls.map(([method]) => method)).toEqual([
+    "host.effectiveSettings.read",
+    "environment.previewLocalFacts",
+  ]);
+});
+
+it("rechecks the computer Move disclosure before recording acceptance", async () => {
+  const session = await directory.openDirectory();
+  const fixture = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+  const owner = {
+    kind: "team" as const,
+    teamId: "44444444-4444-4444-8444-444444444444",
+  };
+  const origin = directoryEntrySchema.parse({
+    ...entry,
+    owner,
+    capabilities: ["read", "useComputer"],
+  });
+  const destination = directoryEntrySchema.parse({
+    ...entry,
+    ...fixture.source,
+    owner,
+    name: "Default",
+    isDefault: true,
+    capabilities: ["read", "moveComputerIn"],
+  });
+  session.rows = [origin, destination].map((row) => ({
+    ...row,
+    label: "Acme / " + row.name,
+    entry: row,
+    discovery: null,
+  }));
+  session.owners = session.owners.map((record) => ({ ...record, owner }));
+  session.teams = new Map([[owner.teamId, "Acme"]]);
+  const methods = new Map(session.methods);
+  for (const method of ["plan", "accept", "settle"])
+    methods.set("scoped.host." + method, { major: 1, minor: 0 });
+  session.methods = methods;
+  const binding = { ...execution, owner };
+  const { hostId, sharingGeneration } = binding;
+  mocks.transport.mockReset();
+  mocks.inventory.mockResolvedValue([
+    {
+      hostId,
+      displayName: "Acme Linux",
+      kind: "personal",
+      status: { appVersion: "1.0.0" },
+    },
+  ]);
+  const sourceSnapshotHash = "a".repeat(64);
+  const turns = [null, 2, 2, 0, 0, 0, 0];
+  const acceptanceId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  mocks.rpc.mockImplementation((method: string) => {
+    if (method === "environment.previewLocalFacts")
+      return Promise.resolve({ activeTurns: turns.shift(), terminals: null });
+    if (method === "environment.move.execute")
+      return Promise.resolve({
+        outcome: "completed",
+        newEnvironmentId: destination.environmentId,
+        newSharingGeneration: sharingGeneration + 1,
+      });
+    return Promise.resolve({
+      hostId,
+      bindingKind: binding.mode,
+      environmentId: origin.environmentId,
+      sharingGeneration,
+      snapshotHash: sourceSnapshotHash,
+    });
+  });
+  const plan = computerPlan({
+    direction: "team_to_team",
+    targetEnvironmentId: destination.environmentId,
+    targetTeamId: owner.teamId,
+    sharingGeneration,
+    sourceSnapshotHash,
+  });
+  const prepare = buildEnvironmentCommand({
+    kind: "move",
+    resource: "host",
+    id: hostId,
+    from: origin.environmentId,
+    to: destination.environmentId,
+  });
+  respond({ bindings: [binding] });
+  await expect(prepare(makeCtx())).rejects.toMatchObject({
+    details: { kind: "unavailable" },
+  });
+  respond({ bindings: [binding] });
+  const setting = {
+    id: "setting",
+    category: "replaced",
+    settingKind: "variable",
+    key: "BUILD_MODE",
+    keys: ["BUILD_MODE"],
+    harnessId: null,
+    os: null,
+    label: "BUILD_MODE",
+    before: "release",
+    after: "test",
+    beforeDetail: null,
+    afterDetail: null,
+  };
+  respond({
+    ...plan,
+    rows: [setting],
+    disclosure: { additionalReaderCount: 1, stoppedChatCount: 2 },
+  });
+  const busy = await prepare(makeCtx());
+  expect(busy.human).toContain("1 more person can use it. 2 chats stop.");
+  expect(busy.human).toContain("BUILD_MODE · release → test");
+  expect(busy.data).toMatchObject({ rows: [setting], stoppedChatCount: 2 });
+  respond({ bindings: [binding] });
+  await expect(
+    buildEnvironmentCommand({
+      kind: "confirmMove",
+      resource: "host",
+      operationId: z.object({ operationId: z.string() }).parse(busy.data)
+        .operationId,
+    })(makeCtx()),
+  ).rejects.toMatchObject({
+    details: { kind: "still_working" },
+  });
+  respond({ bindings: [binding] });
+  respond(plan);
+  await expect(prepare(makeCtx())).rejects.toMatchObject({
+    details: { kind: "unavailable" },
+  });
+  respond({ bindings: [binding] });
+  respond({
+    ...plan,
+    disclosure: { additionalReaderCount: 15, stoppedChatCount: 0 },
+  });
+  const review = await prepare(makeCtx());
+  const { operationId } = z
+    .object({ operationId: z.string() })
+    .parse(review.data);
+  expect(review.human).toBe(
+    [
+      "Acme Linux · Acme / Production → Acme / Default. Files stay on this computer.",
+      "15 more people can use it. 0 chats stop. Acme / Default’s settings replace Acme / Production’s.",
+      "Confirm with traycer host move --confirm " + operationId,
+    ].join("\n"),
+  );
+  respond({ bindings: [binding] });
+  respond({
+    ...plan,
+    disclosure: { additionalReaderCount: 16, stoppedChatCount: 0 },
+  });
+  await expect(
+    buildEnvironmentCommand({
+      kind: "confirmMove",
+      resource: "host",
+      operationId,
+    })(makeCtx()),
+  ).rejects.toMatchObject({ details: { kind: "stalePreview" } });
+  expect(
+    mocks.transport.mock.calls
+      .filter(([request]) => request.method === "POST")
+      .map(([request]) => new URL(request.url).pathname),
+  ).toEqual(Array(4).fill("/api/v3/hosts/" + hostId + "/move-plan"));
+  const plans = mocks.transport.mock.calls.filter(
+    ([request]) => request.method === "POST",
+  );
+  expect(plans[0][0].body).toMatchObject({ activeTurns: 2 });
+  expect(plans[1][0].body).toMatchObject({ activeTurns: 0 });
+  expect(plans[2][0].body).toMatchObject({ activeTurns: 0 });
+  expect(mocks.rpc).toHaveBeenCalledWith(
+    "environment.previewLocalFacts",
+    { environmentId: origin.environmentId, subject: { kind: "computer" } },
+    expect.objectContaining({
+      requiredHostMethodVersion: {
+        method: "environment.previewLocalFacts",
+        version: { major: 1, minor: 0 },
+      },
+    }),
+  );
+  expect(mocks.rpc).toHaveBeenCalledWith(
+    "host.effectiveSettings.read",
+    {},
+    expect.objectContaining({
+      requiredHostMethodVersion: {
+        method: "environment.move.execute",
+        version: { major: 1, minor: 1 },
+      },
+    }),
+  );
+  expect(mocks.rpc.mock.calls.map(([method]) => method)).toEqual(
+    Array(6)
+      .fill(["host.effectiveSettings.read", "environment.previewLocalFacts"])
+      .flat(),
+  );
+
+  respond({ bindings: [binding] });
+  respond({
+    ...plan,
+    disclosure: { additionalReaderCount: 15, stoppedChatCount: 0 },
+  });
+  respond({
+    acceptanceId,
+    expiresAt: "2027-01-02T22:00:00.000Z",
+    planHash: plan.planHash,
+    requiresExecutableWrite: true,
+    commit: null,
+  });
+  respond({
+    state: "consumed",
+    acceptanceId,
+    result: {
+      targetKind: "one_plan",
+      commit: {
+        acceptanceId,
+        direction: plan.direction,
+        sharingGeneration: sharingGeneration + 1,
+        environmentId: destination.environmentId,
+        targetEnvironmentId: destination.environmentId,
+      },
+    },
+  });
+  const committed = await buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "host",
+    operationId,
+  })(makeCtx());
+  expect(committed.data).toMatchObject({ status: "committed", operationId });
+  const accepted = mocks.transport.mock.calls.find(([request]) =>
+    new URL(request.url).pathname.endsWith("/move-acceptances"),
+  );
+  expect(accepted?.[0].body).toMatchObject({
+    activeTurns: 0,
+    expectedPlanHash: plan.planHash,
+    attemptId: operationId,
+    targetEnvironmentId: destination.environmentId,
+  });
+  expect(mocks.rpc).toHaveBeenCalledWith(
+    "environment.move.execute",
+    expect.objectContaining({
+      activeTurns: 0,
+      acceptanceId,
+      planHash: plan.planHash,
+      targetEnvironmentId: destination.environmentId,
+    }),
+    expect.objectContaining({
+      idempotencyKey: operationId,
+      requiredHostMethodVersion: {
+        method: "environment.move.execute",
+        version: { major: 1, minor: 1 },
+      },
+    }),
+  );
+});
+
+it("will not mint for a signed-out receiver that does not advertise redemption", async () => {
+  const row = await installSession();
+  advertise("scoped.host.install@1.0");
+  const { installTarget } = await import("../environment-hosts");
+  await expect(
+    installTarget(row.environmentId, "production"),
+  ).rejects.toMatchObject({
+    details: { kind: "upgradeRequired", capability: "scoped.host.redeem" },
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith(
+    new URL("https://authn.example.test/api/v3/hosts/team-install"),
+    expect.objectContaining({ method: "GET", redirect: "manual" }),
+  );
+});
+
+async function installSession() {
+  const session = await directory.openDirectory();
+  const row = session.rows[0];
+  session.rows = [{ ...row, capabilities: ["read", "installComputer"] }];
+  const methods = new Map(session.methods);
+  for (const method of ["install", "redeem"])
+    methods.set("scoped.host." + method, { major: 1, minor: 0 });
+  session.methods = methods;
+  return row;
+}
+
+it("uses the exact team environment and refuses a different installation target", async () => {
+  const row = await installSession();
+  const fetchInstall = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 204,
+        headers: { "x-traycer-scoped-methods": "scoped.host.redeem@1.0" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        token: "install-example",
+        environmentId: row.environmentId,
+        expiresAt: Date.now() + 60000,
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 204,
+        headers: { "x-traycer-scoped-methods": "scoped.host.redeem@1.0" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        token: "wrong-environment",
+        environmentId: "other",
+        expiresAt: Date.now() + 60000,
+      }),
+    );
+  vi.stubGlobal("fetch", fetchInstall);
+  const { installTarget } = await import("../environment-hosts");
+  await expect(installTarget(row.label, "production")).resolves.toEqual({
+    label: row.label,
+    environmentId: row.environmentId,
+    token: "install-example",
+  });
+  expect(fetchInstall).toHaveBeenNthCalledWith(
+    2,
+    "https://authn.example.test/api/v3/hosts/team-install-tokens",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ environmentId: row.environmentId }),
+    }),
+  );
+  await expect(
+    installTarget(row.environmentId, "production"),
+  ).rejects.toMatchObject({
+    details: { kind: "unavailable" },
+  });
+});
+
+function personalDestination(personId: string) {
+  return directoryEntrySchema.parse({
+    ...entry,
+    ...taskMoveSchema.parse(JSON.parse(scopedBytes.move)).source,
+    owner: { kind: "personal", userId: personId },
+    audience: "personal",
+    isDefault: true,
+    name: "Default",
+    capabilities: ["read", "moveComputerIn", "installComputer"],
+  });
+}
+
+it("points an already registered computer at host use with the exact ID before minting", async () => {
+  const row = await installSession();
+  const install = await import("../../host/install-auth");
+  vi.spyOn(install, "hostIdentityMayExist").mockResolvedValue(true);
+  const { installTarget } = await import("../environment-hosts");
+  await expect(installTarget(row.label, "production")).rejects.toMatchObject({
+    message: expect.stringContaining("traycer host use " + row.environmentId),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("reclaims an offline computer from a removed giver's exact tenure and waits for Personal placement", async () => {
+  const session = await directory.openDirectory();
+  const personal = personalDestination(session.personId);
+  session.rows = [
+    {
+      ...personal,
+      entry: personal,
+      label: "Personal / Default",
+      discovery: null,
+    },
+  ];
+  session.owners = [
+    {
+      owner: personal.owner,
+      directoryRevision: personal.directoryRevision,
+      seatId: null,
+      total: 1,
+      capabilities: [],
+    },
+  ];
+  const { hostId } = execution;
+  const from = entry.environmentId;
+  const host = {
+    hostId,
+    kind: "personal" as const,
+    environmentId: from,
+    sharingGeneration: 0,
+    owner: { kind: "team" as const, id: "team", name: "Acme" },
+  };
+  const lookup = vi
+    .spyOn(ownership, "readClaimableHostOwnershipViaHttp")
+    .mockResolvedValue({ kind: "ok", host });
+  mocks.transport.mockReset();
+  respond({ personalAt: 0 });
+  const result = await buildEnvironmentCommand({
+    kind: "move",
+    resource: "host",
+    id: hostId,
+    from,
+    to: personal.environmentId,
+  })(makeCtx());
+  expect(lookup).toHaveBeenCalledWith(
+    "https://authn.example.test",
+    "test-token",
+    hostId,
+  );
+  expect(result.human).toContain("Acme / " + from + " → Personal / Default");
+  expect(mocks.transport).toHaveBeenCalledTimes(1);
+  const { operationId } = z
+    .object({ operationId: z.string() })
+    .parse(result.data);
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "host",
+    operationId,
+  });
+  lookup.mockResolvedValueOnce({
+    kind: "ok",
+    host: { ...host, sharingGeneration: 1 },
+  });
+  respond({ personalAt: 1 });
+  await expect(confirm(makeCtx())).rejects.toMatchObject({
+    details: { kind: "stalePreview" },
+  });
+  expect(mocks.transport.mock.calls.map(([request]) => request.method)).toEqual(
+    ["GET", "GET"],
+  );
+  respond({ personalAt: 0 });
+  mocks.transport.mockResolvedValueOnce({ status: 204, text: "" });
+  respond({ state: "wanted", generation: 1 });
+  const answer = await confirm(makeCtx());
+  expect(mocks.transport.mock.calls[3][0]).toMatchObject({
+    method: "POST",
+    url: "https://authn.example.test/api/v3/hosts/" + hostId + "/team-release",
+    body: { environmentId: from, personalAt: 0 },
+  });
+  expect(answer.data).toMatchObject({ operationId, status: "waiting" });
+  lookup.mockResolvedValueOnce({
+    kind: "ok",
+    host: {
+      ...host,
+      owner: { kind: "user", id: session.personId },
+      environmentId: personal.environmentId,
+      sharingGeneration: 2,
+    },
+  });
+  respond({ state: "personal", generation: 2 });
+  const current = await buildEnvironmentCommand({
+    kind: "status",
+    operationId,
+  })(makeCtx());
+  expect(current.data).toMatchObject({ operationId, status: "committed" });
   expect(mocks.placement).not.toHaveBeenCalled();
 });

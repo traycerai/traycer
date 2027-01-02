@@ -41,7 +41,7 @@ import {
 import { RetryEpisodeOutcomeUnknownError } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import { config } from "../config";
-import { unsupported } from "../internal/environment-directory";
+import { denied, unsupported } from "../internal/environment-directory";
 import { readEpicId, readAgentId } from "../internal/agent-context";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
@@ -1291,6 +1291,8 @@ async function sendCreate({
             }),
           };
         case "task-refused": {
+          if (preview && step.code === "denied")
+            return { kind: "not-created", error: denied() };
           const detail =
             step.remedy === null
               ? step.message
