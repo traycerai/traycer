@@ -437,7 +437,8 @@ different answers:
   predicates module has no React in it and tests call it with a literal
   context.
 - **Gated on the SELECTED HOST** (which removal verb a host has — "Remove
-  Traycer" for this computer, "Remove from account" for a registered remote;
+  Traycer" for this computer, "Remove from account" and "Remove for good" for
+  the person's own registered remote;
   File edit snapshots behind a live route; Data & migration behind the host's
   stream and a negotiated import capability; host Diagnostics' Log detail and
   both Shell cards, Terminal shell · New terminals and Host environment ·
@@ -1090,7 +1091,12 @@ Account; the rest is the app itself.
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list. A **Sandbox** row is one of
+  the row; **Sign out everywhere** is on the list. Signing out a session also
+  signs out the computers it set up, so a confirm first names them from the
+  list's `setUpBy`, or says so in words when the server sends none; a session
+  that set none up has no such confirm. Computers themselves are in Hosts, which
+  a line under the heading opens. A failed read has **Retry**, and a failed
+  refresh keeps the list. A **Sandbox** row is one of
   the person's own sandboxes while it is awake: signing it out stops it, so its
   row goes, and a sandbox in use stays awake and says so. Signing out
   everywhere stops each of them first, one in use too, ending its running
@@ -2333,7 +2339,7 @@ styles on purpose because its regions sit on three different capability planes:
   withheld outright without a route rather than rendered disabled - "disabled"
   would read as a capability verdict when the fact is connectivity.
 - the **account-backed** half - update policy, drain-gate force, Host ID and
-  Added, and Remove from account - needs no route and keeps rendering for a host that cannot be
+  Added, Remove from account and Remove for good - needs no route and keeps rendering for a host that cannot be
   reached, which is a common moment to want exactly those. The menu's removal
   item gates itself for the same reason. The version PIN used to sit here and
   no longer does: picking a version means picking one the host listed, so it
@@ -7468,11 +7474,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     to the copy-command affordance for a remote host. That is not a missing RPC:
     they repair a host that is typically not answering RPCs at all, so remote
     verbs for them were dropped from the plan on purpose.
-  - **Removal** (`host-scope/host-removal.tsx`) is the last item of the header's
-    `⋯` menu: Remove Traycer (local CLI bridge, local host only, never gated on
-    reachability), or **Remove from account** (an account write, remote +
-    registered only), or **Destroy** (the sandbox lifecycle action, with its
-    typed-name confirmation). There is no item when no removal is available.
+  - **Removal** (`host-scope/host-removal.tsx`) ends the header's `⋯` menu:
+    Remove Traycer (local CLI bridge, local host only, never gated on
+    reachability), or **Remove from account** and **Remove for good** (account
+    writes, remote + registered + the person's own only), or **Destroy** (the
+    sandbox lifecycle action, with its typed-name confirmation). There is no item when no removal is available.
     Remove Traycer stays after a removal: one that left the background service
     registered says so under the header with **Try again**, but only until the
     page is left.
@@ -7486,7 +7492,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     account, even while it runs and holds its sign-in, until someone signs in
     on that computer after the removal; that sign-in brings back the same id
     with its name and settings. The sign-in service decides this, not the
-    client. The dialog says it won't rejoin on its own and that signing in
+    client. **Remove for good** is `DELETE /api/v3/hosts/:id`: it ends the id, so
+    the computer signs out, deletes its identity, and a later sign-in on it
+    makes a new computer. Its dialog says so, and points to Remove from account
+    for keeping the name and settings. A team's computer (404) and a sandbox
+    (409) are refused, and the toast says nothing was removed. The Remove from
+    account dialog says it won't rejoin on its own and that signing in
     again on that computer adds it back, and the test pins self-recovery as
     ABSENT - a dialog that promises self-recovery is the reason someone would
     leave a host removed and expect it back. A successful removal returns Settings to the active

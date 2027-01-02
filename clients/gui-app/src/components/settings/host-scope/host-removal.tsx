@@ -3,6 +3,7 @@
  * Update that file whenever this settings surface changes.
  */
 import type { ReactNode } from "react";
+import type { UseMutationResult } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -20,11 +21,31 @@ import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.defini
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { useDeregisterHostFromAccount } from "@/hooks/auth/use-deregister-host-mutation";
+import {
+  useDeregisterHostFromAccount,
+  useRemoveHostForGood,
+} from "@/hooks/auth/use-deregister-host-mutation";
 import { HOST_FOREGROUND_REMOVE_TRAYCER_REASON } from "@/lib/host/host-lifecycle-copy";
 
+const MENU_TEST_IDS: Readonly<Record<HostRemovalKind, string>> = {
+  uninstall: "settings-remove-traycer",
+  remove: "settings-remove-host-from-account",
+  "remove-for-good": "settings-remove-host-for-good",
+};
+
+function menuLabel(kind: HostRemovalKind, hostName: string): string {
+  switch (kind) {
+    case "uninstall":
+      return `Remove Traycer from ${hostName}…`;
+    case "remove":
+      return "Remove from account…";
+    case "remove-for-good":
+      return "Remove for good…";
+  }
+}
+
 /**
- * The header menu's last item. NEVER the word "deregister" for the account's:
+ * One of the header menu's last items. NEVER the word "deregister" for the account's:
  * this page says it for the background service, a machine-local repair with
  * nothing in common with this.
  */
@@ -46,11 +67,7 @@ export function HostRemovalMenuItem(props: {
       disabled={!props.canEdit}
       // Not `disabled`, which would take the reason out of the keyboard's reach.
       aria-disabled={blocked ? true : undefined}
-      data-testid={
-        props.kind === "uninstall"
-          ? "settings-remove-traycer"
-          : "settings-remove-host-from-account"
-      }
+      data-testid={MENU_TEST_IDS[props.kind]}
       className="flex-col items-start gap-0.5"
       onSelect={(event) => {
         if (blocked) {
@@ -62,9 +79,7 @@ export function HostRemovalMenuItem(props: {
     >
       <span className="flex items-center gap-1.5 wrap-anywhere">
         <Trash2 className="size-3.5" aria-hidden />
-        {props.kind === "uninstall"
-          ? `Remove Traycer from ${props.hostName}…`
-          : "Remove from account…"}
+        {menuLabel(props.kind, props.hostName)}
       </span>
       {blocked ? (
         <span className="max-w-[36ch] pl-5 text-ui-xs text-muted-foreground">
@@ -98,11 +113,14 @@ export function HostRemoval(
   props: HostRemovalProps & { readonly kind: HostRemovalKind },
 ): ReactNode {
   const { kind, ...rest } = props;
-  return kind === "uninstall" ? (
-    <TraycerRemovalNotice key={rest.host.hostId} {...rest} />
-  ) : (
-    <AccountRemovalDialog key={rest.host.hostId} {...rest} />
-  );
+  switch (kind) {
+    case "uninstall":
+      return <TraycerRemovalNotice key={rest.host.hostId} {...rest} />;
+    case "remove":
+      return <RemoveFromAccount key={rest.host.hostId} {...rest} />;
+    case "remove-for-good":
+      return <RemoveForGood key={rest.host.hostId} {...rest} />;
+  }
 }
 
 function TraycerRemovalNotice(props: HostRemovalProps): ReactNode {
@@ -134,16 +152,58 @@ function TraycerRemovalNotice(props: HostRemovalProps): ReactNode {
 /**
  * Deregistration marks the host absent and tries to clear its lease.
  * It leaves credentials and local settings intact. Rejoining with the same
- * ID requires a later sign-in. On success, follow the active host to avoid
- * leaving Settings pinned to the removed one.
+ * ID requires a later sign-in.
  */
-function AccountRemovalDialog(props: HostRemovalProps): ReactNode {
-  const { host, hostName, canEdit, onOpenChange } = props;
+function RemoveFromAccount(props: HostRemovalProps): ReactNode {
+  const { host, hostName } = props;
+  return (
+    <AccountRemovalDialog
+      {...props}
+      removal={useDeregisterHostFromAccount(host.hostId)}
+      title={`Remove ${hostName} from this account?`}
+      description={`${hostName} stops appearing in your host list and stops reporting presence. Nothing on that computer changes - Traycer stays installed and no agents, history or credentials are deleted. It won't rejoin on its own. Signing in again on that computer adds it back, with the same name and settings.`}
+      actionLabel="Remove from account"
+      removedMessage={`Removed ${hostName} from this account`}
+    />
+  );
+}
+
+/**
+ * Ends the computer's id as well. The computer then deletes its identity and
+ * sign-in, so this never says that nothing on it is deleted.
+ */
+function RemoveForGood(props: HostRemovalProps): ReactNode {
+  const { host, hostName } = props;
+  return (
+    <AccountRemovalDialog
+      {...props}
+      removal={useRemoveHostForGood(host.hostId)}
+      title={`Remove ${hostName} for good?`}
+      description={`This signs ${hostName} out and takes it out of your account. You can't undo it: if you sign in on that computer again, it comes back as a new one. To keep its name and settings for the next sign-in, use Remove from account instead.`}
+      actionLabel="Remove for good"
+      removedMessage={`Removed ${hostName} for good`}
+    />
+  );
+}
+
+/** On success, hands the page back so Settings never stays on a removed host. */
+function AccountRemovalDialog(
+  props: HostRemovalProps & {
+    readonly removal: Pick<
+      UseMutationResult<void, Error, void>,
+      "isPending" | "mutate"
+    >;
+    readonly title: string;
+    readonly description: string;
+    readonly actionLabel: string;
+    readonly removedMessage: string;
+  },
+): ReactNode {
+  const { removal, canEdit, onOpenChange } = props;
   const canEditNow = useLiveFlag(canEdit);
-  const removeFromAccount = useDeregisterHostFromAccount(host.hostId);
   const open = useRemovalConfirmOpen(
     props.open,
-    canEdit || removeFromAccount.isPending,
+    canEdit || removal.isPending,
     onOpenChange,
   );
   return (
@@ -151,17 +211,17 @@ function AccountRemovalDialog(props: HostRemovalProps): ReactNode {
       blockedReason={null}
       open={open}
       onOpenChange={onOpenChange}
-      title={`Remove ${hostName} from this account?`}
-      description={`${hostName} stops appearing in your host list and stops reporting presence. Nothing on that computer changes - Traycer stays installed and no agents, history or credentials are deleted. It won't rejoin on its own. Signing in again on that computer adds it back, with the same name and settings.`}
+      title={props.title}
+      description={props.description}
       cascadeSummary={null}
-      actionLabel="Remove from account"
-      isPending={removeFromAccount.isPending}
+      actionLabel={props.actionLabel}
+      isPending={removal.isPending}
       onConfirm={() => {
         if (!canEditNow()) return;
-        removeFromAccount.mutate(undefined, {
+        removal.mutate(undefined, {
           onSuccess: () => {
             onOpenChange(false);
-            toast.success(`Removed ${hostName} from this account`);
+            toast.success(props.removedMessage);
             // Last: it moves the scope, which remounts this page.
             props.onRemoved();
           },

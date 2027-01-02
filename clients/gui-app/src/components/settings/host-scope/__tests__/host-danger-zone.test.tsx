@@ -84,23 +84,33 @@ import { isConcealed } from "@/components/settings/host-scope/concealment-test-h
 const {
   removeFromAccountSpy,
   removeFromAccountHostIds,
+  removeForGoodSpy,
+  removeForGoodHostIds,
 }: {
   readonly removeFromAccountSpy: Mock;
   /** Which host id the account-removal hook was BOUND to, per render. */
   readonly removeFromAccountHostIds: string[];
+  readonly removeForGoodSpy: Mock;
+  readonly removeForGoodHostIds: string[];
 } = vi.hoisted(() => ({
   removeFromAccountSpy: vi.fn(),
   removeFromAccountHostIds: [],
+  removeForGoodSpy: vi.fn(),
+  removeForGoodHostIds: [],
 }));
 
-// "Remove from account" is an ACCOUNT write, not host RPC and not the local
-// bridge — it goes out through `AuthService` over the host binding. Mocked at
-// the hook the way this suite already mocks the uninstall hook, so the row's
+// "Remove from account" and "Remove for good" are ACCOUNT writes, not host RPC
+// and not the local bridge — they go out through `AuthService` over the host
+// binding. Mocked at the hook the way this suite already mocks the uninstall hook, so the row's
 // gating and copy can be tested without standing up an auth boundary.
 vi.mock("@/hooks/auth/use-deregister-host-mutation", () => ({
   useDeregisterHostFromAccount: (hostId: string) => {
     removeFromAccountHostIds.push(hostId);
     return { mutate: removeFromAccountSpy, isPending: false };
+  },
+  useRemoveHostForGood: (hostId: string) => {
+    removeForGoodHostIds.push(hostId);
+    return { mutate: removeForGoodSpy, isPending: false };
   },
 }));
 
@@ -226,6 +236,8 @@ beforeEach(() => {
   destroySandbox.mockClear();
   removeFromAccountSpy.mockClear();
   removeFromAccountHostIds.length = 0;
+  removeForGoodSpy.mockClear();
+  removeForGoodHostIds.length = 0;
   runnerHostMock.hostManagement = null;
   uninstallMock.data = null;
   uninstallMock.mutate.mockClear();
@@ -470,7 +482,7 @@ describe("removing a host", () => {
     screen.getByRole("dialog", { name: "Remove Traycer from this computer?" });
   });
 
-  it.each(["Remove Traycer", "Remove from account"])(
+  it.each(["Remove Traycer", "Remove from account", "Remove for good"])(
     "withdraws %s on demotion and keeps it closed when edit access returns",
     (action) => {
       runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
@@ -489,8 +501,76 @@ describe("removing a host", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(uninstallMock.mutate).not.toHaveBeenCalled();
       expect(removeFromAccountSpy).not.toHaveBeenCalled();
+      expect(removeForGoodSpy).not.toHaveBeenCalled();
     },
   );
+
+  it("offers Remove for good for the person's own registered remote computer", () => {
+    render(
+      <HostRemovalHarness
+        scope={hostScopeFixture({
+          host: registeredRemoteHost("host-b", PERSON_OWNER),
+          status: "unreachable",
+          client: null,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("settings-remove-host-for-good"));
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove host-b for good?",
+    });
+    expect(dialog.textContent).toMatch(/you can't undo it/i);
+    expect(dialog.textContent).toMatch(/it comes back as a new one/i);
+    expect(removeForGoodHostIds).toContain("host-b");
+    expect(removeForGoodSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove for good" }),
+    );
+    expect(removeForGoodSpy).toHaveBeenCalledTimes(1);
+    expect(removeFromAccountSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      title: "a team's computer",
+      host: registeredRemoteHost("host-team", TEAM_OWNER),
+    },
+    {
+      title: "a sandbox",
+      host: {
+        ...registeredRemoteHost("host-sbx", PERSON_OWNER),
+        sandbox: buildAutomationHostScopeOptionFixture({
+          state: "released",
+          registryState: "released",
+          updating: false,
+          connectivity: "connectable",
+        }).sandbox,
+      },
+    },
+    {
+      title: "this computer",
+      host: hostScopeOptionFixture({
+        hostId: "host-local",
+        name: "This Mac",
+        isLocalMachine: true,
+      }),
+    },
+  ])("does not offer Remove for good for $title", ({ host }) => {
+    runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <HostRemovalHarness
+          scope={hostScopeFixture({ host, status: "unreachable" })}
+        />
+      </QueryClientProvider>,
+    );
+
+    // The menu is up, so the absence is the removal's and not the page's.
+    expect(screen.getByRole("menu")).toBeDefined();
+    expect(screen.queryByTestId("settings-remove-host-for-good")).toBeNull();
+  });
 
   it("offers Remove from account for a remote host, and never the word deregister", () => {
     // The remote counterpart to Remove Traycer, on a THIRD capability plane:

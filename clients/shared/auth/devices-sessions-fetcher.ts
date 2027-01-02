@@ -267,7 +267,7 @@ export async function listUserSessionsViaHttp(
 ): Promise<ListUserSessionsFetchResult> {
   const response = await fetchAuthn(
     authnBaseUrl,
-    "api/v3/user/sessions?include=sandbox",
+    "api/v3/user/sessions?include=sandbox,setUpBy",
     bearerToken,
     {
       method: "GET",

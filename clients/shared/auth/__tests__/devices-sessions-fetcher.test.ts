@@ -107,7 +107,7 @@ describe("devices/sessions authn fetcher", () => {
     }
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(
-      "https://authn.example.test/api/v3/user/sessions?include=sandbox",
+      "https://authn.example.test/api/v3/user/sessions?include=sandbox,setUpBy",
     );
     expect(init?.method).toBe("GET");
     expect((init?.headers as Record<string, string>).Authorization).toBe(

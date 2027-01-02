@@ -19,7 +19,7 @@ export interface AuthnJsonAnswer {
 export async function requestAuthnJson(args: {
   readonly authnBaseUrl: string;
   readonly path: string;
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "DELETE";
   readonly body: string | null;
   readonly bearerToken: string;
   readonly signal: AbortSignal | null;
@@ -28,7 +28,7 @@ export async function requestAuthnJson(args: {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const abort = composeRequestAbort(args.signal, REQUEST_TIMEOUT_MS);
   // The website's own browser proof, which authn may ask of anything but a read.
-  const send = args.method === "POST" ? authnFetch : fetch;
+  const send = args.method === "GET" ? fetch : authnFetch;
   try {
     const response = await untilAborted(
       send(new URL(args.path, base).toString(), {

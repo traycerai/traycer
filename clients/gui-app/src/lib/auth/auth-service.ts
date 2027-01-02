@@ -180,6 +180,10 @@ import {
   type ListCreditTransactionsFetchResult,
 } from "@traycer-clients/shared/auth/credit-transactions";
 import {
+  removeHostViaHttp,
+  type RemoveHostFetchResult,
+} from "@traycer-clients/shared/auth/remove-host";
+import {
   readReferralsViaHttp,
   type ReadReferralsFetchResult,
 } from "@traycer-clients/shared/auth/referrals";
@@ -5223,6 +5227,15 @@ export class AuthService
       throw new Error("Sign in to remove this host.");
     }
     return this.runnerHost.deregisterHostFromAccount(bearer, hostId);
+  }
+
+  /** "Remove for good": the computer's id never signs in again. */
+  async removeHostForGood(hostId: string): Promise<RemoveHostFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      throw new Error("Sign in to remove this host.");
+    }
+    return removeHostViaHttp(this.runnerHost.authnBaseUrl, bearer, hostId);
   }
 
   /**
