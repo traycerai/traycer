@@ -10,7 +10,6 @@ import { toast } from "sonner";
 import {
   SANDBOX_REFUSAL_CODE_FROZEN,
   type SandboxCost,
-  type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxChangePayerDialog } from "@/components/hosts/sandbox-change-payer-dialog";
@@ -39,7 +38,10 @@ import {
   type SandboxFailedRowState,
 } from "@/components/hosts/sandbox-failed-row-actions";
 import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
-import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
+import {
+  useSandboxLifecyclePress,
+  type SandboxLifecyclePress,
+} from "@/components/hosts/use-sandbox-lifecycle-press";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
@@ -68,13 +70,11 @@ import {
   useSandboxRetryApplyingSupported,
   useSandboxSettingsOperation,
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
-import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useOpenLink } from "@/lib/links/open-link";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
-  canDispatchSandboxStart,
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
   sandboxPayerChangeDue,
@@ -581,14 +581,15 @@ function retryFailedRun(input: {
   readonly kind: SandboxSummary["kind"];
   readonly shown: SandboxRowOperation | null;
   readonly onDialog: (dialog: "stop" | "destroy") => void;
-  readonly onWake: (verb: SandboxLifecycleVerb) => void;
+  readonly press: SandboxLifecyclePress;
 }): (() => void) | null {
   const { shown } = input;
-  if (shown?.kind !== "failed") return null;
+  if (shown?.kind !== "failed" || !input.press.canRetry(shown.verb))
+    return null;
   const retry = sandboxRetryConfirmation(input.kind, shown.verb);
   return () => {
     if (retry.asks !== null) input.onDialog(retry.asks);
-    else input.onWake(retry.run);
+    else input.press.dispatch(retry.run);
   };
 }
 
@@ -692,7 +693,7 @@ function SandboxLifecycleRowActions(
   const menu = useSandboxRowMenu();
   const name = sandboxRowName(summary, props.pod);
   const chooseAnother = useChooseAnotherHost(summary.hostId);
-  const verb = useSandboxVerb(summary);
+  const press = useSandboxLifecyclePress(summary, name, props.now, props);
   const operation = useSandboxRowOperation(summary);
   const operationInFlight = useSandboxOperationInFlight(summary.id);
   const pendingVerb = pendingVerbOf(operation);
@@ -707,7 +708,10 @@ function SandboxLifecycleRowActions(
   );
   const terminal = props.automationTerminal;
   const registryState = useRegistryState(summary.hostId);
-  const actions = settingsRowActions(props, settings.action);
+  const actions = settingsRowActions(
+    { ...props, now: press.now },
+    settings.action,
+  );
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   const [dialog, setDialog] = useRowDialog(offered);
@@ -734,18 +738,11 @@ function SandboxLifecycleRowActions(
     inFlight: busy || operationInFlight || wait.cancelling,
   });
 
-  // A team wake no longer asks first: its payer is said where it is picked.
-  const wake = (pressed: SandboxLifecycleVerb): void => {
-    if (pressed === "start" && !canDispatchSandboxStart(summary, props)) return;
-    verb.mutate(pressed, {
-      onSuccess: (outcome) => toastSandboxVerbOutcome(pressed, outcome, name),
-    });
-  };
   const retryFailed = retryFailedRun({
     kind: summary.kind,
     shown,
     onDialog: setDialog,
-    onWake: wake,
+    press,
   });
   const giveAnother = (): void =>
     patch.mutate(
@@ -778,8 +775,8 @@ function SandboxLifecycleRowActions(
     runs: {
       suspend: () => setDialog("suspend"),
       "suspend-anyway": suspendAnyway.onOpen,
-      resume: () => wake("resume"),
-      start: () => wake("start"),
+      resume: () => press.dispatch("resume"),
+      start: () => press.dispatch("start"),
       stop: () => setDialog("stop"),
       keep: () => setDialog("keep"),
       retry: terminal === null ? null : terminal.retry,

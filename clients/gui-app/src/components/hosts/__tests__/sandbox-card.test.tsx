@@ -1710,7 +1710,29 @@ describe("verbs", () => {
     );
   }
 
-  it.each([
+  function setMacCost(
+    macCost: NonNullable<SandboxCost["macCost"]> | null,
+  ): void {
+    mocks.costs = {
+      sandboxes:
+        macCost === null
+          ? []
+          : [
+              {
+                ...COST,
+                sandboxId: BOOKED_MAC_ROW.id,
+                state: "stopped",
+                currentRateMillicreditsPerHour: 0,
+                macCost,
+              },
+            ],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+  }
+
+  const macReads = [
     { read: "absent", macCost: null, allowed: true },
     { read: "matching", macCost: covered, allowed: true },
     { read: "uncertain", macCost: { state: "uncertain" }, allowed: false },
@@ -1719,28 +1741,14 @@ describe("verbs", () => {
       macCost: { ...covered, workCutoffAtMs: workCutoffAtMs + 1 },
       allowed: false,
     },
-  ] as const)(
+  ] as const;
+
+  it.each(macReads)(
     "rechecks the mounted Mac card after a cost-only refresh ($read)",
     async ({ macCost, allowed }) => {
       const refresh = mountBookedMac();
       expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
-      mocks.costs = {
-        sandboxes:
-          macCost === null
-            ? []
-            : [
-                {
-                  ...COST,
-                  sandboxId: BOOKED_MAC_ROW.id,
-                  state: "stopped",
-                  currentRateMillicreditsPerHour: 0,
-                  macCost,
-                },
-              ],
-        awakeBurnMillicreditsPerHour: 0,
-        todayYoursMillicredits: 0,
-        todayByEnvironment: [],
-      };
+      setMacCost(macCost);
       refresh();
       expect(screen.getByTestId("sandbox-header-cost").textContent).toMatch(
         allowed ? /^Booked until / : /^Not known yet$/,
@@ -1778,6 +1786,56 @@ describe("verbs", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(
         offset < 0 ? 1 : 0,
       );
+    },
+  );
+
+  it.each([...macReads, { read: "cutoff", macCost: covered, allowed: false }])(
+    "rechecks Mac Start after a 502 ($read)",
+    async ({ read, macCost, allowed }) => {
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(workCutoffAtMs - 1000);
+      onTestFinished(() => {
+        clock.mockRestore();
+      });
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(refusal(502, "provider_failed"));
+      setMacCost(covered);
+      const refresh = mountBookedMac();
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      const retry = () => screen.queryByRole("button", { name: "Try again" });
+      await screen.findByRole("button", { name: "Try again" });
+      expect(request).toHaveBeenCalledTimes(1);
+      if (read === "cutoff") {
+        clock.mockReturnValue(workCutoffAtMs);
+      } else {
+        setMacCost(macCost);
+        refresh();
+      }
+      const button = retry();
+      if (button) {
+        await act(async () => {
+          fireEvent.click(button);
+          await Promise.resolve();
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(allowed ? 2 : 1);
+      if (!allowed) {
+        expect(retry()).toBeNull();
+        expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+      }
+    },
+  );
+
+  it.each(["linux", "windows"] as const)(
+    "keeps %s Start retries after a 502",
+    async (os) => {
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(refusal(502, "provider_failed"));
+      renderCard(sandboxOf("stopped", false, { os }));
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     },
   );
 

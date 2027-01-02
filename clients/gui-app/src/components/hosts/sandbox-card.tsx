@@ -48,7 +48,10 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
-import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
+import {
+  useSandboxLifecyclePress,
+  type SandboxLifecyclePress,
+} from "@/components/hosts/use-sandbox-lifecycle-press";
 import {
   formatSandboxDay,
   SANDBOX_CARD_ACTION_LABEL,
@@ -90,10 +93,6 @@ import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
-  useSandboxVerb,
-  type SandboxVerbMutation,
-} from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
   suspendTarget,
@@ -112,7 +111,6 @@ import {
 import {
   macAmount,
   macCostLine,
-  canDispatchSandboxStart,
   sandboxMemberName,
   sandboxPayerChangeDue,
   sandboxRegionLabel,
@@ -432,7 +430,7 @@ export function SandboxHeaderNotices(props: {
         </p>
       )}
       {summary === null || sandboxCapacityWait(summary) !== null ? null : (
-        <SandboxHeaderOperation
+        <SandboxHeaderLifecycle
           key={summary.id}
           summary={summary}
           sandbox={props.sandbox}
@@ -1664,24 +1662,46 @@ export function SandboxHeaderActions(props: {
       copyDiagnostics: <SandboxCopyDiagnosticsItem summary={summary} />,
     });
   }
-  if (summary.os === "macos" && !props.sandbox.teamOwned) {
-    return (
-      <PersonalMacHeaderActions key={summary.id} {...props} summary={summary} />
-    );
-  }
   return (
-    <SandboxHeaderActionSet
-      key={summary.id}
-      {...props}
-      summary={summary}
-      startCost={null}
-    />
+    <SandboxHeaderLifecycle key={summary.id} {...props} summary={summary} />
   );
 }
 
-function PersonalMacHeaderActions(props: SandboxHeaderActionProps): ReactNode {
-  const startCost = usePersonalSandboxCost(props.summary.id);
-  return <SandboxHeaderActionSet {...props} startCost={startCost} />;
+interface SandboxHeaderOperationProps {
+  readonly summary: SandboxSummary;
+  readonly sandbox: HostScopeSandbox;
+  readonly onDestroyed: (() => void) | null;
+}
+
+interface SandboxHeaderActionProps extends SandboxHeaderOperationProps {
+  readonly renderActions: (controls: SandboxHeaderControls) => ReactNode;
+}
+
+type SandboxHeaderLifecycleProps =
+  | SandboxHeaderActionProps
+  | SandboxHeaderOperationProps;
+
+function SandboxHeaderLifecycle(props: SandboxHeaderLifecycleProps): ReactNode {
+  if (props.summary.os === "macos" && !props.sandbox.teamOwned)
+    return <PersonalMacHeaderLifecycle {...props} />;
+  return headerLifecycle(props, null);
+}
+
+function PersonalMacHeaderLifecycle(
+  props: SandboxHeaderLifecycleProps,
+): ReactNode {
+  return headerLifecycle(props, usePersonalSandboxCost(props.summary.id));
+}
+
+function headerLifecycle(
+  props: SandboxHeaderLifecycleProps,
+  startCost: PersonalSandboxCost | null,
+): ReactNode {
+  return "renderActions" in props ? (
+    <SandboxHeaderActionSet {...props} startCost={startCost} />
+  ) : (
+    <SandboxHeaderOperation {...props} startCost={startCost} />
+  );
 }
 
 function headerPendingVerb(
@@ -1847,7 +1867,7 @@ interface SandboxHeaderVerbs {
   readonly operation: SandboxRowOperation | null;
   readonly pendingVerb: SandboxRowVerb | null;
   readonly visiblePendingVerb: SandboxRowVerb | null;
-  readonly verb: SandboxVerbMutation;
+  readonly press: SandboxLifecyclePress;
 }
 
 /** What the header offers on a sandbox, and how the last press on it went. */
@@ -1856,12 +1876,23 @@ function useSandboxHeaderVerbs(
   sandbox: HostScopeSandbox,
   startCost: PersonalSandboxCost | null,
 ): SandboxHeaderVerbs {
-  const { summary } = useSetupSummary(listed, useSandboxList(false).isError);
-  const now = useSampledNow();
+  const listFailed = useSandboxList(false).isError;
+  const { summary } = useSetupSummary(listed, listFailed);
+  const stale =
+    listFailed || staleMacSummary(sandbox) || startCost?.failed === true;
+  const press = useSandboxLifecyclePress(
+    summary,
+    summary.displayName,
+    useSampledNow(),
+    {
+      listFailed: stale,
+      cost: startCost?.cost ?? null,
+    },
+  );
   const actions = sandboxCardActions(
     sandbox,
     summary,
-    staleMacSummary(sandbox) || startCost?.failed ? undefined : now,
+    stale ? undefined : press.now,
     startCost?.cost,
   );
   const operation = sandboxOperationShown(
@@ -1888,15 +1919,8 @@ function useSandboxHeaderVerbs(
     operation,
     pendingVerb,
     visiblePendingVerb: headerPendingVerb(pendingVerb, actions),
-    verb: useSandboxVerb(summary),
+    press,
   };
-}
-
-interface SandboxHeaderActionProps {
-  readonly summary: SandboxSummary;
-  readonly sandbox: HostScopeSandbox;
-  readonly onDestroyed: (() => void) | null;
-  readonly renderActions: (controls: SandboxHeaderControls) => ReactNode;
 }
 
 function SandboxHeaderActionSet(
@@ -1912,7 +1936,7 @@ function SandboxHeaderActionSet(
     primary,
     pendingVerb,
     visiblePendingVerb,
-    verb,
+    press,
   } = useSandboxHeaderVerbs(props.summary, sandbox, props.startCost);
   const keepOffered = sandboxCardKeepOffered(
     summary,
@@ -1931,16 +1955,7 @@ function SandboxHeaderActionSet(
       setDialog(action);
       return;
     }
-    if (
-      action === "start" &&
-      (props.startCost?.failed ||
-        !canDispatchSandboxStart(summary, props.startCost))
-    )
-      return;
-    verb.mutate(action, {
-      onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(action, outcome, summary.displayName),
-    });
+    press.dispatch(action);
   };
   const primaryControl = buildSandboxPrimaryControl({
     canStop: actions.includes("stop"),
@@ -1982,11 +1997,11 @@ function SandboxHeaderActionSet(
  * it failed. It is one of the strip's notices, not a part of the header: a
  * sentence among the header's buttons wraps in between the name and the state.
  */
-function SandboxHeaderOperation(props: {
-  readonly summary: SandboxSummary;
-  readonly sandbox: HostScopeSandbox;
-  readonly onDestroyed: (() => void) | null;
-}): ReactNode {
+function SandboxHeaderOperation(
+  props: SandboxHeaderOperationProps & {
+    readonly startCost: PersonalSandboxCost | null;
+  },
+): ReactNode {
   const { sandbox } = props;
   const mounted = useLiveFlag(true);
   const {
@@ -1996,8 +2011,8 @@ function SandboxHeaderOperation(props: {
     operation,
     pendingVerb,
     visiblePendingVerb,
-    verb,
-  } = useSandboxHeaderVerbs(props.summary, sandbox, null);
+    press,
+  } = useSandboxHeaderVerbs(props.summary, sandbox, props.startCost);
   const [dialog, setDialog] = useHeaderDialog(
     (confirmed) => confirmed !== "keep" && actions.includes(confirmed),
   );
@@ -2009,10 +2024,7 @@ function SandboxHeaderOperation(props: {
       setDialog(next.asks);
       return;
     }
-    verb.mutate(next.run, {
-      onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(next.run, outcome, summary.displayName),
-    });
+    press.dispatch(next.run);
   };
   return (
     <>
@@ -2028,7 +2040,7 @@ function SandboxHeaderOperation(props: {
             testId="sandbox-card-operation"
             alert={false}
             action={
-              failed ? (
+              failed && press.canRetry(operation.verb) ? (
                 <Button
                   type="button"
                   variant="outline"

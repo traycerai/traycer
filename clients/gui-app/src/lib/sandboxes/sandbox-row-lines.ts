@@ -1412,7 +1412,7 @@ export type SandboxRowOutcome =
   /** A Destroy that left it as it is. */
   | { readonly kind: "destroy-skipped"; readonly reason: string };
 
-interface MacRowEvidence {
+export interface MacRowEvidence {
   readonly listFailed?: boolean;
   readonly cost?: SandboxCost | null;
 }
@@ -1734,16 +1734,6 @@ export function macStartEligible(
     booking.operation?.status !== "pending" &&
     !booking.operation?.cleanupPending &&
     matchingMacCost(summary, now, evidence)?.state === "covered"
-  );
-}
-
-/** A Start control can stay mounted past the cutoff between list clock ticks. */
-export function canDispatchSandboxStart(
-  summary: SandboxSummary,
-  evidence: MacRowEvidence | null,
-): boolean {
-  return (
-    summary.os !== "macos" || macStartEligible(summary, Date.now(), evidence)
   );
 }
 

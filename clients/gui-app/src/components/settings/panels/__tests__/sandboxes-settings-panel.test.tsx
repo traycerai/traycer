@@ -3436,6 +3436,58 @@ describe("<SandboxesSettingsPanel />", () => {
       },
     );
 
+    it.each(["conflict", "cutoff", "eligible"])(
+      "rechecks row Start after a 502 (%s)",
+      async (read) => {
+        const clock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(workCutoffAtMs - 1000);
+        onTestFinished(() => {
+          clock.mockRestore();
+        });
+        const request = mocks.fallbackBinding?.auth.runSandboxVerb;
+        request?.mockResolvedValue(refusal(502, "provider_failed"));
+        const panel = showMac(booked);
+        const menu = () => openRowMenu(BOOKED_MAC_ROW.displayName);
+        fireEvent.click(
+          within(await menu()).getByRole("menuitem", { name: "Start" }),
+        );
+        await within(rowOf(booked.id)).findByText("Couldn't start");
+        const items = within(await menu());
+        const retry = () =>
+          items.queryByRole("menuitem", { name: "Retry start" });
+        expect(retry()).toBeTruthy();
+        if (read === "conflict") {
+          const costs = costsOf([], 0);
+          mocks.costs = {
+            ...costs,
+            sandboxes: [
+              {
+                ...costs.sandboxes[0],
+                sandboxId: booked.id,
+                state: "stopped",
+                macCost: { state: "uncertain" },
+              },
+            ],
+          };
+          panel.rerender(<SandboxesSettingsPanel />);
+          expect(retry()).toBeNull();
+        } else {
+          if (read === "cutoff") clock.mockReturnValue(workCutoffAtMs);
+          fireEvent.click(items.getByRole("menuitem", { name: "Retry start" }));
+          if (read === "cutoff")
+            expect(
+              within(await menu()).queryByRole("menuitem", {
+                name: "Retry start",
+              }),
+            ).toBeNull();
+        }
+        await waitFor(() =>
+          expect(request).toHaveBeenCalledTimes(read === "eligible" ? 2 : 1),
+        );
+      },
+    );
+
     it("omits the hourly rate for a team-funded personal Mac alone and counts only a paying peer", () => {
       const costs = costsOf([], 20);
       mocks.costs = {
