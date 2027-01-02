@@ -58,6 +58,16 @@ export function useScopedPeople() {
   );
 }
 
+export function directoryWithoutPeople(identity: DirectoryIdentity) {
+  return (
+    !identity.actingEnvironmentId &&
+    negotiated(identity, "scoped.directory.list") &&
+    !identity.scopedMethods?.has("scoped.environment.members") &&
+    !identity.scopedMethods?.has("scoped.environment.accept") &&
+    !identity.scopedMethods?.has("scoped.environment.invite")
+  );
+}
+
 export function usePeopleIdentity() {
   const metadata = useAuthStore((state) =>
     state.status === "signed-in" ? state.contextMetadata : null,
@@ -182,7 +192,8 @@ export function useRefreshPeople(identity: DirectoryIdentity) {
 }
 
 type Command = { path: string } & PeopleCommand;
-class PendingOperation extends Error {}
+export class PendingOperation extends Error {}
+export class StalePreview extends Error {}
 
 function unresolved(outcome: OperationOutcome): boolean {
   return (
@@ -250,11 +261,17 @@ export function usePeopleWrite(identity: DirectoryIdentity) {
         unresolved(outcome)
       )
         outcome = await statusOf(cloud, identity, operation);
+      if (
+        outcome.kind === "stalePreview" &&
+        (command.method === "scoped.environment.members" ||
+          command.method === "scoped.environment.invite")
+      )
+        throw new StalePreview(SETTINGS_REFUSED_MESSAGE);
       if (outcome.kind !== "applied") throw new Error(SETTINGS_REFUSED_MESSAGE);
       return outcome;
     },
     onSettled: (_result, error) => {
-      if (!(error instanceof PendingOperation))
+      if (!(error instanceof PendingOperation || error instanceof StalePreview))
         return refresh().catch(() => undefined);
       return undefined;
     },
@@ -271,6 +288,8 @@ export function usePeopleWrite(identity: DirectoryIdentity) {
   return {
     busy: slot.holder !== null,
     error: mutation.isError,
+    stale: mutation.error instanceof StalePreview,
+    reset: mutation.reset,
     retry: pending ? () => submit(pending, true) : null,
     run: (command: Command) =>
       pending

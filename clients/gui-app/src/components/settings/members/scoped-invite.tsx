@@ -7,12 +7,15 @@ import { environmentInviteOptionsSchema } from "@traycer/protocol/environment/op
 import { sameOwner } from "@traycer/protocol/environment/directory";
 import { operationIdentity } from "@/hooks/environment/scoped-authn";
 import type { EnvironmentRole } from "./environment-members";
-import { Button } from "@/components/ui/button";
+
 import { Checkbox } from "@/components/ui/checkbox";
 import { RoleSelect } from "./environment-members";
-import { PeopleDialog, PeopleFailure } from "./people-dialog";
+import { PeopleFailure } from "./people-dialog";
 import {
   teamPath,
+  PendingOperation,
+  StalePreview,
+  useRefreshPeople,
   usePeopleRead,
   usePeopleWrite,
   type PeopleScope,
@@ -20,7 +23,7 @@ import {
 import { invitationChoices } from "./people-intent";
 import { InviteDialog } from "./invite-dialog";
 import { InviteSeatLine } from "./invite-seat-line";
-import { INVITE_LABEL } from "./copy";
+
 import type { TeamRole, MembersInviteOutcome } from "./types";
 
 function Destinations(props: {
@@ -103,10 +106,12 @@ function validDestinations(
   return true;
 }
 
-function InviteForm({
+export function ScopedInvite({
+  environmentId,
   scope,
   close,
 }: {
+  environmentId: string;
   scope: PeopleScope;
   close: () => void;
 }) {
@@ -120,32 +125,19 @@ function InviteForm({
     environmentInviteOptionsSchema,
   );
   const write = usePeopleWrite(identity);
+  const refresh = useRefreshPeople(identity);
   const options = query.data;
   const retry = write.retry;
-  if (retry)
-    return (
-      <PeopleDialog title={INVITE_LABEL} description={team} onClose={close}>
-        <PeopleFailure
-          retry={() => void retry().then(close, () => undefined)}
-        />
-      </PeopleDialog>
-    );
-  if (
-    !options ||
-    query.isError ||
-    options.teamId !== teamId ||
-    options.directoryRevision !== owner.directoryRevision ||
-    !validDestinations(options, scope)
-  )
-    return (
-      <PeopleDialog title={INVITE_LABEL} description={team} onClose={close}>
-        {query.isPending ? (
-          <div aria-busy />
-        ) : (
-          <PeopleFailure retry={() => void query.refetch()} />
-        )}
-      </PeopleDialog>
-    );
+  const valid =
+    options &&
+    !query.isError &&
+    options.teamId === teamId &&
+    options.directoryRevision === owner.directoryRevision &&
+    validDestinations(options, scope);
+  const reload = () =>
+    void refresh()
+      .then(write.reset)
+      .catch(() => undefined);
   const original = identity.directory.authorized.find(
     (row) => row.isDefault && sameOwner(row.owner, owner.owner),
   );
@@ -161,7 +153,8 @@ function InviteForm({
   }: {
     role: TeamRole;
     email: string;
-  }): Promise<MembersInviteOutcome> => {
+  }): Promise<MembersInviteOutcome | null> => {
+    if (!valid || write.stale || retry) return null;
     const choices = invitationChoices(
       options,
       role,
@@ -178,7 +171,9 @@ function InviteForm({
     try {
       await write.run({ method: "scoped.environment.invite", path, payload });
       return { outcome: "sent", seatDelta: null };
-    } catch {
+    } catch (error) {
+      if (error instanceof StalePreview || error instanceof PendingOperation)
+        return null;
       return { outcome: "failed" };
     }
   };
@@ -187,36 +182,41 @@ function InviteForm({
       open
       teamName={team}
       busy={write.busy}
+      blocked={!valid || write.stale || Boolean(retry)}
       onOpenChange={(open) => {
         if (!open && !write.busy) close();
       }}
       onInvite={invite}
       seatLine={
-        original ? (
-          <InviteSeatLine environmentId={original.environmentId} />
-        ) : null
-      }
-      renderDestinations={(role) => (
-        <Destinations
-          team={team}
-          role={role}
-          options={options}
-          chosen={chosen}
-          choose={choose}
+        <InviteSeatLine
+          key={owner.directoryRevision}
+          environmentId={environmentId}
         />
-      )}
+      }
+      renderDestinations={(role) => {
+        if (retry)
+          return (
+            <PeopleFailure
+              retry={() => void retry().then(close, () => undefined)}
+            />
+          );
+        if (write.stale) return <PeopleFailure retry={reload} />;
+        if (!valid)
+          return query.isPending ? (
+            <div aria-busy />
+          ) : (
+            <PeopleFailure retry={reload} />
+          );
+        return (
+          <Destinations
+            team={team}
+            role={role}
+            options={options}
+            chosen={chosen}
+            choose={choose}
+          />
+        );
+      }}
     />
-  );
-}
-
-export function ScopedInvite({ scope }: { scope: PeopleScope }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <Button size="sm" onClick={() => setOpen(true)}>
-        {INVITE_LABEL}
-      </Button>
-      {open ? <InviteForm scope={scope} close={() => setOpen(false)} /> : null}
-    </>
   );
 }

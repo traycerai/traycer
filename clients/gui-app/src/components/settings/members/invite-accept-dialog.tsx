@@ -17,6 +17,7 @@ import { useEnvironmentInvitationAcceptMutation } from "@/hooks/environment/use-
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 import {
+  directoryWithoutPeople,
   negotiated,
   usePeopleIdentity,
   useScopedPeople,
@@ -39,7 +40,14 @@ export function InviteAcceptDialog(props: Props): ReactNode {
     !identity.actingEnvironmentId &&
     !negotiated(identity, "scoped.environment.accept")
   )
-    return <InvitationReview {...props} allowLegacyAccept={false} />;
+    // Pending seats are absent from the accepted directory. The legacy
+    // inbox itself filters to compatible Default invitations.
+    return (
+      <InvitationReview
+        {...props}
+        allowLegacyAccept={directoryWithoutPeople(identity)}
+      />
+    );
   if (!props.invitation) return null;
   const slug = props.invitation.teamName;
   if (!identity || identity.actingEnvironmentId)

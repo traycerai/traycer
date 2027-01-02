@@ -1,5 +1,5 @@
 import { SettingsPickerContext } from "../environments/settings-picker-context";
-import { use, useState } from "react";
+import { use, useState, type ReactNode } from "react";
 import { SettingsPageLoading } from "../settings-page-loading";
 import { environmentPath } from "@traycer-clients/shared/environment/environment-cloud";
 import {
@@ -18,7 +18,7 @@ import { useDashboardPageOpener } from "@/components/settings/host-scope/use-das
 import { Button } from "@/components/ui/button";
 import type { JoinedEnvironment } from "@/components/environments/environment-view";
 import { isTeamRole } from "./types";
-import { MEMBER_UNLOADED, ROLE_LABELS } from "./copy";
+import { INVITE_LABEL, MEMBER_UNLOADED, ROLE_LABELS } from "./copy";
 import { seatsManagementUrl } from "./dashboard-urls";
 import { ChoosePerson } from "./choose-person";
 import {
@@ -61,9 +61,11 @@ function memberRow(row: RosterMember): RosterPerson {
 export function ScopedMembersPanel({
   identity,
   environmentId,
+  children,
 }: {
   identity: DirectoryIdentity;
   environmentId: string;
+  children?: ReactNode;
 }) {
   const picker = use(SettingsPickerContext);
   const entry = identity.directory.authorized.find(
@@ -98,17 +100,22 @@ export function ScopedMembersPanel({
     capabilities: entry.capabilities,
   };
   return (
-    <Roster
-      key={JSON.stringify([
-        identity.userId,
-        identity.actingEnvironmentId,
-        scope.owner.seatId,
-        entry,
-      ])}
-      entry={entry}
-      scope={scope}
-      home={home}
-    />
+    <>
+      <Roster
+        key={JSON.stringify([
+          identity.userId,
+          identity.actingEnvironmentId,
+          scope.teamId,
+          scope.owner.seatId,
+          entry.environmentId,
+          entry.generation,
+        ])}
+        entry={entry}
+        scope={scope}
+        home={home}
+      />
+      {children}
+    </>
   );
 }
 
@@ -173,20 +180,20 @@ function Controls({
   scope,
   preview,
   review,
+  invite,
 }: {
   entry: HomeEntry;
   scope: PeopleScope;
   preview: boolean;
   review: (item: Review) => void;
+  invite: (() => void) | null;
 }) {
-  const { owner, identity } = scope;
+  const { identity } = scope;
   const everyone = entry.audience === "everyone";
   const audience = () =>
     review({
       person: "",
       change: {
-        ...operationIdentity(identity, owner),
-        target: version(entry),
         kind: "audience",
         audience: everyone ? "chosen" : "everyone",
       },
@@ -199,10 +206,10 @@ function Controls({
             {everyone ? "People I choose" : "Everyone in " + scope.team}
           </Button>
         ) : null}
-        {!identity.actingEnvironmentId &&
-        owner.capabilities.includes("inviteToTeam") &&
-        negotiated(identity, "scoped.environment.invite") ? (
-          <ScopedInvite scope={scope} />
+        {invite ? (
+          <Button size="sm" onClick={invite}>
+            {INVITE_LABEL}
+          </Button>
         ) : null}
       </div>
       {!identity.actingEnvironmentId &&
@@ -214,9 +221,46 @@ function Controls({
   );
 }
 
-function Roster({ scope, entry, home }: Context) {
-  const { identity, owner } = scope;
+function Roster(props: Context) {
+  const { identity, owner } = props.scope;
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const canInvite =
+    !identity.actingEnvironmentId &&
+    owner.capabilities.includes("inviteToTeam") &&
+    negotiated(identity, "scoped.environment.invite");
+  return (
+    <>
+      <RosterContents
+        {...props}
+        sheet={sheet}
+        setSheet={setSheet}
+        invite={canInvite ? () => setInviting(true) : null}
+      />
+      {canInvite && inviting ? (
+        <ScopedInvite
+          scope={props.scope}
+          environmentId={props.home.id}
+          close={() => setInviting(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function RosterContents({
+  scope,
+  entry,
+  home,
+  sheet,
+  setSheet,
+  invite,
+}: Context & {
+  sheet: Sheet | null;
+  setSheet: (sheet: Sheet | null) => void;
+  invite: (() => void) | null;
+}) {
+  const { identity, owner } = scope;
   const manage = useDashboardPageOpener(
     (url) => seatsManagementUrl(url, scope.team) ?? url,
   );
@@ -235,10 +279,6 @@ function Roster({ scope, entry, home }: Context) {
   const self = members.find((member) => member.id === owner.seatId);
   if (!self || self.role !== home.role)
     return <PeopleFailure retry={() => void query.refetch()} />;
-  const base = () => ({
-    ...operationIdentity(identity, owner),
-    target: version(entry),
-  });
   const person = (seatId: string) =>
     members.find((row) => row.id === seatId)?.name ?? MEMBER_UNLOADED;
   const preview =
@@ -264,7 +304,7 @@ function Roster({ scope, entry, home }: Context) {
             ? () =>
                 setSheet({
                   person: self.name,
-                  change: { ...base(), kind: "leave" },
+                  change: { kind: "leave" },
                 })
             : undefined
         }
@@ -277,7 +317,6 @@ function Roster({ scope, entry, home }: Context) {
             setSheet({
               person: person(seatId),
               change: {
-                ...base(),
                 kind: "role",
                 seatId,
                 role: role.toLowerCase(),
@@ -286,7 +325,7 @@ function Roster({ scope, entry, home }: Context) {
           onRemove: (seatId) =>
             setSheet({
               person: person(seatId),
-              change: { ...base(), kind: "remove", seatId },
+              change: { kind: "remove", seatId },
             }),
           onAdd: () => setSheet("add"),
         }}
@@ -295,6 +334,7 @@ function Roster({ scope, entry, home }: Context) {
             scope={scope}
             entry={entry}
             review={setSheet}
+            invite={invite}
             preview={preview}
           />
         }
@@ -312,7 +352,6 @@ function Roster({ scope, entry, home }: Context) {
             setSheet({
               person: name,
               change: {
-                ...base(),
                 kind: "add",
                 role: role.toLowerCase(),
                 seatId,
@@ -323,11 +362,12 @@ function Roster({ scope, entry, home }: Context) {
       ) : null}
       {sheet && sheet !== "add" ? (
         <MemberSheet
+          key={JSON.stringify(version(entry))}
           sheet={sheet}
+          entry={entry}
+          members={members}
           scope={scope}
           name={home.name}
-          count={members.length}
-          everyone={entry.audience === "everyone"}
           onClose={close}
         />
       ) : null}
@@ -339,39 +379,60 @@ function MemberSheet({
   sheet,
   scope,
   name,
-  count,
-  everyone,
+  entry,
+  members,
   onClose,
 }: {
   sheet: Exclude<Sheet, "add">;
   scope: PeopleScope;
   name: string;
-  count: number;
-  everyone: boolean;
+  entry: HomeEntry;
+  members: RosterPerson[];
   onClose: () => void;
 }) {
-  if ("details" in sheet)
+  if ("details" in sheet) {
+    const details = members.find((row) => row.id === sheet.details.id);
+    if (!details) return null;
     return (
       <PeopleDialog
-        title={sheet.details.name}
+        title={details.name}
         description={scope.team + " / " + name}
         onClose={onClose}
       >
         <p>
-          {sheet.details.teamRole} in {scope.team}
+          {details.teamRole} in {scope.team}
         </p>
         <p>
-          Role in {name} · {sheet.details.role}
+          Role in {name} · {details.role}
         </p>
+      </PeopleDialog>
+    );
+  }
+  const { change } = sheet;
+  const target =
+    "seatId" in change ? members.find((row) => row.id === change.seatId) : null;
+  if (
+    !negotiated(scope.identity, "scoped.environment.previewMembers") ||
+    ((change.kind === "role" || change.kind === "remove") && !target) ||
+    (change.kind !== "leave" &&
+      !entry.capabilities.includes(
+        change.kind === "audience" ? "changeAudience" : "managePeople",
+      ))
+  )
+    return (
+      <PeopleDialog title="Members" description={name} onClose={onClose}>
+        <PeopleFailure retry={null} />
       </PeopleDialog>
     );
   return (
     <RosterReview
-      {...sheet}
+      change={change}
+      entry={entry}
+      person={target?.name ?? sheet.person}
       name={name}
       scope={scope}
-      currentCount={count}
-      everyone={everyone}
+      currentCount={members.length}
+      everyone={entry.audience === "everyone"}
       onClose={onClose}
     />
   );

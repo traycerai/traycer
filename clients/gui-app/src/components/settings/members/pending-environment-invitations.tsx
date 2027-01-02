@@ -120,6 +120,7 @@ function Accept({ identity, pending, onClose, onAccepted }: AcceptProps) {
               <>
                 {accept.isError ? <PeopleFailure retry={null} /> : null}
                 <InviteAcceptGrant
+                  scoped
                   role={role}
                   paidPlan={paidPlan}
                   noticeText={dataHandlingNoticeText()}

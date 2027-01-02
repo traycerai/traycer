@@ -2194,7 +2194,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       );
       expect(screen.getByTestId("invite-accept-grant")).not.toBeNull();
       expect(screen.getByTestId("invite-accept").hasAttribute("disabled")).toBe(
-        true,
+        false,
       );
     } finally {
       cleanup();

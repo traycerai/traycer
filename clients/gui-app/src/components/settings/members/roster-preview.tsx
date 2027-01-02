@@ -1,5 +1,11 @@
+import { useState } from "react";
+import { version } from "@/hooks/environment/environment-version";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { environmentPath } from "@traycer-clients/shared/environment/environment-cloud";
+import type { TargetedOperation } from "@traycer/protocol/environment/directory";
+import {
+  EnvironmentCloudError,
+  environmentPath,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import { rosterPreviewSchema } from "@traycer/protocol/environment/operation-codecs";
 import type {
   RosterChange,
@@ -9,14 +15,25 @@ import {
   openCloud,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
-import { scopedAuthn } from "@/hooks/environment/scoped-authn";
+import {
+  operationIdentity,
+  scopedAuthn,
+} from "@/hooks/environment/scoped-authn";
 import { rosterConfirmation, validateRosterPreview } from "./people-intent";
-import { usePeopleWrite, type PeopleScope } from "./people-service";
+import {
+  usePeopleWrite,
+  useRefreshPeople,
+  type HomeEntry,
+  type PeopleScope,
+} from "./people-service";
 import { PeopleDialog, PeopleFailure } from "./people-dialog";
 import { PreviewTable } from "./preview-table";
 
+type Proposal<T> = T extends TargetedOperation
+  ? Omit<T, keyof TargetedOperation>
+  : never;
 export interface Review {
-  change: RosterChange;
+  change: Proposal<RosterChange>;
   person: string;
 }
 interface Props extends Review {
@@ -187,8 +204,14 @@ function AudienceEffects({
   );
 }
 
-export function RosterReview(props: Props) {
-  const { scope, change, onClose, name } = props;
+export function RosterReview(props: Props & { entry: HomeEntry }) {
+  const { scope, onClose, name } = props;
+  const refresh = useRefreshPeople(scope.identity);
+  const [change] = useState<RosterChange>(() => ({
+    ...props.change,
+    ...operationIdentity(scope.identity, scope.owner),
+    target: version(props.entry),
+  }));
   const source = useEnvironmentCloud();
   const path = environmentPath(change.target.environmentId) + "/roster";
   const write = usePeopleWrite(scope.identity);
@@ -213,7 +236,12 @@ export function RosterReview(props: Props) {
     }),
   );
   const preview = query.data;
+  const reload = () => void refresh().catch(() => undefined);
+  const stale =
+    query.error instanceof EnvironmentCloudError &&
+    query.error.kind === "invalid";
   const retry = write.retry;
+  const recover = write.stale ? reload : null;
   const confirm = () => {
     if (!preview) return;
     void write
@@ -237,7 +265,7 @@ export function RosterReview(props: Props) {
       busy={write.busy}
     >
       {query.isError ? (
-        <PeopleFailure retry={() => void query.refetch()} />
+        <PeopleFailure retry={stale ? reload : () => void query.refetch()} />
       ) : null}
       {preview ? (
         <div className="grid gap-3 text-ui-sm">
@@ -254,7 +282,7 @@ export function RosterReview(props: Props) {
       {write.error ? (
         <PeopleFailure
           retry={
-            retry ? () => void retry().then(onClose, () => undefined) : null
+            retry ? () => void retry().then(onClose, () => undefined) : recover
           }
         />
       ) : null}

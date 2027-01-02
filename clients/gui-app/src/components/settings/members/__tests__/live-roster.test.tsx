@@ -1,3 +1,6 @@
+import userEvent from "@testing-library/user-event";
+import { ConfigurationSourceContext } from "../../environment/configuration-source";
+import { MembersSettingsPanel } from "../../environment/members-settings-panel";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -14,6 +17,7 @@ import { directoryPageSchema } from "@traycer/protocol/environment/directory";
 import {
   discoveryActionSchema,
   environmentAcceptRequestSchema,
+  environmentInviteRequestSchema,
   requestAnswerSchema,
   rosterChangeSchema,
   rosterConfirmationSchema,
@@ -39,6 +43,9 @@ import { PendingEnvironmentInvitations } from "../pending-environment-invitation
 import { usePeopleIdentity } from "../people-service";
 
 const auth = {
+  mintTeamComputerInstallToken: vi.fn(() =>
+    Promise.resolve({ kind: "forbidden" }),
+  ),
   environmentCloud: vi.fn<() => EnvironmentCloud>(),
   revalidateCurrentContextAfterInvalidation: vi.fn(() => Promise.resolve(null)),
 };
@@ -51,6 +58,38 @@ vi.mock("../../host-scope/use-dashboard-page-opener", () => ({
   useDashboardPageOpener: () => null,
 }));
 
+vi.mock("@/hooks/auth/use-team-computers", () => ({
+  useTeamComputers: () => ({ read: { data: [] }, claim: { isPending: false } }),
+}));
+vi.mock("../../team/team-computer-claim-dialog", () => ({
+  TeamComputerClaimDialog: () => null,
+}));
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >()),
+    useEnvironmentListQuery: () => ({
+      data: {
+        environments: [
+          {
+            environmentId,
+            ownerKind: "organization",
+            providerHandle: "acme-team",
+            label: "Acme",
+          },
+        ],
+      },
+    }),
+  }),
+);
+vi.mock("../members-page", () => ({
+  MembersPage: ({ environmentId: id }: { environmentId: string }) => (
+    <div data-testid="team-members">{id}</div>
+  ),
+}));
+
 const initialAuth = useAuthStore.getState();
 const initialPick = useSettingsEnvironmentPickStore.getState();
 afterEach(() => {
@@ -59,6 +98,7 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState(initialPick, true);
   auth.revalidateCurrentContextAfterInvalidation.mockReset();
   auth.environmentCloud.mockReset();
+  auth.mintTeamComputerInstallToken.mockClear();
 });
 
 const entry = directory.authorized[0];
@@ -78,14 +118,32 @@ const members = "scoped.environment.members";
 const request = "scoped.environment.request";
 const discover = "scoped.directory.discovery";
 
-function Surface({
-  mode,
-}: {
-  mode: "roster" | "manage" | "invitation" | "unresolved";
-}) {
+type Mode =
+  | "roster"
+  | "manage"
+  | "invitation"
+  | "unresolved"
+  | "default"
+  | "production";
+function Surface({ mode }: { mode: Mode }) {
   const identity = usePeopleIdentity();
   const picker = use(SettingsPickerContext);
   if (!identity) throw new Error("Missing identity");
+  if (mode === "default" || mode === "production")
+    return (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId,
+          roomId: null,
+          providerHandle: "acme-team",
+          effectiveRole: mode === "default" ? "editor" : "admin",
+        }}
+      >
+        <MembersSettingsPanel />
+      </ConfigurationSourceContext.Provider>
+    );
   if (mode === "invitation")
     return <PendingEnvironmentInvitations identity={identity} />;
   if (mode === "manage" && picker)
@@ -108,22 +166,31 @@ function Surface({
   );
 }
 function open(
-  mode: "roster" | "manage" | "invitation" | "unresolved",
+  mode: Mode,
   methods: string[],
   capabilities: string[],
   answer: FakeEnvironmentCloudResponder,
 ) {
   const service = fakeEnvironmentCloud(answer);
+  const named = mode === "production" ? "Production" : "Engineering";
   auth.environmentCloud.mockReturnValue(service.cloud);
   const page = directoryPageSchema.parse({
     ...directory,
-    owners: [{ ...directory.owners[0], total: 1, capabilities: [] }],
+    owners: [
+      {
+        ...directory.owners[0],
+        total: 1,
+        capabilities: methods.includes("scoped.environment.invite")
+          ? ["inviteToTeam"]
+          : [],
+      },
+    ],
     authorized: [
       {
         ...entry,
-        name: "Engineering",
-        isDefault: false,
-        audience: "chosen",
+        name: mode === "default" ? "Default" : named,
+        isDefault: mode === "default",
+        audience: mode === "default" ? "everyone" : "chosen",
         role: mode === "invitation" ? "viewer" : "editor",
         capabilities,
       },
@@ -173,7 +240,26 @@ function open(
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  return { requests: service.requests, target: version(page.authorized[0]) };
+  function revise() {
+    const next = directoryPageSchema.parse({
+      ...page,
+      owners: page.owners.map((row) => ({ ...row, directoryRevision: "5" })),
+      authorized: page.authorized.map((row) => ({
+        ...row,
+        directoryRevision: "5",
+        rosterRevision: "4",
+      })),
+    });
+    useAuthStore.setState({
+      contextMetadata: { ...signedIn.contextMetadata, directory: next },
+    });
+    return Promise.resolve(null);
+  }
+  return {
+    requests: service.requests,
+    target: version(page.authorized[0]),
+    revise,
+  };
 }
 
 it("does not open a roster from an unresolved Manage directory even when its row has Editor rights", () => {
@@ -250,6 +336,29 @@ it("answers a pending request using the selected home's version and the signed-i
   ]);
 });
 
+function preview(body: unknown, lastEditorConfirmationRequired: boolean) {
+  const { operationId, fingerprint, actor, target } =
+    rosterChangeSchema.parse(body);
+  return {
+    status: 200,
+    body: {
+      operation: { operationId, fingerprint, actor, target },
+      audience: "chosen",
+      members: [],
+      peopleCount: 0,
+      computerCount: 0,
+      roleCounts: {},
+      futureSeats: false,
+      previewRef: "review-" + target.rosterRevision,
+      lastEditorConfirmationRequired,
+      joiningRoleCounts: {},
+      changedSeatIds: ["seat"],
+      affectedInviteIds: [],
+      capabilities: rights,
+    },
+  };
+}
+
 it("confirms last Editor leave once and recovers a lost confirmation reply by status", async () => {
   const { requests } = open(
     "roster",
@@ -258,26 +367,7 @@ it("confirms last Editor leave once and recovers a lost confirmation reply by st
     ({ method, url, body }) => {
       if (method === "GET") return { status: 200, body: [membership] };
       if (url === path + "/roster/preview") {
-        const { operationId, fingerprint, actor, target } =
-          rosterChangeSchema.parse(body);
-        return {
-          status: 200,
-          body: {
-            operation: { operationId, fingerprint, actor, target },
-            audience: "chosen",
-            members: [],
-            peopleCount: 0,
-            computerCount: 0,
-            roleCounts: {},
-            futureSeats: false,
-            previewRef: "review",
-            lastEditorConfirmationRequired: true,
-            joiningRoleCounts: {},
-            changedSeatIds: ["seat"],
-            affectedInviteIds: [],
-            capabilities: rights,
-          },
-        };
+        return preview(body, true);
       }
       if (url === path + "/roster") {
         rosterConfirmationSchema.parse(body);
@@ -322,7 +412,7 @@ it("confirms last Editor leave once and recovers a lost confirmation reply by st
   expect(writes[2].body).toEqual({ actor, fingerprint, operationId });
   expect(writes[1].body).toEqual({
     change: writes[0].body,
-    previewRef: "review",
+    previewRef: "review-3",
     lastEditorConfirmed: true,
   });
 });
@@ -433,7 +523,11 @@ it("replays the reviewed invitation after a lost reply and shows only the return
     },
   );
   fireEvent.click(await screen.findByRole("button", { name: "Review" }));
-  fireEvent.click(await screen.findByTestId("invite-accept"));
+  const terms = await screen.findByTestId("invite-accept-grant");
+  expect(terms.textContent).toContain("Your team role is Editor.");
+  expect(terms.textContent).toContain("Uses the team's credits.");
+  expect(terms.textContent).not.toContain("sandbox");
+  fireEvent.click(screen.getByTestId("invite-accept"));
   await screen.findByRole("alert");
   fireEvent.click(screen.getByTestId("invite-accept"));
   await screen.findByText("You joined as a Viewer.");
@@ -532,4 +626,257 @@ it("appoints the chosen team seat from outside without selecting the vacant home
     kind: "team",
     environmentId,
   });
+});
+
+const reviewer = {
+  ...membership,
+  memberId: "ravi",
+  seatId: "seat-ravi",
+  name: "Ravi",
+};
+const editMethods = [members, "scoped.environment.previewMembers"];
+function stale(operationId: string) {
+  return {
+    status: 200,
+    body: { operationId, kind: "stalePreview", changed: [environmentId] },
+  };
+}
+async function chooseRole(name: string, role: string) {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name }));
+  await user.click(await screen.findByRole("option", { name: role }));
+}
+
+it("reloads a refused role preview with the proposed seat and role on the new revision", async () => {
+  const { requests, revise } = open(
+    "roster",
+    editMethods,
+    rights,
+    ({ method, body }) => {
+      if (method === "GET")
+        return { status: 200, body: [membership, reviewer] };
+      const change = rosterChangeSchema.parse(body);
+      return change.target.rosterRevision === "3"
+        ? { status: 409, body: null }
+        : preview(body, false);
+    },
+  );
+  auth.revalidateCurrentContextAfterInvalidation.mockImplementationOnce(revise);
+  await chooseRole("Role for Ravi", "Viewer");
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  const review = await screen.findByRole("dialog", { name: "Ravi" });
+  expect(within(review).getByText("Viewer")).toBeTruthy();
+  const posts = requests
+    .filter((r) => r.method === "POST")
+    .map((r) => rosterChangeSchema.parse(r.body));
+  expect(posts.map((p) => p.target.rosterRevision)).toEqual(["3", "4"]);
+  expect(posts[1]).toMatchObject({
+    kind: "role",
+    role: "viewer",
+    seatId: "seat-ravi",
+  });
+  expect(posts[1].operationId).not.toBe(posts[0].operationId);
+});
+
+it("keeps a stale removal open and requires confirmation of the reloaded preview", async () => {
+  const { requests, revise } = open(
+    "roster",
+    editMethods,
+    rights,
+    ({ method, body, url }) => {
+      if (method === "GET")
+        return { status: 200, body: [membership, reviewer] };
+      if (url.endsWith("/preview")) return preview(body, false);
+      const { change } = rosterConfirmationSchema.parse(body);
+      return stale(change.operationId);
+    },
+  );
+  auth.revalidateCurrentContextAfterInvalidation.mockImplementationOnce(revise);
+  const remove = { name: "Remove from Engineering" };
+  fireEvent.click(await screen.findByRole("button", remove));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Remove Ravi from Engineering",
+  });
+  fireEvent.click(within(dialog).getByRole("button", remove));
+  const retry = await within(dialog).findByRole("button", { name: "Retry" });
+  expect(
+    within(dialog).getByRole("button", remove).hasAttribute("disabled"),
+  ).toBe(true);
+  fireEvent.click(retry);
+  const confirmations = () =>
+    requests.filter((r) => r.method === "POST" && r.url === path + "/roster");
+  await waitFor(() =>
+    expect(requests.filter((r) => r.url.endsWith("/preview"))).toHaveLength(2),
+  );
+  expect(confirmations()).toHaveLength(1);
+  const next = await screen.findByRole("dialog", {
+    name: "Remove Ravi from Engineering",
+  });
+  fireEvent.click(within(next).getByRole("button", remove));
+  await waitFor(() =>
+    expect(confirmations()[1]?.body).toMatchObject({
+      previewRef: "review-4",
+      change: {
+        kind: "remove",
+        seatId: "seat-ravi",
+        target: { rosterRevision: "4" },
+      },
+    }),
+  );
+});
+
+it("preserves the invite draft and shows seat cost to an Admin in Production only", async () => {
+  let revision = "4";
+  const { requests, revise } = open(
+    "production",
+    [members, "scoped.environment.invite"],
+    rights,
+    ({ url, body, method }) => {
+      if (url === path + "/roster")
+        return { status: 200, body: [{ ...membership, teamRole: "admin" }] };
+      if (url === path + "/members/seats")
+        return { status: 200, body: { seats: { used: 4, total: 4 } } };
+      if (method === "GET") {
+        const destination = {
+          ...version(directoryPageSchema.parse(directory).authorized[0]),
+          directoryRevision: revision,
+          rosterRevision: revision === "4" ? "3" : "4",
+        };
+        return {
+          status: 200,
+          body: {
+            teamId: "team",
+            directoryRevision: revision,
+            options: [
+              {
+                name: "Production",
+                destination,
+                editable: true,
+                automatic: false,
+              },
+              {
+                name: "Lab",
+                destination: {
+                  ...destination,
+                  environmentId: "env_00000000000000000000000002",
+                },
+                editable: revision === "4",
+                automatic: false,
+              },
+            ],
+          },
+        };
+      }
+      const invite = environmentInviteRequestSchema.parse(body);
+      if (revision === "4") return stale(invite.operationId);
+      return {
+        status: 200,
+        body: {
+          operationId: invite.operationId,
+          kind: "applied",
+          receiptId: "receipt",
+          effectIds: ["invite"],
+        },
+      };
+    },
+  );
+  auth.revalidateCurrentContextAfterInvalidation.mockImplementationOnce(() => {
+    revision = "5";
+    return revise();
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Invite" }));
+  expect(
+    (await screen.findByTestId("members-invite-seat-copy")).textContent,
+  ).toContain("it will use 5 of 5 seats");
+  expect(screen.getByRole("dialog").textContent).not.toContain(
+    "every team sandbox",
+  );
+  const email = "ravi@example.test";
+  fireEvent.change(screen.getByLabelText("Email"), {
+    target: { value: email },
+  });
+  await chooseRole("Role", "Admin");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Production" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Lab" }));
+  await chooseRole("Role for Production", "Viewer");
+  fireEvent.click(screen.getByTestId("members-invite-submit"));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(screen.queryByText("Done")).toBeNull();
+  fireEvent.click(retry);
+  await screen.findByText("Only Lab Editors can add people.");
+  expect(screen.getByLabelText("Email")).toHaveProperty("value", email);
+  expect(screen.getByRole("combobox", { name: "Role" }).textContent).toContain(
+    "Admin",
+  );
+  expect(
+    screen.getByRole("combobox", { name: "Role for Production" }).textContent,
+  ).toContain("Viewer");
+  fireEvent.click(screen.getByTestId("members-invite-submit"));
+  await screen.findByText("Invitation sent");
+  const writes = requests
+    .filter((r) => r.method === "POST")
+    .map((r) => environmentInviteRequestSchema.parse(r.body));
+  expect(writes).toHaveLength(2);
+  expect(writes[0].recipients[0].choices).toHaveLength(2);
+  expect(writes[1].operationId).not.toBe(writes[0].operationId);
+  expect(writes[1]).toMatchObject({
+    expectedDirectoryRevision: "5",
+    recipients: [
+      {
+        email,
+        role: "ADMIN",
+        choices: [
+          {
+            destination: { environmentId, directoryRevision: "5" },
+            role: "viewer",
+          },
+        ],
+      },
+    ],
+  });
+});
+
+it.each(["production", "default"] as const)(
+  "keeps Add a computer and unattended installation on the selected %s team",
+  async (mode) => {
+    open(mode, [members], rights, () => ({
+      status: 200,
+      body: [
+        { ...membership, teamRole: mode === "production" ? "admin" : "editor" },
+      ],
+    }));
+    await screen.findByText("Meera · you");
+    fireEvent.click(screen.getByRole("button", { name: "Add a computer" }));
+    expect(screen.getByTestId("team-computers-add-command").textContent).toBe(
+      "traycer host install --team acme-team",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create install token" }),
+    );
+    await waitFor(() =>
+      expect(auth.mintTeamComputerInstallToken).toHaveBeenCalledExactlyOnceWith(
+        environmentId,
+      ),
+    );
+  },
+);
+
+it("retains team Members only on a single Default without people methods", () => {
+  const { requests } = open(
+    "default",
+    ["scoped.directory.list"],
+    rights,
+    () => ({ status: 403, body: null }),
+  );
+  expect(screen.getByTestId("team-members").textContent).toBe(environmentId);
+  expect(requests).toHaveLength(0);
+});
+
+it("never substitutes legacy Members for a named sibling", () => {
+  open("production", ["scoped.directory.list"], rights, () => ({
+    status: 403,
+    body: null,
+  }));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.queryByTestId("team-members")).toBeNull();
 });
