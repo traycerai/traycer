@@ -57,7 +57,7 @@ describe("GithubRepositoriesMenu", () => {
       />
     );
     const view = render(menu());
-    await user.click(screen.getByRole("button", { name: /acme\/web/ }));
+    await user.click(screen.getByRole("button", { name: "web" }));
     expect(await screen.findByText("acme/other")).toBeTruthy();
     expect(screen.queryByText("Not connected")).toBeNull();
 
