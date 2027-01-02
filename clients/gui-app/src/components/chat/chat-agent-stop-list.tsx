@@ -14,7 +14,7 @@ import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   CHAT_DOCK_PANEL_LIST,
   CHAT_DOCK_PANEL_ROW,
-  CHAT_DOCK_PANEL_ROW_CONTENT,
+  CHAT_DOCK_PANEL_ROW_BUTTON,
   CHAT_DOCK_PANEL_ROW_TEXT,
 } from "@/components/chat/chat-dock-panel-row";
 import {
@@ -25,8 +25,6 @@ import {
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { useOpenAgentTile } from "@/hooks/agent/use-open-agent-tile";
-import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
-import { keepStopsClearOfChip } from "@/components/chat/chat-dock-stop-column";
 import { cn } from "@/lib/utils";
 
 function ActivityDot(props: {
@@ -135,7 +133,6 @@ function AgentStopRow(props: {
       className={cn(
         "group",
         CHAT_DOCK_PANEL_ROW,
-        "pr-[calc(0.5rem+var(--worker-stop-inset,0px))] has-[>button:focus-visible]:ring-1 has-[>button:focus-visible]:ring-ring",
         self ? "bg-foreground/8" : "pl-5 hover:bg-foreground/5",
         isDragging && "opacity-60",
       )}
@@ -153,11 +150,7 @@ function AgentStopRow(props: {
           type="button"
           aria-label={`Open ${agent.title}`}
           onClick={openAgent}
-          className={cn(
-            CHAT_DOCK_PANEL_ROW_CONTENT,
-            "mr-2 rounded-md focus-visible:outline-none pointer-coarse:mr-6",
-            cursorClass,
-          )}
+          className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, cursorClass)}
         >
           <ActivityDot activity={agent.activity} agentId={agent.id} />
           <TaskChatMark
@@ -223,7 +216,6 @@ export function AgentStopList(props: {
   readonly self: AgentRow;
   readonly descendants: ReadonlyArray<AgentRow>;
 }) {
-  const attached = useChatDockSectionAttached("activeAgents");
   const openAgentTile = useOpenAgentTile(props.viewTabId);
   const openAgent = useCallback(
     (agent: AgentRow, event: MouseEvent<HTMLButtonElement>) => {
@@ -232,10 +224,7 @@ export function AgentStopList(props: {
     [openAgentTile],
   );
   return (
-    <ul
-      ref={attached ? keepStopsClearOfChip : undefined}
-      className={cn("m-0 list-none", CHAT_DOCK_PANEL_LIST)}
-    >
+    <ul className={cn("m-0 list-none", CHAT_DOCK_PANEL_LIST)}>
       <AgentStopRow
         epicId={props.epicId}
         viewTabId={props.viewTabId}

@@ -18,6 +18,7 @@ import {
   ChatDockCompactStripContext,
   ChatDockPhoneLineContext,
 } from "@/components/chat/chat-dock-compact-context";
+import { WORKER_LIST_CLEARANCE } from "@/components/chat/chat-dock-overlay-list";
 import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
@@ -351,7 +352,10 @@ export function ChatDockAttachedPanelBody(props: {
         data-testid={`${props.testId}${suffix}`}
         {...{ [PANEL_BODY_ATTRIBUTE]: "" }}
         data-native-scrollbar="true"
-        className="max-h-[var(--chat-dock-panel-height)] min-h-0 w-full overflow-y-auto"
+        className={cn(
+          "max-h-[var(--chat-dock-panel-height)] min-h-0 w-full overflow-y-auto",
+          props.section === "activeAgents" && WORKER_LIST_CLEARANCE,
+        )}
       >
         {props.children}
       </div>

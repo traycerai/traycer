@@ -1,6 +1,14 @@
 import { useLayoutEffect, type RefObject } from "react";
 
 /**
+ * The dock grows upward. Keep the folded chip's height (h-7)
+ * clear below the workers, and separate the first stop from the open chip.
+ * Transparent borders stay outside the scrollport but inside its height cap.
+ */
+export const WORKER_LIST_CLEARANCE =
+  "border-transparent border-t-[0.5rem] border-b-[1.75rem] pointer-coarse:border-t-[0.875rem] pointer-coarse:border-b-[max(44px,2.5rem)]";
+
+/**
  * The most a list opened from a chip on the dock's line may take: 40% of the
  * window, or half the chat pane (the nearest size container, `[data-chat-pane]`)
  * when that is less. The list scrolls inside it, so the chip above it and the

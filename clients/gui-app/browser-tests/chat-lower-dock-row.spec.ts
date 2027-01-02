@@ -50,6 +50,7 @@ interface Start {
   readonly view?: ViewState;
   readonly chat?: ChatMode;
   readonly preset?: "compact" | "detailed";
+  readonly pane?: number;
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -93,6 +94,7 @@ async function open(page: Page, given: Start): Promise<void> {
     reconnecting: start.reconnecting === true ? "1" : "0",
     restored: start.restored === true ? "1" : "0",
   });
+  if (start.pane !== undefined) query.set("pane", String(start.pane));
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
@@ -1340,67 +1342,37 @@ for (const width of [1280, 390] as const) {
   }
 }
 
-test("opening Workers keeps every stop clear of the toggle's original position", async ({
+test("a second press where Workers opened does not stop a worker when a file change moves the chip", async ({
   page,
 }) => {
-  for (const shape of ["compact", "detailed", "bot"] as const) {
-    await open(page, {
-      chat: shape === "bot" ? "bot" : "agent",
-      view: "detailed",
-      preset: shape === "detailed" ? "detailed" : "compact",
-      working: "agents",
-      chips: "none",
-    });
+  await open(page, {
+    chat: "bot",
+    view: "detailed",
+    preset: "compact",
+    working: "agents",
+    chips: "none",
+    pane: 340,
+  });
+  const chip = page.locator(WORKERS_CHIP);
+  const folded = await boxOf(chip);
+  const x = folded.x + folded.width / 2;
+  const y = folded.y + folded.height / 2;
+  await page.mouse.click(x, y);
+  const list = page.locator('[data-worker-list="working"]');
+  await expect(
+    list.getByRole("button", { name: "Stop", exact: true }),
+  ).toHaveCount(3);
 
-    const toggle =
-      shape === "detailed"
-        ? page.getByRole("button", { name: "Workers, 3 working" })
-        : page.locator(CHIPS);
-    const folded = await boxOf(toggle);
-    if (shape === "detailed") {
-      const stopAll = await boxOf(page.getByTestId("agent-stop-all"));
-      expect.soft(stopAll.x - right(folded)).toBeGreaterThanOrEqual(12);
-    }
-
-    await toggle.click();
-    const list =
-      shape === "bot"
-        ? page.locator('[data-worker-list="working"]')
-        : page.getByTestId("active-agents-list");
-    const stops = list.getByRole("button", { name: /^Stop\b/ });
-    await expect(stops).toHaveCount(4);
-    for (const stop of await stops.all()) {
-      const button = await boxOf(stop);
-      const gap = Math.max(folded.x - right(button), button.x - right(folded));
-      expect.soft(gap).toBeGreaterThanOrEqual(12);
-    }
-
-    if (shape !== "detailed") {
-      // The chip moves up, leaving an inert part of the last row beneath it.
-      const last = list
-        .locator(shape === "bot" ? '[data-testid="courier-worker-row"]' : "li")
-        .last();
-      const x = folded.x + folded.width / 2;
-      const y = folded.y + folded.height / 2;
-      expect
-        .soft(
-          await last.evaluate(
-            (row, point) =>
-              row.contains(document.elementFromPoint(point.x, point.y)),
-            { x, y },
-          ),
-        )
-        .toBe(true);
-      await page.mouse.click(x, y);
-      await nextFrames(page, 2);
-      expect(
-        await page.evaluate(() => window.__lowerDock?.openedChats()),
-      ).toEqual([]);
-      expect(await page.evaluate(() => window.__lowerDock?.stops())).toEqual(
-        [],
-      );
-    }
-  }
+  await page.evaluate(() => window.__lowerDock?.set({ chips: "one" }));
+  await expect(page.getByTestId("chat-dock-chip-filesChanged")).toBeVisible();
+  expect(right(await boxOf(chip))).toBeLessThan(x);
+  await page.mouse.click(x, y);
+  await nextFrames(page, 2);
+  expect(await page.evaluate(() => window.__lowerDock?.stops())).toEqual([]);
+  expect(await page.evaluate(() => window.__lowerDock?.openedChats())).toEqual(
+    [],
+  );
+  await expect(list).toBeVisible();
 });
 
 test.describe("Stop all in the open working workers list", () => {

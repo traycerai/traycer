@@ -25,12 +25,12 @@ import {
 } from "@tanstack/react-virtual";
 import { QueryClientContext, type Mutation } from "@tanstack/react-query";
 import { Hourglass } from "lucide-react";
-import { keepStopsClearOfChip } from "@/components/chat/chat-dock-stop-column";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
   CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
   useChatDockListFit,
+  WORKER_LIST_CLEARANCE,
 } from "@/components/chat/chat-dock-overlay-list";
 import {
   ChatDockLineSegment,
@@ -432,16 +432,11 @@ function WorkerSpacer(props: { readonly height: number }): ReactNode {
   );
 }
 
-const WORKER_STOP_PADDING = "pr-[calc(0.25rem+var(--worker-stop-inset,0px))]";
-
 function WorkerStopColumnSizer(): ReactNode {
   return (
     <div
       aria-hidden="true"
-      className={cn(
-        "pointer-events-none invisible col-span-full grid h-0 grid-cols-subgrid overflow-hidden pl-2.5",
-        WORKER_STOP_PADDING,
-      )}
+      className="pointer-events-none invisible col-span-full grid h-0 grid-cols-subgrid overflow-hidden pr-1 pl-2.5"
     >
       <span />
       <span />
@@ -1133,11 +1128,6 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
   );
   const hostNames = useOtherHostNames(props.self.hostId);
   const listRef = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    return list === "working"
-      ? keepStopsClearOfChip(listRef.current)
-      : undefined;
-  }, [list]);
   const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useWorkerListEscape({ listRef, epicId, chatId, listId, list });
@@ -1236,6 +1226,7 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
         // scrollbars take no room.
         "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
         CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
+        list === "working" && props.surface === "dock" && WORKER_LIST_CLEARANCE,
         list === "working"
           ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]"
           : "grid-cols-[auto_minmax(0,1fr)_auto]",
@@ -1285,7 +1276,7 @@ function WorkersStopAll(props: {
   return (
     <div
       className={cn(
-        "sticky top-0 z-10 col-span-full flex items-center justify-end pr-[var(--worker-stop-inset,0px)] pointer-coarse:min-h-[calc(44px+0.75rem)] pointer-coarse:pb-3",
+        "sticky top-0 z-10 col-span-full flex items-center justify-end pointer-coarse:min-h-[calc(44px+0.75rem)] pointer-coarse:pb-3",
         STOP_ALL_SURFACE[props.surface],
       )}
       data-testid="courier-workers-stop-all-row"
@@ -1437,8 +1428,7 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
       data-worker-id={worker.id}
       role="presentation"
       className={cn(
-        "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
-        list === "working" ? null : "pr-1",
+        "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
         worker.pendingMove ? undefined : "cursor-pointer",
         drag.cursorClass,
         drag.isDragging && "opacity-60",
@@ -1531,30 +1521,20 @@ function WorkerStopCell(props: {
   readonly stopTarget: AgentRow | null;
 }): ReactNode {
   const { stopTarget } = props;
-  // The inset belongs to the stop cell, outside the row's open and drag area.
+  if (stopTarget === null) return <span className={ROW_CELL} />;
   return (
-    <span
-      className={cn("self-stretch cursor-default", WORKER_STOP_PADDING)}
-      data-row-control=""
-    >
-      {stopTarget === null ? null : (
-        <span
-          className={cn(
-            ROW_CELL,
-            "opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100",
-          )}
-        >
-          <AgentStopButton
-            epicId={props.epicId}
-            agentId={stopTarget.id}
-            hostId={stopTarget.hostId}
-            label="Stop"
-            iconOnly
-            scope={null}
-            testId={undefined}
-          />
-        </span>
-      )}
+    <span className={ROW_CELL} data-row-control="">
+      <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
+        <AgentStopButton
+          epicId={props.epicId}
+          agentId={stopTarget.id}
+          hostId={stopTarget.hostId}
+          label="Stop"
+          iconOnly
+          scope={null}
+          testId={undefined}
+        />
+      </span>
     </span>
   );
 }
