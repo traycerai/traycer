@@ -13,11 +13,54 @@ import {
   scopedReplacementSchema,
   settingCommitRequestSchema,
   monthlyTotalsSchema,
+  workContextSchema,
+  workStartSchema,
 } from "../settings-codecs";
+import { targetedOperationSchema } from "../multi-environment";
 import { scopedBytes } from "./environment-operations-fixtures";
 import { actionBytes } from "./environment-actions-fixtures";
 
 describe("environment action contracts", () => {
+  it("binds a task-owned turn to its home and host without granting other operations", () => {
+    const start = workStartSchema.parse(JSON.parse(scopedBytes.start));
+    const {
+      home,
+      binding,
+      operation: { target },
+    } = start;
+    const actor = { kind: "task", taskId: home.taskId, hostId: binding.hostId };
+    const context = { actor, home, target, binding };
+    const operation = { ...start.operation, actor };
+    const turn = { ...start, operation };
+    expect(workContextSchema.parse(context)).toEqual(context);
+    expect(workStartSchema.parse(turn)).toEqual(turn);
+    expect(targetedOperationSchema.safeParse(operation).success).toBe(false);
+    expect(
+      workContextSchema.safeParse({
+        ...context,
+        actor: { ...actor, personId: "starter" },
+      }).success,
+    ).toBe(false);
+    expect(
+      workContextSchema.safeParse({
+        ...context,
+        home: { ...home, taskId: "other" },
+      }).success,
+    ).toBe(false);
+    expect(
+      workStartSchema.safeParse({
+        ...turn,
+        binding: { ...binding, hostId: "other" },
+      }).success,
+    ).toBe(false);
+    expect(
+      workStartSchema.safeParse({
+        ...turn,
+        home: { ...home, homeEnvironmentId: "env_00000000000000000000000001" },
+      }).success,
+    ).toBe(false);
+  });
+
   it.each(["onlyHere", "replace"])(
     "requires a verified sign-in reference for a profile %s",
     (action) => {

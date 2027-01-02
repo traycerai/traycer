@@ -2,6 +2,7 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   actorSchema,
+  sameOwner,
   bindingSchema,
   capabilitiesSchema,
   ownerSchema,
@@ -316,23 +317,65 @@ const work = lazySchema(() =>
 export const workContextRequestSchema = lazySchema(() =>
   z.strictObject({ taskId: id, chatId: id, hostId: id }),
 ) satisfies z.ZodType<Wire.WorkContextRequest>;
+export const taskActorSchema = lazySchema(() =>
+  z.strictObject({ kind: z.literal("task"), taskId: id, hostId: id }),
+) satisfies z.ZodType<Wire.TaskActor>;
+const turnActorSchema = lazySchema(() =>
+  z.union([actorSchema, taskActorSchema]),
+);
+
+export function matchesTaskBinding(
+  actor: Wire.TaskActor,
+  target: Wire.WorkContext["target"],
+  binding: Wire.WorkContext["binding"],
+): boolean {
+  return (
+    actor.hostId === binding.hostId &&
+    binding.environmentId === target.environmentId &&
+    binding.generation === target.generation &&
+    sameOwner(binding.owner, target.owner) &&
+    binding.movingAcceptanceId === null &&
+    (binding.kind !== "sandbox" || binding.registrationGen !== undefined)
+  );
+}
+
+export function matchesTurnContext({
+  actor,
+  home,
+  target,
+  binding,
+}: Wire.WorkContext): boolean {
+  return (
+    !("kind" in actor) ||
+    (actor.taskId === home.taskId &&
+      home.homeEnvironmentId === target.environmentId &&
+      matchesTaskBinding(actor, target, binding))
+  );
+}
+
 export const workContextSchema = lazySchema(() =>
-  z.strictObject({
-    home: taskHomeSchema,
-    actor: actorSchema,
-    target,
-    binding: bindingSchema,
-  }),
+  z
+    .strictObject({
+      home: taskHomeSchema,
+      actor: turnActorSchema,
+      target,
+      binding: bindingSchema,
+    })
+    .refine(matchesTurnContext),
 ) satisfies z.ZodType<Wire.WorkContext>;
 export const workStartSchema = lazySchema(() =>
-  z.strictObject({
-    operation,
-    workId: id,
-    workerIncarnation: id,
-    binding: bindingSchema,
-    home: taskHomeSchema,
-    chatId: id,
-  }),
+  z
+    .strictObject({
+      operation: operation.extend({ actor: turnActorSchema }),
+      workId: id,
+      workerIncarnation: id,
+      binding: bindingSchema,
+      home: taskHomeSchema,
+      chatId: id,
+    })
+    .refine(({ operation: { actor, target }, binding, home }) =>
+      matchesTurnContext({ actor, target, binding, home }),
+    ),
 ) satisfies z.ZodType<Wire.WorkStart>;
 export const workFinishSchema = lazySchema(() =>
   z.strictObject({ start: workStartSchema, stopEpisode: revision }),
