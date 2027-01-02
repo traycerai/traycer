@@ -78,6 +78,7 @@ import {
   CALL_HOLD_LINE,
   callFailureLine,
   callUnreachableLine,
+  FIRST_HAND_OVER_DELAY_MS,
 } from "@/lib/voice/call";
 import {
   CONFIRM_WINDOW_MS,
@@ -127,7 +128,7 @@ function holdDial(): () => Promise<void> {
   );
   return async () => {
     answer(okMint("vs1"));
-    await settle();
+    await advance(FIRST_HAND_OVER_DELAY_MS);
   };
 }
 
