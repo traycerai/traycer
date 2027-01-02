@@ -780,7 +780,9 @@ describe("renewing a session before it expires", () => {
     expect(world().mint).toHaveBeenCalledTimes(1);
     await advance(1);
 
-    expect(world().mint).toHaveBeenCalledTimes(2);
+    expect(
+      world().mint.mock.calls.map(([, request]) => request.taskId),
+    ).toEqual([CALL.epicId, CALL.epicId]);
     expect(phase()).toBe("live");
   });
 

@@ -593,6 +593,11 @@ function voiceSessionMintRequestOf(value: unknown): VoiceSessionMintRequest {
   if (voicePolicy === "exact" && voice === null) {
     throw new Error("mintVoiceSession.request: the exact policy names a voice");
   }
+  const taskId: unknown = Reflect.get(value, "taskId");
+  if (taskId !== undefined) {
+    assertString(taskId, "mintVoiceSession.request.taskId");
+    return { offerSdp, input, voice, voicePolicy, taskId };
+  }
   return { offerSdp, input, voice, voicePolicy };
 }
 
