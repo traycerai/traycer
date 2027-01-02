@@ -466,6 +466,7 @@ import {
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
+  readonly foldTurnId?: string | null;
   /** Only the tile can switch view or draw a history notice above this list. */
   readonly canSwitchView?: boolean;
   readonly historyState?: ChatHistoryFact["state"];
@@ -2128,6 +2129,15 @@ function chatKeyboardScrollAction(
   const plainArrow = plainArrowScrollAction(event);
   if (plainArrow !== null) return plainArrow;
   return homeEndBoundaryScrollAction(event);
+}
+
+function scrollsTowardEnd(action: ChatKeyboardScrollAction) {
+  return (
+    action === "page-down" ||
+    action === "space-down" ||
+    action === "line-down" ||
+    action === "bottom"
+  );
 }
 
 function chatKeyboardScrollDelta(
@@ -5689,12 +5699,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       setTimelineMode,
     ],
   );
+  const endActivityFold = useCallback(() => {
+    followLatchRef.current?.releaseActivityFold(false);
+  }, []);
   const noteExplicitNavigation = useCallback((): void => {
+    endActivityFold();
     // A jump supersedes the answer's saved position before focus leaves it.
     questionScrollGenerationRef.current += 1;
     dismissQuestionForNavigation(getTimelineScroller());
     noteReaderIntent();
-  }, [getTimelineScroller, noteReaderIntent]);
+  }, [getTimelineScroller, noteReaderIntent, endActivityFold]);
 
   // The latest is the chat's last row, which a slice seated further up does
   // not hold: the slice moves to the tail first. Not animated then - the rows
@@ -5820,6 +5834,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       endGlideForReaderRef.current?.();
       event.preventDefault();
       event.stopPropagation();
+      if (scrollAction === "top" || scrollAction === "bottom")
+        endActivityFold();
       if (scrollAction === "bottom") {
         const newest = conversationViewportRef.current?.requestNewest;
         if (newest) {
@@ -5837,11 +5853,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollToEnd(false, "end-key", undefined, undefined);
         return;
       }
-      const towardEnd =
-        scrollAction === "page-down" ||
-        scrollAction === "space-down" ||
-        scrollAction === "line-down" ||
-        scrollAction === "bottom";
+      const towardEnd = scrollsTowardEnd(scrollAction);
       const applyToTimeline = (): void => {
         const timeline = chatTimelineRef.current;
         const scroller = timeline?.getScrollableNode();
@@ -5884,6 +5896,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       cancelTimelineLiveFollowForUserNavigation,
       checkRowSlice,
+      endActivityFold,
       openRequests,
       revealChatEnd,
       scrollToEnd,
@@ -10918,6 +10931,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
+          foldTurnId={visible ? props.foldTurnId : null}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }

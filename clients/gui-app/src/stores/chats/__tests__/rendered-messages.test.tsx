@@ -1445,6 +1445,12 @@ describe("useRenderedMessages", () => {
       "message-retry-boundary",
       "assistant:turn-retry-boundary:part:1",
     ]);
+    expect(result.current[1]?.steeredAfterRowId).toBe(result.current[0]?.id);
+    expect(
+      result.current.filter(
+        (message) => message.steeredAfterRowId !== undefined,
+      ),
+    ).toEqual([result.current[1]]);
     expect(result.current[2]).toMatchObject({
       id: "assistant:turn-retry-boundary:part:1",
       role: "assistant",

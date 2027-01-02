@@ -894,6 +894,7 @@ class WindowedHostDouble {
   private indexRevision: number | null = null;
   private skeleton: readonly RowSkeletonEntry[] = [];
   private activeTurnId: string | null = null;
+  private steerCount = 0;
   private activeUserMessageId: string | null = null;
   /** The running turn's reply while only its deltas have been sent. */
   private unwritten: AssistantRecord | null = null;
@@ -1715,6 +1716,24 @@ class WindowedHostDouble {
     return last;
   }
 
+  private activeTurnRecord(): {
+    readonly record: AssistantRecord;
+    readonly index: number;
+  } | null {
+    if (this.activeTurnId === null) return null;
+    const index = this.records.findLastIndex(
+      (record) =>
+        record.role === "assistant" && record.turnId === this.activeTurnId,
+    );
+    const record = this.records[index];
+    if (index < 0 || record.role !== "assistant") return null;
+    return { record, index };
+  }
+
+  activeTurnForTest(): string | null {
+    return this.activeTurnId;
+  }
+
   /**
    * The running turn's assistant record is written to the transcript, with
    * whatever has streamed into it so far, as an append.
@@ -1909,6 +1928,7 @@ class WindowedHostDouble {
 
   /** The next id of a row the burst appends. */
   private burstCount = 0;
+  private activityToolCount = 0;
 
   private nextBurstId(): { messageId: string; turnId: string } {
     this.burstCount += 1;
@@ -2006,6 +2026,110 @@ class WindowedHostDouble {
     this.appendToolTurnRecord(messageId, turnId, sendToPerson);
   }
 
+  /** A running command added to the same assistant record as the active turn. */
+  startActiveTool(command: string): string {
+    const active = this.activeTurnRecord();
+    if (active === null) throw new Error("no running turn for tool start");
+    this.activityToolCount += 1;
+    const blockId = `activity-tool-${String(this.activityToolCount)}`;
+    const event = {
+      type: "tool_call.started" as const,
+      blockId,
+      timestamp: this.now(),
+      toolName: "Bash",
+      input: { command },
+      agentMessageSend: null,
+    };
+    this.records[active.index] = {
+      ...active.record,
+      blocks: accumulateEvent(active.record.blocks, event),
+    };
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+    return blockId;
+  }
+
+  /** Completes one of the active turn's real tool calls. */
+  completeActiveTool(blockId: string): void {
+    const active = this.activeTurnRecord();
+    if (active === null) throw new Error("no running turn for tool completion");
+    const event = {
+      type: "tool_call.completed" as const,
+      blockId,
+      timestamp: this.now(),
+      toolName: "Bash",
+      agentMessageSend: null,
+      imageResults: [],
+    };
+    this.records[active.index] = {
+      ...active.record,
+      blocks: accumulateEvent(active.record.blocks, event),
+    };
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+  }
+
+  private nextSteerId(): string {
+    this.steerCount++;
+    return this.steerCount === 1
+      ? STEERED_MESSAGE_ID
+      : `${STEERED_MESSAGE_ID}-${this.steerCount}`;
+  }
+
+  /** Submits the person's steer into the currently running turn. */
+  steerActiveTurn(text: string): void {
+    if (this.activeTurnId === null)
+      throw new Error("no running turn for steer");
+    const active = this.activeTurnRecord();
+    if (active === null)
+      throw new Error("the active turn has no assistant record");
+    const timestamp = this.now();
+    const messageId = this.nextSteerId();
+    const user = userRecord(messageId, promptContent(text), timestamp + 1);
+    const event = {
+      type: "steer.submitted" as const,
+      blockId: `${active.record.messageId}:steer-${String(timestamp)}`,
+      timestamp,
+      queueItemId: `queue-${String(timestamp)}`,
+      messageId,
+      content: promptContent(text),
+      mode: "safe_point" as const,
+      sender: { type: "user" as const, userId: OWNER_ID },
+    };
+    this.records[active.index] = {
+      ...active.record,
+      blocks: accumulateEvent(active.record.blocks, event),
+    };
+    this.records.push(user);
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+    this.note(`messageAccepted ${messageId} (steered in active turn)`);
+    this.cb().onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      message: acceptedCopy(user),
+    });
+    this.reindex();
+    this.siblingFirst = "once";
+  }
+
   /**
    * A message the person sends while the bot's turn runs, steered into the
    * turn: the turn's reply is a slice before the message, the message's own
@@ -2024,7 +2148,7 @@ class WindowedHostDouble {
         textCompleted(blockId, timestamp),
       );
     const user: UserRecord = userRecord(
-      STEERED_MESSAGE_ID,
+      this.nextSteerId(),
       promptContent(text),
       timestamp + 1,
     );
@@ -2048,7 +2172,7 @@ class WindowedHostDouble {
           status: "completed" as const,
           timestamp: timestamp + 1,
           queueItemId: `${messageId}:queue`,
-          messageId: STEERED_MESSAGE_ID,
+          messageId: user.messageId,
           content: promptContent(text),
           mode: "safe_point" as const,
           sender: null,
@@ -2488,6 +2612,12 @@ const STREAM_TOKEN = " More streamed text arrives here.";
 const STREAM_PARAGRAPH = `\n\n${"A whole new streamed paragraph arrives here. ".repeat(8)}`;
 
 interface SliceIntegrityState {
+  readonly fold: {
+    tracking: boolean;
+    adjusting: boolean;
+    reserve: number;
+    committedReserve: number;
+  };
   readonly rows: readonly unknown[];
   readonly sizes: ReadonlyMap<string, number>;
   readonly elementByKey: (key: string) => HTMLElement | undefined;
@@ -3009,6 +3139,47 @@ function fixtureProjection(state: ChatSessionState, view: FixtureView) {
     skeleton: state.transcriptWindow.skeleton,
   };
 }
+function fixtureFoldTurn(
+  state: ChatSessionState,
+  view: FixtureView,
+  working: boolean,
+) {
+  return view === "detailed" &&
+    working &&
+    state.activeTurn?.status === "running" &&
+    state.connectionStatus !== "closed"
+    ? state.activeTurn.turnId
+    : null;
+}
+
+function DockStrip({
+  draftLines,
+  setStripHeight,
+}: {
+  draftLines: number;
+  setStripHeight: (height: number) => void;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setStripHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [setStripHeight]);
+  return params.has("foldStrip") ? (
+    <div
+      className="fixed inset-x-0 bg-white"
+      style={{ bottom: dockHeightFor(draftLines), height: 26 }}
+      ref={strip}
+      data-testid="fold-dock-strip"
+    >
+      Queued message
+    </div>
+  ) : null;
+}
+
 function WindowedFixtureBody({
   reader,
   initial,
@@ -3036,6 +3207,7 @@ function WindowedFixtureBody({
     mount: 1,
   });
   const [blank, setBlank] = useState(MOUNT_LATER);
+  const [stripHeight, setStripHeight] = useState(0);
   const [draftLines, setDraftLines] = useState(1);
   const [reviewRequest, setReviewRequest] =
     useState<ChatMessageScrollRequest | null>(null);
@@ -3467,6 +3639,18 @@ function WindowedFixtureBody({
             }
           }),
       },
+      __activityProbe: {
+        startTurn: (): string => {
+          host.beginBotTurn(null);
+          const activeTurnId = host.activeTurnForTest();
+          if (activeTurnId === null) throw new Error("turn did not start");
+          return activeTurnId;
+        },
+        startTool: (command: string): string => host.startActiveTool(command),
+        completeTool: (blockId: string): void =>
+          host.completeActiveTool(blockId),
+        steer: (text: string): void => host.steerActiveTurn(text),
+      },
     });
     // Production's other remount paths, as the legacy line has them: the tile
     // unmounts in one commit and mounts in a later one (eviction, close and
@@ -3590,6 +3774,16 @@ function WindowedFixtureBody({
       },
       holdResnapshots: (): void => host.holdResnapshots(),
       releaseResnapshots: (): void => host.releaseResnapshots(),
+      foldState: () => {
+        const node = scrollNode();
+        return node && sliceReaders.get(node)?.().fold;
+      },
+      measuredSize: (key: string) => {
+        const node = scrollNode();
+        return node === null
+          ? undefined
+          : sliceReaders.get(node)?.().sizes.get(key);
+      },
       // A row's drawn height, and whether a placeholder drew it.
       rowHeight: (rowId: string) => {
         const node = scrollNode();
@@ -3627,7 +3821,13 @@ function WindowedFixtureBody({
                 >
                   <ChatMessages
                     key={`${instance.id}:${String(instance.mount)}:${view}`}
+                    {...(NO_DOCK ? {} : { canSwitchView: true })}
                     taskTitle="Chat scroll model"
+                    foldTurnId={fixtureFoldTurn(
+                      state,
+                      view,
+                      workingRowStatus === "running",
+                    )}
                     taskId={TASK_ID}
                     epicId={EPIC_ID}
                     hostId={LIST_HOST_ID}
@@ -3673,7 +3873,7 @@ function WindowedFixtureBody({
                     }}
                     layoutHandleRef={null}
                     composerOverlayHeight={
-                      NO_DOCK ? 0 : dockHeightFor(draftLines)
+                      NO_DOCK ? 0 : dockHeightFor(draftLines) + stripHeight
                     }
                     onReaderMoved={noteReaderMoved}
                     subagentDrillIn={subagentDrillIn}
@@ -3683,6 +3883,7 @@ function WindowedFixtureBody({
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
+        <DockStrip draftLines={draftLines} setStripHeight={setStripHeight} />
         <FixtureInterviewCard />
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { ActivityFoldScope } from "./activity-fold-scope";
 import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
@@ -219,6 +220,7 @@ export interface ChatTimelineOldHistory {
 }
 
 export interface ChatTimelineProps {
+  readonly foldTurnId?: string | null;
   readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
@@ -390,6 +392,7 @@ function useOpeningDrawDistance(openingTail: boolean | undefined) {
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
+  foldTurnId,
   firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
@@ -546,6 +549,41 @@ export const ChatTimeline = memo(function ChatTimeline({
       followLatchRef.current = null;
     };
   }, [followLatch, followLatchRef]);
+
+  const foldScroller = useCallback(
+    () => listRef.current?.getScrollableNode() ?? null,
+    [listRef],
+  );
+  // The rows of the last commit: a fold that starts now has paid for them.
+  const paidKeys = useRef(byKey);
+  // The same logical slice can span multiple physical rows. A gap between
+  // nonadjacent rows is real content, never a pending shrink.
+  const canWaitForPlacement = useCallback(
+    (row: string, steer: string) => {
+      const index = paidKeys.current.get(row);
+      return (
+        index !== undefined &&
+        paidKeys.current.get(steer) === index + 1 &&
+        followLatch.canFoldActivity()
+      );
+    },
+    [followLatch],
+  );
+  const beginFold = useCallback<typeof followLatch.beginActivityFold>(
+    (node, carried, exit) =>
+      followLatch.beginActivityFold(node, carried, {
+        ...exit,
+        paid: paidKeys.current,
+      }),
+    [followLatch],
+  );
+  const priorFoldTurn = useRef(foldTurnId);
+  useLayoutEffect(() => {
+    paidKeys.current = byKey;
+    if (priorFoldTurn.current && priorFoldTurn.current !== foldTurnId)
+      followLatch.releaseActivityFold(true);
+    priorFoldTurn.current = foldTurnId;
+  }, [byKey, foldTurnId, followLatch]);
 
   const readerAnchorSource = followLatch.readerAnchor;
   const noteReaderAnchorSupplied = followLatch.noteReaderAnchorSupplied;
@@ -1023,90 +1061,99 @@ export const ChatTimeline = memo(function ChatTimeline({
   }
 
   return (
-    <NavigationHighlightStoreContext value={navigationHighlightStore}>
-      <ChatTimelineRowCtx value={rowSharedStore}>
-        <TranscriptEndInsetContext value={contentInsetEndAdjustment}>
-          <LegendList<TranscriptListRow>
-            ref={listRef}
-            data={rows}
-            readerAnchor={committedReaderAnchor}
-            keyExtractor={chatTimelineKeyExtractor}
-            getItemType={getItemType}
-            renderItem={renderItem}
-            extraData={extraData}
-            estimatedItemSize={90}
-            drawDistance={drawDistance}
-            alwaysRender={alwaysRender}
-            // Keep LegendList's proximity threshold explicit for onEndReached and
-            // presentation consumers. Follow ownership deliberately reads only
-            // fresh DOM geometry inside the latch; this 10% band can never
-            // re-attach a detached reader.
-            onEndReachedThreshold={CHAT_TIMELINE_NEAR_END_THRESHOLD}
-            initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
-            initialScrollIndex={initialScrollIndex ?? undefined}
-            contentInsetEndAdjustment={contentInsetEndAdjustment}
-            // The explicit zero narrows `isWithinMaintainScrollAtEndThreshold`
-            // (used internally by the library's own content-inset compensation)
-            // to `distanceFromEnd <= 0` rather than its 10%-of-viewport
-            // default. The separate `isAtEnd` calculation owns the 1px edge
-            // tolerance.
-            maintainScrollAtEndThreshold={0}
-            // SIZE is always on: it keeps a detached reader pixel-stable when
-            // content above the viewport changes HEIGHT - a nested chain-open in
-            // find, a row remeasuring above the reader.
-            //
-            // DATA rides the row shape, because the two things it is asked to
-            // tell apart arrive on the same signal. The library treats any row
-            // object it cannot prove equal as a structural data change, and while
-            // that channel is on it arms an MVCP anchor lock on every such pass.
-            // A held lock anchors every pass on one row and leaves new sizes to
-            // an animation frame; until it runs, the patched library only draws
-            // the rows in their new places. A streaming reply hands over a changed
-            // array on every token, well inside the lock's 300ms expiry, so
-            // leaving DATA on would hold that lock for the whole stream.
-            //
-            // The rows themselves distinguish the two: a streaming token changes a
-            // row's CONTENT in place, while an insert, a removal, a move, or a
-            // placeholder replaced by its hydrated row under the same key changes
-            // the row shape - each row's key and kind. Only structural changes
-            // need the data anchor lock, so that channel is on for exactly those
-            // commits.
-            // Content-only passes can still refresh unmeasured height estimates;
-            // patches/@legendapp%2Flist@3.3.4.patch compensates via the SIZE channel,
-            // without the lock, while recalculating positions inline before paint.
-            //
-            // Deliberately NOT `itemsAreEqual`: the library reuses that same
-            // comparator to decide whether a mounted container refreshes its item
-            // data, so calling same-key rows equal would freeze a streaming row's
-            // rendered content in place.
-            maintainVisibleContentPosition={resolveChatTimelineMvcp(
-              keySequenceChanged,
-            )}
-            onItemSizeChanged={handleItemSizeChanged}
-            onItemSizeOscillation={handleItemSizeOscillation}
-            onScroll={handleScroll}
-            onMetricsChange={handleMetricsChange}
-            onViewableItemsChanged={handleViewableItemsChanged}
-            showsVerticalScrollIndicator
-            className={cn(
-              CHAT_TIMELINE_SCROLLER_CLASS,
-              rowsHeld && "invisible",
-              className,
-            )}
-            style={
-              {
-                "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
-              } as CSSProperties
-            }
-            {...TRANSCRIPT_LAYOUT_PASSIVE}
-            ListHeaderComponent={listHeader}
-            ListFooterComponent={listFooter}
-            onLoad={handleLoad}
-            {...rest}
-          />
-        </TranscriptEndInsetContext>
-      </ChatTimelineRowCtx>
-    </NavigationHighlightStoreContext>
+    <ActivityFoldScope
+      turnId={foldTurnId}
+      scroller={foldScroller}
+      canFollow={followLatch.canFoldActivity}
+      canWait={canWaitForPlacement}
+      holdArrival={followLatch.holdFoldArrival}
+      onExit={beginFold}
+    >
+      <NavigationHighlightStoreContext value={navigationHighlightStore}>
+        <ChatTimelineRowCtx value={rowSharedStore}>
+          <TranscriptEndInsetContext value={contentInsetEndAdjustment}>
+            <LegendList<TranscriptListRow>
+              ref={listRef}
+              data={rows}
+              readerAnchor={committedReaderAnchor}
+              keyExtractor={chatTimelineKeyExtractor}
+              getItemType={getItemType}
+              renderItem={renderItem}
+              extraData={extraData}
+              estimatedItemSize={90}
+              drawDistance={drawDistance}
+              alwaysRender={alwaysRender}
+              // Keep LegendList's proximity threshold explicit for onEndReached and
+              // presentation consumers. Follow ownership deliberately reads only
+              // fresh DOM geometry inside the latch; this 10% band can never
+              // re-attach a detached reader.
+              onEndReachedThreshold={CHAT_TIMELINE_NEAR_END_THRESHOLD}
+              initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
+              initialScrollIndex={initialScrollIndex ?? undefined}
+              contentInsetEndAdjustment={contentInsetEndAdjustment}
+              // The explicit zero narrows `isWithinMaintainScrollAtEndThreshold`
+              // (used internally by the library's own content-inset compensation)
+              // to `distanceFromEnd <= 0` rather than its 10%-of-viewport
+              // default. The separate `isAtEnd` calculation owns the 1px edge
+              // tolerance.
+              maintainScrollAtEndThreshold={0}
+              // SIZE is always on: it keeps a detached reader pixel-stable when
+              // content above the viewport changes HEIGHT - a nested chain-open in
+              // find, a row remeasuring above the reader.
+              //
+              // DATA rides the row shape, because the two things it is asked to
+              // tell apart arrive on the same signal. The library treats any row
+              // object it cannot prove equal as a structural data change, and while
+              // that channel is on it arms an MVCP anchor lock on every such pass.
+              // A held lock anchors every pass on one row and leaves new sizes to
+              // an animation frame; until it runs, the patched library only draws
+              // the rows in their new places. A streaming reply hands over a changed
+              // array on every token, well inside the lock's 300ms expiry, so
+              // leaving DATA on would hold that lock for the whole stream.
+              //
+              // The rows themselves distinguish the two: a streaming token changes a
+              // row's CONTENT in place, while an insert, a removal, a move, or a
+              // placeholder replaced by its hydrated row under the same key changes
+              // the row shape - each row's key and kind. Only structural changes
+              // need the data anchor lock, so that channel is on for exactly those
+              // commits.
+              // Content-only passes can still refresh unmeasured height estimates;
+              // patches/@legendapp%2Flist@3.3.4.patch compensates via the SIZE channel,
+              // without the lock, while recalculating positions inline before paint.
+              //
+              // Deliberately NOT `itemsAreEqual`: the library reuses that same
+              // comparator to decide whether a mounted container refreshes its item
+              // data, so calling same-key rows equal would freeze a streaming row's
+              // rendered content in place.
+              maintainVisibleContentPosition={resolveChatTimelineMvcp(
+                keySequenceChanged,
+              )}
+              onItemSizeChanged={handleItemSizeChanged}
+              onItemSizeOscillation={handleItemSizeOscillation}
+              onScroll={handleScroll}
+              onMetricsChange={handleMetricsChange}
+              onViewableItemsChanged={handleViewableItemsChanged}
+              showsVerticalScrollIndicator
+              className={cn(
+                CHAT_TIMELINE_SCROLLER_CLASS,
+                rowsHeld && "invisible",
+                className,
+              )}
+              style={
+                {
+                  "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
+                } as CSSProperties
+              }
+              {...TRANSCRIPT_LAYOUT_PASSIVE}
+              ListHeaderComponent={listHeader}
+              ListFooterComponent={listFooter}
+              onLoad={handleLoad}
+              {...rest}
+            />
+          </TranscriptEndInsetContext>
+        </ChatTimelineRowCtx>
+      </NavigationHighlightStoreContext>
+    </ActivityFoldScope>
   );
 });
 
@@ -1446,6 +1493,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
+      data-steered-after={message.steeredAfterRowId}
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(

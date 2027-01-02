@@ -237,6 +237,16 @@ describe("the room held for a row after the transcript's layout changed", () => 
     expect(reported).toBeGreaterThan(width);
     await unload(mounted, rows, rowId);
     expect(heldHeight()).toBe(`${String(NEW_HEIGHT_PX)}px`);
+    act(() => {
+      mounted.update({
+        messages: rows,
+        transcriptWindow: windowWithout(rows, null),
+      });
+    });
+    await settle();
+    expect(rowOf(rowId)).not.toBeNull();
+    await unload(mounted, rows, rowId);
+    expect(heldHeight()).toBe(`${String(NEW_HEIGHT_PX)}px`);
   });
 
   it("is the new height when the list reports it before the width", async () => {

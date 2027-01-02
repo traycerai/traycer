@@ -1222,6 +1222,8 @@ export interface ChatMessage {
   runState: ChatMessageRunState | null;
   sessionAnchor: ChatSessionAnchor | null;
   steerBadge: ChatMessageSteerBadge | null;
+  /** Only a message actually drawn from a steer block splits this turn. */
+  steeredAfterRowId?: string;
   /**
    * The host's queue item of a person's message that must wait for the
    * running turn to end: held for the next turn, not steered into this one.

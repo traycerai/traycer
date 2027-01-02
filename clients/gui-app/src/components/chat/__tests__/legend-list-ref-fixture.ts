@@ -62,6 +62,12 @@ export function makeUnimplementedListRef(
 ): LegendListRef {
   return {
     cancelPendingScroll: notImplemented,
+    cancelPendingEndScroll() {
+      return this.cancelPendingScroll();
+    },
+    getRowExtent: notImplemented,
+    setRowReserve: notImplemented,
+    recordRowLanding: () => undefined,
     clearCaches: notImplemented,
     flashScrollIndicators: notImplemented,
     getAnimatableRef: () => node,

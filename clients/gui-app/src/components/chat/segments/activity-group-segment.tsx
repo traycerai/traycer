@@ -1,5 +1,6 @@
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { useActivityFold } from "../chat-activity-fold";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
 import { Box, Check, ChevronRight, X, type LucideIcon } from "lucide-react";
@@ -63,6 +64,22 @@ function soleSegmentIsStreaming(group: ActivityGroupModel): boolean {
   return sole.kind === "reasoning" && sole.isStreaming;
 }
 
+// Only a tool window can carry its open height across a steer. Thinking
+// windows follow the group's active state even while a tool fold is pending.
+function useLiveWindow(
+  group: ActivityGroupModel,
+  open: boolean,
+  toolActivity: boolean,
+) {
+  const { attach, shown, closing } = useActivityFold(
+    group.id,
+    group.isActive,
+    !open && toolActivity,
+  );
+  const liveWindowShown = toolActivity ? shown : group.isActive && !open;
+  return { attach, liveWindowShown, closing };
+}
+
 interface ActivityGroupSegmentProps {
   readonly group: ActivityGroupModel;
 }
@@ -111,10 +128,11 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
     },
     [group.id, setOpen],
   );
-  // Computed here rather than inline in the JSX: `jsx-no-leaked-render`
-  // rewrites an inline `&&` into `? … : null`, which is right for children and
-  // wrong for a boolean prop.
-  const liveWindowShown = group.isActive && !open;
+  const { attach, liveWindowShown, closing } = useLiveWindow(
+    group,
+    open,
+    layoutRegion === "toolActivity",
+  );
   // One reasoning block means the group header's thinking clause already IS
   // that block's label, so the block drops its own header rather than repeat
   // it a line lower.
@@ -154,7 +172,10 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // same update that adds a second segment, `shown` goes false while the newly
   // headed reasoning row is on screen for another 300ms - and gating on `shown`
   // there records nothing, so a later shrink strips a header the reader saw.
-  const liveWindowMounted = useLiveActivityWindowMounted(liveWindowShown);
+  const liveWindowMounted = useLiveActivityWindowMounted(
+    liveWindowShown,
+    closing,
+  );
   const childrenShown = open || liveWindowMounted;
   // ...and a nested reasoning header only exists when there is reasoning to
   // head. Command-only groups have no reasoning header to remember.
@@ -221,6 +242,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   return (
     <Collapsible
       data-activity-group=""
+      ref={attach}
       open={open}
       onOpenChange={updateOpen}
       className="text-ui-sm text-muted-foreground"
@@ -288,7 +310,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
           It also cannot expand in place: four line-heights clips a body to
           about one line and pushes the run out of view, so rows in here PROMOTE
           instead - the click opens this group with that row already unfolded. */}
-      <LiveActivityWindow shown={liveWindowShown}>
+      <LiveActivityWindow shown={liveWindowShown} closing={closing}>
         {open ? null : renderChildren(true)}
       </LiveActivityWindow>
       {/* No height cap and no tail pin here, so a streaming reasoning child
