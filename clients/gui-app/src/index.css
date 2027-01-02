@@ -221,14 +221,15 @@
    then separate the open chip from Stop all. Transparent borders stay outside
    the scrolling rows and inside the fitted height. Reserve Stop all, a worker
    and list padding before either border. Touch needs two 44px targets, space
-   under Stop all and room for a second line in the worker's title. */
+   under Stop all and room for a second line in the worker's title. A list
+   drawn outside a dock has no fitted height and takes no borders. */
 @utility dock-worker-clearance {
-  --worker-list-spare: calc(var(--chat-dock-panel-height) - 4.25rem);
+  --worker-list-spare: calc(var(--chat-dock-panel-height, 0px) - 4.25rem);
   --worker-bottom: 1.75rem;
   --worker-top: 0.5rem;
 
   @media (pointer: coarse) {
-    --worker-list-spare: calc(var(--chat-dock-panel-height) - 88px - 3rem);
+    --worker-list-spare: calc(var(--chat-dock-panel-height, 0px) - 88px - 3rem);
     --worker-bottom: max(44px, 2.5rem);
     --worker-top: 0.875rem;
   }
