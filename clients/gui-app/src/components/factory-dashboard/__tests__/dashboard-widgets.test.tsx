@@ -1,3 +1,4 @@
+import "@/components/usage-analytics/__tests__/preload-echarts";
 import { screen, waitFor, within } from "@testing-library/react";
 import type * as EChartsCharts from "echarts/charts";
 import type * as EChartsComponents from "echarts/components";

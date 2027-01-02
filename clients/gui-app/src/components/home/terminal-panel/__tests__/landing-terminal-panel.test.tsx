@@ -3592,19 +3592,13 @@ describe("<LandingTerminalPanel />", () => {
     useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     render(panelUi());
 
-    await waitFor(() => {
-      expect(mocks.browserStreamHostIds).not.toContain("host-c");
-    });
-    expect(
-      screen
-        .getByTestId("landing-browser-tile-browser-c")
-        .getAttribute("data-watched"),
-    ).toBe("false");
-    expect(
-      screen
-        .getByTestId("landing-browser-tile-browser-a")
-        .getAttribute("data-watched"),
-    ).toBe("true");
+    const unwatched = await screen.findByTestId(
+      "landing-browser-tile-browser-c",
+    );
+    const watched = await screen.findByTestId("landing-browser-tile-browser-a");
+    expect(mocks.browserStreamHostIds).not.toContain("host-c");
+    expect(unwatched.getAttribute("data-watched")).toBe("false");
+    expect(watched.getAttribute("data-watched")).toBe("true");
   });
 
   // Phone and web shells have no native browserView. The card is refused
@@ -5048,7 +5042,7 @@ describe("<LandingTerminalPanel />", () => {
       [],
     );
     expect(
-      screen.getByTestId("landing-browser-tile-browser-instance"),
+      await screen.findByTestId("landing-browser-tile-browser-instance"),
     ).toBeTruthy();
     expect(
       screen.queryByTestId("landing-terminal-directory-picker"),
