@@ -1255,6 +1255,8 @@ export function CallController(): ReactNode {
         engine: attempt.engine,
       });
       analytics.live();
+      // The sound watch reports its health once, and may before the wait ends.
+      ensureSpeech();
       conversationRef.current?.begin();
       cardsRef.current?.begin();
       setShellVoiceLive(true);

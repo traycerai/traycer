@@ -3,20 +3,35 @@ import {
   advance,
   appendedTexts,
   botSays,
+  cardActions,
   chat,
   dial,
   endCall,
   engine,
   engines,
   events,
+  hearVoiceWithLevelDetection,
   phase,
+  readingMs,
+  remoteSpeaking,
   say,
   sentTexts,
   sessionNow,
   settle,
   setUpCall,
   tearDownCall,
+  voiceSays,
 } from "./call-controller-harness";
+import {
+  answer,
+  bot,
+  holdRequests,
+  picked,
+  question,
+  questionReading,
+  quiet,
+  soon,
+} from "./call-controller-cards-support";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FIRST_HAND_OVER_DELAY_MS } from "@/lib/voice/call";
@@ -93,5 +108,28 @@ describe("the voice's first text in a session", () => {
     await advance(1);
     expect(appendedTexts()).toEqual(["Tests passed"]);
     expect(first.appendCommentary).not.toHaveBeenCalled();
+  });
+
+  it("takes a spoken answer when the sound watch proved itself inside the wait", async () => {
+    await dial(CALL);
+    await advance(600);
+    // Once only: the app reports the watch's health on the change alone.
+    hearVoiceWithLevelDetection();
+    await advance(FIRST_HAND_OVER_DELAY_MS - 600);
+
+    holdRequests([question("r1")]);
+    await soon();
+    const reading = questionReading("r1");
+    expect(appendedTexts()).toEqual([reading]);
+    remoteSpeaking(true);
+    voiceSays(reading);
+    await advance(readingMs(reading));
+    remoteSpeaking(false);
+    await quiet();
+    await answer("number one", picked(["1"], null, true));
+
+    expect(cardActions(bot())).toMatchObject([
+      { kind: "requestAnswer", requestId: "r1" },
+    ]);
   });
 });
