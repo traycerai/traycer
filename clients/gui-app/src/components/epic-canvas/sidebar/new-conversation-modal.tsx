@@ -670,10 +670,15 @@ function refuseModalCreate(
   sent: NewConversationModalDraftPatch | undefined,
   {
     accountChosen,
+    lifetime,
     onBack,
-  }: { readonly accountChosen: boolean; readonly onBack: () => void },
+  }: {
+    readonly accountChosen: boolean;
+    readonly lifetime: AccountWriteLifetime;
+    readonly onBack: () => void;
+  },
 ): void {
-  if (scope === null) onBack();
+  if (scope === null) applyAccountWrite(lifetime, onBack);
   else
     returnRefusedNewBotMessage(
       scope,
@@ -685,6 +690,7 @@ function refuseModalCreate(
         ...(accountChosen ? {} : { accountFollowsDefault: true as const }),
       },
       sent?.draftId ?? null,
+      lifetime,
       onBack,
     );
   failModalHandoff(handoff);
@@ -2617,6 +2623,7 @@ function ComputerNewConversationModalBody(
             if (response.refusal !== undefined) {
               refuseModalCreate(draftScope, handoff, submittedDraft, {
                 accountChosen: toolbar.accountChosen,
+                lifetime,
                 onBack: () => undefined,
               });
               return;
@@ -2666,6 +2673,7 @@ function ComputerNewConversationModalBody(
               );
               refuseModalCreate(draftScope, handoff, submittedDraft, {
                 accountChosen: toolbar.accountChosen,
+                lifetime,
                 onBack: newOwner ? tellHostOwnerChanged : () => undefined,
               });
             } else failModalHandoff(handoff);

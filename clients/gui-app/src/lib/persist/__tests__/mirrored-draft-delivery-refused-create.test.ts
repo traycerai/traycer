@@ -3,7 +3,8 @@ import {
   OTHER,
   sentNewBot,
 } from "./mirrored-draft-delivery-refused-create.fixture";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { DesktopStateTestBridge } from "./desktop-state-test-bridge";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -240,6 +241,31 @@ it.each([
   },
 );
 
+it.each([
+  { session: "goes on", again: "never", backs: 1 },
+  { session: "ended before the refusal", again: "before", backs: 0 },
+  { session: "ended before the save", again: "after", backs: 0 },
+])(
+  "saves the refused message to Drafts once, and says so only in the session it was sent in: it $session",
+  async ({ again, backs }) => {
+    const o = await sentNewBot(PICKED_AT_SEND);
+    const driver = await o.saveDisplaced();
+    o.typeInBox(OTHER);
+    if (again === "before") await o.signInAgain();
+    o.refuse();
+    if (again === "after") await o.signInAgain();
+    driver.start();
+    await driver.saved;
+    await o.main.flush();
+    await new Promise((done) => setImmediate(done));
+    await o.main.flush();
+
+    expect(o.drafts()).toHaveLength(1);
+    expect(JSON.stringify(o.drafts())).toContain("fix the login bug");
+    expect(o.backs()).toBe(backs);
+  },
+);
+
 it("tells the window that was refused once the account's other window has saved the message to Drafts", async () => {
   const o = await sentNewBot(PICKED_AT_SEND);
   const driver = await o.saveDisplaced();
@@ -272,6 +298,27 @@ it("tells nothing when the person clears the drafts before any window has saved 
   expect(o.mainForgotIt()).toBe(true);
   expect(o.backs()).toBe(0);
   expect(o.drafts()).toEqual([]);
+});
+
+it("tells nothing once main has taken a clear that this window has not heard of", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  const sibling = await o.openSibling();
+  o.typeInBox(OTHER);
+  o.refuse();
+  sibling.start();
+  await vi.waitFor(() => expect(sibling.drafts()).toHaveLength(1));
+  await o.main.flush();
+  const taken = o.main.bridge.currentClearRevision() + 1;
+  const clears = vi
+    .spyOn(DesktopStateTestBridge.prototype, "currentClearRevision")
+    .mockReturnValue(taken);
+  onTestFinished(() => clears.mockRestore());
+  driver.start();
+  await new Promise((done) => setImmediate(done));
+
+  expect(o.mainForgotIt()).toBe(true);
+  expect(o.backs()).toBe(0);
 });
 
 it("tells nothing of a message that turned out to have arrived", async () => {

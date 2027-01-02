@@ -7,7 +7,7 @@ import {
 } from "./mirrored-draft-delivery.fixture";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { FaultyLandingSendsFs } from "./landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
@@ -62,6 +62,17 @@ async function sentNewBot({
     "refused-create",
     sends,
   );
+  const preferences = await import("@/lib/persist/preference-storage");
+  const admitted = () =>
+    vi.waitFor(() =>
+      expect(preferences.installedAccountPreferences()).toBe(target.accountId),
+    );
+  main.setSignedIn(target.accountId, "tester@example.test");
+  preferences.bindAccountPreferences({
+    accountId: target.accountId,
+    legacyEmail: null,
+  });
+  await admitted();
   renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
   const modal = await import("@/stores/epics/new-conversation-modal-store");
   const newBot = modal.useNewConversationModalStore;
@@ -139,6 +150,7 @@ async function sentNewBot({
   };
   const { returnRefusedNewBotMessage } =
     await import("@/lib/epics/returned-new-bot-message");
+  const lifetime = preferences.captureAccountWriteLifetime();
 
   return {
     main,
@@ -173,9 +185,23 @@ async function sentNewBot({
       renderer.port.observeDesktopChatDraftSends(scope, [message.messageId]),
     mainForgotIt: () =>
       renderer.port.readDesktopChatDraftTakes(target.accountId)?.length === 0,
+    /** The same account signs out and in again, in the same window. */
+    signInAgain: async () => {
+      main.setSignedOut();
+      await main.flush();
+      main.setSignedIn(target.accountId, "tester@example.test");
+      await main.flush();
+      await admitted();
+    },
     /** As the modal does on a refusal. */
     refuse: () => {
-      returnRefusedNewBotMessage(scope, message, patch.draftId, onBack);
+      returnRefusedNewBotMessage(
+        scope,
+        message,
+        patch.draftId,
+        lifetime,
+        onBack,
+      );
       useInitialChatHandoffStore
         .getState()
         .markFailedByAction(
