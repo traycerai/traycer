@@ -23,9 +23,10 @@ import {
 } from "@/components/settings/environment/connector-return-broker";
 import { runConnectorOperation } from "@/components/settings/environment/connector-return-operation";
 import {
-  connectFromSettings,
-  openGithubAccounts,
-} from "@/components/settings/environment/unified-connector-connect";
+  useGithubAccountSetup,
+  useSettingsConnect,
+} from "@/components/settings/environment/scoped-connector-context";
+import { openGithubAccounts } from "@/components/settings/environment/unified-connector-connect";
 import {
   githubRefusalLine,
   isAccessDenial,
@@ -194,6 +195,8 @@ export function useGithubConnect(
   connected: (choice: GithubChoice) => void,
 ): GithubConnection {
   const handOver = useHandOverAwaitingBoth();
+  const connectFromSettings = useSettingsConnect();
+  const withSetup = useGithubAccountSetup();
   const rendered = useRenderedConnectorServicesRead(services.answer);
   const viewAllowed = services.isViewAllowed();
   const row =
@@ -367,27 +370,30 @@ export function useGithubConnect(
     held.current = action;
     setOpener(document.activeElement);
     void takeOver(() =>
-      connectFromSettings({
-        cloud,
-        environmentId: read.environmentId,
-        read,
-        name: "GitHub",
-        current: () =>
-          held.current === action && shownStill() && read.accessCurrent(),
-        lifetime: shownStill,
-        needsBots: true,
-        target: {
-          kind: "github",
-          row: press.row,
-          trip,
-          askers,
-          fromList,
+      connectFromSettings(
+        {
+          cloud,
+          environmentId: read.environmentId,
+          read,
+          name: "GitHub",
+          current: () =>
+            held.current === action && shownStill() && read.accessCurrent(),
+          lifetime: shownStill,
+          needsBots: true,
+          target: {
+            kind: "github",
+            row: press.row,
+            trip,
+            askers,
+            fromList,
+          },
+          refused: (code, _serverId, failed) => {
+            if (!failed && shownStill())
+              setNotice({ line: githubRefusalLine(code, {}, null), askers });
+          },
         },
-        refused: (code, _serverId, failed) => {
-          if (!failed && shownStill())
-            setNotice({ line: githubRefusalLine(code, {}, null), askers });
-        },
-      }),
+        undefined,
+      ),
     ).finally(() => {
       if (held.current === action) held.current = null;
     });
@@ -424,9 +430,25 @@ export function useGithubConnect(
     closeGithubAccountList(environmentId, cloud);
     const action = {};
     held.current = action;
-    void takeOver(() =>
-      connectGithubAccountDirectly(read, account, version, askers),
-    ).finally(() => {
+    void takeOver(async () => {
+      const started = await withSetup(
+        read,
+        askers,
+        () => held.current === action && shownStill() && read.accessCurrent(),
+        (origin, waitingForAccount) =>
+          connectGithubAccountDirectly(
+            { ...read, cloud: origin },
+            account,
+            version,
+            waitingForAccount,
+          ),
+      );
+      if (!started && shownStill())
+        setNotice({
+          line: githubRefusalLine("connector_return_unavailable", {}, null),
+          askers,
+        });
+    }).finally(() => {
       if (held.current === action) held.current = null;
     });
   }

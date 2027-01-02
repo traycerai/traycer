@@ -1,3 +1,9 @@
+import { use } from "react";
+import { SandboxPlacementContext } from "./sandbox-placement-context";
+import {
+  environmentLabel,
+  type EnvironmentName,
+} from "@/components/environments/environment-view";
 import { Fragment, useLayoutEffect, type ReactNode, type Ref } from "react";
 import {
   Clock,
@@ -62,6 +68,10 @@ export function SandboxRowMenu(props: {
   readonly name: string;
   /** Heads the menu with the name its actions act on. */
   readonly labelled: boolean;
+  readonly placement?: {
+    readonly home: EnvironmentName;
+    readonly onNewElsewhere: (() => void) | null;
+  };
   readonly busy: boolean;
   readonly groups: readonly SandboxRowMenuGroup[];
   readonly open: boolean;
@@ -69,6 +79,15 @@ export function SandboxRowMenu(props: {
   readonly triggerRef: Ref<HTMLButtonElement>;
 }): ReactNode {
   const { busy, groups, open, onOpenChange, triggerRef } = props;
+  const source = use(SandboxPlacementContext);
+  const placement =
+    props.placement ??
+    (source
+      ? {
+          home: source.home,
+          onNewElsewhere: source.open?.bind(null, props.name) ?? null,
+        }
+      : null);
   const closes = open && (busy || groups.length === 0);
   // For good, so it does not open by itself once there is something to offer.
   useLayoutEffect(() => {
@@ -105,6 +124,20 @@ export function SandboxRowMenu(props: {
           <DropdownMenuLabel className="wrap-anywhere">
             {props.name}
           </DropdownMenuLabel>
+        ) : null}
+        {placement ? (
+          <>
+            <DropdownMenuLabel>
+              Belongs to {environmentLabel(placement.home)}
+            </DropdownMenuLabel>
+            {placement.onNewElsewhere ? (
+              <DropdownMenuItem onSelect={placement.onNewElsewhere}>
+                <Plus />
+                New sandbox in another environment
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuSeparator />
+          </>
         ) : null}
         {groups.map((group, index) => (
           <Fragment key={group[0].item}>

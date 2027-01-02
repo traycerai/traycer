@@ -29,7 +29,9 @@ export function SecretRowReplaceForm(props: {
   /** Locked through every write on the row, this one included. */
   readonly locked: boolean;
   readonly problem: string | null;
-  readonly audience: SecretAudience;
+  readonly audience:
+    | SecretAudience
+    | { readonly environmentChoices: ReactNode };
   readonly onClearProblem: () => void;
   readonly onReplace: (value: string, expectedVersionId: string) => void;
   readonly onCancel: () => void;
@@ -63,7 +65,11 @@ export function SecretRowReplaceForm(props: {
       {...pendingFocusProps(props.isPending)}
       data-testid="secret-row-replace-form"
     >
+      {typeof props.audience === "object" && props.audience.environmentChoices}
       <SecretValueField
+        placeholder={
+          typeof props.audience === "object" ? "Paste the new value" : undefined
+        }
         ref={undefined}
         id={inputId}
         className="flex min-w-0 flex-1 basis-1/2 flex-col gap-1.5 sm:max-w-120"
@@ -101,7 +107,9 @@ export function SecretRowReplaceForm(props: {
           {props.anyway ? SECRET_REPLACE_ANYWAY_LABEL : "Save"}
         </SecretsFormSubmit>
       </div>
-      <SecretComputersCustodyLine audience={props.audience} />
+      {typeof props.audience === "string" && (
+        <SecretComputersCustodyLine audience={props.audience} />
+      )}
       {props.problem === null ? null : (
         <p
           id={problemId}

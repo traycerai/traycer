@@ -17,6 +17,7 @@ import {
   configurationShellValueSchema,
   configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
+import { useScopedVariableSave } from "./use-scoped-variable-save";
 import { useConfigurationSource } from "./configuration-source";
 
 export interface ConfigurationItemWrite {
@@ -305,6 +306,51 @@ function reconciliation(
   return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
 }
 
+function useSubmitItem() {
+  const { put, remove, armOrigin } = useConfigurationItemMutations();
+  const saveVariable = useScopedVariableSave();
+  return async (
+    environmentId: string,
+    {
+      write,
+      revision,
+    }: { write: ConfigurationItemWrite; revision: number | null },
+    key: string,
+    origin: EnvironmentCloud | null,
+  ): Promise<
+    EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal
+  > => {
+    const request = {
+      environmentId,
+      kind: write.kind,
+      key,
+      os: write.os,
+      revision,
+    };
+    const route =
+      saveVariable &&
+      write.action === "put" &&
+      write.kind !== "shell" &&
+      write.original
+        ? await saveVariable(write, key, revision, origin)
+        : null;
+    // A scoped receipt identifies the operation. The editor reconciles it
+    // against a newer configuration read without guessing a row revision.
+    if (route?.kind === "saved")
+      return { outcome: "saved", revision: null, refusedAt: null };
+    armOrigin(route?.cloud ?? origin);
+    if (write.action === "remove")
+      return removeRefusal(await remove.mutateAsync(request));
+    const result = await put.mutateAsync({
+      ...request,
+      value: write.value,
+      from: null,
+    });
+    if (route) await route.refresh();
+    return result;
+  };
+}
+
 /** Submitted drafts survive reads; accepted receipts release only after authoritative readback. */
 export function useConfigurationItemWrites(
   query: ItemsRead,
@@ -312,7 +358,7 @@ export function useConfigurationItemWrites(
 ): ConfigurationItemWrites {
   const source = useConfigurationSource();
   const scope = source.kind === "pool" ? source.environmentId : null;
-  const { put, remove, armOrigin } = useConfigurationItemMutations();
+  const submit = useSubmitItem();
   const [state, setState] = useState<ItemWriteState>({
     scope,
     pending: null,
@@ -469,25 +515,15 @@ export function useConfigurationItemWrites(
       failure: null,
       drafts: submitDraft(current.drafts, write, revision),
     }));
-    const request = {
-      environmentId: source.environmentId,
-      kind: write.kind,
-      key: requestKey,
-      os: write.os,
-      revision,
-    };
     let result: EnvironmentConfigurationItemWriteResponse &
       ConfigurationItemPutRefusal;
     try {
-      armOrigin(trigger === "unmount" ? typedOn : null);
-      result =
-        write.action === "put"
-          ? await put.mutateAsync({
-              ...request,
-              value: write.value,
-              from: null,
-            })
-          : removeRefusal(await remove.mutateAsync(request));
+      result = await submit(
+        source.environmentId,
+        basis,
+        requestKey,
+        trigger === "unmount" ? typedOn : null,
+      );
     } catch (error) {
       const failure = writeFailure(write, error);
       setState((current) =>

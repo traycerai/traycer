@@ -1,6 +1,8 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createPageQueryClient } from "./page-query-client";
-import type { ReactElement } from "react";
+import { CurrentDraftTarget } from "@/components/environments/draft-destination";
+import { TaskDestination } from "@/components/environments/task-destination";
+import { useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
@@ -31,6 +33,48 @@ const HOSTS = [
     }),
   ),
 ];
+
+function DraftPicker() {
+  const [side, choose] = useState("East");
+  const choices = ["East", "West"].map(
+    (id) =>
+      ({
+        id,
+        name: "Production North America " + id,
+        owner: "platform-engineering",
+        ownerId: "platform",
+        isDefault: false,
+        ownerCount: 3,
+        personal: false,
+        everyone: true,
+        role: "Editor",
+        generation: "1",
+        capabilities: ["createWork"],
+      }) as const,
+  );
+  const home = choices[side === "East" ? 0 : 1];
+  return (
+    <CurrentDraftTarget
+      value={{
+        choices,
+        choose,
+        preview: {
+          home,
+          computer: "",
+          payer: null,
+          previous: null,
+          readers: "everyone",
+          sandbox: null,
+          refusal: null,
+        },
+      }}
+    >
+      <main className="flex w-full flex-wrap items-center gap-2 overflow-hidden p-3">
+        <TaskDestination disabled={false} />
+      </main>
+    </CurrentDraftTarget>
+  );
+}
 
 /**
  * The composer's host chip with a shortlist, the browse row and the whole
@@ -115,6 +159,10 @@ if (root === null) {
 }
 createRoot(root).render(
   <QueryClientProvider client={createPageQueryClient()}>
-    <Fixture />
+    {new URLSearchParams(window.location.search).has("destination") ? (
+      <DraftPicker />
+    ) : (
+      <Fixture />
+    )}
   </QueryClientProvider>,
 );

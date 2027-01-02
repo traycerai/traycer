@@ -7,7 +7,7 @@ import {
   historyRowProvenanceLabel,
 } from "@/components/epics/history-row-provenance";
 import { HistoryRowStatusSlot } from "@/components/epics/history-row-status-slot";
-import { TeamTaskChip } from "@/components/epics/team-task-chip";
+import { TaskHomeChip } from "@/components/epics/team-task-chip";
 import { HistoryImportedStatus } from "@/components/organization/organization-metadata";
 import { Badge } from "@/components/ui/badge";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -67,7 +67,7 @@ export function HistoryRowMarks(props: {
           Open
         </Badge>
       ) : null}
-      {teamId === null ? null : <TeamTaskChip teamId={teamId} />}
+      <TaskHomeChip taskId={item.epicId} teamId={teamId} />
       {item.ownership === "shared" && teamId === null ? (
         <HistoryRowShared item={item} reached={props.reached} />
       ) : null}

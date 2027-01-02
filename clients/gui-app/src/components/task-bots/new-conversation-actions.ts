@@ -1,3 +1,5 @@
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
@@ -51,6 +53,7 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
  */
 interface NewTaskTarget {
   readonly navigate: UseNavigateResult<string>;
+  readonly suggest?: (draftId: string, taskId: string) => void;
 }
 
 const useNewTaskTargetStore = create<{
@@ -111,7 +114,18 @@ export function startNewTask(options: NewTaskOptions): void {
     openIntroDraftWithText(target.navigate, options.text, null);
     return;
   }
-  openIntroDraft(target.navigate, { replace: options.replace });
+  const focused = selectHostFocusedRef(useTabsStore.getState());
+  const taskId =
+    focused?.kind === "epic"
+      ? useEpicCanvasStore.getState().tabsById[focused.id]?.epicId
+      : null;
+  openIntroDraft(target.navigate, {
+    replace: options.replace,
+    onCreated:
+      taskId && target.suggest
+        ? (id) => target.suggest?.(id, taskId)
+        : undefined,
+  });
 }
 
 // A window landing on a new draft from outside these controls (the window

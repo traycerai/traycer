@@ -155,29 +155,53 @@ export interface SandboxDefaultsEnvironment {
 export function useSandboxDefaultsEnvironments(
   enabled: boolean,
 ): ReadonlyMap<string, SandboxDefaultsEnvironment> {
-  const list = useEnvironmentListQuery(enabled);
+  const directory = useAuthStore((state) => state.contextMetadata?.directory);
+  const scoped = !!directory;
+  const list = useEnvironmentListQuery(enabled && !scoped);
   const listFailed = list.isError;
-  return useMemo(
-    () =>
-      new Map(
-        (list.data?.environments ?? []).map(
-          (descriptor: EnvironmentDescriptorV11) => {
-            return [
-              descriptor.ownerKind === "user" ? "personal" : descriptor.ownerId,
-              {
-                environmentId: descriptor.environmentId,
-                // A failed re-read makes a team role unknown, whatever an earlier answer said.
-                role:
-                  listFailed && descriptor.ownerKind === "organization"
-                    ? null
-                    : configurationRoleOf(descriptor),
-              },
-            ];
-          },
-        ),
+  return useMemo(() => {
+    if (scoped) {
+      const mappings = new Map<string, SandboxDefaultsEnvironment>();
+      if (!enabled || directory.nextCursor !== null) return mappings;
+      for (const entry of directory.authorized) {
+        if (
+          !entry.capabilities.includes("read") ||
+          !entry.capabilities.includes("readSettings")
+        )
+          continue;
+        const value: SandboxDefaultsEnvironment = {
+          environmentId: entry.environmentId,
+          role: entry.capabilities.includes("changeSettings")
+            ? "editor"
+            : "viewer",
+        };
+        mappings.set(entry.environmentId, value);
+        if (entry.isDefault)
+          mappings.set(
+            entry.owner.kind === "personal" ? "personal" : entry.owner.teamId,
+            value,
+          );
+      }
+      return mappings;
+    }
+    return new Map(
+      (list.data?.environments ?? []).map(
+        (descriptor: EnvironmentDescriptorV11) => {
+          return [
+            descriptor.ownerKind === "user" ? "personal" : descriptor.ownerId,
+            {
+              environmentId: descriptor.environmentId,
+              // A failed re-read makes a team role unknown, whatever an earlier answer said.
+              role:
+                listFailed && descriptor.ownerKind === "organization"
+                  ? null
+                  : configurationRoleOf(descriptor),
+            },
+          ];
+        },
       ),
-    [list.data, listFailed],
-  );
+    );
+  }, [list.data, listFailed, enabled, scoped, directory]);
 }
 
 /**

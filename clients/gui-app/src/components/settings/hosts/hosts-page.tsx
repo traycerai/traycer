@@ -1,3 +1,5 @@
+import { SettingsDirectoryContext } from "../environments/settings-picker-context";
+import { environmentLabel } from "@/components/environments/environment-view";
 import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { ClaimJoining } from "@/components/settings/team/claim-placement-row";
 import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
@@ -7,6 +9,7 @@ import {
 } from "@/stores/settings/one-plan-move-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -292,13 +295,24 @@ function shouldShowHostsListPane(
   );
 }
 
+function useHostsPageName(environmentId: string | null) {
+  const selected = use(SettingsDirectoryContext)?.selected;
+  const name = useConfigurationName();
+  return selected &&
+    selected.id === environmentId &&
+    !selected.personal &&
+    selected.capabilities.includes("read")
+    ? environmentLabel(selected)
+    : name;
+}
+
 function useHostsPageInventory(
   scope: SettingsHostScope,
 ): HostsPageInventoryData {
   const pick = useEnvironmentPick();
   const configSource = useConfigurationSource();
   const configEnvId = useConfigurationEnvironmentId();
-  const configName = useConfigurationName();
+  const configName = useHostsPageName(configEnvId);
   const canEdit = useCanEditConfiguration();
 
   const globalScope = useHostScopeFor(WINDOW_HOST_SELECTION);

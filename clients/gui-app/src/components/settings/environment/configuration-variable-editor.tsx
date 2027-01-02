@@ -1,3 +1,4 @@
+import { VariableSharing } from "./scoped-variable";
 import { useState, type ReactNode } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
@@ -199,7 +200,12 @@ export function ConfigurationVariableEditor(
         ]),
         renderDetails: (entry) => {
           const item = findItem(entry);
-          return item === null ? null : props.renderDetails(item);
+          return item === null ? null : (
+            <>
+              {props.renderDetails(item)}
+              <VariableSharing entry={item} />
+            </>
+          );
         },
         onCommit: (original, key, value) => {
           const write = makeWrite(original, key, value, "put");

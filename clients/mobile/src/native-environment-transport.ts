@@ -1,3 +1,4 @@
+import { SCOPED_METHODS_RESPONSE_HEADER } from "@traycer/protocol/auth/user-record-negotiation";
 import { Capacitor, CapacitorHttp, type HttpResponse } from "@capacitor/core";
 import { addBreadcrumb, type SeverityLevel } from "@sentry/browser";
 import {
@@ -30,7 +31,14 @@ export const nativeEnvironmentTransport: EnvironmentTransport = async (
   const overCap =
     !success &&
     new TextEncoder().encode(text).byteLength > MAX_FAILURE_BODY_BYTES;
-  return { status: answer.status, text: overCap ? null : text };
+  const methods = Object.entries(answer.headers).find(
+    ([key]) => key.toLowerCase() === SCOPED_METHODS_RESPONSE_HEADER,
+  )?.[1];
+  return {
+    status: answer.status,
+    text: overCap ? null : text,
+    ...(methods ? { scopedMethods: methods } : {}),
+  };
 };
 
 /**

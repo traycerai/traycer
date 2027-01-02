@@ -1,3 +1,6 @@
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
@@ -64,6 +67,8 @@ import {
   TEAM_TEST_VIEWER,
   mountSignedInTeamPage,
   poolSource,
+  personalPoolSource,
+  teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
@@ -474,4 +479,85 @@ describe("after Disconnect", () => {
 
     expect(await keptRow()).toBeTruthy();
   });
+});
+
+it("keeps the released Slack Disconnect for a sole Personal Default even with inventory", async () => {
+  negotiateMethods(ALL_METHODS);
+  const owner = { kind: "personal", userId: TEAM_TEST_VIEWER };
+  const { environmentId } = directory.authorized[0];
+  const capabilities = [
+    "read",
+    "readSettings",
+    "changeSettings",
+    "shareInto",
+    "shareFrom",
+    "disconnectHere",
+    "retireEverywhere",
+  ];
+  const source = personalPoolSource();
+  if (source.kind !== "pool") throw new Error("Expected Personal in the cloud");
+  const harness = mountSignedInTeamPage(
+    { ...source, environmentId },
+    handlers({ servers: () => [], hostServers: [] }),
+  );
+  await teamPageSignedIn();
+  useAuthStore.setState({
+    contextMetadata: {
+      userId: TEAM_TEST_VIEWER,
+      username: TEAM_TEST_VIEWER,
+      directory: directoryPageSchema.parse({
+        authorized: [
+          {
+            ...directory.authorized[0],
+            owner,
+            audience: "personal",
+            role: "owner",
+            capabilities,
+          },
+        ],
+        owners: [
+          {
+            ...directory.owners[0],
+            owner,
+            total: 1,
+            seatId: null,
+            capabilities,
+          },
+        ],
+        nextCursor: null,
+      }),
+      scopedMethods: new Map(
+        ["inventory", "setup", "callback", "changeScope", "retire"].map(
+          (method) =>
+            ["scoped.connector." + method, { major: 1, minor: 0 }] as const,
+        ),
+      ),
+    },
+  });
+  const services = CONNECTOR_SERVICES_PATH.replace("env-a", environmentId);
+  let connected = true;
+  harness.cloudResponses.set("GET " + services, () => ({
+    status: 200,
+    text: JSON.stringify({
+      connectors: [connected ? slackOn() : SLACK_OFF],
+    }).replaceAll("env-a", environmentId),
+  }));
+  harness.cloudResponses.set("GET " + services + "/slack", () => ({
+    status: 200,
+    text: JSON.stringify(QUIET),
+  }));
+  harness.cloudResponses.set("POST " + services + "/slack/disconnect", () => {
+    connected = false;
+    return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+  });
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  await rowSaying("Connected · Acme");
+  await settled(harness);
+  expect(
+    screen.queryByText(/Who gets it|Remove here|Disconnect everywhere/),
+  ).toBeNull();
+  await press("Slack", "Disconnect");
+  confirmDisconnect();
+  await settled(harness);
+  expect(connected).toBe(false);
 });

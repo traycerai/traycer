@@ -40,9 +40,19 @@ import {
 
 /** Changing the configuration previews its defaults. Only the New button stages it. */
 export function HostSwitcherNewSandbox(props: {
-  readonly composer: HostSwitcherComposerMode;
+  readonly composer: Pick<
+    HostSwitcherComposerMode,
+    | "newRows"
+    | "onPickNew"
+    | "onOpenShape"
+    | "rememberedConfigurationKey"
+    | "stagedConfigurationKey"
+    | "stagedBusy"
+    | "pickMode"
+  >;
   readonly disabled: boolean;
   readonly onDismiss: () => void;
+  readonly keepOpenOnShape?: boolean;
 }): ReactNode {
   const { composer } = props;
   useRefreshPickerBalances();
@@ -144,7 +154,7 @@ export function HostSwitcherNewSandbox(props: {
           disabled={props.disabled || row.disabled || composer.stagedBusy}
           onClick={() => {
             if (!accountWriteLifetimeCurrent(lifetime)) return;
-            props.onDismiss();
+            if (!props.keepOpenOnShape) props.onDismiss();
             composer.onOpenShape(row.configurationKey);
           }}
         >

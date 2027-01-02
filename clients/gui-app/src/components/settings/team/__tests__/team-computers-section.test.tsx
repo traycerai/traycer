@@ -1,3 +1,6 @@
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import { taskMoveSchema } from "@traycer/protocol/environment/operation-codecs";
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
 import {
   act,
   cleanup,
@@ -386,6 +389,93 @@ describe("TeamComputersSection", () => {
         .slice(refreshedRead)
         .every((bearer) => bearer === "Bearer token-a2"),
     ).toBe(true);
+  });
+
+  it("binds attended and unattended installation to the selected environment and retires the dialog when access is lost", async () => {
+    const { harness } = mountSection(ENVIRONMENT_ID, "owner", "acme");
+    const mint = vi
+      .spyOn(harness.auth, "mintTeamComputerInstallToken")
+      .mockResolvedValue({
+        kind: "ok",
+        token: "one-time-value",
+        environmentId: ENVIRONMENT_ID,
+        expiresAt: Date.now() + 60000,
+      });
+    const { source } = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+    const owner = { kind: "team" as const, teamId: "team-" + ENVIRONMENT_ID };
+    const page: DirectoryPage = {
+      nextCursor: null,
+      owners: [
+        {
+          owner,
+          directoryRevision: source.directoryRevision,
+          total: 2,
+          seatId: "seat",
+          capabilities: [],
+        },
+      ],
+      authorized: [
+        {
+          ...source,
+          environmentId: ENVIRONMENT_ID,
+          owner,
+          name: "Production",
+          audience: "chosen",
+          role: "editor",
+          isDefault: false,
+          orderKey: "2",
+          capabilities: ["read", "useComputer", "installComputer"],
+        },
+      ],
+    };
+    const metadata = {
+      userId: CURRENT_USER,
+      username: CURRENT_USER,
+      scopedMethods: new Map([["scoped.host.install", { major: 1, minor: 0 }]]),
+    };
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { ...metadata, directory: page },
+      }),
+    );
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Add a computer" }),
+    );
+    expect(screen.getByTestId("team-computers-add-command").textContent).toBe(
+      "traycer host install --environment env-a",
+    );
+    expect(screen.queryByText(/Already installed/)).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Create install token" }),
+    );
+    await screen.findByText("one-time-value");
+    expect(mint).toHaveBeenCalledWith(ENVIRONMENT_ID);
+    expect(
+      screen.getByText(
+        "traycer host install --team 'env-a' < install-token.txt",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Get-Content install-token.txt | traycer host install --team 'env-a'",
+      ),
+    ).toBeTruthy();
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: {
+          ...metadata,
+          directory: {
+            ...page,
+            authorized: [
+              { ...page.authorized[0], capabilities: ["read", "useComputer"] },
+            ],
+          },
+        },
+      }),
+    );
+    expect(screen.queryByText("one-time-value")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a computer" })).toBeNull();
   });
 
   it("prints install and use commands with the team's provider handle", async () => {

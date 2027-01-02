@@ -1,3 +1,4 @@
+import { environmentKeySchema } from "@traycer/protocol/environment/directory";
 import {
   accountContextSchema,
   type AccountContext,
@@ -75,12 +76,15 @@ export function parseStagedTarget(value: unknown): StagedSandboxTarget | null {
     };
   }
   if (value.kind !== "new") return null;
+  const id = environmentKeySchema.optional().safeParse(value.environmentId);
+  if (!id.success) return null;
   const shape = parseShape(value.shape);
   if (shape === null) return null;
   const account = accountContextSchema.optional().safeParse(value.account);
   if (!account.success) return null;
   return {
     kind: "new",
+    ...(id.data === undefined ? {} : { environmentId: id.data }),
     configuration,
     shape,
     name: value.name,

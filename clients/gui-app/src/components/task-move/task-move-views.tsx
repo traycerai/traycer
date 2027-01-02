@@ -327,8 +327,14 @@ function directFooterNote(overview: MoveOverview | null): string | null {
   return null;
 }
 
-function ComputerSelectRow(props: {
-  readonly overview: MoveOverview;
+export function ComputerSelectRow(props: {
+  readonly disabled?: boolean;
+  readonly overview: Pick<
+    MoveOverview,
+    "targetOptions" | "noTargetLabel" | "computerSub"
+  > & {
+    readonly target: { readonly hostId: string } | null;
+  };
   readonly onPickTarget: (hostId: string) => void;
 }): ReactNode {
   const { overview } = props;
@@ -342,7 +348,7 @@ function ComputerSelectRow(props: {
     <OverviewRow label="Computer" action={null}>
       <Select
         value={overview.target?.hostId ?? ""}
-        disabled={overview.targetOptions.length === 0}
+        disabled={props.disabled || overview.targetOptions.length === 0}
         onValueChange={props.onPickTarget}
       >
         <SelectTrigger
@@ -1131,7 +1137,7 @@ export function LabelledControl(props: {
   );
 }
 
-function OverviewRow(props: {
+export function OverviewRow(props: {
   readonly label: string;
   readonly action: ReactNode;
   readonly children: ReactNode;
@@ -1158,7 +1164,7 @@ function SubRow(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function Sub(props: {
+export function Sub(props: {
   readonly children: ReactNode;
   readonly className?: string;
 }): ReactNode {

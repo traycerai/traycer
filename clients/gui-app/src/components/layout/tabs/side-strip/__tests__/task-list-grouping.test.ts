@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   groupTaskList,
+  groupInputInEnvironment,
   mergeVisibleSectionOrder,
   orderSections,
   reorderGlobalCloudPinsForSection,
@@ -134,6 +135,66 @@ describe("kind", () => {
 });
 
 describe("environment", () => {
+  it("keeps siblings distinct and assigns legacy team grants to Default only", () => {
+    const [personal, team] = ALL;
+    const side = {
+      ...personal,
+      id: "side",
+      directoryId: "side",
+      label: "Personal / Side project",
+      homeKind: "named" as const,
+    };
+    const environments = [
+      {
+        ...team,
+        id: "prod",
+        directoryId: "prod",
+        label: "Acme / Production",
+        homeKind: "named" as const,
+      },
+      { ...team, label: "Acme / Default", homeKind: "default" as const },
+      side,
+    ];
+    const rows = [
+      row("sibling", { ownerEnvironmentId: "prod" }),
+      row("old", {
+        accessType: "organization",
+        organizationId: TEAM.ownerId,
+        permissionUserId: undefined,
+      }),
+    ];
+    const model = groupTaskList({
+      environments,
+      viewerId: VIEWER,
+      groupBy: "environment",
+      rows,
+    });
+    expect(layout(model.sections)).toEqual([
+      ["prod", "Acme / Production", ["sibling"]],
+      [TEAM.environmentId, "Acme / Default", ["old"]],
+      ["side", "Personal / Side project", []],
+    ]);
+    const tab = groupInputInEnvironment({
+      id: "tab",
+      title: "Tab",
+      kind: "task",
+      environment: side,
+      viewerId: VIEWER,
+      draft: false,
+    });
+    const withTab = groupTaskList({
+      environments,
+      viewerId: VIEWER,
+      groupBy: "environment",
+      rows: [...rows, tab],
+    });
+    expect(layout(withTab.sections).at(-1)).toEqual([
+      "side",
+      "Personal / Side project",
+      ["tab"],
+    ]);
+  });
+
   const rows = [
     shared("s1"),
     inTeam("t1", VIEWER),

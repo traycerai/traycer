@@ -871,3 +871,33 @@ for (const width of [390, 1280]) {
     await expect(info).not.toContainText(/Reported reachable|Unavailable/);
   });
 }
+
+test("the selected destination shows its distinguishing suffix at 320px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(fixture("host-picker-composer-footer") + "?destination");
+  const trigger = page.getByTestId("task-destination");
+  for (const side of ["East", "West"]) {
+    const name = "platform-engineering / Production North America " + side;
+    if (side === "West") {
+      await trigger.click();
+      await page.getByRole("menuitem", { name }).click();
+    }
+    await expect(trigger).toHaveAccessibleName(name);
+    const fits = await trigger.evaluate(async (node) => {
+      await document.fonts.ready;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      return (
+        text.left >= Math.max(0, box.left) &&
+        text.right <= Math.min(innerWidth, box.right) &&
+        text.top >= box.top &&
+        text.bottom <= box.bottom
+      );
+    });
+    expect(fits).toBe(true);
+  }
+});
