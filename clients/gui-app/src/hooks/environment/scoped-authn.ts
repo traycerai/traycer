@@ -1,4 +1,5 @@
 import type {
+  DiscoveryAction,
   EnvironmentCreate,
   EnvironmentCreateDraft,
   StatusRequest,
@@ -100,6 +101,8 @@ export async function scopedAuthn<T>(
         method:
           | "scoped.environment.counts"
           | "scoped.host.directory"
+          | "scoped.directory.discovery"
+          | "scoped.credit.usage"
           | "scoped.environment.members";
         payload?: never;
       }
@@ -108,6 +111,10 @@ export async function scopedAuthn<T>(
         payload: EnvironmentCreateDraft;
       }
     | { method: "scoped.environment.create"; payload: EnvironmentCreate }
+    | {
+        method: "scoped.credit.policy";
+        payload: Extract<DiscoveryAction, { kind: "setSpendLimit" }>;
+      }
     | { method: "scoped.operation.status"; payload: StatusRequest }
   ),
 ): Promise<T> {
