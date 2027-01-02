@@ -345,10 +345,12 @@ export async function followSignInDirectory(
     if (typeof result === "string" || abort.signal.aborted) return identity;
     const directory = result.user.environments.directory;
     if (directory?.nextCursor !== null) return identity;
-    const { user } = identity;
+    // A restart can change team subscriptions and advertised methods together.
+    // Keep the first credential verdict, but take all directory facts from one read.
     return {
       ...identity,
-      user: { ...user, environments: { ...user.environments, directory } },
+      user: result.user,
+      scopedMethods: result.scopedMethods ?? new Map(),
     };
   } catch {
     return identity;

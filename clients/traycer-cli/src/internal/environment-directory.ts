@@ -173,7 +173,11 @@ export async function openDirectory(): Promise<EnvironmentSession> {
   const user = readSignInDirectory(identity.user);
   if (!user || user.user.id !== auth.userId) throw unavailable();
   const directory = user.environments.directory;
-  if (!directory) throw unsupported("scoped.directory.list");
+  if (!directory) {
+    if (identity.scopedMethods?.has("scoped.directory.list"))
+      throw unavailable();
+    throw unsupported("scoped.directory.list");
+  }
   const viewer = {
     personId: user.user.id,
     seatId: null,
@@ -233,31 +237,29 @@ export async function discover(session: EnvironmentSession): Promise<void> {
       if (seen.has(environmentId)) throw unavailable();
       seen.add(environmentId);
       const prior = byId.get(environmentId);
-      if (prior) {
-        if (!sameOwner(owner, prior.owner) || prior.name !== name)
-          throw unavailable();
-        prior.discovery = discovery;
-      } else {
-        if (
-          !capabilities.includes("discover") &&
-          !capabilities.includes("askToJoin") &&
-          !capabilities.includes("readSpendSummary")
-        )
-          continue;
-        const row = {
-          name,
-          owner,
-          environmentId,
-          capabilities,
-          label: ownerLabel(session, owner) + " / " + name,
-          entry: null,
-          discovery,
-        };
-        session.rows.push(row);
-        byId.set(environmentId, row);
+      if (prior && !sameOwner(owner, prior.owner)) throw unavailable();
+      // Discovery is newer than the membership snapshot. An outside row
+      // must never inherit its predecessor's role, revisions or permissions.
+      if (
+        !capabilities.includes("discover") &&
+        !capabilities.includes("askToJoin") &&
+        !capabilities.includes("readSpendSummary")
+      ) {
+        byId.delete(environmentId);
+        continue;
       }
+      byId.set(environmentId, {
+        name,
+        owner,
+        environmentId,
+        capabilities,
+        label: ownerLabel(session, owner) + " / " + name,
+        entry: null,
+        discovery,
+      });
     }
   }
+  session.rows = [...byId.values()];
 }
 
 export function resolveEnvironment(

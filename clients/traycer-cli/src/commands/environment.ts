@@ -129,7 +129,7 @@ async function hostInventory(session: EnvironmentSession) {
   const inventory = await request(
     session,
     "scoped.host.directory",
-    "api/v3/hosts?include=sandboxState",
+    "api/v3/hosts?include=sandboxState,owner",
     hostListResponseSchema,
   );
   return new Map(inventory.hosts.map((host) => [host.hostId, host]));
@@ -140,15 +140,14 @@ async function listHosts(
   row: EnvironmentRow,
 ): Promise<CommandResult> {
   const bindings = await placements(session, row);
-  const byId = await hostInventory(session);
+  const byId = bindings.length ? await hostInventory(session) : null;
   const hosts = bindings.map(({ hostId, environmentId }) => {
-    const host = byId.get(hostId);
-    if (!host) throw unavailable();
+    const host = byId?.get(hostId);
     return {
       hostId,
       environmentId,
-      name: host.displayName ?? hostId,
-      status: host.status.connectivity,
+      name: host?.displayName ?? hostId,
+      status: host?.status.connectivity ?? "unknown",
     };
   });
   return {
