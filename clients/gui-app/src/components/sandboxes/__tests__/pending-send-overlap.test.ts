@@ -27,6 +27,11 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { STAGED_TAKING_LONGER_MS } from "@/lib/sandboxes/staged-sandbox-run";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 function mountWatch() {
   const { result } = renderHook(useHostBinding);
@@ -212,7 +217,8 @@ it.each(scenarios)(
     const record = (event: string) => {
       trace.set(event, Date.now() - start);
     };
-    const { subscribe } = publishedTask("epic-1", "user-1");
+    const originHostId = "origin";
+    const { subscribe } = publishedTask("epic-1", "user-1", originHostId);
     const { dials, openedDuringSetup } = destinationConnection(
       record,
       () => subscribe.mock.calls.length === 1,
@@ -231,7 +237,25 @@ it.each(scenarios)(
       return push(...calls);
     });
     record("Send");
-    sendFromTaskComposer(surface);
+    act(() => {
+      // Landing sends name the computer that created this task.
+      const handed = handLandingSandboxSend({
+        fromSurfaceKey: surface,
+        epicId: "epic-1",
+        taskHostId: originHostId,
+        content: MESSAGE_CONTENT,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        now: Date.now(),
+        landingMode: "browser",
+        desktopSource: null,
+        refused: () => {
+          throw new Error("Unexpected refused landing handoff");
+        },
+      });
+      if (handed === null) throw new Error("Expected a landing handoff");
+      handed.confirm();
+    });
     // Let mounted observers render between control-plane and host events.
     while (Date.now() - start < 7500 && mocks.createChatCalls.length === 0) {
       await act(async () => {

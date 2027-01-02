@@ -104,7 +104,7 @@ async function pressWithFile(holdSave: boolean, read: "success" | "failure") {
       },
     ],
     prepareDraft: async (created) => {
-      publishedTask(EPIC, USER);
+      publishedTask(EPIC, USER, HOST);
       await drafts.editChatDraft(created, {
         content: withFile("send it"),
         files: [

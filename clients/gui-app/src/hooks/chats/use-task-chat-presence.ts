@@ -1,10 +1,12 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   archivedChatPagesMatchRequest,
   type ArchivedChatGroup,
   type ArchivedChatPagesResponse,
 } from "@traycer/protocol/host/epic/archived-chat-pages";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostBinding } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { useArchiveWindowRefresh } from "@/hooks/chats/use-archive-window-refresh";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -23,11 +25,16 @@ export function useArchivedChatCounts(args: {
   readonly groups: ArchivedChatGroup[];
   readonly enabled: boolean;
 }) {
-  const client = useHostClientForHostId(args.hostId);
-  const requestUserId = useRequestContextUserId(client);
+  const binding = useHostBinding();
   const supported = useHostMethodSupport(args.hostId, METHOD);
+  const hostId = args.enabled && supported === true ? args.hostId : null;
+  const client = useMemo(
+    () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),
+    [binding, hostId],
+  );
+  const requestUserId = useRequestContextUserId(client);
   return useArchiveWindowRefresh({
-    client: args.hostId === null ? null : client,
+    client,
     cacheKeyIdentity: [args.viewerId],
     params: {
       kind: "counts",
@@ -49,15 +56,16 @@ export function useArchivedChatCounts(args: {
 function membershipOf(state: OpenEpicState | undefined) {
   if (!state?.snapshotLoaded || state.accessLost || state.epicDeleted)
     return "unknown";
-  const { allIds, byId } = state.chats;
-  if (allIds.some((id) => byId[id]?.archivedAt === null)) return "unarchived";
+  // Any admitted held row proves presence, even on a peer that can page
+  // archives. The distinction matters only when the snapshot holds no rows.
+  if (state.chats.allIds.length > 0) return "present";
   if (
     !state.chatRecordListAuthoritative ||
     state.chatRecordListFailed ||
     state.chatRecordListCycle !== state.statusCycle
   )
-    return "unknown";
-  return allIds.length > 0 ? "archived" : "none";
+    return "snapshot-empty";
+  return "list-empty";
 }
 
 /** Presence for display. An empty result can omit archived artifact chats. */
@@ -65,15 +73,17 @@ export function useTaskChatPresence(
   epicId: string,
   enabled: boolean,
 ): "present" | "empty" | "unknown" {
+  const scoped = useMaybeOpenEpicHandle();
   const registry = getOpenEpicRegistry();
   const subscribe = useCallback(
     (listener: () => void) =>
       enabled ? registry.subscribe(listener) : noSubscription(),
     [registry, enabled],
   );
-  const handle = useSyncExternalStore(subscribe, () =>
+  const registered = useSyncExternalStore(subscribe, () =>
     enabled ? registry.peek(epicId) : null,
   );
+  const handle = enabled && scoped?.epicId === epicId ? scoped : registered;
   const subscribeTask = useCallback(
     (listener: () => void) =>
       handle?.store.subscribe(listener) ?? noSubscription(),
@@ -84,7 +94,7 @@ export function useTaskChatPresence(
   );
   const hostId = handle?.hostId ?? null;
   const supported = useHostMethodSupport(hostId, METHOD);
-  const needsCount = membership === "archived" || membership === "none";
+  const needsCount = membership === "list-empty";
   const counts = useArchivedChatCounts({
     epicId,
     hostId,
@@ -92,12 +102,12 @@ export function useTaskChatPresence(
     groups: BOT_GROUPS,
     enabled: needsCount && supported === true,
   });
-  if (membership === "unarchived") return "present";
-  if (!needsCount) return "unknown";
-  if (supported === false)
-    return membership === "archived" ? "present" : "empty";
-
-  if (supported !== true) return "unknown";
+  if (membership === "present") return "present";
+  if (membership === "unknown") return "unknown";
+  // Older peers serve the whole inventory. Match the original snapshot
+  // behavior even while their dedicated records poll has not answered.
+  if (supported === false) return "empty";
+  if (!needsCount || supported !== true) return "unknown";
   const botCount = readArchivedBotCount(epicId, counts);
   if (botCount === null) return "unknown";
   return botCount === 0 ? "empty" : "present";

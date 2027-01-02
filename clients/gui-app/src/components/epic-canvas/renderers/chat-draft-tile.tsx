@@ -2029,7 +2029,10 @@ function useLatestConversationSettingsSeed(input: {
   const chats = useEpicStore((state) => state.chats);
   const latestOwner = useMemo(() => {
     if (!enabled) return null;
-    return latestCreatedConversationOwner({ chats }, activeHostId);
+    return (
+      latestCreatedConversationOwner({ chats }, activeHostId) ??
+      latestCreatedConversationOwner({ chats }, null)
+    );
   }, [activeHostId, chats, enabled]);
   const projectedSettings =
     latestOwner === null ? null : (chats.byId[latestOwner.id].settings ?? null);

@@ -2371,6 +2371,10 @@ beforeEach(() => {
   recordNegotiatedHostManifest(SANDBOX_HOST, {
     "epic.createChat": { major: 1, minor: 2 },
   });
+  // openTask uses the in-process fixture's older task computer.
+  recordNegotiatedHostManifest("test-host", {
+    "epic.listChatRecords": { major: 1, minor: 18 },
+  });
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });

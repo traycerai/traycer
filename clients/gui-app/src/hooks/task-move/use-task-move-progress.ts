@@ -39,9 +39,9 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useMergedNotificationSelector } from "@/stores/notifications/merged-notifications";
@@ -273,7 +273,11 @@ function useExactMoveChatRows(
 ): ReadonlyArray<ChatRecordSummaryV116> {
   // The cloud view can name rows from every source computer in the same move.
   const hostId = enabled && move !== null ? POOL_HOST_ID : null;
-  const client = useHostClientForHostId(hostId);
+  const binding = useHostBinding();
+  const client = useMemo(
+    () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),
+    [binding, hostId],
+  );
   const version = useHostMethodSchemaVersion(hostId, CHAT_RECORDS);
   const requestUserId = useRequestContextUserId(client);
   const chats = move?.chats;

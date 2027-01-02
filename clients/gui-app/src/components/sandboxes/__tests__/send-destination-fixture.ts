@@ -79,7 +79,11 @@ export function watchDestination(
   });
 }
 
-export function publishedTask(epicId: string, userId: string) {
+export function publishedTask(
+  epicId: string,
+  userId: string,
+  originHostId: string,
+) {
   const registry = __getOpenEpicRegistryForTests();
   const handle = registry.acquire(epicId, () =>
     openStoreForTest({
@@ -89,8 +93,8 @@ export function publishedTask(epicId: string, userId: string) {
       writeCommand: null,
     }),
   );
-  handleHostIds.set(handle, "origin");
-  markEpicCreatedThisSession(epicId, "origin");
+  handleHostIds.set(handle, originHostId);
+  markEpicCreatedThisSession(epicId, originHostId);
   handle.store.setState({
     snapshotLoaded: true,
     hostTransportStatus: "open",
