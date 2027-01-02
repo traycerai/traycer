@@ -8,6 +8,7 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   TaskMoveHiddenBarView,
   TaskMoveMovingView,
+  TaskMoveSurfaceLayer,
 } from "@/components/task-move/task-move-moving";
 import {
   TaskMoveRequestBarView,
@@ -16,6 +17,7 @@ import {
   type TaskMoveMemberOption,
 } from "@/components/task-move/task-move-request";
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
+import { TaskMoveEndView } from "@/components/task-move/task-move-end";
 import {
   TaskMoveOverviewView,
   type TaskMoveReviewMode,
@@ -624,24 +626,183 @@ function SampleTask(props: {
         <p className="px-2 py-1.5">Billing Export Fix</p>
       </aside>
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {props.top}
-        <div className="flex h-10 shrink-0 items-center border-b px-3 text-ui-sm">
-          Checkout Architect
-        </div>
-        <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-end gap-4 p-6">
-          <p className="self-end rounded-lg border bg-foreground/5 px-4 py-3">
-            Verifying PaymentIntent idempotency headers against webhook retries.
-          </p>
-          <p
-            className="rounded-lg border px-4 py-3 text-muted-foreground"
-            data-testid="sample-composer"
-          >
-            {props.composer}
-          </p>
+        <div data-epic-shell-root="true" className="contents">
+          {props.top}
+          <div className="flex h-10 shrink-0 items-center border-b px-3 text-ui-sm">
+            Checkout Architect
+          </div>
+          <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-end gap-4 p-6">
+            <p className="self-end rounded-lg border bg-foreground/5 px-4 py-3">
+              Verifying PaymentIntent idempotency headers against webhook
+              retries.
+            </p>
+            <button
+              type="button"
+              className="rounded-lg border px-4 py-3 text-left text-muted-foreground"
+              data-testid="sample-composer"
+            >
+              {props.composer}
+            </button>
+          </div>
         </div>
         {props.children}
       </div>
     </div>
+  );
+}
+
+function endInputs(): MoveInputs {
+  if (STATE === "end-simple")
+    return { ...CLEAN_INPUTS, chats: CLEAN_INPUTS.chats.slice(0, 1) };
+  if (STATE === "end-large")
+    return {
+      ...INPUTS,
+      chats: Array.from({ length: 24 }, (_, i) => ({
+        ...INPUTS.chats[0],
+        chatId: "end-bot-" + String(i),
+        title: "Build bot " + String(i + 1),
+      })),
+    };
+  if (STATE === "end-back")
+    return {
+      ...INPUTS,
+      direction: "team-to-person",
+      sourceEnvironmentId: "env-acme",
+      chats: INPUTS.chats.map((chat) => ({ ...chat, ownerUserId: "env-acme" })),
+    };
+  return {
+    ...INPUTS,
+    chats: INPUTS.chats.map((chat) =>
+      STATE === "end-full" && chat.chatId === "a1"
+        ? { ...chat, providerId: "other-provider" }
+        : chat,
+    ),
+  };
+}
+
+function endScenario() {
+  const failed = STATE === "end-failed" || STATE === "end-unknown";
+  const waiting = STATE === "end-waiting";
+  const saved = STATE === "end-saved" || STATE === "end-full";
+  const back = STATE === "end-back";
+  const inputs = endInputs();
+  const { chats } = inputs;
+  const target = back ? "Workstation" : "eng-build-01";
+  const computerLabel = waiting ? "Home Linux" : target;
+  const initialFacts = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+  const savedRoot = initialFacts.trees.find(
+    (tree) => tree.root.chatId === "a3",
+  );
+  const facts =
+    saved && savedRoot
+      ? buildMoveOverview(inputs, {
+          ...INITIAL_MOVE_CHOICES,
+          offline: { a3: { copyKey: savedRoot.copyKey } },
+        })
+      : initialFacts;
+  const move = baseMove({
+    state: failed ? "cancelled" : "done",
+    endReason: failed ? "auto-cancelled" : "moved",
+    ...(back
+      ? {
+          from: { kind: "team", environmentId: "env-acme" } as const,
+          to: { kind: "personal", userId: "user-me" } as const,
+        }
+      : {}),
+    targetHostId: waiting ? MINI : "host-box",
+    chats: chats
+      .filter((chat) => !chat.isPrivate)
+      .map((chat) => ({
+        chatId: chat.chatId,
+        state: failed ? "pending" : "rekeyed",
+        sourceHostId: saved && chat.chatId === "a3" ? null : chat.hostId,
+      })),
+  });
+  return { move, facts, back, waiting, failed, chats, computerLabel };
+}
+
+function EndFixture(): ReactElement {
+  const [open, setOpen] = useState(true);
+  const { move, facts, back, waiting, failed, chats, computerLabel } =
+    endScenario();
+  const setup = buildPostMoveSetup({
+    snapshot: facts.setupSnapshot,
+    pausedThreads: [],
+    botLookup: new Map(
+      chats.map((chat) => [
+        chat.chatId,
+        { chatId: chat.chatId, title: chat.title, appearance: null },
+      ]),
+    ),
+    destination: {
+      label: back ? "Personal" : "Acme Platform",
+      kind: back ? "personal" : "team",
+      canEdit: true,
+      transportReadOnly: false,
+      targetHostLabel: computerLabel,
+      targetIsSandbox: false,
+      secretsReachComputers: false,
+    },
+    destinationSecrets: {
+      status: "ok",
+      names: new Set(),
+      computerNames: new Set(),
+    },
+    destinationConnectors: {
+      services: { status: "ok", services: [] },
+      servers: { status: "ok", servers: [] },
+    },
+  });
+  return (
+    <SampleTask composer={OPEN_COMPOSER} top={null}>
+      {open ? (
+        <TaskMoveEndView
+          Surface={TaskMoveSurfaceLayer}
+          taskId="task-1"
+          taskTitle="Checkout Flow Redesign"
+          route={{
+            from: back
+              ? { kind: "team", name: "Acme Platform" }
+              : { kind: "personal", name: "Personal" },
+            to: back
+              ? { kind: "personal", name: "Personal" }
+              : { kind: "team", name: "Acme Platform" },
+          }}
+          facts={facts}
+          move={move}
+          computerLabel={computerLabel}
+          offlineSource={
+            failed && STATE !== "end-unknown" ? "Home Linux" : null
+          }
+          waiting={waiting}
+          setup={setup}
+          actions={{
+            onOpenSecrets: NO_OP,
+            onOpenConnectors: NO_OP,
+            onOpenBot: NO_OP,
+            onOpenBotSettings: NO_OP,
+            onDismiss: NO_OP,
+          }}
+          onClose={() => setOpen(false)}
+          onRetry={failed ? NO_OP : null}
+        />
+      ) : null}
+    </SampleTask>
+  );
+}
+
+function EndRequestFixture(): ReactElement {
+  useEffect(() => {
+    toast(
+      STATE === "end-declined"
+        ? "Acme Platform declined the move. Nothing changed."
+        : "The move request expired. Nothing changed.",
+    );
+  }, []);
+  return (
+    <SampleTask top={null} composer={OPEN_COMPOSER}>
+      <Toaster />
+    </SampleTask>
   );
 }
 
@@ -1263,6 +1424,12 @@ function OverviewFixture(): ReactElement {
 }
 
 export function Fixture(): ReactElement {
+  if (STATE === "end-declined" || STATE === "end-expired") {
+    return <EndRequestFixture />;
+  }
+  if (STATE.startsWith("end-")) {
+    return <EndFixture />;
+  }
   if (
     STATE === "layout-strip" ||
     STATE === "person" ||

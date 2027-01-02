@@ -10,7 +10,12 @@ import {
   type MoveTree,
   type OfflineAnswer,
 } from "@/lib/task-move/task-move-facts";
-import { listWords, savedOn } from "@/lib/task-move/task-move-overview";
+import {
+  listWords,
+  savedOn,
+  dirty,
+  staySummary,
+} from "@/lib/task-move/task-move-overview";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
   CheckAgain,
@@ -48,7 +53,7 @@ function botKey(tree: MoveTree): string {
   return `${tree.root.ownerUserId}\n${tree.root.chatId}`;
 }
 
-function BotName({
+export function BotName({
   taskId,
   tree,
 }: {
@@ -296,10 +301,6 @@ function Goes(
 }
 
 type Work = MoveFacts["work"][number];
-function dirty(folder: Work["folders"][number]): boolean {
-  return folder.uncommittedFiles > 0 || folder.unpushedCommits > 0;
-}
-
 function WorkList({
   work,
   ...check
@@ -351,31 +352,6 @@ function WorkList({
         })}
     </div>
   );
-}
-
-function staySummary(facts: MoveFacts) {
-  const source = facts.now.owners?.[0];
-  const others = facts.otherPrivateChats ?? 0;
-  const shared = others > 0 || facts.trees.some((t) => t.owner === "other");
-  const fallback = shared ? "Stays behind" : "Stays with you";
-  const title =
-    source?.kind === "team" && source.name
-      ? `Stays in ${source.name}`
-      : fallback;
-  const folders = facts.work.flatMap((c) => c.folders).filter(dirty);
-  const computers = facts.work.map((c) => c.label ?? "another computer");
-  const files = computers.length
-    ? `Bot folders and files on ${computers.length > 2 ? String(computers.length) + " computers" : listWords(computers)}`
-    : null;
-  const privateCount =
-    others > 0
-      ? plural(
-          others,
-          "private chat stays with its owner",
-          "private chats stay with their owners",
-        )
-      : null;
-  return { title, folders, files, privateCount, others };
 }
 
 function Stays(
