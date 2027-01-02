@@ -1,6 +1,7 @@
 import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
+import { useMacSetupTask } from "@/hooks/sandbox-setup/use-mac-setup-task";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import {
   useSandboxSetupTab,
@@ -349,6 +350,14 @@ function EnvironmentSandboxSetup(props: {
   const { environmentId } = props;
   const { close } = useSystemTabModalActions();
   const openFor = useOpenSandboxSetupDraft(environmentId, close, props.shown);
+  const macTask = useMacSetupTask(
+    environmentId,
+    props.shown &&
+      props.setup.platforms.some(
+        ({ target, settings }) => target.os === "macos" && settings.canEdit,
+      ),
+    close,
+  );
 
   if (environmentId === null) return null;
   const linux = openFor("linux");
@@ -357,6 +366,7 @@ function EnvironmentSandboxSetup(props: {
     <SandboxSetupSettingsSection
       environmentId={environmentId}
       setup={props.setup}
+      macTask={macTask}
       beforeFixOpen={close}
       onNewTask={{
         linux:

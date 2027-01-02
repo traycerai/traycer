@@ -79,6 +79,8 @@ import type { DeregisterHostFetchResult } from "../host-client/host-deregister-f
 import type {
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
+  SandboxBookingsFetchResult,
+  SandboxBookingOffersFetchResult,
   SandboxCatalogueFetchResult,
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
@@ -659,6 +661,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxFetchResult>;
+  getSandboxBookings(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult>;
+  getSandboxBookingOffers(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,

@@ -129,6 +129,8 @@ export const RunnerHostInvoke = {
   getSandboxCosts: "runnerHost:sandboxes:costs",
   getSandboxCost: "runnerHost:sandboxes:cost",
   getSandbox: "runnerHost:sandboxes:get",
+  getSandboxBookings: "runnerHost:sandboxes:bookings",
+  getSandboxBookingOffers: "runnerHost:sandboxes:booking-offers",
   getSandboxCatalogue: "runnerHost:sandboxes:catalogue",
   // traycer-server's Traycer model catalog, for a sandbox's model picker.
   getTraycerModels: "runnerHost:traycer:models",

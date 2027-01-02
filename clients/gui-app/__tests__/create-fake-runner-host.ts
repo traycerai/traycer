@@ -352,6 +352,10 @@ export function createFakeRunnerHost(
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    getSandboxBookings: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    getSandboxBookingOffers: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     getTraycerModels: () =>

@@ -1038,6 +1038,20 @@ describe("sandbox setup Settings boundary", () => {
       state.offline = false;
       state.accountResponses.delete("settings");
       await refetchAndRender(client, { queryKey: linuxSettings, exact: true });
+      if (response === null) {
+        // Going offline also failed the Mac read, which blocks repository edits.
+        expect(screen.getByRole("alert").textContent).toBe(
+          "Could not load setup.",
+        );
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        await refetchAndRender(client, {
+          queryKey: sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+            environmentId,
+            os: "macos",
+          }),
+          exact: true,
+        });
+      }
       expect(screen.queryByRole("alert")).toBeNull();
 
       selectOs("Windows");

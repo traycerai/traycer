@@ -524,6 +524,74 @@ describe("the setup's repositories", () => {
     ]);
   });
 
+  it.each([true, false])(
+    "recovers a failed first Mac read with image setup enabled=%s",
+    async (enabled) => {
+      serve("settings", {
+        ...platformBody(linux),
+        setup: { enabled, turnOnCount: 4 },
+      });
+      serve("windows-settings", {
+        ...platformBody({ ...linux, versionId: windowsVersion }),
+        setup: { enabled, turnOnCount: 4 },
+      });
+      state.accountResponses.set("macos-settings", {
+        status: 503,
+        body: { statusCode: 503 },
+      });
+      renderSettings(queryClient());
+
+      if (enabled) {
+        expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+        expect(
+          screen.getByRole("tab", { name: "Linux", selected: true }),
+        ).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        fireEvent.mouseDown(await screen.findByRole("tab", { name: "macOS" }), {
+          button: 0,
+        });
+      }
+      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      if (enabled) {
+        expect((await addButton()).disabled).toBe(true);
+        const menu = openMenu(
+          screen.getByRole("button", { name: `Actions for ${both}` }),
+        );
+        expect(
+          within(menu)
+            .getByRole("menuitem", { name: "Remove" })
+            .getAttribute("aria-disabled"),
+        ).toBe("true");
+        closeMenu(menu);
+      } else {
+        expect(
+          screen.queryByRole("button", { name: "Add repository" }),
+        ).toBeNull();
+      }
+      expect(callsOf("repositories")).toHaveLength(0);
+      serve("macos-settings", {
+        ...platformBody({
+          ...linux,
+          versionId: "33333333-3333-4333-8333-333333333333",
+        }),
+        running: null,
+        setup: { enabled: true, turnOnCount: 0 },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(screen.queryByText("Could not load setup.")).toBeNull(),
+      );
+      expect(
+        await screen.findByRole("tab", { name: "macOS", selected: true }),
+      ).toBeTruthy();
+      await waitFor(async () =>
+        expect((await addButton()).disabled).toBe(false),
+      );
+      expect(await openRemove(both)).toBeTruthy();
+      expect(callsOf("repositories")).toHaveLength(0);
+    },
+  );
+
   it("names every base including the Mac while taking the image turn from Linux", async () => {
     serveBoth(linux, linux);
     const macId = "33333333-3333-4333-8333-333333333333";

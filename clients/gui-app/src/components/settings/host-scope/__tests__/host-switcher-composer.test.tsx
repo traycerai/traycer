@@ -1,3 +1,4 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +30,31 @@ vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
 
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 
+const getSandboxBookings = vi.fn((_environmentId: string) =>
+  Promise.resolve({
+    kind: "ok",
+    bookings: [
+      {
+        ...BOOKED_MAC_ROW.booking,
+        paidUntil: new Date(2027, 0, 3, 18, 5).getTime(),
+      },
+    ],
+  }),
+);
+const auth = { getSandboxBookings };
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-reads", () => ({
+  useSandboxSetupIdentity: () => ({ userId: VIEWER, auth }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
+  useSandboxList: () => ({
+    isSuccess: true,
+    data: { sandboxes: [] },
+    dataUpdatedAt: 1,
+  }),
+}));
 const VIEWER = "user-me";
 const TEAM_A: HostOwnerPrincipal = {
   kind: "team",
@@ -238,6 +264,41 @@ function pricedSandbox(awakeMc: number): HostScopeOption {
 }
 
 describe("<HostSwitcher /> composer destination", () => {
+  it.each(["awake", "stopped"] as const)(
+    "shows the booked Mac on the %s composer chip without waking it",
+    async (state) => {
+      const { booking: _booking, ...row } = BOOKED_MAC_ROW;
+      const mac = {
+        ...row,
+        displayName: "ios-app",
+        state,
+      };
+      const host = sandboxHost(mac.hostId, "awake", {
+        summary: mac,
+        state,
+        registryState: state,
+      });
+      const staged = state === "stopped";
+      const composer = composerMode(
+        staged ? { stagedHostId: host.hostId, stagedLabel: "Stopped" } : {},
+      );
+      render(
+        picker({
+          hosts: [LAPTOP, host],
+          selected: staged ? LAPTOP : host,
+          composer,
+        }),
+      );
+      const label = "ios-app · macOS · M6 · booked until 3 Jan, 18:05";
+      expect(
+        (await screen.findByRole("button", { name: "Host: " + label }))
+          .textContent,
+      ).toContain(label);
+      expect(getSandboxBookings).toHaveBeenCalledWith(mac.environmentId);
+      expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows the staged suspended sandbox as the only checked destination, without waking it", () => {
     const staged = composerMode({
       stagedHostId: SUSPENDED.hostId,

@@ -121,6 +121,8 @@ import type { DeregisterHostFetchResult } from "@traycer-clients/shared/host-cli
 import type {
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
+  SandboxBookingsFetchResult,
+  SandboxBookingOffersFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
@@ -5343,6 +5345,36 @@ export class AuthService
     return result;
   }
 
+  async getSandboxBookings(
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    const era = this.currentAuthEra();
+    const result = await this.runnerHost.getSandboxBookings(
+      bearer,
+      environmentId,
+    );
+    this.assertLiveAuthEra(era);
+    return result;
+  }
+  async getSandboxBookingOffers(
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    const era = this.currentAuthEra();
+    const result = await this.runnerHost.getSandboxBookingOffers(
+      bearer,
+      environmentId,
+    );
+    this.assertLiveAuthEra(era);
+    return result;
+  }
   async getSandboxCatalogue(
     context: SandboxCatalogueReadinessRequest | null,
   ): Promise<SandboxCatalogueFetchResult> {

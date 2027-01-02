@@ -265,6 +265,7 @@ type AccountOperation =
   | "decline"
   | "approve"
   | "edit"
+  | "go-back-mac"
   | "repositories"
   | "send"
   | "discard"
@@ -377,6 +378,23 @@ export async function readSandboxSetupVersion(
   if (read.version.versionId !== versionId)
     throw new SandboxSetupAccountError(status, null);
   return read;
+}
+
+export function restoreMacSetupScript(
+  cloud: EnvironmentCloud,
+  input: {
+    readonly environmentId: string;
+    readonly versionId: string;
+    readonly baseVersionId: string;
+    readonly turnOnCount: number;
+  },
+) {
+  return accountSetup(
+    cloud,
+    "go-back-mac",
+    input,
+    approvalSchema.extend({ os: z.literal("macos") }),
+  );
 }
 
 export function editSandboxSetupScript(

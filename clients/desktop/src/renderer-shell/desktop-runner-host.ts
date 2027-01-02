@@ -207,6 +207,8 @@ import type { DeregisterHostFetchResult } from "@traycer-clients/shared/host-cli
 import type {
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
+  SandboxBookingsFetchResult,
+  SandboxBookingOffersFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
@@ -386,6 +388,14 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxFetchResult>;
+  getSandboxBookings(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult>;
+  getSandboxBookingOffers(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1704,6 +1714,18 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getSandbox(bearerToken, sandboxId);
   }
 
+  getSandboxBookings(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult> {
+    return this.bridge.getSandboxBookings(bearerToken, environmentId);
+  }
+  getSandboxBookingOffers(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult> {
+    return this.bridge.getSandboxBookingOffers(bearerToken, environmentId);
+  }
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,

@@ -1,4 +1,12 @@
 import {
+  SANDBOX_BOOKING_PROGRESS_HEADER,
+  SANDBOX_BOOKING_PROGRESS_HEADER_VALUE,
+} from "@traycer/protocol/host/sandbox-booking";
+import {
+  SANDBOX_MACOS_HEADER,
+  SANDBOX_MACOS_HEADER_VALUE,
+} from "@traycer/protocol/host/sandbox-control";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -21,6 +29,8 @@ import {
   destroySandboxViaHttp,
   ensureSandboxAwake,
   exchangeSandboxList,
+  fetchSandboxBookingsViaHttp,
+  fetchSandboxBookingOffersViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxCostsViaHttp,
@@ -4353,6 +4363,64 @@ describe("the macOS opt-in", () => {
 });
 
 describe("booking shapes", () => {
+  it("reads only the environment's booking rows and reuse offers with the negotiated headers", async () => {
+    const request = stubFetch(async (url) =>
+      jsonResponse(
+        200,
+        url.includes("/offers?")
+          ? { offers: [REUSE_OFFER], prices: [{ ignored: true }] }
+          : { bookings: [BOOKED_MAC_ROW.booking, EMPTY_BOOKING] },
+      ),
+    );
+    expect(
+      await fetchSandboxBookingsViaHttp(BASE, BEARER, null, "env_personal"),
+    ).toEqual({
+      kind: "ok",
+      bookings: [BOOKED_MAC_ROW.booking, EMPTY_BOOKING],
+    });
+    expect(
+      await fetchSandboxBookingOffersViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "env_personal",
+      ),
+    ).toEqual({ kind: "ok", offers: [REUSE_OFFER] });
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([
+      BASE + "/api/sandboxes/bookings?environmentId=env_personal",
+      BASE + "/api/sandboxes/bookings/offers?environmentId=env_personal",
+    ]);
+    for (const [, init] of request.mock.calls) {
+      expect(init?.method).toBe("GET");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("Bearer " + BEARER);
+      expect(headers.get(SANDBOX_BOOKING_PROGRESS_HEADER)).toBe(
+        SANDBOX_BOOKING_PROGRESS_HEADER_VALUE,
+      );
+      expect(headers.get(SANDBOX_MACOS_HEADER)).toBe(
+        SANDBOX_MACOS_HEADER_VALUE,
+      );
+    }
+  });
+  it("does not turn missing or malformed booking answers into empty results", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, { offers: [{ ...REUSE_OFFER, generation: -1 }] }),
+    );
+    expect(
+      (await fetchSandboxBookingsViaHttp(BASE, BEARER, null, "env_personal"))
+        .kind,
+    ).toBe("network-error");
+    expect(
+      (
+        await fetchSandboxBookingOffersViaHttp(
+          BASE,
+          BEARER,
+          null,
+          "env_personal",
+        )
+      ).kind,
+    ).toBe("network-error");
+  });
   it("list: reads a booked row beside a booking with no sandbox", async () => {
     const bookings = [PENDING_ORDER, FREE_RETRY_BOOKING];
     stubFetch(async () => jsonResponse(200, { ...BOOKING_LIST, bookings }));

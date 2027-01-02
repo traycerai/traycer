@@ -96,6 +96,8 @@ import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   type SandboxDestroyGuard,
+  fetchSandboxBookingsViaHttp,
+  fetchSandboxBookingOffersViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxViaHttp,
@@ -912,6 +914,32 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
+  bridge.handleInvoke(
+    RunnerHostInvoke.getSandboxBookings,
+    async (_event, bearerToken: unknown, environmentId: unknown) => {
+      assertString(bearerToken, "getSandboxBookings.bearerToken");
+      assertString(environmentId, "getSandboxBookings.environmentId");
+      return fetchSandboxBookingsViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        environmentId,
+      );
+    },
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.getSandboxBookingOffers,
+    async (_event, bearerToken: unknown, environmentId: unknown) => {
+      assertString(bearerToken, "getSandboxBookingOffers.bearerToken");
+      assertString(environmentId, "getSandboxBookingOffers.environmentId");
+      return fetchSandboxBookingOffersViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        environmentId,
+      );
+    },
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.getSandboxCatalogue,
     async (_event, bearerToken: unknown, context: unknown) => {

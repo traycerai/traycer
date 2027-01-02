@@ -381,6 +381,10 @@ function createBaseRunnerHost(): IRunnerHost {
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandboxBookings: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    getSandboxBookingOffers: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getTraycerModels: () => Promise.resolve({ kind: "unauthorized" as const }),

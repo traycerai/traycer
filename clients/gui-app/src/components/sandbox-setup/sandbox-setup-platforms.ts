@@ -24,7 +24,10 @@ export function platformSetupSettings(
   settings: SandboxSetupSettings,
   allBuilds: readonly SandboxSetupBuild[] | null,
 ): PlatformSetupSettings {
-  const builds = allBuilds?.filter(({ os }) => os === target.os) ?? null;
+  const builds =
+    target.os === "macos"
+      ? []
+      : (allBuilds?.filter(({ os }) => os === target.os) ?? null);
   return {
     target,
     settings,

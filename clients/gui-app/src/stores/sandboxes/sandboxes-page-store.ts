@@ -1,3 +1,4 @@
+import type { MacSetupSheetRequest } from "@/hooks/sandbox-setup/open-mac-setup-task";
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
@@ -78,6 +79,8 @@ const FIRST_VIEW: SandboxesPageView = {
 };
 
 interface SandboxesPageStore {
+  /** A Mac sheet opened from Setup. Dismissing it leaves the editor mounted. */
+  readonly macSetupSheet: MacSetupSheetRequest | null;
   /**
    * What the caller opened Settings for, until the
    * Environment group's pick can follow it.
@@ -105,6 +108,7 @@ interface SandboxesPageStore {
 }
 
 const INITIAL: SandboxesPageStore = {
+  macSetupSheet: null,
   requestedConfiguration: null,
   requestedAct: 0,
   views: new Map(),
@@ -114,6 +118,15 @@ const INITIAL: SandboxesPageStore = {
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
+
+/** The shape sheet owns confirmation, payment and continuing to the draft. */
+export function requestMacSetupSheet(request: MacSetupSheetRequest) {
+  useSandboxesPageStore.setState({ macSetupSheet: request });
+}
+export function dismissMacSetupSheet(request: MacSetupSheetRequest) {
+  if (useSandboxesPageStore.getState().macSetupSheet === request)
+    useSandboxesPageStore.setState({ macSetupSheet: null });
+}
 
 /** Nothing requested, kept or dropped: the account changed. */
 export function resetSandboxesPage(): void {
