@@ -48,6 +48,8 @@ import {
   useScopedTaskLoss,
   type TaskCheck,
 } from "@/stores/epics/scoped-task-loss";
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
 import { refreshPhoneEnvironment } from "@/stores/home/phone-environment-return";
 import { unsentTaskText } from "./task-loss-drafts";
 
@@ -138,6 +140,15 @@ function unstampedGrant(check: TaskCheck, permission: PermissionDto | null) {
   );
 }
 
+function missingMembership(permission: PermissionDto | null, homeId: string) {
+  const directory = useAuthStore.getState().contextMetadata?.directory;
+  return (
+    permission?.accessType === "organization" &&
+    directory &&
+    !directory.authorized.some((row) => row.environmentId === homeId)
+  );
+}
+
 function readable(check: TaskCheck, answer: GetTaskContextsResponse) {
   const { taskId } = check;
   const placement = answer.homeByTaskId?.[taskId];
@@ -162,14 +173,57 @@ function readable(check: TaskCheck, answer: GetTaskContextsResponse) {
   if (home) return { id: home.id, title: task.task.epic.light.title };
   if (directShare(task.task.epic.permission))
     return { id: null, title: task.task.epic.light.title };
-  return null;
+  return missingMembership(
+    task.task.epic.permission,
+    placement.homeEnvironmentId,
+  )
+    ? ("missing-membership" as const)
+    : null;
+}
+
+function selectedTask() {
+  const ref = selectHostFocusedRef(useTabsStore.getState());
+  return ref?.kind === "epic"
+    ? useEpicCanvasStore.getState().tabsById[ref.id]?.epicId
+    : null;
 }
 
 export function observeTaskLoss(handlers: Handlers) {
   const registry = getOpenEpicRegistry();
   const pending = new Map<string, AbortController>();
   let disposed = false;
+  let followUp: {
+    taskId: string;
+    due: number[];
+    timer: number | undefined;
+  } | null = null;
+  function endFollowUp() {
+    if (!followUp) return;
+    window.clearTimeout(followUp.timer);
+    followUp = null;
+  }
+  function scheduleRefresh(taskId: string) {
+    const series = followUp;
+    const held = useScopedTaskLoss.getState().entries.get(taskId);
+    if (
+      series?.taskId !== taskId ||
+      !held?.confirmed ||
+      selectedTask() !== taskId
+    )
+      return;
+    const due = series.due.at(0);
+    if (due === undefined) return;
+    series.timer = window.setTimeout(
+      () => {
+        series.due.shift();
+        if (taskCheckCurrent(held) && !handlers.moving(taskId))
+          refreshForOpen(held, false);
+      },
+      Math.max(0, due - Date.now()),
+    );
+  }
   function cancel(taskId: string) {
+    if (followUp?.taskId === taskId) window.clearTimeout(followUp.timer);
     pending.get(taskId)?.abort();
     pending.delete(taskId);
   }
@@ -183,6 +237,7 @@ export function observeTaskLoss(handlers: Handlers) {
     const { taskId, userId } = check;
     const drafts = unsentTaskText(userId, taskId);
     if (!confirmTaskLoss(check, drafts)) return;
+    if (followUp?.taskId === taskId) endFollowUp();
     recoverPendingSandboxSendsAfterTaskLoss([taskId], userId);
     clearPreviews(taskId);
     if (handlers.queryClient)
@@ -277,21 +332,26 @@ export function observeTaskLoss(handlers: Handlers) {
       return;
     }
     const home = readable(check, answer);
-    if (!home) {
+    if (!home || home === "missing-membership") {
       deferTaskCheck(check);
+      if (home === "missing-membership") scheduleRefresh(taskId);
       return;
     }
     if (home.id === null) forgetTaskHome(taskId);
     else bindTaskHome(userId, taskId, home.id);
     clearTaskLoss(userId, null, taskId, sequence);
-    if (!allowTask(check)) return;
+    if (allowTask(check)) restoreTask(taskId, home.title);
+  }
+
+  function restoreTask(taskId: string, title: string) {
+    if (followUp?.taskId === taskId) endFollowUp();
     const canvas = useEpicCanvasStore.getState();
     for (const tab of Object.values(canvas.tabsById)) {
       if (
         tab?.epicId === taskId &&
         tab.name === "You don’t have access to this task."
       )
-        canvas.renameTab(tab.tabId, home.title);
+        canvas.renameTab(tab.tabId, title);
     }
     handlers.admitted(taskId);
   }
@@ -345,7 +405,11 @@ export function observeTaskLoss(handlers: Handlers) {
       if ((known && !joined.has(known)) || held) check(id);
     }
   }
+  const selection = useTabsStore.subscribe(() => {
+    if (followUp && selectedTask() !== followUp.taskId) endFollowUp();
+  });
   const viewer = subscribeViewerGeneration(() => {
+    endFollowUp();
     for (const id of pending.keys()) cancel(id);
   });
   const auth = useAuthStore.subscribe((next, prev) => {
@@ -363,6 +427,7 @@ export function observeTaskLoss(handlers: Handlers) {
     for (const key of previous) {
       const id = prev.tabsById[key]?.epicId;
       if (!id || open.has(id)) continue;
+      if (followUp?.taskId === id) endFollowUp();
       const held = useScopedTaskLoss.getState().entries.get(id);
       if (held?.confirmed) continue;
       stop(id);
@@ -373,11 +438,21 @@ export function observeTaskLoss(handlers: Handlers) {
       if (id && useScopedTaskLoss.getState().entries.has(id)) check(id);
     }
   });
-  const retry = listenForTaskRetry((entry) => {
+  function refreshForOpen(entry: TaskCheck, first: boolean) {
     const auth = getHostBindingSnapshot()?.auth;
     if (!entry.confirmed || !auth || !handlers.queryClient) {
       check(entry.taskId);
       return;
+    }
+    // History can return before membership. An unchanged directory emits no
+    // event, so only a pool-confirmed placement missing there gets another read.
+    if (first) {
+      const start = Date.now();
+      followUp = {
+        taskId: entry.taskId,
+        due: [1500, 5000, 15000].map((ms) => start + ms),
+        timer: undefined,
+      };
     }
     // A restored membership may be missing from the last directory. A new
     // directory already starts its own check, even before refresh resolves.
@@ -390,6 +465,10 @@ export function observeTaskLoss(handlers: Handlers) {
       )
         check(entry.taskId);
     });
+  }
+  const retry = listenForTaskRetry((entry) => {
+    endFollowUp();
+    refreshForOpen(entry, true);
   });
   function resume() {
     const { entries } = useScopedTaskLoss.getState();
@@ -411,6 +490,8 @@ export function observeTaskLoss(handlers: Handlers) {
       canvas();
       retry();
       viewer();
+      selection();
+      endFollowUp();
       window.removeEventListener("online", resume);
       window.removeEventListener("focus", resume);
       for (const id of pending.keys()) cancel(id);
