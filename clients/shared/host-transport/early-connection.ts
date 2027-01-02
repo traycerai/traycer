@@ -141,10 +141,12 @@ export function takeEarlyGrant(
     void asked?.response.then(dropLeg);
     return null;
   }
-  return answer.response.then((response) =>
+  return answer.response.then((response) => {
     // Spent with the leg it opened, if that one is gone again.
-    leg?.socket.isOver() === true ? null : response,
-  );
+    if (leg?.socket.isOver() === true) return null;
+    leg?.socket.keepOn();
+    return response;
+  });
 }
 
 function dropLeg(): void {
@@ -180,7 +182,7 @@ class EarlySocket {
   private readonly listener = (event: Event): void => {
     this.heard.push(event);
   };
-  private readonly timer: TimerHandle;
+  private timer: TimerHandle;
 
   constructor(address: string) {
     this.socket = new WebSocket(address);
@@ -193,6 +195,12 @@ class EarlySocket {
   drop(): void {
     clearTimeout(this.timer);
     this.socket.close(1000, "not-taken");
+  }
+
+  /** Its grant was taken: whoever has it needs time to dial. */
+  keepOn(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.drop(), LEG_KEPT_MS);
   }
 
   isOver(): boolean {

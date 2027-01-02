@@ -147,11 +147,17 @@ export function createStreamFlushCoordinator(
   /** When the rest after the last drawn flush ends. */
   let restsUntil = Number.NEGATIVE_INFINITY;
 
-  /** Rests after a flush for as long as its drawing took. */
+  /**
+   * Rests after a flush for as long as its drawing took. A rest already longer
+   * stands: stores with text have their timers set to it.
+   */
   function restAfterDrawing(startedAt: number): void {
     timers.afterDrawing(() => {
       const now = timers.now();
-      restsUntil = now + Math.min(now - startedAt, VISIBLE_FLUSH_MAX_REST_MS);
+      restsUntil = Math.max(
+        restsUntil,
+        now + Math.min(now - startedAt, VISIBLE_FLUSH_MAX_REST_MS),
+      );
     });
   }
 

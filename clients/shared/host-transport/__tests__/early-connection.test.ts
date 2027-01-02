@@ -128,8 +128,11 @@ it("hands over the grant for as long as its leg is kept", async () => {
   await expect(
     mintRelayPassWithHostTokenViaHttp(AUTHN, "host-1", "sign-in"),
   ).resolves.toMatchObject({ grant: { grant: "early-grant" } });
+  // The app dials a while after it took the grant.
+  vi.advanceTimersByTime(5_000);
   createWhatwgStreamWebSocketFactory().create(LEG, "interactive");
   expect(FakeSocket.made).toHaveLength(1);
+  expect(FakeSocket.made[0].readyState).not.toBe(FakeSocket.CLOSED);
 });
 
 it("hands over one grant and the leg it opened, with all the leg has said", async () => {
