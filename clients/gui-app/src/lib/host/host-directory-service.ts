@@ -302,15 +302,16 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** Whether the directory last observed the document hidden. */
   private observedHidden = false;
   /**
-   * One ordered clock for {@link catchUpAfterHidden}. Each mark, each read's
-   * start and each confirmation begun while hidden takes the next number.
+   * Each mark, owned read and confirmation begun while hidden takes the
+   * next number for {@link catchUpAfterHidden}.
    */
   private order = 0;
+  /** Probes count as listing starts for destroy answers, but cannot satisfy
+   * a follow-up owed by a joined read. Keep them off the shared clock. */
+  #listingStart = 0;
   /**
-   * Sandbox states a verb's answer wrote onto a cached row, by host, with the
-   * {@link order} reading when it was noted. A refresh started at or before
-   * that reading cannot replace the note; the first one started after it
-   * answers for the host and retires it.
+   * Each destroy answer records the latest listing start. Only a listing
+   * started later can retire that answer when it commits.
    */
   private readonly answeredSandboxNotes = new Map<
     string,
@@ -656,7 +657,6 @@ export class HostDirectoryService implements IHostDirectoryService {
     const startedAt = this.order;
     const request = this.performRefresh(
       era,
-      startedAt,
       trigger ?? "registry-directory:mutation",
     ).finally(() => {
       // A retired read (one a rotation abandoned, or an identity change
@@ -840,12 +840,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       version === this.idleHostsReadVersion() &&
       hasListing(outcome) &&
       accept(outcome.entries);
-    void this.performRefresh(
-      era,
-      order,
-      "registry-directory:timer",
-      acceptsProbe,
-    )
+    void this.performRefresh(era, "registry-directory:timer", acceptsProbe)
       .catch((error: unknown) =>
         appLogger.warn("[host-directory] probe failed", {
           error: describeLogError(error),
@@ -1275,10 +1270,11 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private async performRefresh(
     era: AuthEra,
-    startedAt: number,
     read: DirectoryRead,
     accept: ((outcome: RemoteHostFetchOutcome) => boolean) | void,
   ): Promise<readonly HostDirectoryEntry[]> {
+    this.#listingStart += 1;
+    const startedAt = this.#listingStart;
     // Pass the era down to the fetcher. Commit checks cannot detect a valid
     // answer fetched with the wrong account's credential.
     const listingRead = beginListingRead(read);
@@ -1751,7 +1747,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.answeredSandboxNotes.set(hostId, {
       state,
       identity: this.lastCommitIdentity,
-      order: this.order,
+      order: this.#listingStart,
     });
     const next = rewriteAnsweredSandboxEntries(
       this.remoteEntries,
