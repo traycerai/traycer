@@ -7,11 +7,13 @@ import { z } from "zod";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
 import {
   taskCreateSchema,
+  taskHomeSchema,
   taskMoveSchema,
   spendSummarySchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import {
   directoryEntrySchema,
+  bindingSchema,
   targetedOperationSchema,
 } from "@traycer/protocol/environment/multi-environment";
 import type { EnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -770,6 +772,7 @@ it("rechecks the computer Move disclosure before recording acceptance", async ()
   const prepare = buildEnvironmentCommand({
     kind: "move",
     resource: "host",
+    host: null,
     id: hostId,
     from: origin.environmentId,
     to: destination.environmentId,
@@ -1081,6 +1084,7 @@ it("reclaims an offline computer from a removed giver's exact tenure and waits f
   const result = await buildEnvironmentCommand({
     kind: "move",
     resource: "host",
+    host: null,
     id: hostId,
     from,
     to: personal.environmentId,
@@ -1137,4 +1141,218 @@ it("reclaims an offline computer from a removed giver's exact tenure and waits f
   })(makeCtx());
   expect(current.data).toMatchObject({ operationId, status: "committed" });
   expect(mocks.placement).not.toHaveBeenCalled();
+});
+
+async function taskMoveSession() {
+  const fixture = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+  const session = await directory.openDirectory();
+  const source = directoryEntrySchema.parse({
+    ...entry,
+    ...fixture.source,
+    capabilities: ["read", "moveTaskOut"],
+  });
+  const destination = directoryEntrySchema.parse({
+    ...entry,
+    isDefault: true,
+    name: "Default",
+    capabilities: ["read", "moveTaskIn", "useComputer"],
+  });
+  session.rows = [source, destination].map((row) => ({
+    ...row,
+    label: "Acme / " + row.name,
+    entry: row,
+    discovery: null,
+  }));
+  advertise("scoped.epic.list@1.0, scoped.epic.move@1.0");
+
+  const command = buildEnvironmentCommand({
+    kind: "move",
+    resource: "task",
+    id: fixture.home.taskId,
+    from: source.environmentId,
+    to: destination.environmentId,
+    host: execution.hostId,
+  });
+  return { session, command, source, fixture };
+}
+
+it("requires both Move permissions and server negotiation before looking up a receiver", async () => {
+  const { session, command } = await taskMoveSession();
+  const [source, destination] = session.rows;
+  session.rows = [{ ...source, capabilities: ["read"] }, destination];
+  await expect(command(makeCtx())).rejects.toMatchObject({
+    details: { kind: "denied" },
+  });
+  session.rows = [
+    source,
+    { ...destination, capabilities: ["read", "useComputer"] },
+  ];
+  await expect(command(makeCtx())).rejects.toMatchObject({
+    details: { kind: "denied" },
+  });
+  session.rows = [source, destination];
+  advertise("scoped.epic.list@1.0");
+  await expect(command(makeCtx())).rejects.toMatchObject({
+    details: { kind: "upgradeRequired", capability: "scoped.epic.move" },
+  });
+  expect(mocks.transport).not.toHaveBeenCalled();
+});
+
+async function taskReview(lostReaders: string[]) {
+  const { command, source, fixture } = await taskMoveSession();
+  respond({
+    hosts: [
+      {
+        hostId: execution.hostId,
+        owner: { kind: "team", id: "team", name: "Acme" },
+        displayName: "Acme build server",
+        platform: "linux",
+        kind: "personal",
+        publicKey: "host-key",
+        createdAt: "2027-01-01T00:00:00Z",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "unknown",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: "1.0.0",
+          lastSeenAt: null,
+        },
+        updatePolicy: "manual",
+      },
+    ],
+  });
+  respond({ rows: [], count: 1, facets: {}, nextCursor: "cursor-2" });
+  respond({
+    rows: [
+      {
+        home: fixture.home,
+        origin: "environment",
+        owner: source.owner,
+        name: "Payments",
+        title: "Payments",
+        snippet: null,
+        chatId: null,
+        botId: null,
+        pinned: false,
+        activityAtMs: 1,
+      },
+    ],
+    count: 1,
+    facets: {},
+    nextCursor: null,
+  });
+  const previewSchema = z.strictObject({
+    home: taskHomeSchema,
+    operation: targetedOperationSchema,
+    receiver: bindingSchema,
+    moveId: z.string(),
+  });
+  const review = (body: unknown) => ({
+    ...fixture,
+    ...previewSchema.parse(body),
+    payerId: "team",
+    previousAudienceSize: 3,
+    lostReaders,
+    gainedReaders: Array.from({ length: 15 }, (_, index) => String(index)),
+    changedReaders: [
+      ...Array.from({ length: 15 }, (_, index) => String(index)),
+      ...lostReaders,
+    ],
+    chats: ["chat-1", "chat-2"],
+    pausedChannels: ["Slack #releases"],
+  });
+  mocks.transport.mockImplementationOnce(async ({ body }) => ({
+    status: 200,
+    text: JSON.stringify(review(body)),
+  }));
+  const preview = await command(makeCtx());
+  const reviewed = review(mocks.transport.mock.calls[4][0].body);
+  return { source, preview, fixture, reviewed };
+}
+it("counts gained readers separately from people losing access", async () => {
+  const { preview } = await taskReview(["Meera"]);
+  expect(preview.human).toContain(
+    "15 more readers · 2 chats move · 1 bot pauses in Slack #releases\n1 person loses access.",
+  );
+  expect(preview.data).toMatchObject({ readerCount: 15, lostReaderCount: 1 });
+});
+
+it("confirms exactly the Move preview and checks status without issuing another Move when the reply is lost", async () => {
+  const { source, preview, fixture, reviewed } = await taskReview([]);
+  const {
+    operation: { operationId },
+    moveId,
+  } = reviewed;
+  expect(mocks.transport.mock.calls[3][0].body).toMatchObject({
+    cursor: "cursor-2",
+    environmentId: source.environmentId,
+  });
+  expect(preview.human).toBe(
+    [
+      "Acme / Production → Acme / Default · Acme build server",
+      "15 more readers · 2 chats move · 1 bot pauses in Slack #releases",
+      "Sandboxes stay in Production. Acme pays.",
+      "Confirm with traycer task move --confirm " + operationId,
+    ].join("\n"),
+  );
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  respond({ bindings: [{ ...execution, registrationGen: 1 }] });
+  await expect(confirm(makeCtx())).rejects.toMatchObject({
+    details: { kind: "stalePreview" },
+  });
+  respond({ bindings: [execution] });
+  mocks.transport.mockRejectedValueOnce(new Error("lost move reply"));
+  const status = {
+    state: "ready",
+    operationId,
+    moveId,
+    receiptId: "receipt",
+    home: {
+      ...fixture.home,
+      homeEnvironmentId: target.environmentId,
+      homeRevision: "8",
+    },
+    receiver: execution,
+    chats: reviewed.chats.map((chatId) => ({
+      chatId,
+      epoch: "2",
+      adopted: true,
+    })),
+  };
+  respond(status);
+  const confirmed = await confirm(makeCtx());
+  expect(confirmed.data).toEqual(status);
+  respond({
+    ...status,
+    chats: status.chats.map((chat) => ({ ...chat, adopted: false })),
+  });
+  await expect(
+    buildEnvironmentCommand({ kind: "status", operationId })(makeCtx()),
+  ).rejects.toMatchObject({ details: { kind: "unknown" } });
+  respond(status);
+  const result = await buildEnvironmentCommand({ kind: "status", operationId })(
+    makeCtx(),
+  );
+  expect(result.human).toBe(
+    operationId +
+      "   Committed · " +
+      fixture.home.taskId +
+      " is in Acme / Default on " +
+      execution.hostId,
+  );
+  expect(
+    mocks.transport.mock.calls
+      .slice(7)
+      .map(([req]) => ({ path: new URL(req.url).pathname, body: req.body })),
+  ).toEqual([
+    { path: "/api/tasks/move/scoped/confirm", body: reviewed },
+    { path: "/api/tasks/move/scoped/status", body: { operationId, moveId } },
+    { path: "/api/tasks/move/scoped/status", body: { operationId, moveId } },
+    { path: "/api/tasks/move/scoped/status", body: { operationId, moveId } },
+  ]);
 });
