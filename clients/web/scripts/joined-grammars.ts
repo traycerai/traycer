@@ -34,6 +34,7 @@ export function joinedGrammars(highlighter: string): Plugin {
       grammars = null;
     },
     generateBundle(_options, bundle) {
+      if (this.getModuleInfo(highlighter) === null) return;
       if (!Object.values(bundle).some((file) => file.name === "grammars")) {
         this.error(`No grammars found in what ${highlighter} loads`);
       }

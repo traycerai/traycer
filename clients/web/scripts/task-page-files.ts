@@ -23,6 +23,7 @@ export function listedTaskPageFiles(options: {
       // After Vite has written the page.
       order: "post",
       handler(_options, bundle) {
+        if (this.getModuleInfo(options.app) === null) return;
         const page = bundle["index.html"];
         if (page?.type !== "asset") throw new Error("The build has no page");
         const html = page.source.toString();

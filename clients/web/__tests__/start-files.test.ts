@@ -6,7 +6,7 @@ import {
   planFiles,
   type StartModule,
 } from "../scripts/start-files";
-import { START_ROOTS } from "../vite.config";
+import { HIGHLIGHTER, START_ROOTS } from "../vite.config";
 
 interface Source {
   readonly code: string;
@@ -62,7 +62,9 @@ function files(planned: ReadonlyMap<string, string>): string[][] {
 }
 
 it("starts from files that exist", () => {
-  expect(START_ROOTS.filter((root) => !existsSync(root))).toEqual([]);
+  expect(
+    [...START_ROOTS, HIGHLIGHTER].filter((file) => !existsSync(file)),
+  ).toEqual([]);
 });
 
 it("joins small modules and leaves the root and what it does not need alone", () => {

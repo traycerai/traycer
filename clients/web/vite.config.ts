@@ -74,6 +74,12 @@ export const START_ROOTS: ReadonlyArray<string> = [
   ...TASK_PAGE,
 ];
 
+/** Loads the code grammars (`joinedGrammars`). */
+export const HIGHLIGHTER = resolve(
+  guiAppRoot,
+  "src/markdown/shiki-highlighter.ts",
+);
+
 async function devConfig(
   crashReports: CrashReportBuild,
 ): Promise<TraycerWebBakedConfig> {
@@ -256,7 +262,7 @@ export default defineConfig(async ({ command, isPreview }) => {
       bundledDevelopment
         ? null
         : listedTaskPageFiles({ app: APP, taskPage: TASK_PAGE }),
-      joinedGrammars(resolve(guiAppRoot, "src/markdown/shiki-highlighter.ts")),
+      joinedGrammars(HIGHLIGHTER),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

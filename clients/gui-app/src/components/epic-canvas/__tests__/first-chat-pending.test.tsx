@@ -3,6 +3,7 @@ import {
   readFocusedHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
 import { keepReturningBox } from "@/lib/composer/returning-box";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import { setWebApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MergedFallback, SavedPane } from "../first-canvas-fallback";
@@ -364,10 +365,12 @@ it("keeps the answer when the saved pane hands over to the live pane", () => {
 /** A chat whose message box this browser keeps, in the front pane of its task. */
 function keepBoxOfOpenChat(): void {
   setWebApp(true);
+  setHostedSignIn(true);
   const auth = useAuthStore.getState();
   const canvas = useEpicCanvasStore.getState();
   onTestFinished(() => {
     setWebApp(false);
+    setHostedSignIn(false);
     useAuthStore.setState(auth, true);
     useEpicCanvasStore.setState(canvas, true);
   });
