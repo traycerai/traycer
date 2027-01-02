@@ -41,6 +41,7 @@ import {
 import { RetryEpisodeOutcomeUnknownError } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import { config } from "../config";
+import { unsupported } from "../internal/environment-directory";
 import { readEpicId, readAgentId } from "../internal/agent-context";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
@@ -1226,6 +1227,11 @@ async function sendCreate({
   try {
     response = await target.request("epic.create", request, dispatch);
   } catch (error) {
+    if (preview && error instanceof HostMethodVersionUnsatisfiedError)
+      return {
+        kind: "not-created",
+        error: unsupported(error.requirement.method),
+      };
     return creationRuledOut(error, caller.managedTeam)
       ? { kind: "not-created", error: hostRpcToCliError(error) }
       : { kind: "unknown", error: hostRpcToCliError(error) };

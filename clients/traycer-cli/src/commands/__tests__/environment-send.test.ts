@@ -10,6 +10,7 @@ import {
   targetedOperationSchema,
 } from "@traycer/protocol/environment/multi-environment";
 import type { EnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
+import { HostMethodVersionUnsatisfiedError } from "../../../../shared/host-transport/host-messenger";
 import { buildTaskCreateCommand } from "../task-create";
 import { makeCtx } from "./command-test-helpers";
 import * as directory from "../../internal/environment-directory";
@@ -209,6 +210,29 @@ it("will not ask for a preview without the scoped creation method", async () => 
   });
   expect(mocks.transport).toHaveBeenCalledTimes(1);
   expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
+it("reports a plain upgrade message when the computer only offers epic.create 1.7", async () => {
+  sendPreview({});
+  mocks.rpc.mockRejectedValueOnce(
+    new HostMethodVersionUnsatisfiedError({
+      requirement: { method: "epic.create", version: { major: 1, minor: 8 } },
+      negotiated: { major: 1, minor: 7 },
+      requestId: "req-1",
+      method: "epic.create",
+      hostId: execution.hostId,
+    }),
+  );
+  await expect(run(makeCtx())).rejects.toMatchObject({
+    code: "E_HOST_UNSUPPORTED",
+    message: "Update Traycer and try again.",
+    exitCode: 1,
+    details: {
+      kind: "upgradeRequired",
+      capability: "epic.create",
+      minimumVersion: "1.8",
+    },
+  });
 });
 
 it("stops before the host receives the message when the quoted placement changes", async () => {

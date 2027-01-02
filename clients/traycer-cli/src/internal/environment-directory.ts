@@ -112,7 +112,7 @@ export function unsupported(method: string): CliError {
     details: {
       kind: "upgradeRequired",
       capability: method,
-      minimumVersion: "1.0",
+      minimumVersion: method === "epic.create" ? "1.8" : "1.0",
     },
     exitCode: 1,
   });
