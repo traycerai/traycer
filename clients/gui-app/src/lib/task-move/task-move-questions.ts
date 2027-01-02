@@ -13,7 +13,7 @@ export interface OfflineComputer {
   readonly multiple: boolean;
   readonly locations: string;
   readonly split: boolean;
-  readonly losses: ReadonlySet<string>;
+  readonly losses: ReadonlySet<string> | null;
   readonly bots: readonly OfflineBot[];
 }
 
@@ -112,11 +112,14 @@ function computersFor(
 ): OfflineComputer[] {
   const off = facts.work.filter((computer) => computer.state === "off");
   const ids = new Set(off.map((host) => host.hostId));
-  const losses = new Set(
-    facts.access.losses?.flatMap((l) =>
-      l.kind === "person" ? [l.userId] : [],
-    ),
-  );
+  const losses =
+    facts.access.losses === null
+      ? null
+      : new Set(
+          facts.access.losses.flatMap((l) =>
+            l.kind === "person" ? [l.userId] : [],
+          ),
+        );
   // One answer controls the whole tree, including workers on other computers.
   const byHost = Map.groupBy(bots, (bot) =>
     ids.has(bot.root.hostId) ? bot.root.hostId : bot.offline.hostId,

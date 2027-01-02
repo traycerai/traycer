@@ -376,22 +376,69 @@ describe("task move questions", () => {
         chats: [{ ...INPUTS.chats[2], ownerUserId: "user-priya" }],
       };
       harness.inputs = inputs;
+      const user = userEvent.setup();
+      const { plans, hold } = controlPreviews();
+      const neutral = `They become private to ${owner}`;
+      const retained = `They become private: only ${owner} can see them`;
+      const warning = /won’t be able to open it/;
       mount();
-      await screen.findByText(/won’t be able to open it/);
-      expect(screen.getByText(`They become private to ${owner}`)).toBeTruthy();
-      expect(screen.queryByText(/only .* can see them/)).toBeNull();
-      harness.inputs = { ...inputs, preview: { ...preview, losesAccess: [] } };
-      await act(() =>
-        queryClient.invalidateQueries({
-          queryKey: taskMoveQueryKeys.previews(),
-        }),
+      await screen.findByText(warning);
+      const keep = hold();
+      await user.click(screen.getByRole("radio", { name: /Keep them with/ }));
+      await waitFor(() =>
+        expect(plans.at(-1)?.leaveChatIds).toEqual(["c-pool"]),
       );
-      await screen.findByText(
-        `They become private: only ${owner} can see them`,
+      expect(screen.getByText(neutral)).toBeTruthy();
+      expect(screen.getByText(warning)).toBeTruthy();
+      keep.resolve({
+        kind: "preview",
+        preview: { ...preview, losesAccess: [] },
+      });
+      await screen.findByText(retained);
+      const move = hold();
+      await user.click(
+        screen.getByRole("radio", { name: /Move the saved copies/ }),
       );
-      expect(screen.queryByText(/won’t be able to open it/)).toBeNull();
+      await waitFor(() =>
+        expect(plans.at(-1)?.cloudCopyChatIds).toEqual(["c-pool"]),
+      );
+      expect(screen.getByText(retained)).toBeTruthy();
+      expect(screen.queryByText(warning)).toBeNull();
+      move.resolve({ kind: "preview", preview });
+      await screen.findByText(warning);
+      expect(screen.getByText(neutral)).toBeTruthy();
     },
   );
+
+  it("makes no access promise before the first preview of this move confirms a cached result", async () => {
+    const preview = INPUTS.preview;
+    if (!preview) throw new Error("Expected preview");
+    harness.inputs = {
+      ...INPUTS,
+      chats: [{ ...INPUTS.chats[2], ownerUserId: "user-priya" }],
+    };
+    const { draftPlan } = buildMoveOverview(
+      harness.inputs,
+      INITIAL_MOVE_CHOICES,
+    );
+    const { hold, plans } = controlPreviews();
+    const fresh = hold();
+    const retained = { ...preview, losesAccess: [] };
+    queryClient.setQueryData(
+      taskMoveQueryKeys.preview("user-me", "task-1", draftPlan),
+      {
+        kind: "preview",
+        preview: retained,
+      },
+    );
+    mount();
+    await waitFor(() => expect(plans).toEqual([draftPlan]));
+    await screen.findByRole("radio", { name: /Keep them with Priya/ });
+    expect(screen.getByText("They become private to Priya")).toBeTruthy();
+    expect(screen.queryByText(/won’t be able to open it/)).toBeNull();
+    fresh.resolve({ kind: "preview", preview: retained });
+    await screen.findByText("They become private: only Priya can see them");
+  });
 
   it("names each owner on a shared computer and warns about access without promising it", async () => {
     const [first, second] = INPUTS.chats;

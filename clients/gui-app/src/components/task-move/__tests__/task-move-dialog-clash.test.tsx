@@ -321,6 +321,11 @@ describe("task move bot clashes and private choices", () => {
       expect(screen.getByRole("combobox", { name: "Computer" })).toBeTruthy();
       expect(screen.queryByTestId("task-move-blocker")).toBeNull();
       expect(start()).toHaveProperty("disabled", true);
+      expect(screen.getByText(/Priya Shah loses access/)).toBeTruthy();
+      expect(screen.getByText("The share link stops working")).toBeTruthy();
+      expect(
+        screen.getByText(/Moving it back won’t restore access and links/),
+      ).toBeTruthy();
     };
     const { plans, hold } = controlPreviews();
     const first = hold();

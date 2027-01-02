@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 import type {
   TaskMovePlan,
+  TaskMovePreviewResponse,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { teamBillingUrl } from "@/components/settings/members/dashboard-urls";
@@ -527,6 +528,62 @@ function missingCopies(facts: MoveFacts) {
   );
 }
 
+interface ConfirmedAccess {
+  readonly source: TaskMovePreviewResponse["losesAccess"];
+  readonly updatedAt: number;
+  readonly access: MoveFacts["access"];
+}
+
+function confirmedAccess(
+  query: UseQueryResult<TaskMovePreviewRead>,
+  facts: MoveFacts,
+  earlier: ConfirmedAccess | null,
+): ConfirmedAccess | null {
+  if (
+    query.isFetching ||
+    query.isPlaceholderData ||
+    query.isError ||
+    query.data?.kind !== "preview" ||
+    facts.access.losses === null ||
+    (earlier && earlier.updatedAt > query.dataUpdatedAt)
+  )
+    return earlier;
+  return {
+    source: query.data.preview.losesAccess,
+    updatedAt: query.dataUpdatedAt,
+    access: facts.access,
+  };
+}
+
+// Keep access warnings across edits, never the previous plan or its approval.
+function useConfirmedAccess(
+  viewer: string,
+  confirmed: ConfirmedAccess | null,
+  facts: MoveFacts,
+): MoveFacts {
+  const [last, setLast] = useState<
+    (ConfirmedAccess & { viewer: string }) | null
+  >(null);
+  const previous = last?.viewer === viewer ? last : null;
+  if (confirmed && (!previous || confirmed.updatedAt >= previous.updatedAt)) {
+    if (
+      previous?.source !== confirmed.source ||
+      previous.updatedAt !== confirmed.updatedAt
+    )
+      setLast({ viewer, ...confirmed });
+    return { ...facts, access: confirmed.access };
+  }
+  return {
+    ...facts,
+    access: {
+      ...facts.access,
+      losses: previous?.access.losses ?? null,
+      lossTeam: previous?.access.lossTeam ?? null,
+      shareLinkStops: previous?.access.shareLinkStops ?? null,
+    },
+  };
+}
+
 function usePreviewedFacts(
   inputs: MoveInputs,
   choices: MoveChoices,
@@ -567,10 +624,12 @@ function usePreviewedFacts(
     taskId,
     changed ? checked.draftPlan : null,
   );
+  const confirmed = confirmedAccess(probe, checked, null);
   if (!result || !changed || probe.isFetching)
     return {
       draftPlan: candidate,
       previewQuery: probe,
+      confirmed,
       answer: result,
       facts: checked,
     };
@@ -597,7 +656,13 @@ function usePreviewedFacts(
       missing: missingCopies(facts),
     });
   }
-  return { draftPlan: checked.draftPlan, previewQuery: final, answer, facts };
+  return {
+    draftPlan: checked.draftPlan,
+    previewQuery: final,
+    confirmed: confirmedAccess(final, facts, confirmed),
+    answer,
+    facts,
+  };
 }
 
 function useChangedMoveNotice(
@@ -676,12 +741,19 @@ function useReviewedMove(
   const reads = useTaskMoveReads(target, accept !== null);
   const { inputs } = reads;
   const pendingPersonal = accept !== null && !target.environmentId;
-  const { draftPlan, previewQuery, answer, facts } = usePreviewedFacts(
+  const {
+    draftPlan,
+    previewQuery,
+    answer,
+    confirmed,
+    facts: previewed,
+  } = usePreviewedFacts(
     { ...inputs, refusedLeaves },
     choices,
     pendingPersonal,
     target.taskId,
   );
+  const facts = useConfirmedAccess(inputs.viewerUserId, confirmed, previewed);
   const current = useTaskMoveQuery(
     pendingPersonal ? null : target.taskId,
     true,

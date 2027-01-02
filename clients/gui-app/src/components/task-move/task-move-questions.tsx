@@ -133,7 +133,7 @@ export function OfflineQuestion({
           name={computer.locations}
           separate={separate}
           team={team}
-          losesAccess={losses.has(bots[0].root.ownerUserId)}
+          keepsAccess={losses?.has(bots[0].root.ownerUserId) === false}
           whom={shared ? "its owner" : whom}
           multiple={computer.split}
           other={other}
@@ -194,7 +194,7 @@ function GroupChoices({
   name,
   team,
   whom,
-  losesAccess,
+  keepsAccess,
   multiple,
   other,
   onChoices,
@@ -204,7 +204,7 @@ function GroupChoices({
   readonly name: string;
   readonly team: string;
   readonly whom: string;
-  readonly losesAccess: boolean;
+  readonly keepsAccess: boolean;
   readonly multiple: boolean;
   readonly other: boolean;
   readonly onChoices: PickAnswer;
@@ -212,9 +212,9 @@ function GroupChoices({
   const id = useId();
   let privacy = `They become private: ${team} can’t see them`;
   if (other)
-    privacy = losesAccess
-      ? `They become private to ${whom}`
-      : `They become private: only ${whom} can see them`;
+    privacy = keepsAccess
+      ? `They become private: only ${whom} can see them`
+      : `They become private to ${whom}`;
   const loss = multiple
     ? `Newer messages on ${name} are lost for good`
     : "Newer messages are lost for good";
@@ -286,7 +286,7 @@ function OfflineRow({
   readonly taskId: string;
   readonly separate: boolean;
   readonly shared: boolean;
-  readonly losses: ReadonlySet<string>;
+  readonly losses: OfflineComputer["losses"];
   readonly onChoices: PickAnswer;
 }): ReactNode {
   return (
@@ -306,9 +306,9 @@ function OfflineRow({
             {bot.owner === "viewer" ? "you" : (bot.ownerName ?? "its owner")}
           </p>
         ) : null}
-        {losses.has(bot.root.ownerUserId) && (
+        {losses?.has(bot.root.ownerUserId) ? (
           <WarningLine>{owner(bot)} won’t be able to open it.</WarningLine>
-        )}
+        ) : null}
       </div>
       {separate && !bot.offline.disabledBy ? (
         <BotChoice bot={bot} onChoices={onChoices} />
