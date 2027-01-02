@@ -11,6 +11,11 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  TaskEnvironmentContext,
+  type TaskHome,
+  type TaskDirectory,
+} from "@/components/environments/task-environment-context";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 interface Team {
@@ -59,20 +64,26 @@ const NORTH: Team = {
 async function openMenu(source: {
   teamId: string | null;
   permissionRole: "owner" | "editor" | null;
+  directory?: TaskDirectory;
 }): Promise<void> {
   const user = userEvent.setup();
   render(
-    <DropdownMenu>
-      <DropdownMenuTrigger>Menu</DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <TaskMoveSubmenu
-          taskId="task-1"
-          title="Checkout latency"
-          source={source}
-          dropdown
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>,
+    <TaskEnvironmentContext value={source.directory ?? null}>
+      <DropdownMenu>
+        <DropdownMenuTrigger>Menu</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <TaskMoveSubmenu
+            taskId="task-1"
+            title="Checkout latency"
+            source={{
+              teamId: source.teamId,
+              permissionRole: source.permissionRole,
+            }}
+            dropdown
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </TaskEnvironmentContext>,
   );
   await user.click(screen.getByText("Menu"));
 }
@@ -93,6 +104,68 @@ afterEach(() => {
 });
 
 describe("TaskMoveSubmenu", () => {
+  it("withholds owner-based moves when a named task's placement is missing", async () => {
+    await openMenu({
+      teamId: null,
+      permissionRole: "owner",
+      directory: { joined: [], byTask: new Map() },
+    });
+    expect(screen.queryByText("Move to…")).toBeNull();
+  });
+  it("moves from Acme Default to another environment of Acme by its exact id", async () => {
+    const source: TaskHome = {
+      id: ACME.environmentId,
+      ownerId: ACME.teamId,
+      owner: ACME.name,
+      name: "Default",
+      personal: false,
+      isDefault: true,
+      ownerCount: 3,
+      generation: "1",
+      everyone: true,
+      role: "Editor",
+      capabilities: ["read", "moveTaskOut"],
+    };
+    const production: TaskHome = {
+      ...source,
+      id: "env-production",
+      name: "Production",
+      isDefault: false,
+      capabilities: ["read", "moveTaskIn", "useComputer"],
+    };
+    const lab: TaskHome = {
+      ...production,
+      id: "env-lab",
+      name: "Lab",
+      capabilities: ["read"],
+    };
+    await openMenu({
+      teamId: ACME.teamId,
+      permissionRole: "editor",
+      directory: {
+        joined: [source, production, lab],
+        byTask: new Map([["task-1", source]]),
+      },
+    });
+    await userEvent.setup().click(screen.getByText("Move to…"));
+    expect(
+      screen.queryByRole("menuitem", { name: "Acme / Default" }),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Acme / Lab" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Acme / Production" }),
+    );
+    expect(useTaskMoveDialogStore.getState().target).toMatchObject({
+      taskId: "task-1",
+      sourceEnvironmentId: ACME.environmentId,
+      environmentId: "env-production",
+    });
+  });
+
   it("lists every team the person may move their own task to, and opens the overview for the picked one", async () => {
     await openMenu({ teamId: null, permissionRole: "owner" });
     const user = userEvent.setup();

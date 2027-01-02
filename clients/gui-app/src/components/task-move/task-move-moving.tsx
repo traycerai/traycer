@@ -1,8 +1,4 @@
-import {
-  QueryClientContext,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { QueryClientContext, useQueryClient } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
@@ -28,9 +24,8 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@/components/ui/dialog";
-import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
+import { rereadMovedTask } from "@/lib/task-move/reread-moved-task";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
@@ -84,14 +79,6 @@ import {
   type TaskMoveRoute,
 } from "./task-move-frame";
 import { TaskMoveRequestBarView } from "./task-move-request";
-
-/** Every read a moved chat's old owner or computer shows. */
-const MOVED_TASK_READS = [
-  "epic.listCloudChats",
-  "epic.listTaskHosts",
-  "epic.listCollaborators",
-  "epic.listChatRecords",
-];
 
 /** Delay before showing the task-scoped progress modal so fast cloud moves don't flash. */
 const SURFACE_DEBOUNCE_MS = 250;
@@ -880,19 +867,6 @@ function useWatchedMoveEnd(
       toast(taskMoveEndedLine(move, toName));
     }
   }, [move, toName, end, ownStart, epicId, userId, queryClient, setMoveEnd]);
-}
-
-function rereadMovedTask(
-  queryClient: QueryClient,
-  epicId: string,
-  userId: string,
-): void {
-  invalidateTaskListsAfterTaskChange(
-    queryClient,
-    userId.length === 0 ? null : userId,
-    epicId,
-  );
-  invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
 function usePersistedMoveHostLineage(

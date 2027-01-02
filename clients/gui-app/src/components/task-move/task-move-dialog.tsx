@@ -17,6 +17,8 @@ import type {
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { Dialog } from "@/components/ui/dialog";
+import { useTaskHome } from "@/components/environments/task-environment-context";
+import { EnvironmentMoveReview } from "./environment-move-review";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useTaskMoveDeclining,
@@ -166,23 +168,14 @@ export function TaskMoveDialogHost(): ReactNode {
 
   return (
     <>
-      <Dialog
-        open={target !== null}
-        onOpenChange={(open) => {
-          if (!open && !starting && target !== null) close(target);
-        }}
-      >
-        <TaskMoveDialogContent closeDisabled={starting}>
-          {target === null ? null : (
-            <TaskMoveOverviewDialog
-              key={`${target.taskId}\n${target.environmentId}`}
-              target={target}
-              acceptContext={null}
-              onClose={() => close(target)}
-            />
-          )}
-        </TaskMoveDialogContent>
-      </Dialog>
+      {target ? (
+        <OverviewEntry
+          key={JSON.stringify([target.taskId, target.environmentId])}
+          target={target}
+          starting={starting}
+          onClose={() => close(target)}
+        />
+      ) : null}
       <Dialog
         open={requestTarget !== null}
         onOpenChange={(open) => {
@@ -738,6 +731,54 @@ function useStartedMoveHandOff(
     showStarted({ taskId, moveId, teamName });
   }, [ownMoveSeen, showStarted, taskId, moveId, teamName]);
   return send;
+}
+
+function OverviewEntry(props: {
+  readonly target: TaskMoveDialogTarget;
+  readonly starting: boolean;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target, onClose, starting } = props;
+  const home = useTaskHome(target.taskId);
+  // A directory refresh must not turn a named review into a legacy write.
+  const [sourceId] = useState(() => target.sourceEnvironmentId ?? home?.id);
+  if (sourceId)
+    return (
+      <ScopedOverview sourceId={sourceId} target={target} onClose={onClose} />
+    );
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !starting) onClose();
+      }}
+    >
+      <TaskMoveDialogContent closeDisabled={starting}>
+        <TaskMoveOverviewDialog
+          target={target}
+          acceptContext={null}
+          onClose={onClose}
+        />
+      </TaskMoveDialogContent>
+    </Dialog>
+  );
+}
+
+function ScopedOverview(props: {
+  readonly sourceId: string;
+  readonly target: TaskMoveDialogTarget;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target } = props;
+  const title = useRegisteredEpicTitle(target.taskId);
+  const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
+  return (
+    <EnvironmentMoveReview
+      {...props}
+      title={target.taskTitle ?? title ?? "this task"}
+      openTask={openTask}
+    />
+  );
 }
 
 function useOpenMovingTask(taskId: string, title: string | null): () => void {

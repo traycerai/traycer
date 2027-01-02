@@ -1,4 +1,10 @@
-import type { ReactNode } from "react";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useContext, type ReactNode } from "react";
+import {
+  TaskEnvironmentContext,
+  type TaskHome,
+} from "@/components/environments/task-environment-context";
+import { environmentLabel } from "@/components/environments/environment-view";
 import { Move, UserRound } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -53,17 +59,115 @@ const MENU_PARTS = {
   },
 };
 
-/**
- * A task menu's "Move to…": the teams the person may move the task to and,
- * for an Admin of the owning team, Personal and "A person…".
- * The server must allow a new move and no move may be under way.
- */
-export function TaskMoveSubmenu(props: {
+interface TaskMoveMenuProps {
   readonly taskId: string;
   readonly title: string;
   readonly source: TaskMoveSource;
   readonly dropdown: boolean;
-}): ReactNode {
+}
+
+export function TaskMoveSubmenu(props: TaskMoveMenuProps): ReactNode {
+  const directory = useContext(TaskEnvironmentContext);
+  const source = directory?.byTask.get(props.taskId);
+  const incomplete = useAuthStore(
+    (state) => state.contextMetadata?.directoryIncomplete,
+  );
+  if (incomplete) return null;
+  if (!directory) return <LegacyTaskMoveSubmenu {...props} />;
+  if (!source) return null;
+  return (
+    <EnvironmentMoveMenu {...props} home={source} joined={directory.joined} />
+  );
+}
+
+function EnvironmentMoveMenu(
+  props: TaskMoveMenuProps & { home: TaskHome; joined: readonly TaskHome[] },
+): ReactNode {
+  const { home: source } = props;
+  const open = useTaskMoveDialogStore((state) => state.openOverview);
+  const openRequest = useTaskMoveDialogStore((state) => state.openRequest);
+  // A team handing a task to a person still needs the recipient's acceptance.
+  const teams = useTaskMoveTeams(
+    !source.personal && source.capabilities.includes("moveTaskOut"),
+  );
+  const team = taskMoveOfferForSource(props.source, teams).toPerson;
+  const ask =
+    !source.personal &&
+    team?.teamId === source.ownerId &&
+    team.environmentId === source.id;
+  const canAsk = useTaskMoveAvailable(ask ? props.taskId : null);
+  const request =
+    ask && canAsk === true
+      ? {
+          taskId: props.taskId,
+          taskTitle: props.title,
+          environmentId: source.id,
+          teamName: source.owner,
+        }
+      : null;
+  const destinations = props.joined.filter(
+    (row) =>
+      row.id !== source.id &&
+      (source.personal || !row.personal) &&
+      row.capabilities.includes("read"),
+  );
+  if (
+    !source.capabilities.includes("read") ||
+    (!request && destinations.length === 0)
+  )
+    return null;
+  const { Sub, SubTrigger, SubContent, Item, Separator } =
+    MENU_PARTS[props.dropdown ? "dropdown" : "context"];
+  return (
+    <Sub>
+      <SubTrigger
+        data-testid="task-move-menu"
+        disabled={!source.capabilities.includes("moveTaskOut")}
+      >
+        <Move />
+        Move to…
+      </SubTrigger>
+      <SubContent className="pointer-coarse:[&_[role=menuitem]]:min-h-12">
+        {request ? (
+          <>
+            <PersonalItem target={request} Item={Item} />
+            <Item
+              data-testid="task-move-to-person"
+              onSelect={() => openRequest(request)}
+            >
+              A person…
+            </Item>
+            {destinations.length ? <Separator /> : null}
+          </>
+        ) : null}
+        {destinations.map((row) => (
+          <Item
+            key={row.id}
+            disabled={
+              !row.capabilities.includes("moveTaskIn") ||
+              !row.capabilities.includes("useComputer")
+            }
+            onSelect={() => {
+              // Keep the selected home even if the current task list disappears.
+              const target = {
+                taskId: props.taskId,
+                taskTitle: props.title,
+                environmentId: row.id,
+                teamName: row.owner,
+                sourceEnvironmentId: source.id,
+              };
+              open(target);
+            }}
+          >
+            {environmentLabel(row)}
+          </Item>
+        ))}
+      </SubContent>
+    </Sub>
+  );
+}
+
+function LegacyTaskMoveSubmenu(props: TaskMoveMenuProps): ReactNode {
   const { source } = props;
   // Decided from the row at first paint; the seats and the server's answer
   // only take the item away or enable it.
