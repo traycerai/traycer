@@ -1,3 +1,9 @@
+// Register the spinner mock before the Settings boundary loads row components.
+import {
+  ALL_METHODS,
+  handlers,
+  oauthAuthnServer,
+} from "./environment-mcp-servers-test-support";
 import { withRouter } from "@/__tests__/connector-router";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
@@ -26,11 +32,6 @@ import {
   accountItem,
 } from "./environment-connectors-github-test-support";
 
-import {
-  ALL_METHODS,
-  handlers,
-  oauthAuthnServer,
-} from "./environment-mcp-servers-test-support";
 import {
   fireEvent,
   render,
