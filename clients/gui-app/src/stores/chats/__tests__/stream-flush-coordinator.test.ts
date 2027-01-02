@@ -808,21 +808,25 @@ describe("stream flush coordinator", () => {
     expect(store.flushCount()).toBe(3);
   });
 
-  it("keeps no rest for a chat that opens after the last one closed", () => {
-    const fake = createFakeTimers();
-    const coordinator = createStreamFlushCoordinator(fake.timers);
-    const closed = registerFakeStore(coordinator);
-    closed.bufferDelta();
-    fake.fireFrame();
-    fake.drawFor(900);
-    closed.unregister();
+  it.each(["before", "after"])(
+    "keeps no rest for a chat that opens when the last one closed %s its slow piece was drawn",
+    (closes) => {
+      const fake = createFakeTimers();
+      const coordinator = createStreamFlushCoordinator(fake.timers);
+      const closed = registerFakeStore(coordinator);
+      closed.bufferDelta();
+      fake.fireFrame();
+      if (closes === "before") closed.unregister();
+      fake.drawFor(900);
+      if (closes === "after") closed.unregister();
 
-    const opened = registerFakeStore(coordinator);
-    opened.bufferDelta();
-    fake.fireFrame();
-    opened.bufferDelta();
-    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+      const opened = registerFakeStore(coordinator);
+      opened.bufferDelta();
+      fake.fireFrame();
+      opened.bufferDelta();
+      fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
 
-    expect(fake.frameCount()).toBe(1);
-  });
+      expect(fake.frameCount()).toBe(1);
+    },
+  );
 });
