@@ -1,3 +1,4 @@
+import { ItemUndoProvider } from "./item-undo";
 import { useConfigurationTarget } from "./use-configuration-target";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -211,7 +212,9 @@ export function ConfigurationSourceBoundary(props: {
             {lines.above}
           </p>
         )}
-        <div className="min-h-0 flex-1">{props.children}</div>
+        <div className="min-h-0 flex-1">
+          <ItemUndoProvider>{props.children}</ItemUndoProvider>
+        </div>
       </div>
     </ConfigurationSourceContext.Provider>
   );

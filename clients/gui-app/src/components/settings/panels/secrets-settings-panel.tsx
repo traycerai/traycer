@@ -1,3 +1,6 @@
+import { useItemContext, itemVisit } from "../environment/scoped-items";
+import { ItemFailure } from "../environment/item-sharing";
+import { ScopedSecrets } from "../secrets/scoped-secrets";
 import { useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -34,6 +37,19 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
  */
 export function SecretsSettingsPanel(): ReactNode {
   const source = useConfigurationSource();
+  const ctx = useItemContext();
+  if (ctx === "blocked") return <ItemFailure retry={null} />;
+  // Only a complete owner count can establish that the released editor
+  // cannot affect a sibling. A single visible home is not enough.
+  if (
+    ctx &&
+    !(
+      ctx.home.isDefault &&
+      ctx.owner.total === 1 &&
+      ctx.home.capabilities.includes("changeSettings")
+    )
+  )
+    return <ScopedSecrets key={itemVisit(ctx)} ctx={ctx} />;
   return source.kind === "pool" ? (
     <TeamSecretsSettingsPanel />
   ) : (
