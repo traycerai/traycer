@@ -167,8 +167,10 @@ function SandboxOffer({
   if ("kind" in answer)
     return (
       <p role="alert">
-        {home.name} has reached its spending limit for this month.{" "}
-        {answer.contacts.join(", ")} can raise it.
+        {home.name} has reached its spending limit for this month.
+        {answer.contacts.length > 0
+          ? ` ${answer.contacts.join(", ")} can raise it.`
+          : null}
       </p>
     );
   const configuration: StageConfiguration = home.personal
