@@ -351,6 +351,30 @@ describe("what each bot listens to, on the usage answer", () => {
     installs: [usageRow],
   });
 
+  it("accepts a separate disconnect preview without leaking hidden names", () => {
+    const place = { environmentId: "environment-2", names: ["Review bot"] };
+    const preview = { visible: [place], hiddenCount: 1 };
+    const written = answer({
+      ...row,
+      complete: false,
+      total: null,
+      bots: [],
+      affectedBots: preview,
+    });
+    expect(connectorUsageResponseSchema.parse(written)).toEqual(written);
+    for (const affectedBots of [
+      { ...preview, hiddenCount: -1 },
+      { ...preview, hiddenCount: 1.5 },
+      { ...preview, hiddenNames: ["Private bot"] },
+      { ...preview, visible: [{ ...place, names: [""] }] },
+    ]) {
+      expect(
+        connectorUsageResponseSchema.safeParse(answer({ ...row, affectedBots }))
+          .success,
+      ).toBe(false);
+    }
+  });
+
   it("is read when sent and left out when not", () => {
     for (const written of [
       answer(row),
