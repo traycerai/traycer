@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { authorizedHomes } from "@/components/environments/authorized-homes";
 import {
   listTasksResponseSchema,
   type ListTaskLight,
@@ -19,7 +21,13 @@ import {
   useViewReplicaPaint,
   viewReplicaStore,
 } from "@/lib/view-replica/view-replica-store";
-import { admitsLocalPlane, type AuthStatus } from "@/stores/auth/auth-store";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthContextMetadata,
+  type EpicShareableTeam,
+  type AuthStatus,
+} from "@/stores/auth/auth-store";
 
 const SERVICE = "epic.listTasks";
 
@@ -108,6 +116,39 @@ export function historyReplicaAddress(
   };
 }
 
+// A previous session can still have a team grant after losing a single
+// environment. Check those stamped rows before the live page arrives.
+function visibleReplica(
+  page: ListTasksResponse | null,
+  accountId: string | null,
+  metadata: AuthContextMetadata | null,
+  teams: readonly EpicShareableTeam[],
+) {
+  if (!page?.tasks.some((row) => row.taskHome)) return page;
+  const directory =
+    metadata?.userId === accountId ? metadata.directory : undefined;
+  const joined = new Set(
+    directory && accountId
+      ? authorizedHomes(directory, teams, accountId).map((home) => home.id)
+      : [],
+  );
+  const tasks = page.tasks.filter(
+    (row) =>
+      !row.taskHome ||
+      row.home === "local" ||
+      joined.has(row.taskHome.homeEnvironmentId),
+  );
+  if (tasks.length === page.tasks.length) return page;
+  return {
+    ...page,
+    tasks,
+    completeness: page.completeness && {
+      ...page.completeness,
+      facets: "partial" as const,
+    },
+  };
+}
+
 /**
  * The replica's History page for this request, for the signed-in account, or
  * `undefined` for a miss. A read of the account's own cached rows: it keys by
@@ -126,7 +167,12 @@ export function useHistoryReplicaPage(
       ? null
       : historyReplicaAddress(accountId, hostId, request),
   );
-  return page ?? undefined;
+  const metadata = useAuthStore((state) => state.contextMetadata);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  return useMemo(
+    () => visibleReplica(page, accountId, metadata, teams) ?? undefined,
+    [page, accountId, metadata, teams],
+  );
 }
 
 /** The page {@link useHistoryReplicaPage} paints, read once from a callback. */
@@ -139,9 +185,11 @@ export function readHistoryReplicaPage(
   if (address === null) return null;
   const hit = viewReplicaStore.read(historyReplicaService, address);
   if (hit === null) return null;
-  return historyReplicaService.paintableFrom(
+  const page = historyReplicaService.paintableFrom(
     historyReplicaService.admitFirstPaint(hit.page, address),
   );
+  const { contextMetadata, shareableTeams } = useAuthStore.getState();
+  return visibleReplica(page, accountId, contextMetadata, shareableTeams);
 }
 
 /**

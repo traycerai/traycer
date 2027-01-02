@@ -1,4 +1,6 @@
 import "fake-indexeddb/auto";
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -266,6 +268,32 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
       );
     });
   }
+
+  it("withholds a restored task from a lost environment while the same team's live list waits", async () => {
+    useAuthStore.setState({
+      contextMetadata: {
+        userId: USER_ID,
+        username: "test-user",
+        directory: directoryPageSchema.parse(directory),
+      },
+      shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
+    });
+    const cached = [
+      directory.authorized[0].environmentId,
+      "env_00000000000000000000000002",
+    ].map((homeEnvironmentId, index) => ({
+      ...taskLight(CACHED_IDS[index], "team"),
+      taskHome: {
+        taskId: CACHED_IDS[index],
+        homeEnvironmentId,
+        homeRevision: "1",
+      },
+    }));
+    const { result, draws } = await renderWarmCached(cached, true);
+    await waitFor(() => expect(idsOf(result.current)).toEqual([CACHED_IDS[0]]));
+    expect(draws.flatMap(idsOf)).not.toContain(CACHED_IDS[1]);
+    expect(result.current.query.status).toBe("pending");
+  });
 
   it("presents the cached page, stating that it is cached, while the request is pending", async () => {
     const { result } = await renderWarmCached(CACHED_TASKS, true);
