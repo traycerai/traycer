@@ -30,6 +30,31 @@ vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
 
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 
+const getSandboxBookings = vi.fn((_environmentId: string) =>
+  Promise.resolve({
+    kind: "ok",
+    bookings: [
+      {
+        ...BOOKED_MAC_ROW.booking,
+        paidUntil: new Date(2027, 0, 3, 18, 5).getTime(),
+      },
+    ],
+  }),
+);
+const auth = { getSandboxBookings };
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-reads", () => ({
+  useSandboxSetupIdentity: () => ({ userId: VIEWER, auth }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
+  useSandboxList: () => ({
+    isSuccess: true,
+    data: { sandboxes: [] },
+    dataUpdatedAt: 1,
+  }),
+}));
 const VIEWER = "user-me";
 const TEAM_A: HostOwnerPrincipal = {
   kind: "team",
@@ -241,15 +266,12 @@ function pricedSandbox(awakeMc: number): HostScopeOption {
 describe("<HostSwitcher /> composer destination", () => {
   it.each(["awake", "stopped"] as const)(
     "shows the booked Mac on the %s composer chip without waking it",
-    (state) => {
+    async (state) => {
+      const { booking: _booking, ...row } = BOOKED_MAC_ROW;
       const mac = {
-        ...BOOKED_MAC_ROW,
+        ...row,
         displayName: "ios-app",
         state,
-        booking: {
-          ...BOOKED_MAC_ROW.booking,
-          paidUntil: new Date(2027, 0, 3, 18, 5).getTime(),
-        },
       };
       const host = sandboxHost(mac.hostId, "awake", {
         summary: mac,
@@ -269,8 +291,10 @@ describe("<HostSwitcher /> composer destination", () => {
       );
       const label = "ios-app · macOS · M6 · booked until 3 Jan, 18:05";
       expect(
-        screen.getByRole("button", { name: "Host: " + label }).textContent,
+        (await screen.findByRole("button", { name: "Host: " + label }))
+          .textContent,
       ).toContain(label);
+      expect(getSandboxBookings).toHaveBeenCalledWith(mac.environmentId);
       expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     },
   );

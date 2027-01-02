@@ -28,7 +28,7 @@ function open(
   const target = macSetupTarget({
     environmentId,
     payer,
-    list: { sandboxes, bookings: [EMPTY_BOOKING] },
+    list: { sandboxes, bookings: free ? [EMPTY_BOOKING] : [] },
     offers: free ? [REUSE_OFFER] : [],
     now: row.createdAt,
   });

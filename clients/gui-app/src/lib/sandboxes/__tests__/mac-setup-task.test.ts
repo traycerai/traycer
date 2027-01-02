@@ -94,7 +94,11 @@ describe("macOS setup task", () => {
     ];
     expect(select(...sandboxes)).toEqual({ kind: "reuse", offer: REUSE_OFFER });
     expect(
-      macSetupTarget({ ...input, list: { sandboxes, bookings: [] } }),
+      macSetupTarget({
+        ...input,
+        offers: [],
+        list: { sandboxes, bookings: [] },
+      }),
     ).toEqual({ kind: "book" });
   });
   it("ignores broken or ending Macs and rows from another environment", () => {
@@ -151,7 +155,7 @@ describe("macOS setup task", () => {
         },
       ],
     ]) {
-      expect(macSetupTarget({ ...input, offers })).toEqual({ kind: "book" });
+      expect(macSetupTarget({ ...input, offers })).toBeNull();
     }
     expect(
       macSetupTarget({ ...input, payer: { ...input.payer, id: "other" } }),
@@ -159,6 +163,16 @@ describe("macOS setup task", () => {
   });
   it("does not interpret incomplete reads as a request for a purchase", () => {
     expect(macSetupTarget({ ...input, offers: undefined })).toBeNull();
+    expect(
+      macSetupTarget({ ...input, list: { sandboxes: [], bookings: [] } }),
+    ).toBeNull();
+    expect(
+      macSetupTarget({
+        ...input,
+        list: { sandboxes: [], bookings: [] },
+        offers: [],
+      }),
+    ).toEqual({ kind: "book" });
     expect(macSetupTarget({ ...input, list: { sandboxes: [] } })).toBeNull();
   });
 });

@@ -58,6 +58,8 @@ import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
+  fetchSandboxBookingsViaHttp,
+  fetchSandboxBookingOffersViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxViaHttp,
@@ -72,6 +74,8 @@ import {
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
   type SandboxAutomationOpenFetchResult,
+  type SandboxBookingsFetchResult,
+  type SandboxBookingOffersFetchResult,
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
@@ -951,6 +955,28 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
+  getSandboxBookings(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult> {
+    return fetchSandboxBookingsViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      environmentId,
+    );
+  }
+  getSandboxBookingOffers(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult> {
+    return fetchSandboxBookingOffersViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      environmentId,
+    );
+  }
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,

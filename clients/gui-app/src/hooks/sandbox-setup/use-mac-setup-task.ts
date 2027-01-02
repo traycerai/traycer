@@ -1,21 +1,30 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useRef, useMemo } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { readHostOptions } from "@/components/settings/host-scope/read-host-options";
-import { useQueryClient } from "@tanstack/react-query";
-import { useHostBinding } from "@/lib/host";
-import { useRunnerHost } from "@/providers/use-runner-host";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { canStartHostDraft } from "@/hooks/host/use-start-host-landing-draft";
+import { restingTargetFor } from "@/hooks/sandboxes/use-task-sandbox-placement";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import type {
+  SandboxBooking,
+  SandboxTermOffer,
+} from "@traycer/protocol/host/sandbox-booking";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import { useSandboxBookings } from "@/hooks/sandboxes/use-sandbox-bookings";
 import {
   requestMacSetupSheet,
   dismissMacSetupSheet,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import type { MacSetupTask } from "@/components/sandbox-setup/sandbox-setup-script-box";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import {
+  assignedBooking,
   macSetupTarget,
   type MacSetupTarget,
 } from "@/lib/sandboxes/mac-setup-task";
@@ -27,15 +36,69 @@ import {
 } from "./open-mac-setup-task";
 import { useSandboxSetupIdentity } from "./use-sandbox-setup-reads";
 
-function sameChoice(previous: MacSetupTarget, current: MacSetupTarget | null) {
-  if (previous.kind === "book") return current?.kind === "book";
-  if (previous.kind === "reuse")
-    return (
-      current?.kind === "reuse" &&
-      previous.offer.bookingId === current.offer.bookingId &&
-      previous.offer.generation === current.offer.generation
-    );
-  return current?.kind === "sandbox" && sameMac(previous.row, current.row);
+interface Scope {
+  environmentId: string;
+  payer: SandboxBooking["payer"];
+}
+
+interface AvailableMacs {
+  bookings: readonly SandboxBooking[];
+  offers: readonly SandboxTermOffer[] | undefined;
+}
+function destination(
+  scope: Scope,
+  source: { list: SandboxListResponse; availability: AvailableMacs },
+  hosts: readonly HostScopeOption[],
+  now: number,
+) {
+  const { list, availability } = source;
+  const { attached, leases } = useSelectionAuthorityStore.getState();
+  const sandboxes: SandboxSummary[] = [];
+  const eligible: HostScopeOption[] = [];
+  for (const row of list.sandboxes) {
+    if (row.os !== "macos" || row.environmentId !== scope.environmentId)
+      continue;
+    const booking = assignedBooking(row, availability.bookings);
+    const host = hosts.find((option) => option.hostId === row.hostId);
+    const sandbox = host?.sandbox;
+    if (
+      !booking ||
+      !host ||
+      !sandbox ||
+      sandbox.summary?.id !== row.id ||
+      sandbox.frozen ||
+      host.health.state === "removed" ||
+      sandbox.state !== row.state
+    )
+      continue;
+    if (
+      row.state === "stopped"
+        ? restingTargetFor(host)?.verb !== "start"
+        : !canStartHostDraft(host.hostId, attached, leases, true)
+    )
+      continue;
+    const summary = { ...row, booking };
+    sandboxes.push(summary);
+    eligible.push({ ...host, sandbox: { ...sandbox, summary } });
+  }
+  return {
+    hosts: eligible,
+    target: macSetupTarget({
+      ...scope,
+      now,
+      list: { sandboxes, bookings: availability.bookings },
+      offers: availability.offers,
+    }),
+  };
+}
+
+function sameChoice(previous: MacSetupTarget, current: MacSetupTarget) {
+  if (previous.kind !== "sandbox") return current.kind === previous.kind;
+  return (
+    current.kind === "sandbox" &&
+    previous.row.state === current.row.state &&
+    sameMac(previous.row, current.row)
+  );
 }
 
 export function useMacSetupTask(
@@ -44,15 +107,39 @@ export function useMacSetupTask(
   beforeOpen: () => void,
 ): MacSetupTask | null {
   const navigate = useNavigate();
-  const { userId } = useSandboxSetupIdentity();
+  const { userId, auth } = useSandboxSetupIdentity();
   const active = shown && environmentId !== null && userId !== null;
   const environments = useEnvironmentListQuery(active ? "while-open" : false);
   const environment = environments.data?.environments.find(
     (entry) => entry.environmentId === environmentId,
   );
-  const binding = useHostBinding();
-  const queryClient = useQueryClient();
-  const runnerHost = useRunnerHost();
+  const { hosts, readHosts } = useHostOptions();
+  const scope = useMemo<Scope | null>(
+    () =>
+      active && environment && environments.isSuccess
+        ? {
+            environmentId: environment.environmentId,
+            payer: {
+              kind: environment.ownerKind === "organization" ? "team" : "user",
+              id: environment.ownerId,
+            },
+          }
+        : null,
+    [active, environment, environments.isSuccess],
+  );
+  const { list, rows } = useSandboxBookings(
+    scope?.environmentId ?? null,
+    scope?.payer ?? null,
+  );
+  const now = useSampledNowWhen(active);
+  const pressed = useRef(false);
+  const latest = useRef(scope);
+  useLayoutEffect(() => {
+    latest.current = scope;
+    return () => {
+      latest.current = null;
+    };
+  }, [scope]);
   const sheet = useRef<MacSetupSheetRequest | null>(null);
   useLayoutEffect(
     () => () => {
@@ -61,79 +148,65 @@ export function useMacSetupTask(
     },
     [environmentId, userId, active],
   );
-  // The list tab remains mounted while Setup is open and owns its refreshes.
-  const list = useSandboxList(false);
-  const catalogue = useSandboxCatalogue(active);
-  const now = useSampledNowWhen(active);
-  const offers = catalogue.isSuccess ? catalogue.data.termOffers : undefined;
-  const input = useMemo(() => {
-    if (
-      !active ||
-      !environments.isSuccess ||
-      !environment ||
-      !list.isSuccess ||
-      !list.data
-    )
-      return null;
-    const kind =
-      environment.ownerKind === "organization"
-        ? ("team" as const)
-        : ("user" as const);
-    return {
-      environmentId: environment.environmentId,
-      payer: { kind, id: environment.ownerId },
-      list: list.data,
-      offers,
-    };
-  }, [
-    active,
-    environment,
-    environments.isSuccess,
-    list.isSuccess,
-    list.data,
-    offers,
-  ]);
-  const latest = useRef(input);
-  useLayoutEffect(() => {
-    latest.current = input;
-    return () => {
-      latest.current = null;
-    };
-  }, [input]);
-  if (!input) return null;
-  const target = macSetupTarget({ ...input, now });
-  if (target === null) return null;
-  return {
-    target,
-    open: function open() {
-      const auth = useAuthStore.getState();
-      const current = latest.current;
+  if (
+    !scope ||
+    !auth ||
+    !list.isSuccess ||
+    !list.data ||
+    !rows.isSuccess ||
+    !rows.data
+  )
+    return null;
+  const { target } = destination(
+    scope,
+    { list: list.data, availability: rows.data },
+    hosts,
+    now,
+  );
+  if (!target) return null;
+  const stillHere = () => {
+    const state = useAuthStore.getState();
+    const current = latest.current;
+    return (
+      state.status === "signed-in" &&
+      state.contextMetadata?.userId === userId &&
+      current?.environmentId === scope.environmentId &&
+      current.payer.id === scope.payer.id &&
+      current.payer.kind === scope.payer.kind
+    );
+  };
+  async function refreshAndOpen(previous: MacSetupTarget, selection: Scope) {
+    if (!auth) return;
+    const chosen = auth.chosenSignIn();
+    pressed.current = true;
+    try {
+      const freshList = await list.refetch();
       if (
-        !current ||
-        auth.status !== "signed-in" ||
-        auth.contextMetadata?.userId !== userId
+        !freshList.isSuccess ||
+        !freshList.data ||
+        !stillHere() ||
+        !auth.signInCurrent(chosen)
       )
         return;
-      if (deferDraftUntilBound(open)) return;
+      const fresh = await rows.refetch();
       if (
-        current.environmentId !== input.environmentId ||
-        current.payer.kind !== input.payer.kind ||
-        current.payer.id !== input.payer.id
+        !fresh.isSuccess ||
+        !fresh.data ||
+        !stillHere() ||
+        !auth.signInCurrent(chosen)
       )
         return;
-      if (!sameChoice(target, macSetupTarget({ ...current, now: Date.now() })))
-        return;
+      const current = destination(
+        selection,
+        { list: freshList.data, availability: fresh.data },
+        readHosts(),
+        Date.now(),
+      );
+      if (!current.target || !sameChoice(previous, current.target)) return;
       openMacSetupTask({
-        environmentId: current.environmentId,
-        payer: current.payer,
-        target,
-        readHosts: () =>
-          readHostOptions({
-            binding,
-            queryClient,
-            runnerHost,
-            nowMs: Date.now(),
-          }),
+        ...selection,
+        target: current.target,
+        readHosts: () => current.hosts,
         openSheet(request) {
           sheet.current = request;
           requestMacSetupSheet(request);
@@ -143,6 +216,15 @@ export function useMacSetupTask(
           openLandingDraft(navigate, id);
         },
       });
+    } finally {
+      pressed.current = false;
+    }
+  }
+  return {
+    target,
+    open: function open() {
+      if (pressed.current || !stillHere() || deferDraftUntilBound(open)) return;
+      void refreshAndOpen(target, scope);
     },
   };
 }

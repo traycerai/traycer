@@ -1,4 +1,9 @@
-import { macSetupChipLabel } from "@/lib/sandboxes/mac-setup-task";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { useSandboxBookings } from "@/hooks/sandboxes/use-sandbox-bookings";
+import {
+  assignedBooking,
+  macSetupChipLabel,
+} from "@/lib/sandboxes/mac-setup-task";
 import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -858,11 +863,11 @@ function useHostSwitcherTriggerTooltip(
   };
 }
 
-function composerMacLabel(
+function composerMac(
   selected: HostScopeOption | null,
   hosts: readonly HostScopeOption[],
   composer: HostSwitcherComposerMode | null,
-): string | null {
+): SandboxSummary | null {
   if (composer === null) return null;
   const target =
     composer.stagedLabel === null
@@ -871,15 +876,14 @@ function composerMacLabel(
   const mac = target?.sandbox?.summary;
   if (
     mac?.os !== "macos" ||
-    mac.booking?.status !== "active" ||
     mac.frozen ||
     mac.failureCode !== null ||
     (mac.state !== "awake" && mac.state !== "stopped")
   )
     return null;
-  return macSetupChipLabel(mac);
+  return mac;
 }
-function HostSwitcherTrigger(props: {
+interface TriggerProps {
   readonly intent: HostPickIntent;
   readonly hosts: readonly HostScopeOption[];
   readonly selected: HostScopeOption | null;
@@ -887,9 +891,35 @@ function HostSwitcherTrigger(props: {
   readonly surfaceKind: HostSwitcherSurface;
   readonly surface: HostSwitcherSurfacePresentation;
   readonly composer: HostSwitcherComposerMode | null;
-}): ReactNode {
-  const { selected } = props;
-  const label = composerMacLabel(selected, props.hosts, props.composer);
+}
+function HostSwitcherTrigger(props: TriggerProps): ReactNode {
+  const mac = composerMac(props.selected, props.hosts, props.composer);
+  if (mac && mac.environmentId && !mac.booking)
+    return <BookedMacTrigger {...props} mac={mac} />;
+  const label =
+    mac?.booking?.status === "active" ? macSetupChipLabel(mac) : null;
+  return <TriggerContent {...props} label={label} />;
+}
+
+function BookedMacTrigger(
+  props: TriggerProps & { readonly mac: SandboxSummary },
+): ReactNode {
+  const { mac } = props;
+  const { rows, list } = useSandboxBookings(mac.environmentId, null);
+  const booking =
+    list.isSuccess && rows.isSuccess && rows.data
+      ? assignedBooking(mac, rows.data.bookings)
+      : undefined;
+  const label = booking
+    ? macSetupChipLabel({ displayName: mac.displayName, booking })
+    : null;
+  return <TriggerContent {...props} label={label} />;
+}
+
+function TriggerContent(
+  props: TriggerProps & { readonly label: string | null },
+): ReactNode {
+  const { selected, label } = props;
   const text =
     label === null
       ? hostSwitcherTriggerText(props.intent, selected, props.composer)

@@ -231,6 +231,8 @@ import type {
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
+  fetchSandboxBookingsViaHttp,
+  fetchSandboxBookingOffersViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxViaHttp,
@@ -247,6 +249,8 @@ import {
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
   type SandboxAutomationOpenFetchResult,
+  type SandboxBookingsFetchResult,
+  type SandboxBookingOffersFetchResult,
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
@@ -1710,6 +1714,28 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  async getSandboxBookings(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingsFetchResult> {
+    return fetchSandboxBookingsViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      environmentId,
+    );
+  }
+  async getSandboxBookingOffers(
+    bearerToken: string,
+    environmentId: string,
+  ): Promise<SandboxBookingOffersFetchResult> {
+    return fetchSandboxBookingOffersViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      environmentId,
+    );
+  }
   async getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,

@@ -2,6 +2,10 @@ import {
   SANDBOX_BOOKING_PROGRESS_HEADER,
   SANDBOX_BOOKING_PROGRESS_HEADER_VALUE,
   sandboxBookingResponseSchema,
+  sandboxBookingListSchema,
+  sandboxTermOfferSchema,
+  type SandboxBooking,
+  type SandboxTermOffer,
   type SandboxBookingResponse,
 } from "@traycer/protocol/host/sandbox-booking";
 import {
@@ -163,6 +167,13 @@ export type SandboxControlFailure =
 
 export type SandboxListFetchResult =
   | { readonly kind: "ok"; readonly response: SandboxListResponse }
+  | SandboxControlFailure;
+
+export type SandboxBookingsFetchResult =
+  | { readonly kind: "ok"; readonly bookings: readonly SandboxBooking[] }
+  | SandboxControlFailure;
+export type SandboxBookingOffersFetchResult =
+  | { readonly kind: "ok"; readonly offers: readonly SandboxTermOffer[] }
   | SandboxControlFailure;
 
 export type SandboxCatalogueFetchResult =
@@ -661,6 +672,70 @@ export function decodeSandboxBooking(
         kind: "network-error",
         detail: "the booking answer did not match the contract",
       };
+}
+
+// The offers endpoint also returns prices. Leave those out of the availability read.
+const bookingOffersSchema = z.object({
+  offers: z.array(sandboxTermOfferSchema),
+});
+async function readBookingRows<T extends object>(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  environmentId: string,
+  path: "/bookings" | "/bookings/offers",
+  schema: z.ZodType<T>,
+): Promise<({ kind: "ok" } & T) | SandboxControlFailure> {
+  if (!environmentId.trim())
+    return { kind: "network-error", detail: "Missing booking environment" };
+  const url = new URL(sandboxesUrl(serverBaseUrl, path));
+  url.searchParams.set("environmentId", environmentId);
+  const raw = await call(
+    url.toString(),
+    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  const parsed = schema.safeParse(raw.body);
+  if (!parsed.success)
+    return {
+      kind: "network-error",
+      detail: "the booking list did not match the contract",
+    };
+  return { kind: "ok", ...parsed.data };
+}
+
+export function fetchSandboxBookingsViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  environmentId: string,
+): Promise<SandboxBookingsFetchResult> {
+  return readBookingRows(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    environmentId,
+    "/bookings",
+    sandboxBookingListSchema,
+  );
+}
+export function fetchSandboxBookingOffersViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  environmentId: string,
+): Promise<SandboxBookingOffersFetchResult> {
+  return readBookingRows(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    environmentId,
+    "/bookings/offers",
+    bookingOffersSchema,
+  );
 }
 
 /** `GET /api/sandboxes/catalogue`: providers, shapes, regions, prices. */

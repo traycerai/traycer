@@ -227,7 +227,6 @@ const mocks = vi.hoisted(() => ({
   }[],
   /** `false` while the list query has not answered. */
   listed: true,
-  bookings: undefined as SandboxListResponse["bookings"],
   /** The list read answered with an error. */
   listFailed: false,
   /** The signed-in user read; `null` runs the real read. */
@@ -332,13 +331,15 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       return mocks.binding === null
         ? {
             ...query,
-            data: mocks.listed
-              ? { sandboxes: mocks.sandboxes, bookings: mocks.bookings }
-              : undefined,
+            data: mocks.listed ? { sandboxes: mocks.sandboxes } : undefined,
             isSuccess: mocks.listed && !mocks.listFailed,
             isError: mocks.listFailed,
             isFetching: false,
-            refetch: vi.fn(),
+            refetch: () =>
+              Promise.resolve({
+                isSuccess: true,
+                data: { sandboxes: mocks.sandboxes },
+              }),
           }
         : query;
     },
@@ -558,6 +559,9 @@ vi.mock(
   },
 );
 
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () => ({ hosts: [], readHosts: () => [] }),
+}));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://platform.example.dev/sign-in" }),
   useRunnerHostOrNull: () => ({
@@ -1020,7 +1024,6 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sandboxes = [];
     mocks.settingsItems = [];
     mocks.listed = true;
-    mocks.bookings = undefined;
     mocks.listFailed = false;
     host.sandboxUsage = null;
     mocks.authUser = null;
@@ -2846,8 +2849,7 @@ describe("<SandboxesSettingsPanel />", () => {
         environmentId: TEAM_ENV,
       },
     ];
-    mocks.catalogue = { ...CATALOGUE, termOffers: [] };
-    mocks.bookings = [];
+    mocks.catalogue = CATALOGUE;
     mocks.setupDataByOs.set("macos", {
       settings: { ...setupSettings, setup: { enabled: true, turnOnCount: 0 } },
       builds: [],
@@ -2871,6 +2873,9 @@ describe("<SandboxesSettingsPanel />", () => {
       screen.getByText("You see the price before you book a Mac."),
     ).toBeTruthy();
     fireEvent.click(button);
+    await waitFor(() =>
+      expect(useSandboxesPageStore.getState().macSetupSheet).not.toBeNull(),
+    );
     const request = useSandboxesPageStore.getState().macSetupSheet;
     expect(request).toEqual({
       os: "macos",

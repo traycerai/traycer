@@ -120,6 +120,8 @@ export type {
 export type {
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
+  SandboxBookingsFetchResult,
+  SandboxBookingOffersFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
   SandboxDestroyGuard,

@@ -5,7 +5,6 @@ import type {
 import type {
   SandboxSummary,
   SandboxListResponse,
-  SandboxCatalogue,
 } from "@traycer/protocol/host/sandbox-control";
 import { sortSandboxRows } from "./sandbox-row-lines";
 
@@ -41,12 +40,24 @@ function samePayer(left: Payer, right: Payer): boolean {
   return left.kind === right.kind && left.id === right.id;
 }
 
+export function assignedBooking(
+  row: SandboxSummary,
+  bookings: readonly SandboxBooking[],
+) {
+  return bookings.find(
+    (booking) =>
+      booking.sandboxId === row.id &&
+      booking.region === row.region &&
+      booking.status === "active",
+  );
+}
+
 function earliestOffer(
   bookings: readonly SandboxBooking[],
   offers: readonly SandboxTermOffer[],
   payer: Payer,
   now: number,
-): ReuseOffer | null {
+): ReuseOffer | null | undefined {
   const current = new Map(
     offers
       .filter(
@@ -55,6 +66,20 @@ function earliestOffer(
       )
       .map((offer) => [offer.bookingId, offer]),
   );
+  // A release can land between the two GETs. A new offer with no
+  // corresponding empty booking is just as inconclusive as the reverse.
+  for (const offer of current.values()) {
+    if (
+      !bookings.some(
+        (booking) =>
+          booking.bookingId === offer.bookingId &&
+          booking.sandboxId === null &&
+          booking.generation === offer.generation &&
+          samePayer(booking.payer, payer),
+      )
+    )
+      return undefined;
+  }
   let best: ReuseOffer | null = null;
   let cutoff = Infinity;
   for (const booking of bookings) {
@@ -72,7 +97,7 @@ function earliestOffer(
       !samePayer(offer.payer, payer) ||
       offer.bookingId !== booking.bookingId
     )
-      continue;
+      return undefined; // A mismatched snapshot cannot establish that a purchase is needed.
     if (booking.workCutoffAt !== null && booking.workCutoffAt < cutoff) {
       best = offer;
       cutoff = booking.workCutoffAt;
@@ -86,7 +111,7 @@ export function macSetupTarget(input: {
   environmentId: string;
   payer: Payer;
   list: SandboxListResponse;
-  offers: SandboxCatalogue["termOffers"];
+  offers: readonly SandboxTermOffer[] | undefined;
   now: number;
 }): MacSetupTarget | null {
   const { list, environmentId, now, payer, offers } = input;
@@ -95,6 +120,8 @@ export function macSetupTarget(input: {
       (row) =>
         row.environmentId === environmentId &&
         row.os === "macos" &&
+        row.booking !== undefined &&
+        samePayer(row.booking.payer, payer) &&
         row.kind === "agent" &&
         !row.setupBuild &&
         row.destroyedAt === null,
@@ -115,6 +142,7 @@ export function macSetupTarget(input: {
   // Older readers cannot distinguish missing bookings from an empty list.
   if (!list.bookings || !offers) return null;
   const offer = earliestOffer(list.bookings, offers, payer, now);
+  if (offer === undefined) return null;
   return offer ? { kind: "reuse", offer } : { kind: "book" };
 }
 

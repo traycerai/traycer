@@ -130,3 +130,13 @@ it("cancels a capacity wait over its own channel", async () => {
     [RunnerHostInvoke.cancelSandboxWake, "test-bearer", "sbx_1", operationId],
   ]);
 });
+
+it("passes the environment on both booking reads", async () => {
+  const bridge = buildAuthBridge();
+  await bridge.getSandboxBookings("test-bearer", "env_personal");
+  await bridge.getSandboxBookingOffers("test-bearer", "env_personal");
+  expect(fake.invoke.mock.calls).toEqual([
+    [RunnerHostInvoke.getSandboxBookings, "test-bearer", "env_personal"],
+    [RunnerHostInvoke.getSandboxBookingOffers, "test-bearer", "env_personal"],
+  ]);
+});
