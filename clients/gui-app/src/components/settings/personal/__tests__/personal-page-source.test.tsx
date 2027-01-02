@@ -634,7 +634,15 @@ function personalMetadata(count: number) {
     directory: directoryPageSchema.parse({
       ...directory,
       authorized: count === 1 ? [entry] : [entry, studio],
-      owners: [{ ...directory.owners[0], owner, seatId: null, total: count }],
+      owners: [
+        {
+          ...directory.owners[0],
+          owner,
+          seatId: null,
+          total: count,
+          capabilities: ["retireEverywhere"],
+        },
+      ],
     }),
     scopedMethods: new Map(
       [
@@ -710,26 +718,26 @@ it.each([1, 2])(
   },
 );
 
+function signInPage() {
+  const profile = teamProviderProfile({
+    profileId: "id",
+    label: "Work",
+    authStatus: "authenticated",
+    personNotice: null,
+    apiKeyConfigured: false,
+  });
+  return (
+    <ScopedProviderSignIn provider="Claude" itemKey="Work" profile={profile} />
+  );
+}
+
 it.each([1, 2])(
   "shows Default sign-in sharing only with a sibling (%i Personal environments)",
   async (count) => {
-    const profile = teamProviderProfile({
-      profileId: "id",
-      label: "Work",
-      authStatus: "authenticated",
-      personNotice: null,
-      apiKeyConfigured: false,
-    });
     mountSection({
       ...personalWindow,
       section: "providers",
-      page: (
-        <ScopedProviderSignIn
-          provider="Claude"
-          itemKey="Work"
-          profile={profile}
-        />
-      ),
+      page: signInPage(),
       personalCount: count,
       answer: () => ({
         items: [
@@ -756,21 +764,24 @@ const sharedScope = {
   environmentIds: [defaultId, studioId],
 } as const;
 const localScope = { kind: "here", environmentId: defaultId } as const;
-function mountSecret(options: {
-  scope: ShareScope | null;
-  retirement?: "conflict" | "refused" | "extra" | "fixed";
-}) {
+function mountCredential(
+  kind: "secret" | "managed_profile",
+  options: {
+    scope: ShareScope | null;
+    retirement?: "conflict" | "refused" | "extra" | "fixed" | "unchanged";
+  },
+) {
   const commits: SettingCommitRequest[] = [];
   const previews: string[] = [];
   const scope = options.scope ?? localScope;
   const item = {
-    key: "STUDIO_DEMO",
-    kind: "secret",
+    key: kind === "secret" ? "STUDIO_DEMO" : "Work",
+    kind,
     os: "any",
     itemRevision: "1",
     state: "following",
     source: {
-      kind: "secret",
+      kind: kind === "secret" ? "secret" : "profile",
       sourceId: "source",
       scope,
       scopeGeneration: "1",
@@ -797,7 +808,8 @@ function mountSecret(options: {
         effectIds: [],
       };
     }
-    if (path !== root + "/preview") throw new Error("Unexpected secret route");
+    if (path !== root + "/preview")
+      throw new Error("Unexpected settings route");
     const { operation, action } = settingPreviewRequestSchema.parse(
       request.body,
     );
@@ -805,7 +817,7 @@ function mountSecret(options: {
     const fault = action === "retire" ? options.retirement : undefined;
     if (fault === "refused") return new Response(null, { status: 403 });
     const targets =
-      action === "replace" && scope.kind === "fixed"
+      scope.kind === "fixed" && action !== "remove"
         ? scope.environmentIds
         : [defaultId];
     const ids = fault === "extra" ? [defaultId, studioId] : targets;
@@ -818,7 +830,7 @@ function mountSecret(options: {
       itemRevision: item.itemRevision,
       sourceRevision: item.source.version,
       environmentRevision: "4",
-      secretVersion: "1",
+      secretVersion: kind === "secret" ? "1" : null,
       grantRevision: "0",
       policyRevision: "1",
       rotationId: null,
@@ -830,7 +842,9 @@ function mountSecret(options: {
     const after = before.map((row) => ({
       ...row,
       state:
-        action === "remove" || action === "retire" ? "absent" : "following",
+        fault !== "unchanged" && (action === "remove" || action === "retire")
+          ? "absent"
+          : "following",
     }));
     return {
       previewRef: "bound",
@@ -857,22 +871,83 @@ function mountSecret(options: {
   }
   mountSection({
     ...personalWindow,
-    section: "secrets",
-    page: (
-      <TooltipProvider>
-        <SecretsSettingsPanel />
-      </TooltipProvider>
-    ),
+    section: kind === "secret" ? "secrets" : "providers",
+    page:
+      kind === "managed_profile" ? (
+        signInPage()
+      ) : (
+        <TooltipProvider>
+          <SecretsSettingsPanel />
+        </TooltipProvider>
+      ),
     personalCount: 2,
     answer,
   });
   return { commits, previews };
 }
 
+it.each([
+  [null, "retire"],
+  [localScope, "retire"],
+  [sharedScope, "remove"],
+  [{ kind: "fixed", environmentIds: [defaultId] }, "remove"],
+  [{ kind: "includingFuture" }, "remove"],
+] as const)(
+  "disconnects a sign-in with scope %j using %s",
+  async (scope, action) => {
+    const { commits } = mountCredential("managed_profile", { scope });
+    const button = { name: "Disconnect here" };
+    fireEvent.click(await screen.findByRole("button", button));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", button)).toBeNull(),
+    );
+    expect(commits).toMatchObject([
+      {
+        action,
+        scope: localScope,
+        key: "Work",
+      },
+    ]);
+  },
+);
+
+it("keeps shared sign-out behind the owner's confirmation", async () => {
+  const { commits } = mountCredential("managed_profile", {
+    scope: sharedScope,
+  });
+  const button = { name: "Sign out everywhere" };
+  fireEvent.click(await screen.findByRole("button", button));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Sign out of Claude everywhere?",
+  });
+  expect(commits).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", button));
+  await waitFor(() =>
+    expect(commits).toMatchObject([{ action: "retire", scope: sharedScope }]),
+  );
+});
+
+it.each(["refused", "conflict", "extra", "fixed", "unchanged"] as const)(
+  "falls back to a fresh local disconnect when a sign-in retirement preview is %s",
+  async (retirement) => {
+    const { previews, commits } = mountCredential("managed_profile", {
+      scope: null,
+      retirement,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Disconnect here" }),
+    );
+    await waitFor(() =>
+      expect(commits).toMatchObject([{ action: "remove", scope: localScope }]),
+    );
+    expect(previews).toEqual(["retire", "remove"]);
+  },
+);
+
 it.each([null, localScope])(
   "deletes a lone secret after confirmation for source %j",
   async (scope) => {
-    const { commits } = mountSecret({ scope });
+    const { commits } = mountCredential("secret", { scope });
     fireEvent.click(
       await screen.findByRole("button", { name: "Details for STUDIO_DEMO" }),
     );
@@ -892,7 +967,7 @@ it.each([null, localScope])(
 it.each(["conflict", "refused", "extra", "fixed"] as const)(
   "gets a fresh remove-here review when retirement returns %s",
   async (retirement) => {
-    const { commits, previews } = mountSecret({
+    const { commits, previews } = mountCredential("secret", {
       scope: localScope,
       retirement,
     });
@@ -915,7 +990,7 @@ it.each([
 ] as const)(
   "never tries to retire a %j secret with only one visible follower",
   async (scope) => {
-    const { commits, previews } = mountSecret({ scope });
+    const { commits, previews } = mountCredential("secret", { scope });
     fireEvent.click(
       await screen.findByRole("button", { name: "Details for STUDIO_DEMO" }),
     );
@@ -929,7 +1004,7 @@ it.each([
 );
 
 it("inspects and replaces a Studio secret from Personal Default through scoped settings", async () => {
-  const { commits } = mountSecret({ scope: sharedScope });
+  const { commits } = mountCredential("secret", { scope: sharedScope });
   const name = "Details for STUDIO_DEMO";
   fireEvent.click(await screen.findByRole("button", { name }));
   await screen.findByRole("button", { name: "Who gets it" });
@@ -953,7 +1028,7 @@ it("inspects and replaces a Studio secret from Personal Default through scoped s
 });
 
 it("reviews removal only in Default, then rejoins Studio's shared secret", async () => {
-  const { commits } = mountSecret({ scope: sharedScope });
+  const { commits } = mountCredential("secret", { scope: sharedScope });
   const name = "Details for STUDIO_DEMO";
   fireEvent.click(await screen.findByRole("button", { name }));
   await screen.findByText("Studio");

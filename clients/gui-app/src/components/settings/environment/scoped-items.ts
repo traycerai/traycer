@@ -24,6 +24,7 @@ import type {
   SignInAuthorization,
   SettingPreviewRequest,
   SettingPreviewResult,
+  SettingSource,
   ShareScope,
 } from "@traycer/protocol/environment/environment-settings";
 import { operationOutcomeSchema } from "@traycer/protocol/environment/operation-codecs";
@@ -202,22 +203,24 @@ export interface Reviewed {
   result: SettingPreviewResult;
 }
 
-function onlyHere(ctx: ItemContext, scope: ShareScope) {
+function onlyHere(ctx: ItemContext, scope: SettingSource["scope"]) {
   return scope.kind === "here" && scope.environmentId === ctx.home.id;
 }
-function canRetire(ctx: ItemContext, item: Item, scope: ShareScope) {
-  if (item.kind === "managed_profile")
-    return ctx.owner.capabilities.includes("retireEverywhere");
+function canRetireEverywhere(ctx: ItemContext, item: Item) {
+  return (
+    item.kind === "managed_profile" &&
+    ctx.owner.capabilities.includes("retireEverywhere")
+  );
+}
+function canRetireLocal(ctx: ItemContext, item: Item, scope: ShareScope) {
   // A fixed scope may hide other recipients, even when only this home is listed.
   return (
-    item.kind === "secret" &&
+    (item.kind === "secret" || item.kind === "managed_profile") &&
     item.state === "following" &&
     onlyHere(ctx, scope) &&
     ctx.home.capabilities.includes("changeSettings") &&
     ctx.home.capabilities.includes("disconnectHere") &&
-    (!item.source ||
-      (item.source.scope.kind === "here" &&
-        item.source.scope.environmentId === ctx.home.id))
+    (!item.source || onlyHere(ctx, item.source.scope))
   );
 }
 function permitted(
@@ -233,7 +236,7 @@ function permitted(
         canShare(ctx, scope) && canShare(ctx, itemScope(item, ctx.home.id))
       );
     case "retire":
-      return canRetire(ctx, item, scope);
+      return canRetireLocal(ctx, item, scope) || canRetireEverywhere(ctx, item);
     case "replace":
       return change && canShare(ctx, scope);
     case "remove":
@@ -299,9 +302,7 @@ export async function prepareItem(
 export function useCurrentReach(ctx: ItemContext, item: Item) {
   const source = useEnvironmentCloud();
   const scope = itemScope(item, ctx.home.id);
-  const retire =
-    item.kind === "managed_profile" &&
-    ctx.owner.capabilities.includes("retireEverywhere");
+  const retire = canRetireEverywhere(ctx, item);
   const replace =
     item.kind === "secret" &&
     scope.kind !== "here" &&
@@ -313,6 +314,7 @@ export function useCurrentReach(ctx: ItemContext, item: Item) {
     source &&
     ctx.writable &&
     item.source &&
+    !(item.kind === "managed_profile" && scope.kind === "here") &&
     item.state === "following" &&
     (retire || canShare(ctx, scope)) &&
     supports(ctx, "scoped.item.preview"),
@@ -413,6 +415,37 @@ export function canWriteItems(ctx: ItemContext) {
     supports(ctx, "scoped.item.status")
   );
 }
+async function prepareChange(
+  cloud: EnvironmentCloud,
+  ctx: ItemContext,
+  item: Item,
+  intent: Intent,
+) {
+  if (
+    intent.action === "remove" &&
+    !intent.inverseOf &&
+    canRetireLocal(ctx, item, intent.scope)
+  ) {
+    try {
+      return await prepareItem(cloud, ctx, item, {
+        action: "retire",
+        scope: intent.scope,
+      });
+    } catch (error) {
+      // Older services require owner-wide authority even for a local
+      // credential. A refusal needs a fresh remove-here preview and receipt.
+      if (
+        !(error instanceof EnvironmentCloudError) ||
+        (error.kind !== "forbidden" &&
+          error.kind !== "refused" &&
+          error.kind !== "invalid")
+      )
+        throw error;
+    }
+  }
+  return prepareItem(cloud, ctx, item, intent);
+}
+
 export function useItemWrite(ctx: ItemContext, item: Item) {
   const source = useEnvironmentCloud();
   const client = useQueryClient();
@@ -428,30 +461,8 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
     const release = slot.take("review");
     if (!release) return;
     setError(false);
-    const loadReview = async () => {
-      const cloud = openCloud(source);
-      if (
-        item.kind === "secret" &&
-        intent.action === "remove" &&
-        canRetire(ctx, item, intent.scope)
-      ) {
-        const retire: Intent = { action: "retire", scope: intent.scope };
-        try {
-          return await prepareItem(cloud, ctx, item, retire);
-        } catch (error) {
-          // Older services require owner-wide authority even for a local
-          // secret. A refusal needs its own remove-here review and receipt.
-          if (
-            !(error instanceof EnvironmentCloudError) ||
-            (error.kind !== "forbidden" &&
-              error.kind !== "refused" &&
-              error.kind !== "invalid")
-          )
-            throw error;
-        }
-      }
-      return prepareItem(cloud, ctx, item, intent);
-    };
+    const loadReview = async () =>
+      prepareChange(openCloud(source), ctx, item, intent);
     void loadReview()
       .then(setReview, () => setError(true))
       .finally(release);
@@ -475,7 +486,7 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
         const input =
           "request" in intent
             ? intent
-            : await prepareItem(cloud, ctx, item, intent);
+            : await prepareChange(cloud, ctx, item, intent);
         const { request } = input;
         if (
           request.action !== input.action ||

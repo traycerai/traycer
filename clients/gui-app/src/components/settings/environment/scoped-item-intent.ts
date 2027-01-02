@@ -52,11 +52,14 @@ function sameVersion(a: EnvironmentVersion, b: EnvironmentVersion) {
   );
 }
 
-function validateSecretRetirement(
+function validateLocalRetirement(
   request: SettingPreviewRequest,
   preview: SettingPreviewResult["preview"],
 ) {
-  if (request.kind !== "secret" || request.action !== "retire") return;
+  if (request.action !== "retire") return;
+  const profile =
+    request.kind === "managed_profile" && request.scope.kind === "here";
+  if (request.kind !== "secret" && !profile) return;
   const { source, previousScope, before, after, conflicts } = preview;
   const { target } = request.operation;
   const local = [request.scope, source.scope, previousScope].every(
@@ -66,7 +69,7 @@ function validateSecretRetirement(
   );
   if (
     !local ||
-    source.kind !== "secret" ||
+    source.kind !== (profile ? "profile" : "secret") ||
     conflicts.length ||
     before.length !== 1 ||
     after.length !== 1 ||
@@ -88,7 +91,7 @@ export function validateItemPreview(
     previewRef,
     preview: { operation, conflicts },
   } = result;
-  validateSecretRetirement(request, result.preview);
+  validateLocalRetirement(request, result.preview);
   if (request.action === "replace" && request.scope.kind === "here") {
     const { source, after } = result.preview;
     const id = expected.target.environmentId;

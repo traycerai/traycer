@@ -115,6 +115,7 @@ function setup(
   const preview = (body: unknown) => {
     const { operation, scope, action, inverseOf } =
       settingPreviewRequestSchema.parse(body);
+    const includeRows = shared || action === "retire";
     const destinations = action === "replace" ? [HOME_ID, sibling] : [HOME_ID];
     const after = destinations.map((environmentId) => ({
       target: { ...operation.target, environmentId },
@@ -134,6 +135,7 @@ function setup(
       domains: [],
       sandboxes: [],
     }));
+    if (action === "retire") after[0].state = "absent";
     return {
       previewRef: "bound",
       preview: {
@@ -147,14 +149,14 @@ function setup(
         },
         previousScope: item.source?.scope ?? null,
         capabilities,
-        before: shared
+        before: includeRows
           ? after.map((row) => ({
               ...row,
               itemRevision: item.itemRevision,
               state: item.state,
             }))
           : [],
-        after: shared ? after : [],
+        after: includeRows ? after : [],
         conflicts: [],
         inverseOf: inverseOf ?? null,
       },
@@ -390,9 +392,9 @@ it.each([
 );
 
 it.each(["viewer", "native"] as const)(
-  "shows Disconnect here only with permission on a loaded %s profile",
+  "checks Disconnect here for a %s profile without owner-wide retirement rights",
   async (mode) => {
-    const { Wrapper, ctx } = setup("managed_profile", mode);
+    const { Wrapper, ctx, requests } = setup("managed_profile", mode);
     const profile = teamProviderProfile({
       profileId: "id",
       label: "Work",
@@ -415,9 +417,21 @@ it.each(["viewer", "native"] as const)(
     }
     render(<ReadProfile />, { wrapper: Wrapper });
     await screen.findByText("Work");
-    expect(
-      Boolean(screen.queryByRole("button", { name: "Disconnect here" })),
-    ).toBe(mode === "native");
+    const button = { name: "Disconnect here" };
+    if (mode === "viewer") {
+      expect(screen.queryByRole("button", button)).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole("button", button));
+    await waitFor(() =>
+      expect(
+        requests.find((r) => r.url.endsWith("/commit"))?.body,
+      ).toMatchObject({
+        kind: "managed_profile",
+        action: "retire",
+        scope: { kind: "here", environmentId: HOME_ID },
+      }),
+    );
   },
 );
 
