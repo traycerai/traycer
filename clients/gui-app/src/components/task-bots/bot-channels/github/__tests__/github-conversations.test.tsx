@@ -40,11 +40,24 @@ function watching(...keys: string[]) {
 }
 
 describe("changing where the bot listens", () => {
-  it("opens on the saved repository when settings closed during the write", async () => {
+  it("reopens on the saved repository even when its name is beyond the first page", async () => {
     const write = Promise.withResolvers<void>();
     const refresh = Promise.withResolvers<void>();
+    const installKey = installKeyOf(ACME);
+    const docs = { key: "repo:4", label: `${ACME.accountLogin}/docs` };
     const server = githubServer([ACME], {
-      mentions: watching("repo:3", "repo:2"),
+      mentions: [
+        {
+          ...onGithub([ACME]),
+          state: "narrowed",
+          scopes: [
+            { installKey, scopeKey: "repo:3" },
+            { installKey, scopeKey: docs.key, label: docs.label },
+          ],
+        },
+      ],
+      options: [{ key: "repo:3", label: `${ACME.accountLogin}/web` }],
+      moreOptions: [docs],
       mentionsUpdateGate: write.promise,
     });
     const user = userEvent.setup();
@@ -75,6 +88,7 @@ describe("changing where the bot listens", () => {
         name: "Listening in GitHub",
       });
       within(reopened).getByRole("button", { name: /docs$/ });
+      await rowSaying(`${ADDRESS} · only in ${docs.label}`);
     } finally {
       refresh.resolve();
       await world.settled();

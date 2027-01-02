@@ -318,7 +318,7 @@ function useGithubReachSave(
   readonly forget: () => void;
 } {
   const unread = useGithubUnread(bot);
-  const mutation = useGithubBotReachSave<GithubChosenReach>(bot);
+  const mutation = useGithubBotReachSave(bot);
   const [state, setState] = useState<{
     readonly botId: string;
     readonly pending: GithubChosenReach | null;
