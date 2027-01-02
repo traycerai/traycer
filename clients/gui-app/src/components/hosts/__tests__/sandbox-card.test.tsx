@@ -1691,29 +1691,84 @@ describe("verbs", () => {
     fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
   }
 
+  const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
+  const paidUntilMs = workCutoffAtMs + 300_000;
+  const covered = { state: "covered", workCutoffAtMs, paidUntilMs } as const;
+
+  function mountBookedMac(): () => void {
+    return renderCard(
+      sandboxOf("stopped", false, {
+        ...BOOKED_MAC_ROW,
+        state: "stopped",
+        booking: {
+          ...BOOKED_MAC_ROW.booking,
+          workCutoffAt: workCutoffAtMs,
+          paidUntil: paidUntilMs,
+        },
+        macCost: covered,
+      }),
+    );
+  }
+
+  it.each([
+    { read: "absent", macCost: null, allowed: true },
+    { read: "matching", macCost: covered, allowed: true },
+    { read: "uncertain", macCost: { state: "uncertain" }, allowed: false },
+    {
+      read: "shifted cutoff",
+      macCost: { ...covered, workCutoffAtMs: workCutoffAtMs + 1 },
+      allowed: false,
+    },
+  ] as const)(
+    "rechecks the mounted Mac card after a cost-only refresh ($read)",
+    async ({ macCost, allowed }) => {
+      const refresh = mountBookedMac();
+      expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
+      mocks.costs = {
+        sandboxes:
+          macCost === null
+            ? []
+            : [
+                {
+                  ...COST,
+                  sandboxId: BOOKED_MAC_ROW.id,
+                  state: "stopped",
+                  currentRateMillicreditsPerHour: 0,
+                  macCost,
+                },
+              ],
+        awakeBurnMillicreditsPerHour: 0,
+        todayYoursMillicredits: 0,
+        todayByEnvironment: [],
+      };
+      refresh();
+      expect(screen.getByTestId("sandbox-header-cost").textContent).toMatch(
+        allowed ? /^Booked until / : /^Not known yet$/,
+      );
+      const start = screen.queryByTestId("sandbox-card-start");
+      if (start) {
+        await act(async () => {
+          fireEvent.click(start);
+          await Promise.resolve();
+        });
+      }
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(
+        allowed ? 1 : 0,
+      );
+      expect(Boolean(start)).toBe(allowed);
+    },
+  );
+
   it.each([-1, 0, 1])(
     "checks the mounted Mac card at dispatch, cutoff offset %i ms",
     async (offset) => {
-      const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
-      const paidUntilMs = workCutoffAtMs + 300_000;
       const clock = vi
         .spyOn(Date, "now")
         .mockReturnValue(workCutoffAtMs - 1000);
       onTestFinished(() => {
         clock.mockRestore();
       });
-      renderCard(
-        sandboxOf("stopped", false, {
-          ...BOOKED_MAC_ROW,
-          state: "stopped",
-          booking: {
-            ...BOOKED_MAC_ROW.booking,
-            workCutoffAt: workCutoffAtMs,
-            paidUntil: paidUntilMs,
-          },
-          macCost: { state: "covered", workCutoffAtMs, paidUntilMs },
-        }),
-      );
+      mountBookedMac();
       const start = screen.getByTestId("sandbox-card-start");
       clock.mockReturnValue(workCutoffAtMs + offset);
       await act(async () => {

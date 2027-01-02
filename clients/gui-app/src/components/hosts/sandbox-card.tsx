@@ -321,22 +321,28 @@ function formatHeaderRate(props: SandboxRateInput): string | null {
   return hourlyRate(price[field]);
 }
 
+interface PersonalSandboxCost {
+  readonly cost: SandboxCost | null;
+  readonly failed: boolean;
+}
+
+function usePersonalSandboxCost(sandboxId: string): PersonalSandboxCost {
+  const costs = useSandboxCosts();
+  const cost =
+    costs.data?.sandboxes.find((item) => item.sandboxId === sandboxId) ?? null;
+  return { cost, failed: costs.isError };
+}
+
 function SandboxPersonalCostSummary(props: {
   readonly summary: SandboxSummary;
   readonly state: HostSandboxState | null;
   readonly frozen: boolean;
 }): ReactNode {
   useRefreshSandboxCosts();
-  const costs = useSandboxCosts();
+  const { cost, failed } = usePersonalSandboxCost(props.summary.id);
   const now = useSampledNow();
-  const cost =
-    costs.data?.sandboxes.find((item) => item.sandboxId === props.summary.id) ??
-    null;
   if (props.summary.os === "macos") {
-    if (
-      costs.isError ||
-      (props.state !== null && props.state !== props.summary.state)
-    )
+    if (failed || (props.state !== null && props.state !== props.summary.state))
       return COST_NOT_KNOWN;
     return macCostLine(props.summary, now, { cost }) ?? COST_NOT_KNOWN;
   }
@@ -353,7 +359,7 @@ function SandboxPersonalCostSummary(props: {
       : `${formatSandboxCost(sandboxCostTodayMc(cost, now))} today`;
   const known = [rate, today].filter((part) => part !== null);
   if (known.length > 0) return known.join(" · ");
-  return costs.isError ? "Couldn't be read" : COST_NOT_KNOWN;
+  return failed ? "Couldn't be read" : COST_NOT_KNOWN;
 }
 
 /** Only its summary says who pays for a sandbox of a person's own. */
@@ -1658,15 +1664,24 @@ export function SandboxHeaderActions(props: {
       copyDiagnostics: <SandboxCopyDiagnosticsItem summary={summary} />,
     });
   }
+  if (summary.os === "macos" && !props.sandbox.teamOwned) {
+    return (
+      <PersonalMacHeaderActions key={summary.id} {...props} summary={summary} />
+    );
+  }
   return (
     <SandboxHeaderActionSet
       key={summary.id}
+      {...props}
       summary={summary}
-      sandbox={props.sandbox}
-      onDestroyed={props.onDestroyed}
-      renderActions={props.renderActions}
+      startCost={null}
     />
   );
+}
+
+function PersonalMacHeaderActions(props: SandboxHeaderActionProps): ReactNode {
+  const startCost = usePersonalSandboxCost(props.summary.id);
+  return <SandboxHeaderActionSet {...props} startCost={startCost} />;
 }
 
 function headerPendingVerb(
@@ -1839,13 +1854,15 @@ interface SandboxHeaderVerbs {
 function useSandboxHeaderVerbs(
   listed: SandboxSummary,
   sandbox: HostScopeSandbox,
+  startCost: PersonalSandboxCost | null,
 ): SandboxHeaderVerbs {
   const { summary } = useSetupSummary(listed, useSandboxList(false).isError);
   const now = useSampledNow();
   const actions = sandboxCardActions(
     sandbox,
     summary,
-    staleMacSummary(sandbox) ? undefined : now,
+    staleMacSummary(sandbox) || startCost?.failed ? undefined : now,
+    startCost?.cost,
   );
   const operation = sandboxOperationShown(
     summary.kind,
@@ -1875,12 +1892,18 @@ function useSandboxHeaderVerbs(
   };
 }
 
-function SandboxHeaderActionSet(props: {
+interface SandboxHeaderActionProps {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
   readonly onDestroyed: (() => void) | null;
   readonly renderActions: (controls: SandboxHeaderControls) => ReactNode;
-}): ReactNode {
+}
+
+function SandboxHeaderActionSet(
+  props: SandboxHeaderActionProps & {
+    readonly startCost: PersonalSandboxCost | null;
+  },
+): ReactNode {
   const { sandbox } = props;
   const {
     summary,
@@ -1890,7 +1913,7 @@ function SandboxHeaderActionSet(props: {
     pendingVerb,
     visiblePendingVerb,
     verb,
-  } = useSandboxHeaderVerbs(props.summary, sandbox);
+  } = useSandboxHeaderVerbs(props.summary, sandbox, props.startCost);
   const keepOffered = sandboxCardKeepOffered(
     summary,
     sandbox.state,
@@ -1908,7 +1931,12 @@ function SandboxHeaderActionSet(props: {
       setDialog(action);
       return;
     }
-    if (action === "start" && !canDispatchSandboxStart(summary, null)) return;
+    if (
+      action === "start" &&
+      (props.startCost?.failed ||
+        !canDispatchSandboxStart(summary, props.startCost))
+    )
+      return;
     verb.mutate(action, {
       onSuccess: (outcome) =>
         toastSandboxVerbOutcome(action, outcome, summary.displayName),
@@ -1969,7 +1997,7 @@ function SandboxHeaderOperation(props: {
     pendingVerb,
     visiblePendingVerb,
     verb,
-  } = useSandboxHeaderVerbs(props.summary, sandbox);
+  } = useSandboxHeaderVerbs(props.summary, sandbox, null);
   const [dialog, setDialog] = useHeaderDialog(
     (confirmed) => confirmed !== "keep" && actions.includes(confirmed),
   );

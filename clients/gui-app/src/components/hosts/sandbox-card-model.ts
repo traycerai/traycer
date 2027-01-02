@@ -8,6 +8,7 @@ import {
   sandboxFilesStillSavingMessage,
   sandboxSupportReference,
   sandboxWakeUnansweredMessage,
+  type SandboxCost,
   type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
@@ -118,6 +119,7 @@ export function sandboxCardActions(
   }: Pick<HostScopeSandbox, "state" | "frozen" | "teamOwned">,
   summary: SandboxSummary,
   now: number | void,
+  cost: SandboxCost | null | void,
 ): readonly SandboxCardAction[] {
   const { kind, os } = summary;
   if (state === null) return NO_ACTIONS;
@@ -135,7 +137,8 @@ export function sandboxCardActions(
           action !== "suspend" &&
           action !== "resume" &&
           (action !== "start" ||
-            (typeof now === "number" && macStartEligible(summary, now, null))),
+            (typeof now === "number" &&
+              macStartEligible(summary, now, { cost: cost ?? null }))),
       )
     : actions;
 }
