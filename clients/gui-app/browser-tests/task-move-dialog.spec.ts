@@ -5,10 +5,18 @@ import { fixture, nextFrames, settledLayer } from "./support/fixtures.ts";
 test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
 
 async function open(page: import("@playwright/test").Page, state: string) {
-  await page.goto(`${fixture("task-move-dialog")}?state=${state}&theme=dark`);
+  await page.goto(
+    `${fixture("task-move-dialog")}?state=${state === "review-outdated-confirmed" ? "review-outdated" : state}&theme=dark`,
+  );
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await nextFrames(page, 6);
+  if (state === "review-outdated-confirmed")
+    await dialog.getByRole("checkbox", { name: /Move .* as saved on/ }).check();
+  if (state === "review-left")
+    await dialog.getByRole("button", { name: /^Stays/ }).click();
+  if (state === "review-private")
+    await dialog.getByRole("button", { name: /Add private bots/ }).click();
   return dialog;
 }
 
@@ -17,56 +25,467 @@ async function openTask(page: import("@playwright/test").Page, state: string) {
   await nextFrames(page, 6);
 }
 
-test("answering the offline choice enables Move on the single-screen review", async ({
-  page,
-}) => {
-  const dialog = await open(page, "choices");
+test("a saved-copy answer enables Move on the review", async ({ page }) => {
+  const dialog = await open(page, "review-outdated");
   const move = dialog.getByTestId("task-move-start");
-  await expect(dialog.getByTestId("task-move-choices-left")).toHaveText(
-    "1 choice left",
-  );
   await expect(move).toBeDisabled();
-  await expect(dialog.getByTestId("task-move-git")).toContainText(
-    "web-storefront · 3 uncommitted files, 1 unpushed commit",
-  );
-  await expect(dialog.getByTestId("task-move-slack-warning")).toContainText(
-    "Slack #checkout-alerts may pause unless Acme Platform connects Slack first.",
-  );
-
-  await dialog.getByRole("radio", { name: /Move last synced copy/ }).click();
+  const savedCopy = dialog.getByRole("checkbox", {
+    name: /Move .* as saved on/,
+  });
+  await expect(savedCopy).toBeVisible();
+  await savedCopy.check();
   await expect(move).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 560 });
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: /api-dev-sandbox/ }).click();
+  await expect(savedCopy).toBeChecked();
+  await expect(move).toHaveAccessibleDescription(
+    /lost for good.*Earlier bot changes.*Bots wait until it’s on.*team credits/,
+  );
+  await expect(dialog.getByRole("combobox")).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText(/Uses team credits/)).toBeInViewport({
+    ratio: 1,
+  });
+  const strip = dialog.locator('[data-slot="task-move-strip"]');
+  const readOnly = strip.locator("p").filter({
+    hasText: /Earlier bot changes/,
+  });
+  const [stripBox, readOnlyBox] = await Promise.all([
+    strip.boundingBox(),
+    readOnly.boundingBox(),
+  ]);
+  if (stripBox === null || readOnlyBox === null)
+    throw new Error("review strip or read-only warning was not laid out");
+  expect(readOnlyBox.y).toBeGreaterThanOrEqual(stripBox.y);
+  expect(readOnlyBox.y + readOnlyBox.height).toBeLessThanOrEqual(
+    stripBox.y + stripBox.height,
+  );
 });
 
-test("breadcrumb Integrations & secrets sub-view shows surgical Slack link-out", async ({
+for (const viewport of [
+  { width: 390, height: 420, inset: 0, shared: false },
+  { width: 390, height: 350, inset: 0, shared: true },
+  { width: 667, height: 320, inset: 0, shared: true },
+  { width: 767, height: 320, inset: 0, shared: true },
+  { width: 768, height: 320, inset: 0, shared: true },
+  { width: 844, height: 310, inset: 0, shared: true },
+  { width: 390, height: 350, inset: 28, shared: true },
+]) {
+  test(`move warnings fit at ${viewport.width} × ${viewport.height} with large text and ${viewport.inset}px inset`, async ({
+    page,
+  }) => {
+    const { width, height, inset } = viewport;
+    await page.setViewportSize({ width, height });
+    for (const state of ["review-outdated", "review-rich"]) {
+      const dialog = await open(page, state);
+      await page.addStyleTag({
+        content: `html {font-size: 20px !important; --spacing-safe-bottom: ${inset}px !important}`,
+      });
+      await settledLayer(page, dialog);
+      const footer = dialog.locator('[data-slot="dialog-footer"]');
+      const readOnly = dialog
+        .locator("p")
+        .filter({ hasText: /Earlier bot changes/ });
+      const body = dialog.getByRole("group", { name: "Details", exact: true });
+      const cue = body.locator("..").locator(":scope > svg");
+      await expect(cue).toBeVisible();
+      await expect(footer).toHaveCSS("padding-bottom", `${inset}px`);
+      const foot = await footer.boundingBox();
+      const box = await dialog.boundingBox();
+      const note = await readOnly.boundingBox();
+      if (!foot || !box || !note) throw new Error("missing move dialog bounds");
+      expect(foot.y + foot.height).toBeCloseTo(box.y + box.height, 0);
+      expect(note.y + note.height).toBeLessThanOrEqual(foot.y);
+      const warnings = viewport.shared
+        ? dialog.locator("[data-slot=move-flow]")
+        : dialog.locator("[data-slot=move-warning-scroll]");
+      if (state === "review-outdated") {
+        const savedCopy = dialog.getByRole("checkbox", {
+          name: /Move .* as saved on/,
+        });
+        if (viewport.shared) {
+          const update = dialog.getByText(/is too old/).locator("..");
+          await update.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          await expect(update).toBeInViewport({ ratio: 1 });
+        }
+        const label = dialog
+          .locator("label")
+          .filter({ hasText: /newer messages are lost/ });
+        await label.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await expect(savedCopy).toBeInViewport({ ratio: 1 });
+        await savedCopy.click();
+        await expect(savedCopy).toBeChecked();
+        await expect(savedCopy).toBeInViewport({ ratio: 1 });
+        await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+      } else {
+        for (const warning of [
+          dialog.getByText(/private chats? of/),
+          dialog.getByText(/Running commands stop/),
+        ]) {
+          await warning.evaluate((el) =>
+            el.scrollIntoView({ block: "center" }),
+          );
+          await expect(warning).toBeInViewport({ ratio: 1 });
+        }
+      }
+      expect(await warnings.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      if (viewport.shared) {
+        await warnings.press("End");
+        await expect(cue).toBeHidden();
+      }
+      await expect(readOnly).toBeInViewport({ ratio: 1 });
+      expect(await readOnly.boundingBox()).toEqual(note);
+      expect(await footer.boundingBox()).toEqual(foot);
+    }
+  });
+}
+
+test("scroll handoff preserves Details keyboard navigation across layout switches", async ({
   page,
 }) => {
-  const dialog = await open(page, "details");
-  await expect(dialog.getByTestId("task-move-crumb")).toHaveText(
-    "Move to Acme Platform",
-  );
-  await expect(dialog.getByTestId("task-move-open-connectors")).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-outdated");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const flow = dialog.locator('[data-slot="move-flow"]');
+  const details = dialog.getByRole("group", { name: "Details", exact: true });
+  await expect(dialog.getByRole("heading")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(flow).toBeFocused();
+  await page.keyboard.press("End");
+  await expect
+    .poll(() =>
+      flow.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+    )
+    .toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(details).toBeFocused();
+  await expect
+    .poll(() =>
+      details.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(1);
+  await page.keyboard.press("Home");
+  await expect.poll(() => details.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 350 });
+  await expect(flow).toBeFocused();
+  await expect.poll(() => flow.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.keyboard.press("End");
+  await expect
+    .poll(() => flow.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+});
+
+for (const change of ["inset", "resize"]) {
+  test(`scroll handoff preserves the reading position through ${change} changes`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 390 });
+    const dialog = await open(page, "review-rich");
+    await page.addStyleTag({ content: "html {font-size:20px !important}" });
+    await settledLayer(page, dialog);
+    const details = dialog.getByRole("group", { name: "Details", exact: true });
+    const flow = dialog.locator('[data-slot="move-flow"]');
+    for (const [from, to, offset, inset] of [
+      [details, flow, 400, 40],
+      [flow, details, 720, 0],
+    ] as const) {
+      await expect(from).toHaveAttribute("tabindex", "0");
+      await from.evaluate((el, value) => {
+        el.scrollTop = value;
+      }, offset);
+      await expect(dialog.getByRole("heading")).toBeFocused();
+      if (change === "inset")
+        await page.evaluate(
+          (value) =>
+            document.documentElement.style.setProperty(
+              "--spacing-safe-bottom",
+              value + "px",
+            ),
+          inset,
+        );
+      else await page.setViewportSize({ width: 390, height: 390 - inset });
+      await expect(to).toHaveAttribute("tabindex", "0");
+      await expect.poll(() => to.evaluate((el) => el.scrollTop)).toBe(offset);
+    }
+  });
+}
+
+test("scroll handoff reveals a focused warning after restoring the reading position", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-outdated");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const flow = dialog.locator('[data-slot="move-flow"]');
+  const details = dialog.getByRole("group", { name: "Details", exact: true });
+  const checkbox = dialog.getByRole("checkbox", {
+    name: /Move .* as saved on/,
+  });
+  const label = dialog
+    .locator("label")
+    .filter({ hasText: /newer messages are lost for good/ });
+  await checkbox.focus();
+  await page.keyboard.press("Space");
+  await expect(label).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(details).toHaveAttribute("tabindex", "0");
+  await settledLayer(page, dialog);
+  await expect
+    .poll(() =>
+      details.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(1);
+  await expect(checkbox).toBeFocused();
+  await expect(label).toBeInViewport({ ratio: 1 });
+  await details.evaluate((el) => {
+    el.scrollTop = 400;
+  });
+  await page.setViewportSize({ width: 390, height: 350 });
+  await expect(flow).toHaveAttribute("tabindex", "0");
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).toBeInViewport({ ratio: 1 });
+  await expect(label).toBeInViewport({ ratio: 1 });
+});
+
+test("resizing respects a reader who scrolled away from a focused warning", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-outdated");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const flow = dialog.locator('[data-slot="move-flow"]');
+  const checkbox = dialog.getByRole("checkbox", {
+    name: /Move .* as saved on/,
+  });
+  await checkbox.focus();
+  await expect(checkbox).toBeInViewport({ ratio: 1 });
+  await flow.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(checkbox).not.toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 352 });
+  await settledLayer(page, dialog);
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).not.toBeInViewport();
+  expect(await flow.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(flow).toHaveAttribute("tabindex", "-1");
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).toBeInViewport({ ratio: 1 });
+});
+
+test("the setup disclosure names what will need setup and links to Slack", async ({
+  page,
+}) => {
+  const dialog = await open(page, "review-connector");
+  await expect(
+    dialog.getByRole("button", { name: /To set up/ }),
+  ).toHaveAttribute("aria-expanded", "true");
+
   await expect(dialog).toContainText("STRIPE_SECRET_KEY");
   await expect(dialog).toContainText("Figma");
-  await expect(dialog).toContainText("2 already configured in Acme Platform");
+  await expect(
+    dialog.getByRole("button", { name: /Connect now/ }),
+  ).toBeVisible();
 });
 
 test("a shared bot over the size limit blocks the move", async ({ page }) => {
   const dialog = await open(page, "blocker");
+  await expect(
+    dialog.getByRole("heading", {
+      name: "“Checkout Flow Redesign” can’t move yet",
+    }),
+  ).toBeVisible();
   await expect(dialog.getByTestId("task-move-blocker")).toBeVisible();
-  await expect(dialog.getByTestId("task-move-start")).toBeDisabled();
+  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-choices-left")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Open chat" })).toBeVisible();
 });
 
-for (const state of ["checking", "clean", "outdated"]) {
+test("a person-local blocker uses the task title and offers no choices", async ({
+  page,
+}) => {
+  const dialog = await open(page, "person-local");
+  await expect(dialog.getByRole("button", { name: "Decline" })).toBeEnabled();
+  const blocker = dialog.getByTestId("task-move-blocker");
+  await expect(blocker).toContainText("You and everyone in Acme Platform (1)");
+  await expect(blocker).toContainText(
+    "Personal MacBook Pro isn’t in Personal yet",
+  );
+  await expect(
+    dialog.getByRole("heading", {
+      name: "“Checkout Flow Redesign” can’t move yet",
+    }),
+  ).toBeVisible();
+  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-choices-left")).toHaveCount(0);
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`keyboard rechecks keep focus and announce each result in ${theme} mode`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("task-move-dialog")}?state=keyboard-recheck&theme=${theme}`,
+    );
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const check = dialog.getByRole("button", { name: "Check again" });
+    await expect(check).toHaveText("Check again");
+    await check.focus();
+    await page.keyboard.down("Enter");
+    await expect(dialog.getByText("Checking this move…")).toBeVisible();
+    await expect(check).toBeFocused();
+    await page.keyboard.up("Enter");
+    await expect(
+      dialog.getByText("Checked. Personal MacBook Pro isn’t in Personal yet"),
+    ).toBeVisible();
+    await expect(check).toBeFocused();
+
+    await page.keyboard.down("Enter");
+    await expect(dialog.getByText("Checking this move…")).toBeVisible();
+    await expect(check).toBeFocused();
+    await page.keyboard.up("Enter");
+    await expect(
+      dialog.getByText("Checked. The task isn’t in the cloud yet"),
+    ).toBeVisible();
+    await expect(dialog.locator('[data-slot="dialog-title"]')).toBeFocused();
+    await check.focus();
+    await page.keyboard.down("Enter");
+    await expect(dialog.getByText("Checking this move…")).toBeVisible();
+    await page.keyboard.up("Enter");
+    await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+    await expect(dialog.locator('[data-slot="dialog-title"]')).toBeFocused();
+  });
+}
+
+test("a missing offline answer keeps Move disabled until the person chooses", async ({
+  page,
+}) => {
+  const dialog = await open(page, "choices");
+  const move = dialog.getByTestId("task-move-start");
+  await expect(move).toBeDisabled();
+  await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
+  await dialog
+    .getByRole("radio", { name: /Move .*Newer messages are lost for good/ })
+    .click();
+  await expect(move).toBeEnabled();
+});
+
+test("simple and full reviews show different supported facts", async ({
+  page,
+}) => {
+  const simple = await open(page, "review-small");
+  const table = simple.getByRole("table");
+  await expect(
+    table.getByRole("columnheader", { name: /After Acme Platform/ }),
+  ).toBeVisible();
+  await expect(
+    table.getByRole("columnheader", { name: /Now Personal/ }),
+  ).toBeVisible();
+  await expect(table.getByRole("rowheader")).toHaveText([
+    "Owns and pays",
+    "Can open it",
+    "Can move it",
+    "Bots run on",
+  ]);
+  await expect(simple).not.toContainText("Maya Chen");
+
+  const full = await open(page, "review-rich");
+  await expect(full.getByRole("table")).toHaveCount(1);
+  const access = full.getByText("3 people lose access");
+  const people = full.getByText("Maya Chen, Kai Li and Belle Roy", {
+    exact: true,
+  });
+  await expect(people).toBeHidden();
+  await access.press("Enter");
+  await expect(people).toBeVisible();
+  await expect(full.getByTestId("task-move-start")).toHaveAccessibleDescription(
+    /1 private chat of Checkout Architect.*Running commands stop for Checkout Architect.*Cancelling won’t restart them.*access and links/,
+  );
+  await expect(full).toContainText("Newer messages");
+  await expect(full.getByRole("button", { name: /Stays/ })).toBeVisible();
+});
+
+test("private, kept, shared and team-to-team reviews show their own rows", async ({
+  page,
+}) => {
+  const added = await open(page, "review-private");
+
+  await expect(
+    added.getByRole("checkbox", { name: /Flame graph scratch/ }),
+  ).toBeChecked();
+
+  const stays = await open(page, "review-left");
+  const staysRow = stays.getByRole("button", { name: /Stays/ });
+
+  await expect(staysRow).toHaveAttribute("aria-expanded", "true");
+  await expect(stays).toContainText("3 uncommitted files");
+
+  const shared = await open(page, "review-shared");
+  await expect(shared).toContainText("everyone in Acme Platform as Editor");
+
+  const teams = await open(page, "review-teams");
+  await expect(teams).toContainText("Meridian Labs");
+});
+
+test("self-return, offline, old-copy, Slack and computer collision states keep their guards", async ({
+  page,
+}) => {
+  const back = await open(page, "review-return");
+  await expect(back.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await expect(
+    back.getByRole("button", { name: "Move to Personal" }),
+  ).toBeVisible();
+
+  const offline = await open(page, "review-return-off");
+  await expect(
+    offline.getByRole("checkbox", { name: /Move .* as saved on/ }),
+  ).toBeVisible();
+
+  const slack = await open(page, "review-connector");
+  await expect(
+    slack.getByRole("button", { name: /Connect now/ }),
+  ).toBeVisible();
+  const connected = await open(page, "review-connector-ready");
+  await expect(connected).toContainText("Connected");
+
+  const collision = await open(page, "review-host-conflict");
+  await expect(collision.getByTestId("task-move-start")).toBeDisabled();
+});
+
+test("the recipient review and phone review use the correct mode and viewport", async ({
+  page,
+}) => {
+  const accept = await open(page, "review-request");
+  await expect(accept.getByRole("button", { name: "Decline" })).toBeVisible();
+  await expect(accept.getByTestId("task-move-start")).toHaveText(
+    "Accept and move",
+  );
+
+  await page.setViewportSize({ width: 390, height: 740 });
+  const phone = await open(page, "review-rich");
+  const box = await phone.boundingBox();
+  expect(box?.width).toBe(390);
+  expect(box?.height).toBe(740);
+});
+
+for (const state of ["checking", "review-small"]) {
   test(`draws the ${state} state`, async ({ page }) => {
     const dialog = await open(page, state);
-    if (state === "clean") {
+    if (state === "review-small") {
       await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
     }
     if (state === "checking") {
       await expect(dialog.getByTestId("task-move-checking")).toBeVisible();
-    }
-    if (state === "outdated") {
-      await expect(dialog).toContainText("needs an update");
     }
   });
 }
@@ -76,15 +495,15 @@ test("the moving dialog shows concise progress and bot statuses", async ({
 }) => {
   await openTask(page, "moving");
   const dialog = page.getByRole("dialog", {
-    name: "Move “Checkout Flow Redesign”",
+    name: "Moving “Checkout Flow Redesign”",
   });
   await expect(dialog.getByTestId("task-move-moved-count")).toHaveText(
-    "1 of 3 chats ready",
+    "2 of 3 saved",
   );
   await expect(dialog.getByTestId("task-move-agent-status")).toHaveText([
-    "Ready",
-    "Finishing turn",
-    "Moving",
+    "Copied",
+    "Still answering",
+    "Copying…",
   ]);
   await expect(
     dialog.getByRole("button", { name: "Cancel move" }),
@@ -95,7 +514,7 @@ test("the moving dialog shows concise progress and bot statuses", async ({
 test("a hidden move leaves a bar over the read-only task", async ({ page }) => {
   await openTask(page, "hidden");
   await expect(page.getByTestId("task-move-hidden-bar")).toContainText(
-    "Moving to Acme Platform · 1 of 3 chats",
+    "Moving to Acme Platform: saving the latest work",
   );
   await expect(page.getByRole("button", { name: "Show" })).toBeFocused();
 });
@@ -125,35 +544,243 @@ test("Team -> Person request picker renders display names and roles without emai
   await expect(dialog).not.toContainText("@");
 });
 
+test("the You radio joins arrow navigation and keeps the Personal choice local at large text", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const dialog = await open(page, "person-off");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  await expect(dialog.getByText(/lost for good/)).toBeInViewport({ ratio: 1 });
+  const members = dialog.getByRole("radiogroup", { name: "Member" });
+  await expect(members.getByRole("radio")).toHaveCount(3);
+  const self = members.getByRole("radio", {
+    name: "You Admin · no request needed",
+  });
+  const alex = members.getByRole("radio", { name: /Alex Rivera/ });
+  await alex.press("ArrowUp");
+  await expect(self).toBeFocused();
+  await expect(self).toBeChecked();
+  await expect(self).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText("Only you", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue" })).toBeEnabled();
+  await expect(dialog.getByText(/Home Linux is off/)).toHaveCount(0);
+  await self.press("ArrowDown");
+  await expect(alex).toBeChecked();
+  await expect(dialog.getByText("Time to answer")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Send request" }),
+  ).toBeEnabled();
+});
+
+for (const [width, height, size] of [
+  [375, 400, 20],
+  [390, 350, 20],
+  [390, 350, 26],
+] as const) {
+  test(`the active member clears the access warning at ${width} by ${height} with ${size}px text`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    const dialog = await open(page, "person-off");
+    await page.addStyleTag({ content: `html{font-size:${size}px !important}` });
+    await settledLayer(page, dialog);
+    const radios = dialog.getByRole("radio");
+    await radios.nth(1).press("ArrowUp");
+    await expect(radios.first()).toBeChecked();
+    for (const index of [1, 2]) {
+      await page.keyboard.press("ArrowDown");
+      const radio = radios.nth(index);
+      await expect(radio).toBeChecked();
+      await expect(radio).toBeFocused();
+      await nextFrames(page, 3);
+      expect(
+        await radio.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return el.contains(
+            document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            ),
+          );
+        }),
+      ).toBe(true);
+    }
+  });
+}
+
+test("keeps the loss of access visible while scrolling past the offline computer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  const dialog = await open(page, "person-off");
+  const send = dialog.getByRole("button", { name: "Send request" });
+  await expect(send).toHaveAccessibleDescription(
+    /If Alex accepts, you and everyone else in Acme Platform lose access.*Home Linux is off.*lost for good/,
+  );
+  const warning = dialog.getByText(/If Alex accepts, you and everyone else/);
+  const retry = dialog.getByRole("button", { name: "Check again" });
+  const access = await warning.boundingBox();
+  const offline = await dialog
+    .getByText(/Home Linux is off/)
+    .first()
+    .boundingBox();
+  if (!access || !offline) throw new Error("Missing person warnings");
+  expect(access.y + access.height).toBeLessThanOrEqual(offline.y);
+  await retry.focus();
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  await dialog
+    .getByText("Work goes on meanwhile.", { exact: false })
+    .scrollIntoViewIfNeeded();
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeEnabled();
+});
+
 test("recipient screen enables Decline immediately and guards physical host secrets", async ({
   page,
 }) => {
   const dialog = await open(page, "accept");
+  await expect(dialog).toContainText("Everyone in Acme Platform (3)");
   await expect(dialog).toContainText("Move “Checkout Flow Redesign”");
   await expect(dialog.getByTestId("task-move-decline")).toBeEnabled();
   await expect(dialog.getByTestId("task-move-start")).toHaveText(
     "Accept and move",
   );
-  await expect(dialog).toContainText(
-    "Check STRIPE_SECRET_KEY on Personal MacBook Pro",
-  );
+  await dialog.getByRole("button", { name: /To set up/ }).click();
+  await expect(
+    dialog.getByRole("listitem").filter({ hasText: "STRIPE_SECRET_KEY" }),
+  ).toContainText("Check on Personal MacBook Pro");
   await expect(dialog).not.toContainText("Add variable");
 });
 
-test("a waiting request renders the recipient strip", async ({ page }) => {
-  await openTask(page, "waiting");
-  const bar = page.getByTestId("task-move-request-bar");
-  await expect(bar).toContainText(
-    "Jordan Lee asked you to take over this task from Acme Platform",
+test("a waiting request offers cancellation and Close before the picker", async ({
+  page,
+}) => {
+  const dialog = await open(page, "blocked-request");
+  await expect(dialog).toContainText("Everyone in Acme Platform (3)");
+  await expect(dialog.getByText("A request is waiting")).toBeVisible();
+  await expect(dialog).toContainText("Alex Rivera has until");
+  await expect(
+    dialog.getByRole("button", { name: "Cancel request" }),
+  ).toBeVisible();
+  await expect(dialog.locator('[data-slot="dialog-footer"] button')).toHaveText(
+    ["Close"],
   );
-  await expect(bar.getByRole("button", { name: "Open request" })).toBeVisible();
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
 });
+test("person-local Open Settings button keeps the small button metrics", async ({
+  page,
+}) => {
+  const dialog = await open(page, "person-local");
+  const settings = dialog.getByRole("button", { name: "Open Settings" });
+  const rootSize = await page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+  );
+  const box = await settings.boundingBox();
+  expect(box?.height).toBeCloseTo(1.75 * rootSize, 1);
+  await expect(settings).toHaveCSS("padding-left", `${0.625 * rootSize}px`);
+  await expect(settings).toHaveCSS("padding-right", `${0.625 * rootSize}px`);
+  await expect(settings).toHaveCSS("font-size", `${0.875 * rootSize}px`);
+});
+
+test("blocked requests distinguish cancelling your own from declining someone else’s", async ({
+  page,
+}) => {
+  const other = await open(page, "person-local");
+  const buttons = other.locator('[data-slot="dialog-footer"] button');
+  await expect(buttons).toHaveText(["Decline", "Close", "Check again"]);
+  await expect(buttons.first()).toHaveAttribute("data-variant", "ghost");
+  const own = await open(page, "self-request");
+  const actions = own.locator('[data-slot="dialog-footer"] button');
+  await expect(actions).toHaveText(["Cancel", "Check again"]);
+  await expect(actions.first()).toHaveAttribute("data-variant", "ghost");
+});
+
+test("keeps a 300-character title from covering a short task", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 256 });
+  await openTask(page, "waiting-long");
+  const bar = page.getByTestId("task-move-request-bar");
+  await expect(bar).toContainText(/….*until .* to accept/);
+  expect(await bar.evaluate((el) => el.clientHeight)).toBeLessThan(128);
+  await expect(bar.getByRole("button", { name: "Review" })).toBeInViewport({
+    ratio: 1,
+  });
+});
+
+for (const [role, action] of [
+  ["waiting", "Review"],
+  ["sender", "Cancel request"],
+  ["observer", null],
+  ["declined", null],
+  ["expired", null],
+] as const) {
+  test(`shows the whole request line for ${role} on a phone`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await openTask(page, role);
+    const bar = page.getByTestId("task-move-request-bar");
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    await expect(bar).toContainText(
+      role === "expired" || role === "declined"
+        ? /stays with Acme Platform/
+        : /until \d+ \w+ to accept/,
+    );
+    const text = bar.locator("p");
+    expect(await text.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    if (action)
+      await expect(bar.getByRole("button", { name: action })).toBeInViewport({
+        ratio: 1,
+      });
+    else await expect(bar.getByRole("button")).toHaveCount(0);
+  });
+}
 
 test("a request that ended while open says so cleanly", async ({ page }) => {
   const dialog = await open(page, "request-ended");
   await expect(dialog.getByTestId("task-move-request-closed")).toHaveText(
     "This request is no longer open.",
   );
+});
+
+test("an ending focuses its title, keeps setup open, and returns focus to the task", async ({
+  page,
+}) => {
+  const dialog = await open(page, "end-full");
+  await expect(
+    dialog.getByRole("heading", { name: /has moved/ }),
+  ).toBeFocused();
+  await dialog.getByRole("button", { name: "Choose: Bot folders" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByTestId("sample-composer")).toBeFocused();
+});
+
+test("a long ending keeps its footer reachable in a 20px low window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 320 });
+  const dialog = await open(page, "end-large");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const footer = dialog.locator('[data-slot="dialog-footer"]');
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeInViewport({
+    ratio: 1,
+  });
+  const scroll = dialog.locator('[data-testid="task-move-end"]');
+  await expect(scroll).toHaveAttribute("tabindex", "0");
+  await scroll.press("End");
+  await expect
+    .poll(() => scroll.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  await expect(footer).toBeInViewport({ ratio: 1 });
 });
 
 test("team-source omits raw emails and sub-agents discloses private visibility", async ({
@@ -165,8 +792,8 @@ test("team-source omits raw emails and sub-agents discloses private visibility",
 
   const subDialog = await open(page, "sub-agents");
   await expect(
-    subDialog.getByTestId("task-move-private-under-shared"),
-  ).toContainText("1 private sub-bot under shared bots will move");
+    subDialog.locator('[data-slot="move-warning-scroll"]'),
+  ).toContainText("1 private chat of Checkout Architect");
 });
 
 test("walks review, Move, progress, and non-blocking Moved toast", async ({
@@ -177,39 +804,172 @@ test("walks review, Move, progress, and non-blocking Moved toast", async ({
   await page.goto(`${fixture("task-move-dialog")}?state=walk&theme=dark`);
   await page.getByTestId("task-move-start").click();
   await expect(page.getByTestId("task-move-cancel")).toBeVisible();
-  for (let step = 0; step < 5; step += 1) {
+  const status = page.getByRole("dialog").getByRole("status");
+  await expect(status).toHaveText("Saving the latest work");
+  for (const title of [
+    "Saving the latest work",
+    "Copying the chats",
+    "Handing over to Acme Platform",
+    "Handing over to Acme Platform",
+  ]) {
     await page.clock.runFor(1_100);
+    await expect(status).toHaveText(title);
   }
+  await page.clock.runFor(1_100);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.clock.resume();
   await expect(page.getByText("Moved to Acme Platform")).toBeVisible();
 });
 
 const boxStates = [
+  "review-small",
+  "review-rich",
+  "review-private",
+  "review-left",
+  "review-setup",
+  "review-shared",
+  "review-teams",
+  "review-return",
+  "review-return-off",
+  "review-outdated",
+  "review-outdated-confirmed",
+  "review-connector",
+  "review-connector-ready",
+  "review-host-conflict",
+  "review-request",
   "choices",
-  "clean",
-  "details",
-  "checking",
   "blocker",
-  "outdated",
-  "team-source",
-  "sub-agents",
+  "checking",
   "person-local",
+  "blocked-request",
   "person",
+  "person-off",
   "accept",
   "request-ended",
   "moving",
+  "copying",
   "stop",
   "undoing",
   "undo-long",
   "finish-long",
   "stuck",
   "finishing",
+  "handover",
+  "offline",
+  "end-simple",
+  "end-full",
+  "end-saved",
+  "end-large",
+  "end-back",
+  "end-waiting",
+  "end-failed",
+  "end-unknown",
 ] as const;
+
+const progressSteps = new Map([
+  ["moving", "Save the latest work"],
+  ["stop", "Save the latest work"],
+  ["stuck", "Save the latest work"],
+  ["offline", "Save the latest work"],
+  ["copying", "Copy the chats"],
+  ["handover", "Hand over to Acme Platform"],
+  ["finish-long", "Hand over to Acme Platform"],
+  ["finishing", "Hand over to Acme Platform"],
+]);
+
+async function expectMoveEnd(
+  content: import("@playwright/test").Locator,
+  state: string,
+) {
+  if (state === "end-failed" || state === "end-unknown") {
+    await expect(
+      content.getByRole("heading", { name: "The move didn’t finish" }),
+    ).toBeVisible();
+    await expect(content).toContainText("Everything is back as it was");
+    await expect(
+      content.getByRole("button", { name: "Try again" }),
+    ).toBeVisible();
+    await expect(
+      content.locator('[data-slot="dialog-footer"]').getByRole("button", {
+        name: "Close",
+      }),
+    ).toBeVisible();
+    if (state === "end-unknown") {
+      await expect(content).toContainText("We don’t know why");
+      await expect(content).not.toContainText("Home Linux went offline");
+    } else {
+      await expect(content).toContainText("Home Linux went offline");
+    }
+  } else {
+    await expect(
+      content.getByRole("heading", { name: /has moved/ }),
+    ).toBeVisible();
+    await expect(content).toContainText("Set up next");
+    if (state === "end-full") {
+      await expect(content).toContainText("Model");
+      await expect(content).toContainText("Asks on its next message");
+    }
+    if (state === "end-saved")
+      await expect(content).toContainText(/saved copies/i);
+    if (state === "end-large") await expect(content).toContainText("24 bots");
+    if (state === "end-back") await expect(content).toContainText("Personal");
+    if (state === "end-waiting") {
+      await expect(content).toContainText("arrive when Home Linux is on");
+      await expect(content).toContainText(
+        "You can read the bots’ chats until they arrive.",
+      );
+    }
+  }
+  if (state !== "end-failed" && state !== "end-unknown")
+    await expect(content.getByRole("button", { name: "Done" })).toBeVisible();
+}
+
+async function expectDialogState(
+  content: import("@playwright/test").Locator,
+  state: string,
+) {
+  const header = content.locator('[data-slot="dialog-header"]');
+  if (state === "undoing" || state === "undo-long") {
+    await expect(content.getByRole("button", { name: "Hide" })).toBeEnabled();
+    await expect(content.getByRole("status")).toHaveText(
+      "Putting everything back",
+    );
+    await expect(header).toContainText("Cancelling the move");
+    return;
+  }
+  const step = progressSteps.get(state);
+  if (step === undefined) {
+    if (state.startsWith("end-")) return expectMoveEnd(content, state);
+    await expect(header).toContainText(
+      state === "blocker" ||
+        state === "person-local" ||
+        state === "blocked-request"
+        ? "“Checkout Flow Redesign” can’t move yet"
+        : "Move “Checkout Flow Redesign”",
+    );
+    return;
+  }
+  await expect(content.locator('[aria-current="step"]')).toContainText(step);
+  await expect(header).toContainText("Moving “Checkout Flow Redesign”");
+  if (state === "offline") {
+    await expect(content).toContainText("Waiting for Home Linux");
+    await expect(content.getByRole("status")).toContainText(
+      "Home Linux went offline",
+    );
+  }
+}
 
 for (const state of boxStates) {
   test(`keeps the ${state} move box in one size at all four viewports`, async ({
     page,
   }) => {
     const content = await open(page, state);
+    await expectDialogState(content, state);
+    if (state.startsWith("review-") || state === "choices") {
+      await expect(
+        content.getByRole("table", { name: "What changes" }),
+      ).toBeVisible();
+    }
     const header = content.locator('[data-slot="dialog-header"]');
     const footer = content.locator('[data-slot="dialog-footer"]');
     const rootFontSize = await page.evaluate(() =>
@@ -245,7 +1005,7 @@ for (const state of boxStates) {
       expect(head.height).toBe(4.75 * rootFontSize);
       expect(foot.height).toBe(4 * rootFontSize);
       expect(foot.y + foot.height).toBeCloseTo(box.y + box.height, 0);
-      if (state === "checking") {
+      if (state === "checking" || state.startsWith("review-")) {
         const after = content.getByText(/^After/);
         await expect(after).toHaveCount(1);
         expect(
@@ -273,21 +1033,10 @@ for (const state of boxStates) {
       ).toBeLessThanOrEqual(viewport.width);
     }
 
-    await expect(header).toContainText("Move “Checkout Flow Redesign”");
-    if (state === "details") {
-      const toggle = page.getByTestId("task-move-already-configured-toggle");
-      await toggle.focus();
-      await toggle.click();
-      await expect(toggle).toBeFocused();
-      const after = await content.boundingBox();
-      expect(after?.width).toBe(390);
-      expect(after?.height).toBe(560);
-      await expect(toggle).toBeInViewport({ ratio: 1 });
-      const body = page.getByTestId("task-move-setup-details");
-      expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
-        0,
-      );
-    }
+    if (state === "review-setup")
+      await expect(
+        content.getByRole("button", { name: /To set up/ }),
+      ).toHaveAttribute("aria-expanded", "true");
   });
 }
 
@@ -308,13 +1057,21 @@ test("the review can scroll from the keyboard and the margin arrow clears at the
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 560 });
-  const dialog = await open(page, "choices");
+  const dialog = await open(page, "review-rich");
   const body = dialog.getByTestId("task-move-overview");
   const cue = body.locator("..").locator(":scope > svg");
   await expect(body).toHaveAttribute("tabindex", "0");
   await expect(cue).toBeVisible();
+  const edge = dialog.locator('[data-slot="task-move-strip"]');
+  const normalBorder = await dialog
+    .locator('[data-slot="dialog-footer"]')
+    .evaluate((el) => getComputedStyle(el).borderTopColor);
+  const muted = await edge.evaluate((el) => getComputedStyle(el).color);
+  expect(muted).not.toBe(normalBorder);
+  await expect(edge).toHaveCSS("border-top-color", muted);
   await body.press("End");
   await expect(cue).toBeHidden();
+  await expect(edge).toHaveCSS("border-top-color", normalBorder);
   expect(
     await body.evaluate(
       (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
@@ -372,43 +1129,47 @@ test("shortens the recipient in the note and keeps the complete name in the list
   );
 });
 
-test("caps a request strip at forty percent for very large text and scrolls it from the keyboard", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 350 });
-  const longDialog = await open(page, "person");
-  await page.addStyleTag({ content: "html {font-size: 26px !important}" });
-  await nextFrames(page, 3);
-  const longStrip = longDialog.locator('[aria-live="polite"]');
-  const longBox = await longDialog.boundingBox();
-  const stripBox = await longStrip.boundingBox();
-  if (longBox === null || stripBox === null)
-    throw new Error("missing request strip layout");
-  const header = await longDialog
-    .locator('[data-slot="dialog-header"]')
-    .boundingBox();
-  const footer = await longDialog
-    .locator('[data-slot="dialog-footer"]')
-    .boundingBox();
-  if (header === null || footer === null)
-    throw new Error("missing fixed bands");
-  expect(footer.y + footer.height).toBeCloseTo(longBox.y + longBox.height, 0);
-  expect(stripBox.height).toBeLessThanOrEqual(
-    (longBox.height - header.height - footer.height) * 0.4 + 1,
-  );
-  await expect(longStrip).toHaveAttribute("tabindex", "0");
-  expect(
-    await longStrip.evaluate((el) => el.scrollHeight > el.clientHeight),
-  ).toBe(true);
-  await longStrip.focus();
-  await longStrip.press("End");
-  await expect
-    .poll(() => longStrip.evaluate((el) => el.scrollTop))
-    .toBeGreaterThan(0);
-  expect(
-    await longDialog.locator('[data-slot="dialog-footer"]').boundingBox(),
-  ).toEqual(footer);
-});
+for (const [width, height, size] of [
+  [320, 256, 20],
+  [390, 350, 26],
+] as const) {
+  test(`a compact access warning leaves the picker usable at ${width} by ${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    for (const state of ["person-off", "person"]) {
+      const dialog = await open(page, state);
+      await page.addStyleTag({
+        content: `html {font-size:${size}px !important}`,
+      });
+      await settledLayer(page, dialog);
+      const flow = dialog.locator('[data-slot="move-flow"]');
+      expect(
+        await flow.evaluate((el) => el.clientHeight),
+      ).toBeGreaterThanOrEqual(size);
+      const note = dialog.getByText(
+        "If they accept, everyone else loses access.",
+      );
+      await expect(note).toBeInViewport({ ratio: 1 });
+      const control =
+        state === "person-off"
+          ? dialog.getByRole("button", { name: "Check again" })
+          : dialog.getByRole("radio").last();
+      await control.focus();
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect(note).toBeInViewport({ ratio: 1 });
+      if (state === "person-off") {
+        const access = await note.boundingBox();
+        const retry = await control.boundingBox();
+        if (!access || !retry) throw new Error("Missing compact warnings");
+        expect(access.y + access.height).toBeLessThanOrEqual(retry.y);
+      }
+      await expect(
+        dialog.getByRole("button", { name: "Send request" }),
+      ).toBeInViewport({ ratio: 1 });
+    }
+  });
+}
 
 for (const width of [390, 360, 300]) {
   test(`fixed action labels fit at ${width}px with 20px text`, async ({
@@ -473,21 +1234,23 @@ test("keeps long person routes readable and leaves the unknown source out", asyn
   ).toHaveCount(2);
 });
 
-test("keeps breadcrumb step and footer controls fitted at large text size", async ({
+test("keeps the Computer selector and setup disclosure fitted at large text size", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 560 });
   const dialog = await open(page, "layout-crumb");
-  const breadcrumb = dialog.getByTestId("task-move-crumb");
-  const step = dialog.getByText("Integrations & secrets", { exact: true });
-  expect(await step.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  const computer = dialog.getByRole("combobox", { name: "Computer" });
+  await expect(computer).toBeVisible();
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
     0,
   );
-  const crumbText = breadcrumb.locator("span.truncate");
-  expect(
-    await crumbText.evaluate((el) => el.scrollWidth > el.clientWidth),
-  ).toBe(true);
+  const after = dialog
+    .getByRole("columnheader", { name: /After Meridian/ })
+    .locator("span.truncate");
+  await expect(after).toHaveCSS("text-overflow", "ellipsis");
+  expect(await after.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
   const overview = await open(page, "layout-overview");
   const overviewButtons = overview
     .locator('[data-slot="dialog-footer"]')
@@ -510,34 +1273,142 @@ test("keeps breadcrumb step and footer controls fitted at large text size", asyn
   ).toBe(true);
 });
 
-test("preserves deliberate middle scrolling and keeps a focused control visible after resize", async ({
+test("opens the setup disclosure by keyboard and preserves its focus after resize", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 560 });
-  const dialog = await open(page, "layout-crumb");
-  const body = dialog.getByTestId("task-move-setup-details");
-  const control = dialog.getByTestId("task-move-already-configured-toggle");
+  const dialog = await open(page, "review-rich");
+  const body = dialog.getByTestId("task-move-overview");
+  const control = dialog.getByRole("button", { name: /To set up/ });
   await control.focus();
   await expect(control).toBeInViewport();
-  await body.evaluate((el) => {
-    el.scrollTop = 0;
-  });
-  await nextFrames(page, 3);
-  await expect(control).not.toBeInViewport();
+  await control.press("Enter");
+  await expect(control).toHaveAttribute("aria-expanded", "true");
   await page.setViewportSize({ width: 390, height: 520 });
   await nextFrames(page, 3);
-  expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
   await expect(control).toBeFocused();
-  await expect(control).not.toBeInViewport();
-
-  await body.evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
   await expect(control).toBeInViewport({ ratio: 1 });
-  await nextFrames(page, 3);
-  await page.setViewportSize({ width: 390, height: 390 });
-  await nextFrames(page, 3);
-  await expect(control).toBeInViewport({ ratio: 1 });
-  expect(await dialog.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+for (const viewport of [
+  { width: 390, height: 350, inset: 28 },
+  { width: 767, height: 320, inset: 0 },
+  { width: 768, height: 320, inset: 0 },
+  { width: 844, height: 310, inset: 0 },
+  { width: 390, height: 420, inset: 0 },
+]) {
+  test(`keyboard warning reaches the saved-copy checkbox at ${viewport.width} × ${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    const dialog = await open(page, "review-outdated");
+    await page.addStyleTag({
+      content: `html {font-size:20px !important; --spacing-safe-bottom:${viewport.inset}px !important}`,
+    });
+    const checkbox = dialog.getByRole("checkbox", {
+      name: /Move .* as saved on/,
+    });
+    const label = dialog
+      .locator("label")
+      .filter({ hasText: /newer messages are lost for good/ });
+    await settledLayer(page, dialog);
+    await expect(dialog.getByRole("heading")).toBeFocused();
+    for (
+      let i = 0;
+      i < 12 &&
+      !(await checkbox.evaluate((el) => el === document.activeElement));
+      i += 1
+    )
+      await page.keyboard.press("Tab");
+    await expect(checkbox).toBeFocused();
+    await expect(checkbox).toBeInViewport({ ratio: 1 });
+    await expect(label).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Space");
+    await expect(checkbox).toBeChecked();
+    await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+    await expect(checkbox).toBeInViewport({ ratio: 1 });
+    await expect(label).toBeInViewport({ ratio: 1 });
+  });
+}
+
+for (const control of ["checkbox", "Check again"]) {
+  test(`keyboard warning preserves ${control} focus through inset and height switches`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 390 });
+    const dialog = await open(page, "review-outdated");
+    await page.addStyleTag({ content: "html {font-size:20px !important}" });
+    await settledLayer(page, dialog);
+    const checkbox = dialog.getByRole("checkbox", {
+      name: /Move .* as saved on/,
+    });
+    const label = dialog
+      .locator("label")
+      .filter({ hasText: /newer messages are lost for good/ });
+    const current =
+      control === "checkbox"
+        ? checkbox
+        : dialog.getByRole("button", { name: "Check again" });
+    const next =
+      control === "checkbox"
+        ? dialog.getByRole("button", { name: "Cancel" })
+        : checkbox;
+    await current.focus();
+    if (control === "checkbox") await page.keyboard.press("Space");
+    for (const [height, inset] of [
+      [390, 28],
+      [390, 0],
+      [350, 0],
+      [390, 0],
+    ] as const) {
+      await page.setViewportSize({ width: 390, height });
+      await page.evaluate(
+        (value) =>
+          document.documentElement.style.setProperty(
+            "--spacing-safe-bottom",
+            value + "px",
+          ),
+        inset,
+      );
+      await expect(dialog.locator('[data-slot="dialog-footer"]')).toHaveCSS(
+        "padding-bottom",
+        `${inset}px`,
+      );
+      await nextFrames(page, 2);
+      await expect(current).toBeFocused();
+      await expect(current).toBeInViewport({ ratio: 1 });
+      if (control === "checkbox") {
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await expect(checkbox).toBeChecked();
+      }
+      await page.keyboard.press("Tab");
+      await expect(next).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(current).toBeFocused();
+    }
+  });
+}
+
+test("Shift+Tab from the result title reaches its last button and Escape closes it", async ({
+  page,
+}) => {
+  const dialog = await open(page, "end-full");
+  await page.evaluate(() => {
+    const other = document.createElement("button");
+    other.textContent = "Other task";
+    document.body.prepend(other);
+  });
+  await settledLayer(page, dialog);
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    dialog.getByRole("button", { name: "Close", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Other task" }).click();
 });

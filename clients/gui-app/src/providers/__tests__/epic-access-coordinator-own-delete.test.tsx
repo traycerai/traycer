@@ -132,7 +132,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     }) => unknown;
   }) =>
     options.select({
-      location: { pathname: `/epics/${EPIC_ID}/${TAB_ID}` },
+      location: { pathname: `/task/${EPIC_ID}/${TAB_ID}` },
     }),
 }));
 

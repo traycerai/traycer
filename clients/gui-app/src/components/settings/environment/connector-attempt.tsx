@@ -41,7 +41,9 @@ import {
 import {
   dismissFailedReturn,
   returnActions,
+  returnCodeNotice,
   returnNotice,
+  type ReturnCodeNotice,
   type ReturnView,
 } from "./connector-return-broker";
 import { ConnectorReturnPicker } from "./connector-return-picker";
@@ -110,7 +112,8 @@ function CancelAttempt(props: {
 export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
-  readonly onEnterCode: () => void;
+  /** `null` where the code box is already open. */
+  readonly onEnterCode: (() => void) | null;
   /** The window holds every control. */
   readonly locked: boolean;
   /** Copies a request to somebody else, where one can approve instead. */
@@ -168,12 +171,14 @@ export function TroubleMenu(props: {
               {COPY.copyRequest}
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem
-            disabled={locked || view.busy}
-            onSelect={props.onEnterCode}
-          >
-            {COPY.enterCode}
-          </DropdownMenuItem>
+          {props.onEnterCode === null ? null : (
+            <DropdownMenuItem
+              disabled={locked || view.busy}
+              onSelect={props.onEnterCode}
+            >
+              {COPY.enterCode}
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </>
@@ -183,7 +188,7 @@ export function TroubleMenu(props: {
 interface AttemptActionsProps {
   readonly view: ReturnView;
   readonly look: AttemptLook;
-  readonly onEnterCode: () => void;
+  readonly onEnterCode: (() => void) | null;
   readonly onCopyRequest: (() => void) | null;
 }
 
@@ -319,15 +324,29 @@ function shownReturnCode(typed: string): string {
   return code.length > 4 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
-/** Where the code from the browser's last page is typed. */
-export function ReturnCodeEntry(props: {
+interface ReturnCodeEntryProps {
   readonly view: ReturnView;
   readonly look: AttemptLook;
   readonly name: string;
-  readonly onBack: () => void;
+  /** `null` where the box opened by itself: there is nothing to go back to. */
+  readonly onBack: (() => void) | null;
   /** The window holds the field and Connect. Back stays. */
   readonly locked: boolean;
-}): ReactNode {
+}
+
+/** Copy link invalidates a preview even if the same approval resumes after a refusal. */
+export function ReturnCodeEntry(props: ReturnCodeEntryProps): ReactNode {
+  const copying = props.view.doing === "copying";
+  return (
+    <ReturnCodeForm
+      key={copying ? "copying" : props.view.phase}
+      {...props}
+      locked={props.locked || copying}
+    />
+  );
+}
+
+function ReturnCodeForm(props: ReturnCodeEntryProps): ReactNode {
   const { view, name, locked } = props;
   const controls = ATTEMPT_LOOKS[props.look];
   const inputId = useId();
@@ -335,11 +354,13 @@ export function ReturnCodeEntry(props: {
   const [edited, setEdited] = useState(false);
   const { preview, lookup, submit } = useReturnCode(view, input);
   const recognised = preview?.kind === "verified";
-  // What refused the last code stands until the person types another.
-  const standing = edited ? null : returnNotice(view);
-  const refusal = preview !== null && !recognised ? preview.line : standing;
-  // The person asked for this field, from a menu that is gone by now.
-  useEffect(() => input.current?.focus(), []);
+  const asked = props.onBack !== null;
+  const notice = preview ?? (edited ? null : returnCodeNotice(view, asked));
+  // A field the person asked for, from a menu that is gone by now, takes the
+  // focus. One that opened by itself leaves it where it is.
+  useEffect(() => {
+    if (asked) input.current?.focus();
+  }, [asked]);
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       <form
@@ -362,7 +383,7 @@ export function ReturnCodeEntry(props: {
             autoCorrect="off"
             autoCapitalize="characters"
             spellCheck={false}
-            aria-invalid={refusal !== null || undefined}
+            aria-invalid={notice?.kind === "wrong_code" || undefined}
             aria-describedby={`${inputId}-line`}
             data-private=""
             data-1p-ignore=""
@@ -387,28 +408,48 @@ export function ReturnCodeEntry(props: {
           <Button type="submit" {...controls} disabled={locked || !recognised}>
             {COPY.connect}
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            {...controls}
-            onClick={props.onBack}
-          >
-            {COPY.back}
-          </Button>
+          {props.onBack === null ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              {...controls}
+              onClick={props.onBack}
+            >
+              {COPY.back}
+            </Button>
+          )}
         </div>
       </form>
       <span id={`${inputId}-line`} role="status">
-        {recognised ? (
-          <ConnectorLine tone="done">
-            {preview.label === null ? name : `${name} · ${preview.label}`}
-          </ConnectorLine>
-        ) : (
-          <ConnectorLine tone={refusal === null ? "plain" : "failed"}>
-            {refusal ?? COPY.codeWarning}
-          </ConnectorLine>
-        )}
+        <ReturnCodeLines notice={notice} name={name} asked={asked} />
       </span>
     </div>
+  );
+}
+
+function ReturnCodeLines(props: {
+  readonly notice: ReturnCodeNotice | null;
+  readonly name: string;
+  readonly asked: boolean;
+}): ReactNode {
+  const { notice, name, asked } = props;
+  if (notice?.kind === "verified")
+    return (
+      <ConnectorLine tone="done">
+        {notice.label === null ? name : `${name} · ${notice.label}`}
+      </ConnectorLine>
+    );
+  const warning = (
+    <ConnectorLine tone="plain">{COPY.codeWarning}</ConnectorLine>
+  );
+  if (notice === null) return warning;
+  return (
+    <>
+      <ConnectorLine tone={notice.kind === "status" ? "plain" : "failed"}>
+        {notice.line}
+      </ConnectorLine>
+      {asked ? null : warning}
+    </>
   );
 }
 
@@ -507,7 +548,7 @@ export function ConnectorAttempt(
   const attempt = useAttempt(view, connectorShortName(catalogueId, title));
   const bots = useAttemptBots(props);
   if (attempt === null) return null;
-  const { phase, entering } = attempt;
+  const { phase, asked } = attempt;
   return (
     <>
       <ConnectorRowHead
@@ -516,7 +557,7 @@ export function ConnectorAttempt(
         wraps={phase === "waiting" || phase === "browser-failed"}
         status={<AttemptStatus attempt={attempt} title={title} />}
         actions={
-          entering ? null : (
+          asked ? null : (
             <>
               {bots.button}
               <AttemptActions
@@ -532,7 +573,7 @@ export function ConnectorAttempt(
       <ConnectorRowPanel>
         <AttemptPanel attempt={attempt} look="row" />
       </ConnectorRowPanel>
-      {entering ? null : bots.list}
+      {asked ? null : bots.list}
     </>
   );
 }

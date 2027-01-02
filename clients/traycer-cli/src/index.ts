@@ -2025,8 +2025,8 @@ function registerHostCommands(program: Command): void {
           "  default  Installed + staged host bytes and the install record are removed.",
           "           The service stays registered. Run 'traycer host install' to reinstall.",
           "  --all    After the host stops, request service deregistration and remove the install.",
-          "           serviceRegistrationRetained is true if the service is still registered",
-          "           and null if its status could not be confirmed.",
+          "           serviceRegistrationRetained is true if the service is still registered,",
+          "           false if it is gone and null if its status could not be confirmed.",
           "Close all terminals and finish work first. Run from outside Traycer.",
           "Save your changes and tell other people using the host before stopping it.",
           "Both 'traycer host stop' and --force can end work and lose unsaved changes.",
@@ -3303,12 +3303,12 @@ function registerAgentCommands(program: Command): void {
   withRunner(
     agent
       .command("list")
-      .description("List every agent in this Task")
-      .option(
-        "-a, --all",
-        "List all agents in this Task, not just agents belonging to this user",
+      .description(
+        "List your agents in this Task. Hide archived agents except the caller.",
       )
-      .option("--live", "Hide archived agents")
+      .option("-a, --all", "Include other people's agents")
+      .option("--include-archived", "Include archived agents, too")
+      .addOption(new Option("--live").hideHelp().conflicts("includeArchived"))
       .option(
         "--compact",
         "One short line per agent, without folders, model or session detail",
@@ -3318,6 +3318,7 @@ function registerAgentCommands(program: Command): void {
         epicId: null,
         senderAgentId: null,
         all: opts.all === true,
+        includeArchived: opts.includeArchived === true,
         live: opts.live === true,
         compact: opts.compact === true,
       }),

@@ -92,7 +92,7 @@ function savedWithChatInFront(): {
     canvasByTabId: projectCanvasByTabIdForDesktop(state) ?? {},
     landingDrafts: [],
     activeLandingDraftId: null,
-    activeRoute: `/epics/${RESTORED_EPIC}/${viewTabId}`,
+    activeRoute: `/task/${RESTORED_EPIC}/${viewTabId}`,
     tabStripLayout: null,
   };
   resetTabStores();

@@ -1,9 +1,24 @@
 import { useEffect, useState } from "react";
+import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activity-store";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { MoveDialog } from "@/components/epic-canvas/renderers/move-dialog";
+import {
+  THREAD_MOVE_NOTICE,
+  chatTypeUnconfirmed,
+} from "@/components/epic-canvas/renderers/move-thread-messages";
+import {
+  MoveProgress,
+  ThreadPicker,
+  type ThreadChoice,
+  type MoveProgressRow,
+} from "@/components/epic-canvas/renderers/move-threads";
+import { ChatMoveFolders } from "@/components/epic-canvas/renderers/move-folder-pairs";
+import {
+  MoveDialog,
+  type MoveDialogProps,
+} from "@/components/epic-canvas/renderers/move-dialog";
 import {
   moveRows,
   moveIntent,
@@ -98,7 +113,7 @@ export function Fixture() {
   });
   const intent = needsUpdate ? undefined : moveIntent(pairs, edits);
   return (
-    <MoveDialog
+    <Preview
       title="Move bot"
       description="Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move."
       source={source}
@@ -145,6 +160,146 @@ export function Fixture() {
     />
   );
 }
+const threads: ThreadChoice[] = [
+  "Release checklist",
+  "Build notes",
+  "Support questions",
+  "Website updates",
+  "Documentation",
+  ...Array.from(
+    { length: 40 },
+    (_, i) => "Archived discussion " + (i + 1) + " " + "long".repeat(24),
+  ),
+].map((title, i) => {
+  const host = [source, source, source, office, other][i] ?? source;
+  return {
+    id: String(i),
+    title,
+    hostId: host.hostId,
+    computer: host.name,
+    working: i === 0,
+    archived: i >= 5,
+    service: i === 2 ? "Slack" : null,
+    reason: null,
+  };
+});
+function BotFixture({ options }: { options: MoveDialogProps }) {
+  const [selected, select] = useState(new Set<string>());
+  const [progress, setProgress] = useState<MoveProgressRow[]>([]);
+  const { target, workspace } = options;
+  useEffect(() => {
+    const finish = (event: Event) =>
+      setProgress((rows) =>
+        rows.map((row) => {
+          if (event.type === "move-complete")
+            return { ...row, status: "moved" };
+          if (row.status !== "moving") return row;
+          if (event.type === "move-lost")
+            return {
+              ...row,
+              status: "unconfirmed",
+              reason: "Couldn’t reach the new computer or confirm the move.",
+            };
+          return {
+            ...row,
+            status: "failed",
+            reason: chatTypeUnconfirmed(source.name),
+          };
+        }),
+      );
+    const events = ["move-finished", "move-lost", "move-complete"];
+    for (const name of events) window.addEventListener(name, finish);
+    return () => {
+      for (const name of events) window.removeEventListener(name, finish);
+    };
+  }, []);
+  if (!target || !workspace) return <MoveDialog {...options} />;
+  const chosen = threads.filter((row) => selected.has(row.id));
+  const names = ["Release assistant", ...chosen.map((row) => row.title)];
+  if (progress.length)
+    return (
+      <MoveProgress
+        rows={progress}
+        target={target.name}
+        changes={null}
+        close={options.onClose}
+        restart={() => {
+          select(
+            new Set(
+              progress
+                .filter((row) => row.id !== "bot" && row.status !== "moved")
+                .map((row) => row.id),
+            ),
+          );
+          setProgress([]);
+        }}
+      />
+    );
+  return (
+    <MoveDialog
+      {...options}
+      description={THREAD_MOVE_NOTICE}
+      workspace={null}
+      moveLabel={
+        chosen.length
+          ? `Move bot and ${chosen.length} thread${chosen.length === 1 ? "" : "s"}`
+          : "Move bot only"
+      }
+      move={() =>
+        setProgress(
+          names.map((title, i) => ({
+            id: i === 0 ? "bot" : chosen[i - 1].id,
+            title,
+            status:
+              names.length === 1
+                ? "moving"
+                : ((["moved", "moving"] as const)[i] ?? "queued"),
+          })),
+        )
+      }
+      renderPreview={(boundary) => (
+        <ThreadPicker
+          rows={threads}
+          targetId={target.hostId}
+          selected={selected}
+          toggle={(id) =>
+            select((old) => {
+              const next = new Set(old);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+        >
+          <div className="mt-2 font-medium">Folders on {target.name}</div>
+          <div className="min-w-0 divide-y rounded-lg border">
+            {names.map((name, i) => (
+              <ChatMoveFolders
+                key={name}
+                sourceName={i === 0 ? source.name : chosen[i - 1].computer}
+                name={name}
+                target={target}
+                boundary={boundary}
+                workspace={{
+                  ...workspace,
+                  pairs: workspace.pairs?.slice(i % 2, (i % 2) + 1) ?? null,
+                }}
+              />
+            ))}
+          </div>
+        </ThreadPicker>
+      )}
+    />
+  );
+}
+function Preview(options: MoveDialogProps) {
+  return new URLSearchParams(location.search).has("threads") ? (
+    <BotFixture options={options} />
+  ) : (
+    <MoveDialog {...options} />
+  );
+}
+__setAgentActivityPlaneAnsweringForTests();
 const root = document.getElementById("root");
 if (root === null) throw new Error("Missing fixture root");
 createRoot(root).render(

@@ -969,6 +969,7 @@ function buildFakeBridge(
     },
     sandboxArtifacts: {
       policySource: "traycer-sandbox:",
+      workerServing: null,
       artifactOrigin: ({ artifactId }) =>
         `traycer-sandbox://artifact-${artifactId}`,
       register: async () => undefined,
@@ -2210,6 +2211,24 @@ describe("DesktopRunnerHost pool address", () => {
     });
 
     expect(host.poolBaseUrl).toBe("");
+  });
+});
+
+describe("DesktopRunnerHost web app address", () => {
+  it.each([
+    ["stamped empty", ""],
+    ["missing from an older preload bridge", undefined],
+    ["stamped", "https://app.example.invalid"],
+  ])("gives the address only when it is there: %s", (_case, stamped) => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: { ...fake.bridge, webAppBaseUrl: stamped },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.webAppBaseUrl).toBe(
+      stamped === undefined || stamped === "" ? null : stamped,
+    );
   });
 });
 

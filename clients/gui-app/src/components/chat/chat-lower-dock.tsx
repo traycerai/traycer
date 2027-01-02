@@ -57,6 +57,7 @@ import {
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
 import { useChatQueueChip } from "@/components/chat/use-chat-queue-chip";
+import { useOpenQueueOnSend } from "@/components/chat/use-open-queue-on-send";
 import { useOpenRequestsShown } from "@/components/chat/open-requests-shown";
 import {
   ChatDockRowLeadContext,
@@ -402,10 +403,7 @@ function ChatDockStack(props: {
           snapshotLoaded={props.snapshotLoaded}
           dock={dock}
         >
-          <DockShell
-            onDock={setDock}
-            topSpacing={props.topSpacing === "compact" ? "compact" : null}
-          >
+          <DockShell onDock={setDock} topSpacing={props.topSpacing}>
             {/* Keep the pill above the frame so the frame meets the composer.
               Keep the drag within its data-layout-cluster. Moving a
               member between the strip and frame would also resize it. */}
@@ -459,7 +457,7 @@ function ChatDockStack(props: {
  */
 function DockShell(props: {
   readonly onDock: (element: HTMLDivElement | null) => void;
-  readonly topSpacing: ChatPinnedStackTopSpacing | null;
+  readonly topSpacing: ChatPinnedStackTopSpacing;
   readonly children: ReactNode;
 }): ReactNode {
   const { onDock, topSpacing, children } = props;
@@ -487,7 +485,7 @@ function DockShell(props: {
           // ground.
           courierSkin ? "pointer-events-none" : "pointer-events-auto bg-canvas",
           readingWidth.className,
-          topSpacing !== null && DOCK_TOP_PADDING[topSpacing],
+          DOCK_TOP_PADDING[topSpacing],
         )}
         style={{ maxWidth: readingWidth.maxWidth }}
       >
@@ -550,7 +548,7 @@ type DockQueueProps = Pick<
  * its task opens (`OpeningChatTranscript`), which the chat's own dock replaces.
  */
 export function ChatDockLeadLine(props: {
-  readonly lead: ChatDockRowLead;
+  readonly lead: ChatDockRowLead | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly queued: ReadonlyArray<OpenChatQueuedPromptItem>;
@@ -563,6 +561,7 @@ export function ChatDockLeadLine(props: {
   const folded = useRegionValues("messageQueue").size === "chip";
   const model = useChatQueueChip({ queue, hotspotRef: null });
   const chip = folded ? model : null;
+  useOpenQueueOnSend({ epicId, chatId, items: queued, folded });
   // The chat's own memory of its open list, so the list a person opens here is
   // still open when the chat's own dock takes over.
   const chatKey = chatDockKey(epicId, chatId);
@@ -768,9 +767,9 @@ function useLineSwallowsPresses(
  * (`useLineSwallowsPresses` keeps presses there off it). The status keeps a
  * readable minimum while it has words, and the pill's segments scroll before
  * it gives that up. A phone's one chip and its arrows do not scroll, so on a
- * screen too narrow for both the text gives way to them. Keep the same line
- * above a frame or pill before the chat kind and its status are known. The
- * transcript already leaves a half-rem above it.
+ * screen too narrow for both the text gives way to them. Hidden when it holds
+ * nothing; the strip stays mounted with the dock either way, since its arrival
+ * latch is what keeps a chat opening from ringing every segment it opens with.
  */
 function ChatDockLine(props: {
   readonly lead: ChatDockRowLead | null;
@@ -788,7 +787,7 @@ function ChatDockLine(props: {
     <div
       ref={setLine}
       data-testid="chat-dock-chip-row"
-      className="flex h-7 min-w-0 items-end justify-end gap-2 bg-canvas"
+      className="flex h-7 min-w-0 items-end justify-end gap-2 bg-canvas empty:hidden"
     >
       {lead === null ? null : (
         <div

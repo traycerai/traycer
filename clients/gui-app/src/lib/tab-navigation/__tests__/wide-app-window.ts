@@ -37,7 +37,7 @@ export function clearModalApi(): void {
  */
 export function standControllerOnAPage(): void {
   tabNavigationController.setLocationReader(() => ({
-    pathname: "/epics/epic-a/tab-a",
+    pathname: "/task/epic-a/tab-a",
     state: { __TSR_key: "page-beneath", __TSR_index: 0 },
     search: undefined,
   }));

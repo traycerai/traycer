@@ -25,7 +25,10 @@ import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
 
-import { REMINT_BEFORE_EXPIRY_MS } from "@/lib/voice/call";
+import {
+  FIRST_HAND_OVER_DELAY_MS,
+  REMINT_BEFORE_EXPIRY_MS,
+} from "@/lib/voice/call";
 import { OWED_LINE_QUIET_MS } from "@/lib/voice/scheduler";
 import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
@@ -779,7 +782,7 @@ describe("acknowledgements across engines and calls", () => {
     ]);
 
     act(() => events().onClosed("connection"));
-    await settle();
+    await advance(FIRST_HAND_OVER_DELAY_MS);
     expect(appendedTexts()).toEqual(["The deployment is still running."]);
     await run([
       { voice: "The deployment" },

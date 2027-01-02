@@ -279,10 +279,10 @@ predicates; it never imports the assembled index or the search consumer.
   folded into the page on host Diagnostics), each `LogLevelControl` carries
   its `row`, and the Alerts kind rows and the link-kind rows are keyed
   members of their owning collection.
-- `MOD_ENTER_LABEL` lives in `general-settings.definitions.ts`: the steering
-  row's label and description are built from it there, and the panel imports
-  it for the switch's accessible name, so the result and the row print the
-  same chord.
+- The steering row's label and description are getters in
+  `general-settings.definitions.ts` that name the platform's chord, and the
+  panel takes the switch's accessible name from that label, so the result and
+  the row print the same chord.
 
 **Connector results.** While the rail has a query, it reads the picked
 environment's connector listings with the page's viewer and membership checks.
@@ -410,8 +410,9 @@ different answers:
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
 - **Gated on the SHELL** (Zoom, Agent feedback and OS notifications need a
-  desktop bridge; Push notifications needs `pushPermission`; Voice input, Prevent
-  sleep and Opening behavior's Links group hide in the mobile app, and Layout's
+  desktop bridge, and so does Prevent sleep; Push notifications needs
+  `pushPermission`; Voice input hides in the mobile app, Opening behavior's Links
+  group in the mobile app and on the website, and Layout's
   "Show the status bar on small screens" row exists only there) - indexed, with
   the definition's
   `availableWhen` set to the gate's **named predicate** in
@@ -422,8 +423,8 @@ different answers:
   phone and System check it in an outer component and mount their hooks only
   once it passes. Both reach the context through
   `useSettingsAvailabilityContext()` (`hooks/settings/`), which reads the
-  runner host, the desktop feature-settings bridge and `isMobileApp()` at
-  render time — never a module constant, so a module evaluated before the
+  runner host, the desktop feature-settings bridge, `isMobileApp()` and
+  `isWebApp()` at render time — never a module constant, so a module evaluated before the
   Capacitor entry runs cannot freeze the wrong answer. The context is the
   whole truth: a predicate reads only its argument, never a global, so the
   predicates module has no React in it and tests call it with a literal
@@ -580,19 +581,24 @@ to join.
 
 - **Voice input** (`voice-settings-section.tsx`) - hidden only where the app
   has no recognizer of its own (`IRunnerHost.deviceDictation`), where the
-  build refuses dictation. **Voice for calls** beside it does not follow it: a
-  phone that cannot dictate still takes calls.
+  build refuses dictation. The website keeps the row and says where the sound
+  goes: "Audio is sent to your computer to be written down." The definition's
+  description is a getter, so the row and search print the same sentence.
+  **Voice for calls** beside it does not follow it: a phone that cannot dictate
+  still takes calls.
 - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`) - the
   setting's only consumer, `PreventSleepController`, holds an OS power-save
-  blocker through the desktop power bridge, and `resolveDesktopPowerBridge`
-  returns null there. Extracted from `general-settings-panel.tsx` for exactly
+  blocker through the desktop power bridge, so the row shows only where
+  `resolveDesktopPowerBridge` finds one: on desktop, not on the phone or the
+  website. Extracted from `general-settings-panel.tsx` for exactly
   this reason. It is one row of General ▸ **Agents**: the component returns
   the row alone and gates it, and the panel draws the group. The panel gates
   nothing; the group holds the branch prefix in every shell, so it is never a
   heading over an empty card.
 - **Opening behavior ▸ Links** (`opening-behavior-panel.tsx`,
-  `isLinkOpenRowAvailable = !mobileApp`) - the build sends every web link to
-  the phone's own browser (`useLinkOpeners` in `lib/links/open-link.ts`): its
+  `isLinkOpenRowAvailable = !mobileApp && !webApp`) - the phone sends every web
+  link to its own browser and the website sends a plain click to a new browser
+  tab (`lib/links/open-link.ts`; Alt-click there still opens in the app). The
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
@@ -642,7 +648,7 @@ and the palette. Keybindings, Link mobile app and Delete account each redirect
 in `beforeLoad` to `/settings/general` with `replace`
 (`settings.keybindings.tsx`, `settings.link-phone.tsx`,
 `settings.delete-account.tsx`). Application Diagnostics does not. The phone's
-offered list drops it, and `/settings/app-diagnostics` still renders the panel:
+and the website's offered lists drop it (`WEB_SECTIONS`), and `/settings/app-diagnostics` still renders the panel:
 one sentence when this shell has none of the desktop bridges, and only the
 groups whose bridges exist when one does. The modal falls back to General for
 any section the build does not offer, since its section is persisted across
@@ -1448,7 +1454,10 @@ A row being connected (`connector-attempt.tsx`) says so under the name, beside
 **Open the page again**, **Having trouble?** (Copy link, Enter return code, and Copy request where available) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the
 browser by itself when the app gets the focus. A cancel that didn't go through
-says so and can only be cancelled again.
+says so and can only be cancelled again. On the website (`isWebApp()`) no
+return reaches the tab, so a waiting row, and the connector dialog, say to sign
+in in the new tab and show the code box at once, without its menu item or Back
+(`use-code-entry.ts`).
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`). Tool
 switches, **Enable all** and **Disable all** save at once. Presses during a save
 go together on the revision it returns, even after Settings closes. Once a bulk
@@ -2383,7 +2392,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     itself, and the branch prefix is drawn in every shell, so the card is never
     empty.
     - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`,
-      hidden in the mobile app - see "Two different mobile questions"). The
+      desktop only - see "Two different mobile questions"). The
       two resource-visibility toggles that used to sit beside it are gone. Both
       answers now come from ONE switch, Appearance ▸ Layout ▸ Usage and resources ▸ Resource monitor
       ▸ Shown (L-48, L-60): off means no status-bar segment, no header button,
@@ -2645,7 +2654,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   **Show in folder**. The id still says notifications: the chimes, and the OS
   and push rows before them, moved to Alerts, and ids do not change.
 - `Alerts` (`panels/alerts-settings-panel.tsx`, `/settings/alerts`): what
-  interrupts the person on THIS device. One table
+  interrupts the person on THIS device (the website says "in this browser"). One table
   (`alerts-notification-kinds-section.tsx`, anchor `alerts-notifications`),
   a row per kind - Needs action, Failure, Done, Info, each with its own
   anchor - and columns Kind / Notify / Chime. **Notify** is
@@ -2675,7 +2684,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   app is in front, except while push is not on or the set has not loaded, when
   every kind shows. Then **System** (`alerts-system`), drawn only where it has
   a row: **OS notifications** on a desktop with the system-settings bridge
-  (`system-notification-settings-section.tsx`), **Push notifications** in the
+  (`system-notification-settings-section.tsx`), **Browser alerts** on the
+  website (`browser-alerts-section.tsx`: the browser's permission for this
+  site, with **Turn on** while it has not been asked), **Push notifications** in the
   phone app (`push-permission-section.tsx`; no "on this device" qualifier,
   since "device" is the UI word for a host). On the phone System comes first,
   because its row says whether the Push switches can move.
@@ -3936,7 +3947,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     gRPC, which the gui-app/daemon stack doesn't expose. Also a "Manage
     subscription" link (opens the Billing page of the selected account via
     `resolvePlatformBillingUrl` - `/team/<slug>/billing` for a team,
-    `/billing` otherwise - the same page `user-menu.tsx` opens), and a
+    `/billing` otherwise, with `/dashboard` on the hosted website, the same
+    page `user-menu.tsx` opens), and a
     refresh icon. A global account-context selector
     (Personal / each Team, shown only when the user has `teamSubscriptions`)
     chooses which subscription is displayed - the selection persists in the
@@ -5452,6 +5464,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   person who may change the environment, behind a confirmation ("Bots using
   this sheet go back to the default icon, and it stops being the sheet for new
   bots where it was chosen.").
+  **Default for new bots** marks the current environment choice for everyone.
+  Editors can use **Set as default for new bots** or **Clear default** when
+  the computer supports it. Both leave task overrides and existing bots alone.
+  In an open task or factory, **More → Avatar sheet for new bots** sets
+  the override. **Same as other tasks** restores the environment default.
   **Create avatar sheet** opens a fresh folderless task draft on the computer
   listing the sheets. The prompt is editable and unsent. The user adds the
   result from its preview. **Edit bot → Choose from avatar sheet** selects
@@ -7323,7 +7340,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       Environment, **Stays on** (`host-stays-on-row.tsx`: a sandbox's idle rule,
       or on this computer what quitting Traycer does, each with Change; another
       computer does not report it, so it has no row, and nor has an agent's
-      sandbox known only from a cached list) and, on a sandbox, **Cost**
+      sandbox known only from a cached list), **While asleep** for a sleeping
+      Linux sandbox with a current program status (saving, the local time
+      programs expire, or files only) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
       a team's sandbox with no price has no row). The open ledger names who
       pays for one of the person's own sandboxes, **You** or **{team}, for
@@ -7482,10 +7501,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   `HostClient` - if any of that becomes necessary to render it, something
   host-varying has moved back on. Its bridges are independent
   (`platform.logLevels`, the heap bridges, and `platform.diagnostics`), so a
-  shell that has one still draws that one. On the desktop and in a browser the
+  shell that has one still draws that one. On the desktop the
   page stays in the rail, and a missing bridge is stated inside its own group
-  so the search anchors stay on the page. The installed mobile app drops the
-  rail, search and palette entry, because that shell has none of those bridges.
+  so the search anchors stay on the page. The installed mobile app and the
+  website drop the rail, search and palette entry, because those shells have
+  none of those bridges.
   The route does not redirect. A direct link renders one sentence, "App
   diagnostics are available on the desktop app.", and no placeholder cards. A
   bridge that is present still draws only its own group.

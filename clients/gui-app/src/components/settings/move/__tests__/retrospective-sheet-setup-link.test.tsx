@@ -13,7 +13,8 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { preloadSettingsModalContent } from "@/stores/tabs/overlays/settings";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
 import { RetrospectiveSheet } from "@/components/settings/move/retrospective-sheet";
 import { sharedInUseFromItems } from "@/components/settings/move/review-inventory";
@@ -97,6 +98,11 @@ function buildRouter() {
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
 }
+
+// The app's idle warm-up has loaded the window's body.
+beforeAll(async () => {
+  await preloadSettingsModalContent();
+});
 
 beforeEach(() => {
   setWindowWidth(DESKTOP_WIDTH);

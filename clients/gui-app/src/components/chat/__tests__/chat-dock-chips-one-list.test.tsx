@@ -58,6 +58,7 @@ import {
 import {
   SAMPLE_AGENT_DESCENDANTS,
   SAMPLE_BACKGROUND_ITEMS,
+  SAMPLE_QUEUE,
   SAMPLE_RESTORE,
   SAMPLE_SANDBOXES,
   SAMPLE_SELF_AGENT,
@@ -78,6 +79,7 @@ import {
   type WorkerList,
 } from "@/stores/chats/chat-dock-open-store";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -1014,6 +1016,49 @@ describe("Escape and focus for both panel kinds", () => {
     fireEvent.keyDown(target, { key: "Escape" });
     assertOnlyListMounted(null, false);
     expect(document.activeElement).toBe(chip);
+  });
+});
+
+describe("a message sent as the open list empties", () => {
+  it("leaves the Message queue open in its place", () => {
+    useLayoutStore.getState().applyPreset("compact");
+    const sample = SAMPLE_QUEUE.items.find((item) => item.kind === "prompt");
+    if (sample === undefined) throw new Error("the sample queue has no prompt");
+    const sent = { ...sample, queueItemId: optimisticQueuedItemId("send-1") };
+    useChatDockOpenStore
+      .getState()
+      .openSection(chatDockKey(EPIC_ID, CHAT_ID), "filesChanged");
+    const { result, rerender } = renderHook(
+      ({ restore, queue }) =>
+        useChatDockChrome({
+          snapshotLoaded: true,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          restore,
+          selfAgent: null,
+          activeAgents: [],
+          activeAgentsVisible: false,
+          backgroundVisible: false,
+          backgroundItems: [],
+          runningManagedCommands: [],
+          heldManagedCommands: [],
+          backgroundFailureToken: null,
+          portForwardCount: 0,
+          sandboxes: [],
+          queue,
+          todo: null,
+          codexGoal: null,
+        }),
+      { initialProps: { restore: SAMPLE_RESTORE, queue: EMPTY_QUEUE } },
+    );
+    expect(result.current.openSection).toBe("filesChanged");
+
+    rerender({
+      restore: { ...SAMPLE_RESTORE, accumulatedFileChanges: [] },
+      queue: { status: "running", items: [sent] },
+    });
+
+    expect(result.current.openSection).toBe("queue");
   });
 });
 

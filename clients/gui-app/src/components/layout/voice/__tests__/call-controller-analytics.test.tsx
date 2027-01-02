@@ -2,7 +2,6 @@ import {
   CALL,
   advance,
   dial,
-  dialLive,
   driver,
   endCall,
   events,
@@ -73,7 +72,7 @@ afterEach(() => {
 });
 
 it("reports the press, the connection and the length of a call, once each across a replaced session", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(40_000);
   act(() => events().onClosed("connection"));
   await settle();
@@ -90,7 +89,7 @@ it("reports the press, the connection and the length of a call, once each across
 });
 
 it("reports the length of a call whose connection is lost for good", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(20_000);
   // Setting the clock does not change the length.
   vi.setSystemTime(Date.now() + 3_600_000);
@@ -104,7 +103,7 @@ it("reports the length of a call whose connection is lost for good", async () =>
 });
 
 it("reports the length at the next start when the app quits during a call", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(12_000);
   const quitAt = new Date();
   act(() => {
@@ -122,7 +121,7 @@ it("reports the length at the next start when the app quits during a call", asyn
 });
 
 it("reports nobody's call as another person's", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(12_000);
   act(() => {
     window.dispatchEvent(new Event("pagehide"));
@@ -137,7 +136,7 @@ it("reports nobody's call as another person's", async () => {
 });
 
 it("leaves a call to the next start when a window opened during it", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await startApp();
   await advance(12_000);
   act(() => {
@@ -151,7 +150,7 @@ it("leaves a call to the next start when a window opened during it", async () =>
 });
 
 it("reports a call once when the storage is full as the page goes away", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(12_000);
   const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new DOMException("full", "QuotaExceededError");
@@ -170,7 +169,7 @@ it("reports a call once when the storage is full as the page goes away", async (
 });
 
 it("reports the last saved length at the next start after a crash", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(120_000);
   const savedAt = new Date();
   await advance(59_000);
@@ -183,7 +182,7 @@ it("reports the last saved length at the next start after a crash", async () => 
 });
 
 it("leaves a running call to its own window, and nothing behind once it ended", async () => {
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(30_000);
   await startApp();
   expect(sentLater).toEqual([]);
@@ -199,7 +198,7 @@ it("leaves a running call to its own window, and nothing behind once it ended", 
 
 it("sends the length at once when the page goes away and nothing can be saved", async () => {
   locks.remove();
-  await dialLive(CALL);
+  await dial(CALL);
   await advance(12_000);
   act(() => {
     window.dispatchEvent(new Event("pagehide"));

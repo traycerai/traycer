@@ -194,6 +194,12 @@ function makeInitialState(): EnvironmentsTestHarnessState {
 
 let harnessState: EnvironmentsTestHarnessState = makeInitialState();
 
+vi.mock("@/lib/keybindings/platform", async () =>
+  (await import("@/__tests__/create-platform-mock")).createPlatformMock({
+    mac: true,
+  }),
+);
+
 const mockState = vi.hoisted(() => ({
   getState: (): EnvironmentsTestHarnessState => harnessState,
 }));

@@ -97,13 +97,7 @@ export function useCanvasBoardMounts(
   }
   const onBoardStatus = useCallback<CanvasFrameEvents["onStatus"]>(
     (path, status) => {
-      if (
-        status !== "ready" &&
-        status !== "crashed" &&
-        status !== "unavailable" &&
-        status !== "slow"
-      )
-        return;
+      if (status === "loading" || status === "disposed") return;
       // Only an admitted, still-loading board owns a slot. A later recovery
       // can report ready long after the next board has taken it.
       setMounts((current) => {

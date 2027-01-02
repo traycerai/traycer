@@ -15,6 +15,7 @@ import {
   sandboxFilesStillSavingMessage,
   sandboxListResponseSchema,
   sandboxNoRoomMessage,
+  sandboxPatchRequestSchema,
   sandboxPodSchema,
   sandboxCancelWakeRequestSchema,
   sandboxCancelWakeResponseSchema,
@@ -66,6 +67,74 @@ const SANDBOX_VIEW = {
 };
 
 describe("sandbox control plane mirror", () => {
+  it("keeps the optional program settings on new servers and reads legacy summaries", () => {
+    const fields = {
+      keepProgramsMinutes: 4320,
+      programsUntil: 1770000000000,
+      programState: "saved",
+    };
+    expect(
+      sandboxSummarySchema.parse({ ...SANDBOX_VIEW, ...fields }),
+    ).toMatchObject(fields);
+    expect(sandboxSummarySchema.parse(SANDBOX_VIEW)).not.toHaveProperty(
+      "keepProgramsMinutes",
+    );
+    expect(
+      sandboxCatalogueSchema.parse({
+        providers: [],
+        keepProgramsMaxMinutes: 10080,
+      }),
+    ).toHaveProperty("keepProgramsMaxMinutes", 10080);
+  });
+
+  it.each([
+    ["programState", "restoring"],
+    ["keepProgramsMinutes", 719],
+    ["programsUntil", "tomorrow"],
+  ] as const)(
+    "drops only an unreadable %s from the summary and list",
+    (field, value) => {
+      const fields = {
+        programState: "saved",
+        keepProgramsMinutes: 1440,
+        programsUntil: 1770000000000,
+      };
+      const row = { ...SANDBOX_VIEW, ...fields, [field]: value };
+      const expected = { id: row.id, ...fields, [field]: undefined };
+      expect(sandboxSummarySchema.parse(row)).toMatchObject(expected);
+      const list = sandboxListResponseSchema.parse({
+        sandboxes: [row, { ...SANDBOX_VIEW, id: "sbx_2" }],
+      });
+      expect(list.sandboxes).toMatchObject([expected, { id: "sbx_2" }]);
+    },
+  );
+
+  it("drops an unreadable program maximum but keeps the catalogue", () => {
+    const catalogue = sandboxCatalogueSchema.parse({
+      providers: [],
+      offeredAgents: ["builder"],
+      keepProgramsMaxMinutes: "unknown",
+    });
+    expect(catalogue.keepProgramsMaxMinutes).toBeUndefined();
+    expect(catalogue.offeredAgents).toEqual(["builder"]);
+  });
+
+  it("still rejects a program period below 720 in a settings request", () => {
+    const request = {
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+      keepProgramsMinutes: 720,
+    };
+    expect(sandboxPatchRequestSchema.parse(request)).toEqual(request);
+    expect(
+      sandboxPatchRequestSchema.safeParse({
+        ...request,
+        keepProgramsMinutes: 719,
+      }).success,
+    ).toBe(false);
+  });
+
   it("passes through a disk warning with or without member permission", () => {
     for (const warning of [
       { diskWritesUncertain: true },

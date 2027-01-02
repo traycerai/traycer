@@ -35,6 +35,7 @@ export interface StageShape {
   readonly diskMb: number | null;
   readonly region: string;
   readonly idleMinutes: number;
+  readonly keepProgramsMinutes?: number;
   /** `null` keeps it until it is destroyed. */
   readonly destroyAfterRestingMinutes: number | null;
 }

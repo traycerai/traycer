@@ -208,6 +208,7 @@ function createBaseRunnerHost(): IRunnerHost {
     environmentTransport: fetchEnvironmentTransport,
     relayBaseUrl: "wss://relay.example.invalid/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     hasLocalHost: true,
     canCopyImages: true,
     readsClipboardQuietly: false,
@@ -305,6 +306,7 @@ function createBaseRunnerHost(): IRunnerHost {
     },
     notifications: {
       systemSettings: null,
+      browserPermission: null,
       show: () => Promise.resolve("presented" as const),
       onForegroundDisplay: () => ({ dispose: () => undefined }),
       onClick: () => ({ dispose: () => undefined }),

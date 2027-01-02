@@ -373,7 +373,10 @@ import {
   type Message,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { getFocusedComposerControls } from "@/lib/commands/composer-controls-registry";
-import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { botSend, opening } from "./chat-tile-courier-reactions-fixtures";
 import {
@@ -1654,6 +1657,46 @@ describe("<ChatTile />", () => {
         .peek(EPIC_ID)
         ?.store.getState()
         .applyChatRecords([chatStarterRecord(null)], null);
+    });
+    await advanceLegendListTime(0);
+
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
+  it("opens a chat it is creating on another computer once that computer answers the create", async () => {
+    const PEER_HOST_ID = "peer-computer";
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryEntryHostId = PEER_HOST_ID;
+    const scope = { hostId: PEER_HOST_ID, userId: "owner-1", epicId: EPIC_ID };
+    registerInitialChatHandoff({
+      ...scope,
+      chatId: CHAT_ARTIFACT.id,
+      content: INITIAL_HANDOFF_CONTENT,
+      settings: INITIAL_HANDOFF_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: false,
+      messageId: "msg-side",
+      clientActionId: "cai-side",
+      createdAt: Date.now(),
+    });
+    onTestFinished(() => useInitialChatHandoffStore.getState().resetForTests());
+    renderChatTileWithOptions(
+      { ...CHAT_ARTIFACT, hostId: PEER_HOST_ID },
+      PEER_HOST_ID,
+      false,
+    );
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(0);
+
+    act(() => {
+      useInitialChatHandoffStore
+        .getState()
+        .markInitialTurnStarted(scope, CHAT_ARTIFACT.id);
     });
     await advanceLegendListTime(0);
 
@@ -11565,8 +11608,8 @@ describe("<ChatTile />", () => {
         onTestFinished(() => errors.mockRestore());
         if (where === "elsewhere") {
           const transfer = vi
-            .spyOn(servingWitness, "useChatLiveTransferCatchingUp")
-            .mockReturnValue(true);
+            .spyOn(servingWitness, "useChatLiveTransferTargetHostId")
+            .mockReturnValue(HOST_ID);
           onTestFinished(() => transfer.mockRestore());
           chatHarness.installDeferred();
           renderChatTile();

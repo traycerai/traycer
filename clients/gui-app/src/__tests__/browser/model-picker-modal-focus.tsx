@@ -48,7 +48,12 @@ const SONNET = fixtureModel(
     ? [...TIERS, ULTRA_TIER]
     : TIERS,
 );
-const MODELS = [SONNET, fixtureModel("Haiku", TIERS)];
+const params = new URLSearchParams(window.location.search);
+const MODELS = params.has("count")
+  ? Array.from({ length: Number(params.get("count")) }, (_, index) =>
+      fixtureModel(`Test Model ${String(index + 1).padStart(3, "0")}`, TIERS),
+    )
+  : [SONNET, fixtureModel("Haiku", TIERS)];
 const HARNESS = {
   ...guiHarnessOptionSchema.parse({
     id: "claude",
@@ -96,7 +101,9 @@ export function FixtureEditor(props: { readonly placeholder: string }) {
 
 export function ModalFixture() {
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState("sonnet");
+  const [selected, setSelected] = useState(
+    MODELS.at(Number(params.get("index")))?.slug ?? SONNET.slug,
+  );
   const [reasoning, setReasoning] = useState("low");
   const [tier, setTier] = useState("");
   const [query, setQuery] = useState("");
@@ -188,8 +195,8 @@ export function ModalFixture() {
               effectiveActiveRowId={ROWS[1]?.id ?? ""}
               hoveredRowId=""
               initialTopMostItemIndex={{
-                index: 0,
-                align: "start",
+                index: ROWS.findIndex((row) => row.value === selected),
+                align: "center",
                 behavior: "auto",
               }}
               catalogHarnessesError={false}

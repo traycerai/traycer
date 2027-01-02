@@ -1,5 +1,6 @@
 import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-send-operations";
 
+import { taskAddressPath } from "@traycer-clients/shared/task-address";
 import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
@@ -327,8 +328,7 @@ export function buildEpicInitialRoute(
   epicId: string,
   tabId: string | null,
 ): string {
-  const epicPath = `/epics/${encodeURIComponent(epicId)}`;
-  return `${epicPath}/${encodeURIComponent(tabId ?? epicId)}`;
+  return taskAddressPath(epicId, tabId ?? epicId);
 }
 
 /** Mirrors the renderer's `draftPathname` (`/draft/{draftId}`). */
@@ -620,6 +620,16 @@ export function parseUpdateHostVersionPolicyInput(
   return { updatePolicy, desiredVersion, force };
 }
 
+function programPeriodField(
+  value: unknown,
+): Pick<SandboxCreateRequest, "keepProgramsMinutes"> {
+  if (value === undefined) return {};
+  const minutes = requirePositiveInteger(value, "keepProgramsMinutes");
+  if (minutes < 720 || minutes > 2147483647)
+    throw new Error("Invalid program retention period");
+  return { keepProgramsMinutes: minutes };
+}
+
 /**
  * Parses the renderer-supplied `POST /api/sandboxes` body. Unlike the version
  * policy above there is no safe degrade for a malformed create - a guessed
@@ -662,6 +672,7 @@ export function parseSandboxCreateRequest(
       obj.displayName,
       "createSandbox.request.displayName",
     ),
+    ...programPeriodField(obj.keepProgramsMinutes),
     idleMinutes: nullOr(obj.idleMinutes, (v) =>
       requirePositiveInteger(v, "createSandbox.request.idleMinutes"),
     ),
@@ -740,6 +751,7 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
     displayName: nullOr(obj.displayName, (v) =>
       requireNonEmptyString(v, "patchSandbox.request.displayName"),
     ),
+    ...programPeriodField(obj.keepProgramsMinutes),
     idleMinutes: nullOr(obj.idleMinutes, (v) =>
       requirePositiveInteger(v, "patchSandbox.request.idleMinutes"),
     ),

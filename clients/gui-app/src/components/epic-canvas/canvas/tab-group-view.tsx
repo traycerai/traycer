@@ -1,8 +1,5 @@
 import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
-import {
-  useHostNeedsSignIn,
-  useThisComputerNeedsSignIn,
-} from "@/hooks/host/use-host-credential-status";
+import { useThisComputerNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { useLandingHeader } from "../first-landing-state";
 import { useMergedActivePane } from "./merged-active-selection";
 import { resolveMergedActiveSelection } from "./merged-active-selection";
@@ -21,7 +18,12 @@ import { useChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
-import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
+import { PendingArtifactTabBody } from "./pending-artifact-tab-body";
+import {
+  isUndecided,
+  tabRemoval,
+  useArtifactTabAnswer,
+} from "./use-artifact-tab-answer";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -129,6 +131,13 @@ import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
 import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
 import { PublishedCloneListingContext } from "../renderers/published-clone-listing-context";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import { useHoldStartedRemoteSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -2184,6 +2193,29 @@ function RetryUpgradedOwner({
   );
 }
 
+function useHoldCopyOwner(node: PublishedChatTileRef, active: boolean): void {
+  // When another computer serves the task, the return watch lets go.
+  // Keep the visible chat's own dial alive while its probe waits for ready.
+  const visible = useTileBodyVisible();
+  const viewer = useAuthStore((state) => state.profile?.userId);
+  const foreground = useSyncExternalStore(
+    subscribeDocumentVisibility,
+    isDocumentVisible,
+    isDocumentVisible,
+  );
+  const authorized = useCloudChatHasCloudAuthorization();
+  const shown = foreground && visible && active;
+  const ownCopy = shown && authorized && viewer === node.ownerUserId;
+  const entry = useHostDirectoryEntry(ownCopy ? node.ownerHostId : null);
+  const personal = entry?.owner?.kind === "user" && entry.owner.id === viewer;
+  useHoldStartedRemoteSession(
+    personal && isRemoteHostDirectoryEntry(entry) && !entry.sandbox
+      ? entry
+      : null,
+    "chat-copy-owner",
+  );
+}
+
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
@@ -2193,6 +2225,7 @@ function PoolCopyOwnerProbe(props: {
   const directory = useHostBinding()?.directory ?? null;
   const ownerLease = useHostLease(node.ownerHostId);
   const available = useCopyOwnerAvailable(node);
+  useHoldCopyOwner(node, available && ownerLease?.status !== "dead");
   const { retryOwnerProbe } = useChatTileSessionBinding(
     node.chatId,
     node.ownerHostId,
@@ -3353,27 +3386,6 @@ function SubstitutedPublishedChatBanner(props: {
   );
 }
 
-function PendingArtifactTabBody(props: { readonly hostId: string | null }) {
-  const signIn = useHostNeedsSignIn(props.hostId);
-  const presentation = use(EpicSessionPresentationContext);
-  const failed = presentation?.kind === "failed";
-  if (!failed && signIn)
-    return (
-      <>
-        <MobileDrawerVisibleTilePaintReporter ready />
-        <DocumentSignInRequired />
-      </>
-    );
-  return (
-    <>
-      <MobileDrawerVisibleTilePaintReporter ready={failed} />
-      <div role="status" className="p-4 text-muted-foreground">
-        {failed ? "Artifact unavailable." : "Loading…"}
-      </div>
-    </>
-  );
-}
-
 /**
  * Renders one tile body with the desktop remote-deleted guard and `isActive`
  * computation. Exported so the mobile single-tile view
@@ -3564,8 +3576,13 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     publishedFallbackRef !== null,
     !hosted,
   ]);
-  if (artifactTabAnswer === "pending")
-    return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
+  if (isUndecided(artifactTabAnswer))
+    return (
+      <PendingArtifactTabBody
+        hostId={activeHostIdForRecordGate}
+        unconfirmed={artifactTabAnswer === "unconfirmed"}
+      />
+    );
   const removalCard = visibleArtifactRemoval(removal, hideOwnDeletionCard);
   if (removalCard !== null) {
     return (

@@ -33,6 +33,7 @@ function presentationFor(value: ServiceTier, selectedModel: ModelOption) {
   return deriveHarnessModelPickerPresentation({
     selection: SELECTION,
     models: [],
+    listedModel: null,
     heldModelName: "",
     savedLook: null,
     reasoningFooter: null,

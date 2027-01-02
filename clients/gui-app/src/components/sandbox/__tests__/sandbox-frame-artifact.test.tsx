@@ -1,10 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
   SandboxArtifactBridge,
   SandboxArtifactOriginParts,
   SandboxArtifactReply,
+  SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
@@ -25,6 +26,8 @@ import {
   type ArtifactOutsideReferenceResolver,
   type ArtifactServerOptions,
 } from "@/lib/sandbox/artifact-serving";
+import { setArtifactPages } from "@/lib/sandbox/artifact-serving/artifact-address";
+import { ArtifactPagesUnsupportedError } from "@/lib/sandbox/artifact-pages/worker-artifacts";
 import { readSpan } from "./served-page-test-support";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
@@ -120,6 +123,7 @@ function createFakeBridge(policySource: string | null): FakeBridge {
   const unregistered: string[] = [];
   return {
     policySource,
+    workerServing: null,
     artifactOrigin: (parts) => originFor(policySource, parts),
     registered,
     unregistered,
@@ -245,6 +249,7 @@ describe("<SandboxFrame /> artifact source, with a runner host that serves artif
     const registered: string[] = [];
     const bridge: SandboxArtifactBridge = {
       policySource: DESKTOP_POLICY_SOURCE,
+      workerServing: null,
       artifactOrigin: (parts) => originFor(DESKTOP_POLICY_SOURCE, parts),
       register: (mountId) =>
         new Promise((resolve) => {
@@ -798,6 +803,7 @@ describe("<SandboxFrame /> artifact source, with no artifact-serving capability"
 
   it("shows the same placeholder when the runner host exists but cannot serve artifacts", () => {
     const onBridge = vi.fn<(bridge: SandboxBridgeHost | null) => void>();
+    const onStatus = vi.fn<SandboxFrameProps["onStatus"]>();
     const host = hostWith(null);
     render(
       <RunnerHostContext.Provider value={host}>
@@ -805,6 +811,7 @@ describe("<SandboxFrame /> artifact source, with no artifact-serving capability"
           source: artifactSource("myart", "", "index.html"),
           title: "Artifact page",
           onBridge,
+          onStatus,
         })}
       </RunnerHostContext.Provider>,
     );
@@ -814,6 +821,7 @@ describe("<SandboxFrame /> artifact source, with no artifact-serving capability"
     ).toBeTruthy();
     expect(document.querySelector("iframe")).toBeNull();
     expect(onBridge).not.toHaveBeenCalled();
+    expect(onStatus).toHaveBeenCalledWith("unsupported");
   });
 });
 
@@ -891,5 +899,308 @@ describe("<SandboxFrame /> artifact page links, when the same frame moves to ano
     } finally {
       randomUUID.mockRestore();
     }
+  });
+});
+
+describe("<SandboxFrame /> artifact source, served by a worker on the pages site", () => {
+  const SITE = "https://artifact-myart-0123456789abcdef.pages.test";
+  const TITLE = "Artifact page";
+  let now = 0;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setArtifactPages("https://*.pages.test");
+    now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => {
+    cleanup();
+    setArtifactPages(null);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function workerBridge(origin: string, register: () => Promise<void>) {
+    let interrupted: (event: { readonly mountId: string }) => void = () =>
+      undefined;
+    let request: (request: SandboxArtifactRequest) => void = () => undefined;
+    const base = createFakeBridge(null);
+    const bridge: FakeBridge = {
+      ...base,
+      artifactOrigin: () => origin,
+      register: (mountId) => {
+        base.registered.push(mountId);
+        return register();
+      },
+      onRequest: (handler) => {
+        request = handler;
+        return { dispose: () => undefined };
+      },
+      workerServing: {
+        onInterrupted: (handler) => {
+          interrupted = handler;
+          return { dispose: () => undefined };
+        },
+      },
+    };
+    return {
+      bridge,
+      interrupt: () =>
+        act(() => {
+          interrupted({ mountId: base.registered[0] });
+        }),
+      read: () =>
+        act(() => {
+          request({
+            requestId: "read-1",
+            mountId: base.registered[0],
+            path: "data.bin",
+            offset: 0,
+            length: 4,
+          });
+        }),
+    };
+  }
+
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  async function renderServed(
+    bridge: SandboxArtifactBridge,
+    source: SandboxSource,
+    onStatus: SandboxFrameProps["onStatus"],
+  ) {
+    const view = render(
+      <RunnerHostContext.Provider value={hostWith(bridge)}>
+        {artifactFrame({ source, title: TITLE, onBridge: null, onStatus })}
+      </RunnerHostContext.Provider>,
+    );
+    await advance(0);
+    return view;
+  }
+
+  const frame = (): HTMLIFrameElement =>
+    screen.getByTitle<HTMLIFrameElement>(TITLE);
+
+  /** A message of the page in `from`, which is a served page's own origin. */
+  function fromPage(from: Window | null, origin: string, method: string): void {
+    const nonce = artifactServerCalls.at(-1)?.document.nonce;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: from,
+          origin,
+          data: {
+            jsonrpc: "2.0",
+            method: `traycer/notifications/${method}`,
+            params: { nonce, height: 100, url: frame().src },
+          },
+        }),
+      );
+    });
+  }
+
+  const page = () => artifactSource("myart", "", "index.html");
+  const noStatus: SandboxFrameProps["onStatus"] = () => undefined;
+
+  it("gives the page its own origin and throw-away cookies", async () => {
+    await renderServed(
+      workerBridge(SITE, () => Promise.resolve()).bridge,
+      page(),
+      noStatus,
+    );
+
+    expect(frame().getAttribute("sandbox")).toBe(
+      "allow-scripts allow-forms allow-same-origin",
+    );
+    expect(frame().hasAttribute("credentialless")).toBe(true);
+  });
+
+  it.each([
+    ["the desktop", DESKTOP_POLICY_SOURCE],
+    ["an iPhone", IOS_POLICY_SOURCE],
+    ["an Android phone", ANDROID_POLICY_SOURCE],
+  ])("keeps the frame opaque on %s", async (_shell, policySource) => {
+    await renderServed(createFakeBridge(policySource), page(), noStatus);
+
+    expect(frame().getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(frame().hasAttribute("credentialless")).toBe(false);
+  });
+
+  it("keeps a page that is not an artifact's opaque, worker or not", async () => {
+    await renderServed(
+      workerBridge(SITE, () => Promise.resolve()).bridge,
+      { kind: "html", html: "<p>app</p>" },
+      noStatus,
+    );
+
+    expect(frame().getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(frame().hasAttribute("credentialless")).toBe(false);
+  });
+
+  it.each([
+    ["an https address off the pages site", "https://artifact-myart.evil.test"],
+    [
+      "another artifact's address",
+      "https://artifact-other-0123456789abcdef.pages.test",
+    ],
+  ])("never renders %s", async (_what, origin) => {
+    const onStatus = vi.fn<SandboxFrameProps["onStatus"]>();
+
+    await renderServed(
+      workerBridge(origin, () => Promise.resolve()).bridge,
+      page(),
+      onStatus,
+    );
+
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(onStatus).toHaveBeenCalledWith("crashed");
+  });
+
+  it("never renders an artifact address on the app's own origin", async () => {
+    vi.stubGlobal("location", { ...window.location, origin: SITE });
+    const onStatus = vi.fn<SandboxFrameProps["onStatus"]>();
+
+    await renderServed(
+      workerBridge(SITE, () => Promise.resolve()).bridge,
+      page(),
+      onStatus,
+    );
+
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(onStatus).toHaveBeenCalledWith("crashed");
+  });
+
+  it("says a browser with no workers can't open it, and reports nothing to retry", async () => {
+    const onStatus = vi.fn<SandboxFrameProps["onStatus"]>();
+
+    await renderServed(
+      workerBridge(SITE, () =>
+        Promise.reject(new ArtifactPagesUnsupportedError()),
+      ).bridge,
+      page(),
+      onStatus,
+    );
+
+    expect(
+      screen.getByText(
+        "This browser can't open this artifact. Open it in the desktop app.",
+      ),
+    ).toBeTruthy();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(onStatus).toHaveBeenCalledWith("unsupported");
+    expect(onStatus).not.toHaveBeenCalledWith("crashed");
+  });
+
+  it("loads a page that lost its worker while loading again, in a new frame on the same page", async () => {
+    const worker = workerBridge(SITE, () => Promise.resolve());
+    await renderServed(worker.bridge, page(), noStatus);
+    const first = frame();
+
+    worker.interrupt();
+
+    expect(frame()).not.toBe(first);
+    expect(frame().getAttribute("src")).toBe(first.getAttribute("src"));
+    expect(worker.bridge.registered).toHaveLength(1);
+  });
+
+  it("leaves a page alone that had long finished", async () => {
+    const worker = workerBridge(SITE, () => Promise.resolve());
+    await renderServed(worker.bridge, page(), noStatus);
+    const first = frame();
+    fromPage(first.contentWindow, SITE, "document-ready");
+    now += 1_001;
+
+    worker.interrupt();
+
+    expect(frame()).toBe(first);
+  });
+
+  it("does not take a read still running for silence", async () => {
+    const worker = workerBridge(SITE, () => Promise.resolve());
+    const source = page();
+    await renderServed(
+      worker.bridge,
+      {
+        ...source,
+        manifest: {
+          files: {
+            ...source.manifest.files,
+            "data.bin": {
+              sha256: "sha-slow",
+              byteLength: 4,
+              mediaType: "application/octet-stream",
+              status: "published",
+            },
+          },
+        },
+        // The page itself arrives; one of its files is still on the way.
+        readSpan: (sha256, offset, length, signal) =>
+          sha256 === "sha-slow"
+            ? new Promise(() => undefined)
+            : source.readSpan(sha256, offset, length, signal),
+      },
+      noStatus,
+    );
+    worker.interrupt();
+    const second = frame();
+    worker.read();
+
+    await advance(6_000);
+
+    expect(frame()).toBe(second);
+  });
+
+  it("stops looking once the new page says it started, and loads it again if the worker is lost again", async () => {
+    const worker = workerBridge(SITE, () => Promise.resolve());
+    await renderServed(worker.bridge, page(), noStatus);
+    worker.interrupt();
+    const second = frame();
+    fromPage(second.contentWindow, SITE, "document-started");
+
+    await advance(4_000);
+    expect(frame()).toBe(second);
+    worker.interrupt();
+
+    expect(frame()).not.toBe(second);
+  });
+
+  it("hears nothing from the old frame's window, or from another origin", async () => {
+    const worker = workerBridge(SITE, () => Promise.resolve());
+    await renderServed(worker.bridge, page(), noStatus);
+    const old = frame().contentWindow;
+    worker.interrupt();
+    const second = frame();
+
+    fromPage(old, SITE, "document-started");
+    fromPage(old, SITE, "document-ready");
+    fromPage(second.contentWindow, "https://other.test", "document-started");
+    await advance(2_000);
+
+    // Still silent, so it is loaded once more.
+    expect(frame()).not.toBe(second);
+  });
+
+  it("loads a silent page three times and no more", async () => {
+    const worker = workerBridge(SITE, () => Promise.resolve());
+    await renderServed(worker.bridge, page(), noStatus);
+    const initial = frame();
+    worker.interrupt();
+    const first = frame();
+    expect(first).not.toBe(initial);
+    await advance(2_000);
+    const second = frame();
+    expect(second).not.toBe(first);
+    await advance(2_000);
+    const third = frame();
+    expect(third).not.toBe(second);
+
+    await advance(4_000);
+    worker.interrupt();
+
+    expect(frame()).toBe(third);
   });
 });

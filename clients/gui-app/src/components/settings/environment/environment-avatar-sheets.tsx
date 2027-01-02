@@ -16,6 +16,8 @@ import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { CreateAvatarSheet } from "@/components/task-bots/create-avatar-sheet";
 import { TeamReadFailed } from "./team-read-failed";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
@@ -27,6 +29,10 @@ import {
   SPRITE_SHEETS_REMOVE_METHOD,
   useSpriteSheetRemove,
 } from "@/hooks/environment/use-sprite-sheet-remove-mutation";
+import {
+  SPRITE_SHEETS_SET_DEFAULT_METHOD,
+  useSpriteSheetSetDefault,
+} from "@/hooks/environment/use-sprite-sheet-set-default-mutation";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -124,6 +130,29 @@ function AvatarSheetsError({
   );
 }
 
+function useEnvironmentDefault(
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
+  environmentId: string,
+) {
+  const canEdit = useCanEditConfiguration();
+  const supportsDefault = useHostSupportsMethod(hostId, {
+    method: SPRITE_SHEETS_SET_DEFAULT_METHOD,
+    environmentId,
+  });
+  const setDefault = useSpriteSheetSetDefault(client);
+  const changeDefault =
+    canEdit && supportsDefault
+      ? (fileName: string | null) =>
+          setDefault.mutate({ environmentId, taskId: null, fileName })
+      : null;
+  const pending =
+    setDefault.isPending && setDefault.variables.environmentId === environmentId
+      ? setDefault.variables
+      : null;
+  return { changeDefault, pending };
+}
+
 function AvatarSheets({
   client,
   environmentId,
@@ -141,6 +170,11 @@ function AvatarSheets({
     method: SPRITE_SHEETS_REMOVE_METHOD,
     environmentId,
   });
+  const { changeDefault, pending } = useEnvironmentDefault(
+    client,
+    hostId,
+    environmentId,
+  );
   const list = useSpriteSheetsListQuery(client, environmentId, listed, false);
   const otherHosts = useSpriteSheetReadHosts(null, environmentId);
   // Previews ask the computer the list came from first: it may be the only
@@ -154,16 +188,17 @@ function AvatarSheets({
   );
   const remove = useSpriteSheetRemove(client);
   const [removing, setRemoving] = useState<string | null>(null);
-  const sheets = list.data?.outcome === "listed" ? list.data.sheets : null;
+  const listing = list.data?.outcome === "listed" ? list.data : null;
   const mayRemove = canEdit && removable;
   // A confirmation left open by someone who may no longer remove, or whose
   // list is gone, is withdrawn: it cannot come back with either.
-  if (removing !== null && (!mayRemove || sheets === null)) setRemoving(null);
-  if (sheets === null) {
+  if (removing !== null && (!mayRemove || listing === null)) setRemoving(null);
+  if (listing === null) {
     return listed && list.isError ? (
       <AvatarSheetsError onRetry={() => void list.refetch()} />
     ) : null;
   }
+  const { sheets, defaults } = listing;
   return (
     <AvatarSheetsSection
       action={
@@ -189,8 +224,16 @@ function AvatarSheets({
               environmentId={environmentId}
               sheet={sheet}
               readHosts={readHosts}
+              isDefault={defaults.environment === sheet.fileName}
+              onDefaultChange={changeDefault}
+              savingDefault={
+                pending !== null
+                  ? (pending.fileName ?? defaults.environment) ===
+                    sheet.fileName
+                  : false
+              }
               onRemove={mayRemove ? () => setRemoving(sheet.fileName) : null}
-              busy={remove.isPending}
+              busy={remove.isPending || pending !== null}
             />
           ))}
         </ul>
@@ -222,11 +265,15 @@ function AvatarSheetRow(props: {
   readonly environmentId: string;
   readonly sheet: EnvironmentSpriteSheet;
   readonly readHosts: readonly HostClient<HostRpcRegistry>[];
+  readonly isDefault: boolean;
+  readonly onDefaultChange: ((fileName: string | null) => void) | null;
+  readonly savingDefault: boolean;
   /** `null` for a person who cannot remove the sheet. */
   readonly onRemove: (() => void) | null;
   readonly busy: boolean;
 }): ReactNode {
-  const { sheet } = props;
+  const { sheet, isDefault, onDefaultChange } = props;
+  const action = isDefault ? "Clear default" : "Set as default for new bots";
   const title = sheetTitle(sheet.fileName);
   const image = useEnvironmentSpriteSheet(
     props.environmentId,
@@ -239,7 +286,12 @@ function AvatarSheetRow(props: {
   );
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-3 p-3">
-      <span className="min-w-0 flex-1 truncate text-ui-sm">{title}</span>
+      <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
+        <span className="truncate text-ui-sm">{title}</span>
+        {isDefault ? (
+          <Badge variant="accent">Default for new bots</Badge>
+        ) : null}
+      </div>
       {image === null ? null : (
         <span
           aria-hidden="true"
@@ -250,6 +302,25 @@ function AvatarSheetRow(props: {
             <AvatarSheetIcon key={cell} cell={cell} image={image} />
           ))}
         </span>
+      )}
+      {onDefaultChange !== null && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={props.busy}
+          aria-label={`${action}: ${title}`}
+          onClick={() => onDefaultChange(isDefault ? null : sheet.fileName)}
+        >
+          {props.savingDefault ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          {action}
+        </Button>
       )}
       {props.onRemove === null ? null : (
         <Button

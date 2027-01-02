@@ -3,6 +3,7 @@ import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,8 +15,24 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 export function HostKeyAlerts({ team }: { readonly team: boolean }): ReactNode {
   const runner = useRunnerHostOrNull();
-  if (team || !runner?.verifyHostKey) return null;
-  return <BlockedComputers verify={runner.verifyHostKey.bind(runner)} />;
+  if (!runner?.verifyHostKey) return null;
+  return (
+    <>
+      {runner.temporaryHostKeys ? (
+        <HostNoticeBox
+          tone="note"
+          testId="temporary-host-keys"
+          alert={false}
+          action={null}
+        >
+          This tab remembers computer keys until you reload or close it.
+        </HostNoticeBox>
+      ) : null}
+      {team ? null : (
+        <BlockedComputers verify={runner.verifyHostKey.bind(runner)} />
+      )}
+    </>
+  );
 }
 
 type Verify = (hostId: string, code: string) => Promise<boolean>;

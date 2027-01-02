@@ -1,6 +1,10 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -9,7 +13,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ListPinnedTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
-import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import {
+  invalidateTaskListsAfterTaskChange,
+  useEpicSetTaskKind,
+} from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { AuthService } from "@/lib/auth/auth-service";
 import {
   cloudEpicTasksQueryKey,
@@ -159,6 +166,41 @@ afterEach(async () => {
   vi.restoreAllMocks();
   useAuthStore.getState().setSignedOut();
   await viewReplicaStore.evict({ kind: "identity-retired" });
+});
+
+describe("invalidateTaskListsAfterTaskChange", () => {
+  it("replaces a task's first lookup that was asked before the change", async () => {
+    const queryClient = new QueryClient();
+    const before = Promise.withResolvers<string>();
+    const lookup = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(before.promise)
+      .mockResolvedValueOnce("new owner");
+    const queryKey = [
+      ...hostQueryKeys.method(HOST_A, "epic.getTaskContexts", {
+        taskIds: ["epic-1"],
+      }),
+      VIEWER,
+    ];
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: lookup,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      invalidateTaskListsAfterTaskChange(queryClient, VIEWER, "epic-1");
+      before.resolve("old owner");
+      await vi.waitFor(() =>
+        expect(queryClient.getQueryState(queryKey)).toMatchObject({
+          fetchStatus: "idle",
+          data: "new owner",
+        }),
+      );
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
 });
 
 describe("useEpicSetTaskKind", () => {

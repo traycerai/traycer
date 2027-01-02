@@ -54,6 +54,7 @@ import {
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
 import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
+import { FIRST_HAND_OVER_DELAY_MS } from "@/lib/voice/call";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
 import {
@@ -146,6 +147,8 @@ const fake = vi.hoisted(() => {
       readonly speaking: (speaking: boolean) => void;
       readonly healthy: (healthy: boolean) => void;
     } | null,
+    /** Set for a case that runs the real watch on the microphone's level. */
+    watchesMicrophone: false,
     /** The engine whose sound that watch is on. */
     watched: null as FakeEngine | null,
   };
@@ -187,6 +190,15 @@ vi.mock("@/lib/voice/audio-level", async (importOriginal) => ({
     return { stop: () => undefined };
   },
 }));
+vi.mock("@/lib/voice/microphone-level", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@/lib/voice/microphone-level")>();
+  const watch: typeof real.watchMicrophoneLevel = (...watched) =>
+    fake.watchesMicrophone
+      ? real.watchMicrophoneLevel(...watched)
+      : { setCapturing: () => undefined, stop: () => undefined };
+  return { watchMicrophoneLevel: watch };
+});
 vi.mock("@/lib/voice/gpt-live-engine", async (importOriginal) => {
   const real =
     await importOriginal<typeof import("@/lib/voice/gpt-live-engine")>();
@@ -227,6 +239,11 @@ export const audios = fake.audios;
 /** Every dial from here to the case's end runs the real engine over `peer`. */
 export function runRealEngine(peer: GptLivePeer): void {
   fake.peer = peer;
+}
+
+/** Every dial from here to the case's end watches the microphone's level. */
+export function watchRealMicrophone(): void {
+  fake.watchesMicrophone = true;
 }
 
 export const onBothLists = describe.each([
@@ -974,6 +991,7 @@ export async function setUpCall(): Promise<void> {
   fake.focused = false;
   fake.level = null;
   fake.watched = null;
+  fake.watchesMicrophone = false;
   fake.order.length = 0;
   track.enabled = true;
   track.stop.mockReset();
@@ -1135,9 +1153,11 @@ export async function dial(target: CallTarget): Promise<void> {
   await settle();
 }
 
+/** Dials, and waits until the voice can be handed a text. */
 export async function dialLive(target: CallTarget): Promise<void> {
   await dial(target);
   expect(useVoiceSessionStore.getState().phase).toBe("live");
+  await advance(FIRST_HAND_OVER_DELAY_MS);
 }
 
 /** {@link dialLive}, on a session that expires `ms` from now. */
@@ -1145,7 +1165,7 @@ export async function dialLiveExpiringIn(
   target: CallTarget,
   ms: number,
 ): Promise<void> {
-  nextSessionExpiresIn(ms);
+  nextSessionExpiresIn(FIRST_HAND_OVER_DELAY_MS + ms);
   await dialLive(target);
 }
 
@@ -1235,6 +1255,13 @@ export function hearVoiceWithLevelDetection(): void {
   });
 }
 
+/** The watch on the voice's sound can no longer be trusted. */
+export function loseVoiceLevelDetection(): void {
+  const level = fake.level;
+  if (level === null) throw new Error("no level watch was started");
+  act(() => level.healthy(false));
+}
+
 /** The voice's sound crosses the speaking threshold, or falls under it. */
 export function remoteSpeaking(speaking: boolean): void {
   const level = fake.level;
@@ -1287,7 +1314,7 @@ function callReaches(
 
 /**
  * The engine's session closes with time left, so the call moves to a new one.
- * Resolves once that one is live, or once the call is over.
+ * Resolves once that one can be handed a text, or once the call is over.
  */
 export async function renew(): Promise<void> {
   const generation = useVoiceSessionStore.getState().engineGeneration;
@@ -1300,6 +1327,7 @@ export async function renew(): Promise<void> {
     events().onClosed("vendor");
     await settled;
   });
+  await advance(FIRST_HAND_OVER_DELAY_MS);
 }
 
 export function phase(): string {

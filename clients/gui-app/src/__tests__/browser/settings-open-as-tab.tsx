@@ -141,7 +141,7 @@ export function ModalLayer(): ReactNode {
         },
         navigateToAlpha: () => {
           void router.navigate({
-            to: "/epics/$epicId/$tabId",
+            to: "/task/$epicId/$tabId",
             params: { epicId: "fixture-alpha", tabId: "fixture-alpha" },
             search: {
               focusedAt: undefined,
@@ -233,12 +233,12 @@ function buildRouter() {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: TaskBody,
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     component: TaskBody,
   });
   const historyParentRoute = createRoute({

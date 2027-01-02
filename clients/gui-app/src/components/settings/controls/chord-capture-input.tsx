@@ -5,12 +5,14 @@ import {
 } from "@/components/settings/controls/chord-capture-core";
 import { parseChordString, type ChordString } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   findConflict,
   type ExternalReservedChord,
 } from "@/lib/keybindings/conflicts";
 import {
   ACTION_META,
+  WEB_DEFAULT_CHORDS,
   resolveActionDefaultChord,
   type ActionId,
 } from "@/lib/keybindings/actions";
@@ -40,6 +42,10 @@ interface ChordCaptureInputProps {
 export function ChordCaptureInput(props: ChordCaptureInputProps) {
   const { actionId, value, onChange, onClear, describedBy } = props;
   const controlAware = isControlAwareAction(actionId);
+  // The website's Control defaults only step aside for the browser's keys.
+  // Nothing there waits for a key-release, so ⌘ is a fine choice too.
+  const controlOnly =
+    controlAware && !(isWebApp() && WEB_DEFAULT_CHORDS[actionId] !== undefined);
   // The desktop's global summon shortcut swallows its chord system-wide
   // before any renderer listener sees it - so it's a real conflict for a
   // renderer binding. Reserved by persisted INTENT, not live OS status
@@ -74,11 +80,11 @@ export function ChordCaptureInput(props: ChordCaptureInputProps) {
       onCapture={onChange}
       onClear={onClear}
       checkConflict={(candidate): ChordCaptureCheck | null => {
-        // For a Control-aware action on macOS, reject a Command (`mod`)
+        // For a Control-only action on macOS, reject a Command (`mod`)
         // capture: ⌘ chords can't drive hold/toggle there (no key-release
         // event).
         if (
-          controlAware &&
+          controlOnly &&
           isMac() &&
           parseChordString(candidate)?.mod === true
         ) {

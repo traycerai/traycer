@@ -11,6 +11,7 @@ import {
   parseNotificationPayload,
 } from "@/lib/notifications";
 import { appLocalNotificationsKey, basePersistOptions } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 import { setMovedChatStreamFailureCleaner } from "@/lib/chats/chat-live-move-state";
 import {
   CHAT_MOVE_FAILED,
@@ -1000,7 +1001,7 @@ export function createAppLocalNotificationsStore(initialName: string) {
       {
         ...basePersistOptions(initialName),
         version: 4,
-        storage: createJSONStorage(() => window.localStorage),
+        storage: createJSONStorage(() => settingStorage),
         partialize: (state) => ({
           byId: state.byId,
           orderedIds: state.orderedIds,

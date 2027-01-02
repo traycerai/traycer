@@ -65,6 +65,7 @@ import {
 } from "@/stores/epics/pr-presence-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -1412,6 +1413,37 @@ describe("<EpicLeftPanelRail />", () => {
     }
 
     it.each([
+      { unserved: "no-access" as const, loading: false },
+      { unserved: "not-found" as const, loading: false },
+      { unserved: "looking" as const, loading: true },
+    ])(
+      "draws loading bars with no session for a $unserved task: $loading",
+      ({ unserved, loading }) => {
+        render(
+          <EpicSessionPresentationContext.Provider
+            value={{
+              kind: "failed",
+              targetHostId: null,
+              originalHostId: null,
+              unserved,
+              retry: () => undefined,
+              openOnOriginalHost: () => undefined,
+            }}
+          >
+            <SidebarProvider>
+              <EpicLeftPanelLoadingHost epicId={EPIC_ID} tabId={TAB_ID} />
+            </SidebarProvider>
+          </EpicSessionPresentationContext.Provider>,
+        );
+
+        expect(
+          screen.getByTestId("epic-sidebar").querySelector("[aria-busy]") !==
+            null,
+        ).toBe(loading);
+      },
+    );
+
+    it.each([
       ["live", renderLiveHost],
       ["loading", renderLoadingHost],
     ] as const)(
@@ -1570,17 +1602,12 @@ describe("<EpicLeftPanelRail />", () => {
       ).toBe("false");
     });
 
-    it("lists no Bots, folder or sharing panel in the assistant task", () => {
+    it("lists no Bots, Terminals, folder or sharing panel in the assistant task", () => {
       assistant.task = true;
       renderRail();
       openRailMenu();
 
-      expect(menuPanelNames()).toEqual([
-        "Artifacts",
-        "Terminals",
-        "Browsers",
-        "Comments",
-      ]);
+      expect(menuPanelNames()).toEqual(["Artifacts", "Browsers", "Comments"]);
     });
 
     it("shows Artifacts in the assistant task whose stored panel is Bots", () => {

@@ -231,10 +231,12 @@ import {
 } from "@traycer/protocol/host/epic/chat-replica-read";
 import {
   CHAT_RECORD_SELECT_LIST_MINOR,
+  CHAT_RECORD_UNARCHIVED_LIST_MINOR,
   CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR,
   listChatRecordsRequestV13Schema,
   listChatRecordsRequestV117Schema,
   listChatRecordsRequestV118Schema,
+  listChatRecordsRequestV119Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
@@ -246,6 +248,7 @@ import {
   listChatRecordsResponseV116Schema,
   listChatRecordsResponseV117Schema,
   listChatRecordsResponseV118Schema,
+  listChatRecordsResponseV119Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -2408,6 +2411,27 @@ export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
 >({
   from: epicListChatRecordsV117.schemaVersion,
   to: epicListChatRecordsV118.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListChatRecordsV119 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORD_UNARCHIVED_LIST_MINOR,
+  } as const,
+  requestSchema: listChatRecordsRequestV119Schema,
+  responseSchema: listChatRecordsResponseV119Schema,
+});
+
+/** A `@1.18` request never asks for the unarchived selection. */
+export const epicListChatRecordsUpgradeV118ToV119 = defineUpgradePath<
+  typeof epicListChatRecordsV118,
+  typeof epicListChatRecordsV119
+>({
+  from: epicListChatRecordsV118.schemaVersion,
+  to: epicListChatRecordsV119.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

@@ -4,6 +4,8 @@ import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-opt
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import { BotMoveDialog } from "./bot-move-dialog";
 import { MoveDialog } from "./move-dialog";
 import { useMoveWorkspace } from "./use-move-workspace";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
@@ -37,6 +39,7 @@ import {
 const DISCOVERY_WAIT_MS = 5_000;
 
 interface ChangeHostDialogProps {
+  readonly onBatchStart?: () => void;
   readonly chat: ChatOfferSource;
   readonly name: string;
   /** A host already picked in another control; `null` opens on the list. */
@@ -61,14 +64,65 @@ interface ChangeHostStep {
  * but in the assistant task, which holds one bot.
  */
 export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
+  const [batch, setBatch] = useState(false);
+  const kind = useChatTitleKind(props.chat.chatId);
+  const [opening, setOpening] = useState<{
+    source: string | null;
+    target: string | null;
+    ids: string[];
+    key: number;
+  }>({
+    source: props.chat.sourceHostId,
+    target: props.pickedHostId,
+    ids: [],
+    key: 0,
+  });
+  // An unconfirmed move can arrive after the picker reopens. Keep the
+  // same opening so updated placement preserves thread and folder edits.
+  const reportedSource = useMaybeEpicStoreWhen(
+    (state) =>
+      state.chats.byId[props.chat.chatId]?.hostId ?? props.chat.sourceHostId,
+    props.chat.sourceHostId,
+    opening.source === null,
+  );
+  const source = opening.source ?? reportedSource;
+  return (
+    <MoveOpening
+      {...props}
+      key={opening.key}
+      chat={{ ...props.chat, sourceHostId: source }}
+      pickedHostId={opening.target}
+      onBatchStart={() => {
+        setBatch(true);
+        props.onBatchStart?.();
+      }}
+      noun={batch ? "bot" : chatNoun(kind)}
+      includeSource={opening.key > 0 && source === opening.target}
+      initialThreads={opening.ids}
+      reopen={(source, target, ids) =>
+        setOpening({ source, target, ids, key: opening.key + 1 })
+      }
+    />
+  );
+}
+function MoveOpening(
+  props: ChangeHostDialogProps & {
+    onBatchStart: () => void;
+    noun: string;
+    includeSource: boolean;
+    initialThreads: string[];
+    reopen: (host: string | null, target: string, ids: string[]) => void;
+  },
+) {
   const { chat, onClose } = props;
   useRegisteredHostsPollLiveness();
-  const noun = chatNoun(useChatTitleKind(chat.chatId));
+  const { noun } = props;
   const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
     epicId: chat.epicId,
     sourceHostId: chat.sourceHostId,
     owner: useChatOfferOwner(chat),
+    includeSource: props.includeSource,
   });
   const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
   const sourceIsOlder = useHostReportsOlderTraycer(chat.sourceHostId);
@@ -100,7 +154,9 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     onClose,
   });
   const confirming =
-    target !== null && refusal === null && !destinations.sourceCannotGive;
+    target !== null &&
+    refusal === null &&
+    (!destinations.sourceCannotGive || target.hostId === chat.sourceHostId);
   const pickable =
     target !== null && (destinations.offered.includes(target) || beingWoken);
   const busy = waking || moving;
@@ -128,8 +184,15 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     wakeSandboxOnPick(host, null);
   };
 
+  const Dialog = noun === "bot" ? BotMoveDialog : MoveDialog;
   return (
-    <MoveDialog
+    <Dialog
+      botSource={chat}
+      initialThreads={props.initialThreads}
+      reopen={props.reopen}
+      botName={props.name}
+      allowFolders={clones}
+      onBatchStart={props.onBatchStart}
       title={`Move ${noun}`}
       description={
         step.description +

@@ -22,6 +22,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import type { HttpOptions, PluginListenerHandle } from "@capacitor/core";
 import type {
   HostPageViewBridge,
@@ -47,9 +48,9 @@ import {
   AUTH_ERROR_STORE_UNAVAILABLE,
   AuthService,
 } from "@/lib/auth/auth-service";
+import type { FleetHostRow } from "@traycer-clients/shared/host-client/in-page-runner-host";
 import {
   MobileRunnerHost,
-  type FleetHostRow,
   type MobileRunnerHostOptions,
 } from "../src/mobile-runner-host";
 import { MobileConnectorReturns } from "../src/connector-returns";
@@ -92,7 +93,7 @@ import {
   fleetRowsOf,
   readDevHostDiscovery,
   type DevHostRegistrySource,
-} from "../src/web/dev-host-discovery";
+} from "@traycer-clients/shared/host-client/dev-host-discovery";
 import {
   pqKeyWire,
   staticKeyHex,
@@ -375,6 +376,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   hostLabel: "test-slot",
   relayBaseUrl: "ws://localhost:8787/attach",
   poolBaseUrl: "",
+  webAppBaseUrl: null,
   serverBaseUrl: "http://localhost:5010",
   iapKey: null,
   iapAudience: "",
@@ -567,6 +569,7 @@ function runnerAround(
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     serverBaseUrl: "http://localhost:5010",
     iapKey: null,
     iapAudience: "",
@@ -652,6 +655,7 @@ function runnerWithAuthSheet(
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     serverBaseUrl: "http://localhost:5010",
     iapKey: null,
     iapAudience: "",
@@ -731,6 +735,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     serverBaseUrl: "http://localhost:5010",
     iapKey: null,
     iapAudience: "",
@@ -821,6 +826,39 @@ describe("MobileRunnerHost", () => {
       },
     );
     nativeMocks.browserOpen.mockResolvedValue(undefined);
+  });
+
+  it("writes computer passes to the secure store under its own key", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) =>
+        String(input).endsWith("/session-grant")
+          ? Response.json({
+              session_grant: "host-pass-1",
+              session_grant_expires_in: 3600,
+            })
+          : Response.json({ hosts: [] }),
+      ),
+    );
+    const host = runner(null);
+    const access = unsignedJwt({ familyId: "mobile-family" });
+    await host.tokenStore.signIn(
+      { token: access, refreshToken: "refresh-token" },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    // The auth service binds the verified sign-in in the running app.
+    host.hostTokens.bindSignIn(() => access);
+
+    await expect(
+      host.hostTokens.obtain("user-1", "host-1", false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toMatchObject({ kind: "ok" });
+
+    expect(nativeMocks.storageSet).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "traycer.host-tokens" }),
+    );
   });
 
   it("sends phone account removal with an explicit JSON body and preserves refusal", async () => {
@@ -5076,7 +5114,7 @@ describe("MobileRunnerHost", () => {
     /** For the cases where the OS-settings jump is not what is under test. */
     const OPEN_SETTINGS = async (): Promise<void> => {};
 
-    it("is null where push itself is absent - the dev web entry", () => {
+    it("is null where push itself is absent", () => {
       expect(runner(null).pushPermission).toBeNull();
     });
 

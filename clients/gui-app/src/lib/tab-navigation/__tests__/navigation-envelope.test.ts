@@ -21,6 +21,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -41,6 +42,7 @@ import {
   openEpicFromListIntent,
   settingsTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { setWebApp } from "@/lib/mobile-app";
 import { epicPathname } from "@/lib/routes";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -1613,6 +1615,48 @@ describe("empty focus / startup preservation", () => {
     tabNavigationController.synchronizeInitialLocation();
     expect(activeSplitFocusedSide()).toBe("right");
   });
+
+  it.each([
+    { shell: "website", web: true },
+    { shell: "desktop app", web: false },
+  ])(
+    "opened at / with a tab in front, the $shell replaces the address: $web",
+    ({ web }) => {
+      setWebApp(web);
+      onTestFinished(() => {
+        setWebApp(false);
+      });
+      const a = openEpic("epic-a", "A");
+      seedCommittedLayout({
+        version: 2,
+        items: [{ kind: "tab", id: tabItemId(a.ref), ref: a.ref }],
+        activeItemId: tabItemId(a.ref),
+        systemTabs: { history: null, settings: null },
+      });
+      const nav = makeDeferredNavigate();
+      tabNavigationController.setNavigator(nav.asNavigate);
+      tabNavigationController.setLocationReader(() => ({
+        pathname: "/",
+        state: locationState(null, "key-bare", 0),
+        search: undefined,
+      }));
+      tabNavigationController.setHydrationReady(true, nav.asNavigate, false);
+
+      tabNavigationController.synchronizeInitialLocation();
+
+      if (web) {
+        expect(nav.calls).toMatchObject([
+          {
+            to: "/task/$epicId/$tabId",
+            replace: true,
+            params: { epicId: "epic-a", tabId: a.tabId },
+          },
+        ]);
+      } else {
+        expect(nav.calls).toEqual([]);
+      }
+    },
+  );
 
   it("external route to a different restored ref focuses that ref", () => {
     const a = openEpic("epic-a", "A");

@@ -1519,7 +1519,7 @@ const indexRoute = createRoute({
 });
 const taskRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/epics/$epicId/$tabId",
+  path: "/task/$epicId/$tabId",
   loader: () => warmRoute.promise,
 });
 const router = createRouter({

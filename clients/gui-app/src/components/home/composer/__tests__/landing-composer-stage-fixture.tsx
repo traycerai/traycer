@@ -183,6 +183,7 @@ const host = vi.hoisted(() => ({
 }));
 
 const PLACEMENT_CLIENT = vi.hoisted(() => ({
+  getRequestContextUserId: () => "user-a",
   hostId: "host-test",
   onChange: () => () => undefined,
 }));
@@ -672,7 +673,10 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useLandingComposerMentionRoots: () => [],
   useLandingRunWorkingDirectory: () => null,
 }));
-vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
+vi.mock("@/hooks/providers/use-provider-pack-gate", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/providers/use-provider-pack-gate")
+  >()),
   useProviderPackGate: () => ({ blocked: false, hint: null, preparing: null }),
   useProviderPackGateForClient: () => ({
     blocked: false,
@@ -727,6 +731,16 @@ vi.mock(
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
+    }),
+  }),
+);
+vi.mock(
+  "@/components/settings/hosts/tabs/host-provider-standing",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useHostProviderExistingAuth: () => ({
+      fetchingFor: () => false,
+      hasExistingAuth: () => false,
     }),
   }),
 );

@@ -1,3 +1,4 @@
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import { toast } from "sonner";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
@@ -172,6 +173,7 @@ import {
 } from "@/hooks/composer/use-send-once-ready";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
 import {
   composerAttachmentsHoldSend,
   isAttachmentIngestPending,
@@ -199,6 +201,7 @@ import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-g
 import { Button } from "@/components/ui/button";
 import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
+import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
 import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import {
@@ -218,6 +221,7 @@ import {
   WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 import {
+  landingDraftEditTakenIn,
   landingRowIsForeign,
   useLandingDraftNamedHostId,
   useLandingDraftRunSelection,
@@ -331,6 +335,7 @@ import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-i
 import {
   pendingSendLosesDisplayText,
   pendingSendLosesInlineImage,
+  pickedRunSettings,
   stagedChatAgentReadiness,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
@@ -374,6 +379,7 @@ import { introDraftMarker } from "@/components/task-bots/intro-drafts";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { useStageRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageDraftImages } from "../hooks/use-stage-draft-images";
+import { useAwayComputerNotice } from "@/hooks/composer/use-away-computer-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
@@ -475,6 +481,21 @@ function failedPackKey(
     : null;
 }
 
+/**
+ * A pack's failure, a first send and a create still unconfirmed each say their
+ * own piece, outside the notice slot. A first send that ended with no line says
+ * nothing, though the draft still remembers it.
+ */
+function speaksOutsideNotice(
+  source: string | undefined,
+  failure: object | null,
+  chat: SentStartPage | null,
+): boolean {
+  const silent =
+    chat === null || (chat.phase.kind === "ended" && chat.phase.line === null);
+  return source === "pack" || failure !== null || !silent;
+}
+
 function useLandingNotices(input: {
   readonly actions: LandingComposerActions;
   readonly runtime: DraftRuntime | null;
@@ -542,6 +563,7 @@ function useLandingNotices(input: {
         </Button>
       ) : null,
     pack: order.source === "pack" ? pack : null,
+    anotherSpeaks: speaksOutsideNotice(order.source, failure, input.chat),
     line: transcript ? (
       <ComposerHostNotice
         notice={opening.notice}
@@ -1264,6 +1286,7 @@ export function LandingComposer(props: LandingComposerProps) {
       {...props}
       composerSurfaceKey={composerSurfaceKey}
       placement={placement}
+      namedHostId={namedHostId}
       poolUnavailable={poolUnavailable}
     />
   );
@@ -1817,6 +1840,7 @@ function ComputerLandingComposer(
   props: LandingComposerProps & {
     readonly composerSurfaceKey: string;
     readonly placement: LandingComposerPlacement;
+    readonly namedHostId: string | null;
     readonly poolUnavailable: boolean;
   },
 ) {
@@ -1926,7 +1950,8 @@ function ComputerLandingComposer(
   // through this component. A bump past the one seen at mount counts as an
   // edit only when a substantive field moved with it, so merely looking at a
   // draft never forks it. A caret move does not bump `generation`, and a host
-  // echo changes fields without bumping it, so neither counts.
+  // echo changes fields without bumping it, so neither counts. An edit made in
+  // another browser tab bumps it, and is that tab's.
   const landingEditMark = useLandingDraftStore(
     useShallow((state) => landingEditMarkOf(state.drafts, draftId)),
   );
@@ -1936,13 +1961,18 @@ function ComputerLandingComposer(
     seenEditMark.current = landingEditMark;
     if (seen === null) return;
     if (landingEditMark.generation <= seen.generation) return;
+    if (
+      draftId !== null &&
+      landingDraftEditTakenIn(draftId, landingEditMark.generation)
+    )
+      return;
     const substantive =
       landingEditMark.content !== seen.content ||
       landingEditMark.settings !== seen.settings ||
       landingEditMark.workspace !== seen.workspace ||
       landingEditMark.closed !== seen.closed;
     if (substantive) noteEdit();
-  }, [landingEditMark, noteEdit]);
+  }, [draftId, landingEditMark, noteEdit]);
   // Before the draft is seeded and before a staged branch is let go: both go
   // by where the draft is now.
   useSettleDraftPlacement(draftId, placement, props.composerSurfaceKey);
@@ -2043,6 +2073,11 @@ function ComputerLandingComposer(
     activeHostId,
     "epic.create",
   );
+  const startPick = useSandboxDefaultAgent({
+    settingsSeed,
+    hostId: activeHostId,
+    stagedSurfaceKey: composerSurfaceKey,
+  });
   const toolbarStore = useComposerToolbarStore(
     "landing",
     fallbackSeedSource(settingsSeed, hostClient),
@@ -2056,6 +2091,7 @@ function ComputerLandingComposer(
       stagedSurfaceKey: composerSurfaceKey,
       sendsToRestingSandbox: false,
       seedAccountId,
+      startPick,
       defaultsSignedOutAccount: true,
     },
   );
@@ -2665,6 +2701,7 @@ function ComputerLandingComposer(
     blockedSend,
     pack,
     line,
+    anotherSpeaks,
     dismiss: dismissNotice,
     onDismiss,
     raise: raiseHostNotice,
@@ -2721,6 +2758,13 @@ function ComputerLandingComposer(
     preparation: stagedSend.preparation,
   });
 
+  // The website alone adds its away-computer notice where nothing else speaks.
+  const notice = useAwayComputerNotice(
+    { shown, dismiss: onDismiss, anotherSpeaks },
+    placement,
+    { id: draftId, namedHostId: props.namedHostId },
+    hostOptions,
+  );
   // The staged worktree and branch choices name paths and refs of the machine
   // they were picked on, so a move this composer makes by itself lets go of
   // them there, and says so only if there were any. A pick keeps them. The
@@ -2790,6 +2834,13 @@ function ComputerLandingComposer(
     const id = props.pendingCreateId ?? allocateLandingDraftId();
     const desktop = accountPreferencesServedByMainProcess();
     const pick = currentPick(unboundRunPick);
+    const accountDefault = useAccountLastPickStore.getState().pick;
+    const accountShown =
+      accountDefault !== null &&
+      toolbar.selectionCatalogConfirmed &&
+      toolbar.selection.harnessId === accountDefault.harnessId &&
+      toolbar.selection.modelSlug === accountDefault.model;
+    const runSettings = useComposerRunSettingsStore.getState();
     const createdDraftId = store.createDraftWithId(
       id,
       desktop
@@ -2799,12 +2850,11 @@ function ComputerLandingComposer(
             // A pick made in this same event is in the store before React
             // draws it.
             pick?.settings ??
-              selectHostRunSettings(
-                useComposerRunSettingsStore.getState(),
-                null,
-                activeHostId,
-              ) ??
-              globalLastRunSettings,
+              selectHostRunSettings(runSettings, null, activeHostId) ??
+              (accountShown
+                ? pickedRunSettings(toolbar)
+                : (globalLastRunSettings ??
+                  runSettings.getGlobalRunSettings(activeHostId))),
           ),
     );
     if (desktop) {
@@ -3248,6 +3298,7 @@ function ComputerLandingComposer(
             owner: sandboxOwner,
             text,
             hand: (epicId, taskHostId) => {
+              const sentDraftId = draftId ?? createdUnboundDraftIdRef.current;
               const result = handLandingSandboxSend({
                 landingMode: stagedDesktop ? "desktop" : "browser",
                 desktopSource,
@@ -3267,6 +3318,9 @@ function ComputerLandingComposer(
                 epicId,
                 taskHostId,
                 content,
+                ...(sentDraftId === null
+                  ? {}
+                  : { draft: { draftId: sentDraftId, taskId: null } }),
                 ...landingDraftSetupFields(draftId),
                 // The send carries its draft's marker, so whoever gives the
                 // message back makes the same New task or factory of it.
@@ -4456,8 +4510,8 @@ function ComputerLandingComposer(
         harnessId={harnessId}
         pack={pack}
         onPackDismiss={dismissNotice}
-        notice={shown}
-        onDismiss={onDismiss}
+        notice={notice.shown}
+        onDismiss={notice.dismiss}
       />
       {recovery}
       <LandingTeamChatLine
@@ -4521,74 +4575,76 @@ function ComputerLandingComposer(
         notices={notices}
       >
         <SurfaceActivityProvider active={!startPage.waiting}>
-          <ComposerBody
-            draftId={draftId}
-            pickerStore={pickerStore}
-            editorRef={editorRef}
-            toolbarStore={toolbarStore}
-            chatEditorIsActive={startPage.composerActive}
-            // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
-            editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
-            initialContent={initialContent}
-            initialSelection={initialSelection}
-            canSubmit={enabled}
-            isSubmitting={isSubmitting}
-            editorReadOnly={false}
-            attachmentPending={attachmentPending}
-            workspaceDisabledHint={sendHint}
-            placeholder={null}
-            turnStarting={false}
-            settingsLocked={false}
-            header={
-              <NewTaskIdeas
-                boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
-                editorBusy={mutationsDisabled}
-                onPick={pickIdea}
-              />
-            }
-            toolbarLayout={isMobile ? "collapsed" : "full"}
-            expansion={composerExpansion}
-            topBanner={
-              <LandingTopBanner
-                waiting={startPage.waiting}
-                line={stagedSend.line}
-                notices={notices}
-              />
-            }
-            draftsControl={
-              <ComposerDraftsControl
-                scope={{ surface: "landing", activeDraftId: draftId }}
-                hostId={resolvedHostId}
-                pickerStore={pickerStore}
-                editorRef={editorRef}
-                // The active editing surface owns Cmd+S in either mode.
-                active={startPage.composerActive}
-              />
-            }
-            attachmentsStrip={
-              <LandingComposerAttachmentStrip
-                content={runtimeState.content}
-                onRemoveImage={handleRemoveImage}
-                onReplaceContent={replaceContent}
-                locked={mutationsDisabled}
-                hostId={resolvedHostId}
-              />
-            }
-            workspaceControls={props.workspaceControls(mutationsDisabled)}
-            dictationControl={dictationControl}
-            dictationPreparing={dictationPreparing}
-            paste={paste}
-            hasPastedImageBytes={hasLandingImageBytes}
-            ingestPastedComposerImages={ingestPastedComposerImages}
-            onEditorReady={handleEditorReady}
-            // A staged sandbox can take the send before its host exists.
-            hostId={resolvedHostId}
-            terminalLoginSurface={terminalLoginSurface}
-            onSubmit={pressSend}
-            onDocumentChange={handleDocumentChange}
-            onAuthoredDocumentChange={handleAuthoredDocumentChange}
-            onSelectionChange={handleSelectionChange}
-          />
+          <RunFolderContext value={runWorkingDirectory}>
+            <ComposerBody
+              draftId={draftId}
+              pickerStore={pickerStore}
+              editorRef={editorRef}
+              toolbarStore={toolbarStore}
+              chatEditorIsActive={startPage.composerActive}
+              // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
+              editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
+              initialContent={initialContent}
+              initialSelection={initialSelection}
+              canSubmit={enabled}
+              isSubmitting={isSubmitting}
+              editorReadOnly={false}
+              attachmentPending={attachmentPending}
+              workspaceDisabledHint={sendHint}
+              placeholder={null}
+              turnStarting={false}
+              settingsLocked={false}
+              header={
+                <NewTaskIdeas
+                  boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
+                  editorBusy={mutationsDisabled}
+                  onPick={pickIdea}
+                />
+              }
+              toolbarLayout={isMobile ? "collapsed" : "full"}
+              expansion={composerExpansion}
+              topBanner={
+                <LandingTopBanner
+                  waiting={startPage.waiting}
+                  line={stagedSend.line}
+                  notices={notices}
+                />
+              }
+              draftsControl={
+                <ComposerDraftsControl
+                  scope={{ surface: "landing", activeDraftId: draftId }}
+                  hostId={resolvedHostId}
+                  pickerStore={pickerStore}
+                  editorRef={editorRef}
+                  // The active editing surface owns Cmd+S in either mode.
+                  active={startPage.composerActive}
+                />
+              }
+              attachmentsStrip={
+                <LandingComposerAttachmentStrip
+                  content={runtimeState.content}
+                  onRemoveImage={handleRemoveImage}
+                  onReplaceContent={replaceContent}
+                  locked={mutationsDisabled}
+                  hostId={resolvedHostId}
+                />
+              }
+              workspaceControls={props.workspaceControls(mutationsDisabled)}
+              dictationControl={dictationControl}
+              dictationPreparing={dictationPreparing}
+              paste={paste}
+              hasPastedImageBytes={hasLandingImageBytes}
+              ingestPastedComposerImages={ingestPastedComposerImages}
+              onEditorReady={handleEditorReady}
+              // A staged sandbox can take the send before its host exists.
+              hostId={resolvedHostId}
+              terminalLoginSurface={terminalLoginSurface}
+              onSubmit={pressSend}
+              onDocumentChange={handleDocumentChange}
+              onAuthoredDocumentChange={handleAuthoredDocumentChange}
+              onSelectionChange={handleSelectionChange}
+            />
+          </RunFolderContext>
         </SurfaceActivityProvider>
         {sandboxChoice}
       </LandingComposerPlace>

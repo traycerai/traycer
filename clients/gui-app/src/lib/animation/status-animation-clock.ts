@@ -33,6 +33,10 @@ import {
  * take every second tick. A spinner's cadence is its frame length, so it is
  * due exactly at the ticks where its glyph changes.
  *
+ * Every indicator belongs on this one clock. Each tick that writes makes the
+ * window draw a whole frame, so writers due at the same tick share its cost,
+ * and a second grid with its own tick length would add its frames on top.
+ *
  * The clock wakes only at a tick where some on-screen writer is due: a lone
  * 80 ms spinner costs 12.5 wakeups a second, not 25. A skipped tick is one
  * where every writer would have written nothing, so each write lands on the
@@ -56,11 +60,8 @@ export const STATUS_ANIMATION_TICK_MS = 40;
 /** Every tick (25 Hz): motion the eye follows, like a sweeping highlight band. */
 export const STATUS_ANIMATION_SMOOTH_CADENCE_MS = STATUS_ANIMATION_TICK_MS;
 
-/** Every second tick (12.5 Hz): slow pulses - ping rings, bouncing dots. */
+/** Every second tick (12.5 Hz): slow pulses - ping rings, bouncing dots, the agent meter. */
 export const STATUS_ANIMATION_PULSE_CADENCE_MS = STATUS_ANIMATION_TICK_MS * 2;
-
-/** 20 Hz grid for the side-strip agent meter's 1.6 s breathing pulse (32 steps, 50 ms each). */
-const STATUS_ANIMATION_METER_TICK_MS = 50;
 
 export type StatusAnimationWriter = (elapsedMs: number) => void;
 
@@ -80,8 +81,7 @@ interface WriterRegistration {
   dueMs: number;
 }
 
-interface ClockGrid {
-  readonly tickMs: number;
+interface StatusAnimationClock {
   readonly writers: Map<StatusAnimationWriter, WriterRegistration>;
   readonly writersByElement: Map<Element, Set<StatusAnimationWriter>>;
   /** Writers whose element is on screen (or untracked): the grid runs only while this is > 0. */
@@ -96,24 +96,16 @@ interface ClockGrid {
   gridWallMs: number;
 }
 
-function createClockGrid(tickMs: number): ClockGrid {
-  return {
-    tickMs,
-    writers: new Map(),
-    writersByElement: new Map(),
-    onScreenWriters: 0,
-    running: false,
-    timerHandle: null,
-    timerDueMs: 0,
-    elapsedMs: 0,
-    gridWallMs: 0,
-  };
-}
-
-const defaultGrid = createClockGrid(STATUS_ANIMATION_TICK_MS);
-const meterGrid = createClockGrid(STATUS_ANIMATION_METER_TICK_MS);
-const grids: readonly ClockGrid[] = [defaultGrid, meterGrid];
-const observedElementCounts = new Map<Element, number>();
+const clock: StatusAnimationClock = {
+  writers: new Map(),
+  writersByElement: new Map(),
+  onScreenWriters: 0,
+  running: false,
+  timerHandle: null,
+  timerDueMs: 0,
+  elapsedMs: 0,
+  gridWallMs: 0,
+};
 let intersectionObserver: IntersectionObserver | null = null;
 const reducedMotionSubscribers = new Set<() => void>();
 let listenersAttached = false;
@@ -136,9 +128,11 @@ function documentHidden(): boolean {
 }
 
 /** The first tick at which a writer with `cadenceMs` is due after `afterMs`. */
-function nextDueMs(afterMs: number, cadenceMs: number, tickMs: number): number {
+function nextDueMs(afterMs: number, cadenceMs: number): number {
   const boundary = (Math.floor(afterMs / cadenceMs) + 1) * cadenceMs;
-  return Math.ceil(boundary / tickMs) * tickMs;
+  return (
+    Math.ceil(boundary / STATUS_ANIMATION_TICK_MS) * STATUS_ANIMATION_TICK_MS
+  );
 }
 
 /**
@@ -146,59 +140,60 @@ function nextDueMs(afterMs: number, cadenceMs: number, tickMs: number): number {
  * ticks the wall clock has since passed, but never onto a due tick that has
  * not run yet.
  */
-function currentElapsedMs(grid: ClockGrid): number {
-  if (!grid.running) return grid.elapsedMs;
+function currentElapsedMs(): number {
+  if (!clock.running) return clock.elapsedMs;
   const passedTicks = Math.floor(
-    (performance.now() - grid.gridWallMs) / grid.tickMs,
+    (performance.now() - clock.gridWallMs) / STATUS_ANIMATION_TICK_MS,
   );
-  const gridMs = grid.elapsedMs + passedTicks * grid.tickMs;
+  const gridMs = clock.elapsedMs + passedTicks * STATUS_ANIMATION_TICK_MS;
   const ceilingMs =
-    grid.timerHandle === null ? gridMs : grid.timerDueMs - grid.tickMs;
-  return Math.max(grid.elapsedMs, Math.min(gridMs, ceilingMs));
+    clock.timerHandle === null
+      ? gridMs
+      : clock.timerDueMs - STATUS_ANIMATION_TICK_MS;
+  return Math.max(clock.elapsedMs, Math.min(gridMs, ceilingMs));
 }
 
-function tick(grid: ClockGrid): void {
-  grid.timerHandle = null;
-  const scheduledWallMs = grid.gridWallMs + (grid.timerDueMs - grid.elapsedMs);
+function tick(): void {
+  clock.timerHandle = null;
+  const scheduledWallMs =
+    clock.gridWallMs + (clock.timerDueMs - clock.elapsedMs);
   const lateTicks = Math.max(
     0,
-    Math.floor((performance.now() - scheduledWallMs) / grid.tickMs),
+    Math.floor(
+      (performance.now() - scheduledWallMs) / STATUS_ANIMATION_TICK_MS,
+    ),
   );
-  grid.gridWallMs = scheduledWallMs + lateTicks * grid.tickMs;
-  grid.elapsedMs = grid.timerDueMs;
+  clock.gridWallMs = scheduledWallMs + lateTicks * STATUS_ANIMATION_TICK_MS;
+  clock.elapsedMs = clock.timerDueMs;
   try {
-    for (const [writer, registration] of grid.writers) {
-      if (!registration.onScreen || registration.dueMs > grid.elapsedMs)
+    for (const [writer, registration] of clock.writers) {
+      if (!registration.onScreen || registration.dueMs > clock.elapsedMs)
         continue;
-      registration.dueMs = nextDueMs(
-        grid.elapsedMs,
-        registration.cadenceMs,
-        grid.tickMs,
-      );
-      writer(grid.elapsedMs);
+      registration.dueMs = nextDueMs(clock.elapsedMs, registration.cadenceMs);
+      writer(clock.elapsedMs);
     }
   } finally {
-    schedule(grid);
+    schedule();
   }
 }
 
 /** Arms the timer for the earliest due on-screen writer, keeping one that is already armed for it. */
-function schedule(grid: ClockGrid): void {
-  if (!grid.running) return;
+function schedule(): void {
+  if (!clock.running) return;
   let earliestDueMs = Number.POSITIVE_INFINITY;
-  for (const registration of grid.writers.values()) {
+  for (const registration of clock.writers.values()) {
     if (registration.onScreen && registration.dueMs < earliestDueMs)
       earliestDueMs = registration.dueMs;
   }
   if (earliestDueMs === Number.POSITIVE_INFINITY) return;
-  if (grid.timerHandle !== null) {
-    if (grid.timerDueMs === earliestDueMs) return;
-    window.clearTimeout(grid.timerHandle);
+  if (clock.timerHandle !== null) {
+    if (clock.timerDueMs === earliestDueMs) return;
+    window.clearTimeout(clock.timerHandle);
   }
-  grid.timerDueMs = earliestDueMs;
+  clock.timerDueMs = earliestDueMs;
   const delayMs =
-    grid.gridWallMs + (earliestDueMs - grid.elapsedMs) - performance.now();
-  grid.timerHandle = window.setTimeout(() => tick(grid), Math.max(0, delayMs));
+    clock.gridWallMs + (earliestDueMs - clock.elapsedMs) - performance.now();
+  clock.timerHandle = window.setTimeout(tick, Math.max(0, delayMs));
 }
 
 function sharedIntersectionObserver(): IntersectionObserver | null {
@@ -218,53 +213,41 @@ function sharedIntersectionObserver(): IntersectionObserver | null {
  */
 function handleIntersections(entries: IntersectionObserverEntry[]): void {
   for (const entry of entries) {
-    for (const grid of grids) {
-      const subscribed = grid.writersByElement.get(entry.target);
-      if (subscribed === undefined) continue;
-      for (const writer of Array.from(subscribed)) {
-        const registration = grid.writers.get(writer);
-        if (registration === undefined) continue;
-        setWriterOnScreen(grid, writer, registration, entry.isIntersecting);
-      }
+    const subscribed = clock.writersByElement.get(entry.target);
+    if (subscribed === undefined) continue;
+    for (const writer of Array.from(subscribed)) {
+      const registration = clock.writers.get(writer);
+      if (registration === undefined) continue;
+      setWriterOnScreen(writer, registration, entry.isIntersecting);
     }
   }
 }
 
 function observeWriter(
-  grid: ClockGrid,
   writer: StatusAnimationWriter,
   element: Element | null,
 ): void {
   const observer = element === null ? null : sharedIntersectionObserver();
   if (element === null || observer === null) return;
-  const subscribed = grid.writersByElement.get(element);
+  const subscribed = clock.writersByElement.get(element);
   if (subscribed !== undefined) {
     subscribed.add(writer);
     return;
   }
-  grid.writersByElement.set(element, new Set([writer]));
-  const previousCount = observedElementCounts.get(element) ?? 0;
-  observedElementCounts.set(element, previousCount + 1);
-  if (previousCount === 0) observer.observe(element);
+  clock.writersByElement.set(element, new Set([writer]));
+  observer.observe(element);
 }
 
 function unobserveWriter(
-  grid: ClockGrid,
   writer: StatusAnimationWriter,
   element: Element | null,
 ): void {
   if (element === null) return;
-  const subscribed = grid.writersByElement.get(element);
+  const subscribed = clock.writersByElement.get(element);
   if (subscribed === undefined) return;
   subscribed.delete(writer);
   if (subscribed.size > 0) return;
-  grid.writersByElement.delete(element);
-  const remaining = (observedElementCounts.get(element) ?? 1) - 1;
-  if (remaining > 0) {
-    observedElementCounts.set(element, remaining);
-    return;
-  }
-  observedElementCounts.delete(element);
+  clock.writersByElement.delete(element);
   intersectionObserver?.unobserve(element);
 }
 
@@ -275,7 +258,6 @@ function unobserveWriter(
  * and stops with the last.
  */
 function setWriterOnScreen(
-  grid: ClockGrid,
   writer: StatusAnimationWriter,
   registration: WriterRegistration,
   onScreen: boolean,
@@ -283,16 +265,16 @@ function setWriterOnScreen(
   if (registration.onScreen === onScreen) return;
   registration.onScreen = onScreen;
   if (!onScreen) {
-    grid.onScreenWriters -= 1;
-    if (grid.onScreenWriters === 0) stop(grid);
-    else schedule(grid);
+    clock.onScreenWriters -= 1;
+    if (clock.onScreenWriters === 0) stop();
+    else schedule();
     return;
   }
-  grid.onScreenWriters += 1;
-  const nowMs = currentElapsedMs(grid);
-  registration.dueMs = nextDueMs(nowMs, registration.cadenceMs, grid.tickMs);
+  clock.onScreenWriters += 1;
+  const nowMs = currentElapsedMs();
+  registration.dueMs = nextDueMs(nowMs, registration.cadenceMs);
   writer(nowMs);
-  start(grid);
+  start();
 }
 
 /**
@@ -301,46 +283,38 @@ function setWriterOnScreen(
  * A start lays the grid from now, as a fresh repeating timer would, and moves
  * every writer whose due tick passed while stopped to its next one.
  */
-function start(grid: ClockGrid): void {
-  if (grid.onScreenWriters === 0 || documentHidden() || prefersReducedMotion())
+function start(): void {
+  if (clock.onScreenWriters === 0 || documentHidden() || prefersReducedMotion())
     return;
-  if (!grid.running) {
-    grid.running = true;
-    grid.gridWallMs = performance.now();
-    for (const registration of grid.writers.values()) {
-      if (registration.dueMs <= grid.elapsedMs) {
-        registration.dueMs = nextDueMs(
-          grid.elapsedMs,
-          registration.cadenceMs,
-          grid.tickMs,
-        );
+  if (!clock.running) {
+    clock.running = true;
+    clock.gridWallMs = performance.now();
+    for (const registration of clock.writers.values()) {
+      if (registration.dueMs <= clock.elapsedMs) {
+        registration.dueMs = nextDueMs(clock.elapsedMs, registration.cadenceMs);
       }
     }
   }
-  schedule(grid);
+  schedule();
 }
 
-function stop(grid: ClockGrid): void {
-  if (!grid.running) return;
-  grid.elapsedMs = currentElapsedMs(grid);
-  grid.running = false;
-  if (grid.timerHandle === null) return;
-  window.clearTimeout(grid.timerHandle);
-  grid.timerHandle = null;
+function stop(): void {
+  if (!clock.running) return;
+  clock.elapsedMs = currentElapsedMs();
+  clock.running = false;
+  if (clock.timerHandle === null) return;
+  window.clearTimeout(clock.timerHandle);
+  clock.timerHandle = null;
 }
 
 function handleVisibilityChange(): void {
-  for (const grid of grids) {
-    if (documentHidden()) stop(grid);
-    else start(grid);
-  }
+  if (documentHidden()) stop();
+  else start();
 }
 
 function handleReducedMotionChange(): void {
-  for (const grid of grids) {
-    if (prefersReducedMotion()) stop(grid);
-    else start(grid);
-  }
+  if (prefersReducedMotion()) stop();
+  else start();
   for (const notify of reducedMotionSubscribers) notify();
 }
 
@@ -363,35 +337,7 @@ function detachListeners(): void {
 
 /** The clock's current logical elapsed time, for a first frame drawn before the next tick. */
 export function statusAnimationElapsedMs(): number {
-  return currentElapsedMs(defaultGrid);
-}
-
-function subscribeGridWriter(
-  grid: ClockGrid,
-  writer: StatusAnimationWriter,
-  cadenceMs: number,
-  element: Element | null,
-): () => void {
-  const previous = grid.writers.get(writer);
-  if (previous !== undefined) removeWriter(grid, writer, previous);
-  // A cadence that is not a positive number of milliseconds (0, negative,
-  // NaN) has no multiples to be due at: the writer runs every tick.
-  const cadence = cadenceMs > 0 ? cadenceMs : grid.tickMs;
-  const registration: WriterRegistration = {
-    cadenceMs: cadence,
-    element,
-    onScreen: true,
-    dueMs: nextDueMs(currentElapsedMs(grid), cadence, grid.tickMs),
-  };
-  grid.writers.set(writer, registration);
-  grid.onScreenWriters += 1;
-  observeWriter(grid, writer, element);
-  attachListenersOnce();
-  start(grid);
-  return () => {
-    if (grid.writers.get(writer) === registration)
-      removeWriter(grid, writer, registration);
-  };
+  return currentElapsedMs();
 }
 
 /**
@@ -410,19 +356,37 @@ export function subscribeStatusAnimation(
   cadenceMs: number,
   element: Element | null,
 ): () => void {
-  return subscribeGridWriter(defaultGrid, writer, cadenceMs, element);
+  const previous = clock.writers.get(writer);
+  if (previous !== undefined) removeWriter(writer, previous);
+  // A cadence that is not a positive number of milliseconds (0, negative,
+  // NaN) has no multiples to be due at: the writer runs every tick.
+  const cadence = cadenceMs > 0 ? cadenceMs : STATUS_ANIMATION_TICK_MS;
+  const registration: WriterRegistration = {
+    cadenceMs: cadence,
+    element,
+    onScreen: true,
+    dueMs: nextDueMs(currentElapsedMs(), cadence),
+  };
+  clock.writers.set(writer, registration);
+  clock.onScreenWriters += 1;
+  observeWriter(writer, element);
+  attachListenersOnce();
+  start();
+  return () => {
+    if (clock.writers.get(writer) === registration)
+      removeWriter(writer, registration);
+  };
 }
 
 function removeWriter(
-  grid: ClockGrid,
   writer: StatusAnimationWriter,
   registration: WriterRegistration,
 ): void {
-  grid.writers.delete(writer);
-  unobserveWriter(grid, writer, registration.element);
-  if (registration.onScreen) grid.onScreenWriters -= 1;
-  if (grid.onScreenWriters === 0) stop(grid);
-  else schedule(grid);
+  clock.writers.delete(writer);
+  unobserveWriter(writer, registration.element);
+  if (registration.onScreen) clock.onScreenWriters -= 1;
+  if (clock.onScreenWriters === 0) stop();
+  else schedule();
 }
 
 function subscribeReducedMotion(notify: () => void): () => void {
@@ -472,8 +436,7 @@ export function useReducedMotion(): boolean {
  * and shown but scrolled out or outside the viewport stays subscribed and is
  * simply not ticked until the clock's IntersectionObserver sees it again.
  */
-function useGridStatusAnimation<T extends HTMLElement | SVGElement>(
-  grid: ClockGrid,
+export function useStatusAnimation<T extends HTMLElement | SVGElement>(
   write: (element: T, elapsedMs: number) => void,
   clear: (element: T) => void,
   cadenceMs: number,
@@ -483,9 +446,8 @@ function useGridStatusAnimation<T extends HTMLElement | SVGElement>(
   return useCallback(
     (element: T | null) => {
       if (element === null || reducedMotion || !bodyVisible) return undefined;
-      write(element, currentElapsedMs(grid));
-      const unsubscribe = subscribeGridWriter(
-        grid,
+      write(element, currentElapsedMs());
+      const unsubscribe = subscribeStatusAnimation(
         (elapsed) => {
           write(element, elapsed);
         },
@@ -497,45 +459,19 @@ function useGridStatusAnimation<T extends HTMLElement | SVGElement>(
         clear(element);
       };
     },
-    [grid, write, clear, cadenceMs, reducedMotion, bodyVisible],
+    [write, clear, cadenceMs, reducedMotion, bodyVisible],
   );
-}
-
-export function useStatusAnimation<T extends HTMLElement | SVGElement>(
-  write: (element: T, elapsedMs: number) => void,
-  clear: (element: T) => void,
-  cadenceMs: number,
-): (element: T | null) => (() => void) | undefined {
-  return useGridStatusAnimation(defaultGrid, write, clear, cadenceMs);
-}
-
-/** Drives a side-strip meter pip on the shared 20 Hz (`50 ms`) logical grid. */
-export function useMeterStatusAnimation<T extends HTMLElement | SVGElement>(
-  write: (element: T, elapsedMs: number) => void,
-  clear: (element: T) => void,
-): (element: T | null) => (() => void) | undefined {
-  return useGridStatusAnimation(
-    meterGrid,
-    write,
-    clear,
-    STATUS_ANIMATION_METER_TICK_MS,
-  );
-}
-
-function resetClockGrid(grid: ClockGrid): void {
-  grid.writers.clear();
-  grid.writersByElement.clear();
-  grid.onScreenWriters = 0;
-  stop(grid);
-  grid.elapsedMs = 0;
-  grid.gridWallMs = 0;
-  grid.timerDueMs = 0;
 }
 
 /** Test seam: drops every writer and listener, stops the clock and rewinds it. */
 export function resetStatusAnimationClockForTests(): void {
-  for (const grid of grids) resetClockGrid(grid);
-  observedElementCounts.clear();
+  clock.writers.clear();
+  clock.writersByElement.clear();
+  clock.onScreenWriters = 0;
+  stop();
+  clock.elapsedMs = 0;
+  clock.gridWallMs = 0;
+  clock.timerDueMs = 0;
   intersectionObserver?.disconnect();
   intersectionObserver = null;
   reducedMotionSubscribers.clear();

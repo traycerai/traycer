@@ -3,6 +3,7 @@ import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/brow
 import { fileHashesFromContent } from "@/lib/composer/file-attachments";
 import { holdDraftFiles } from "@/lib/composer/landing-image-store";
 import { draftPlace, type DraftPlace } from "./draft-place";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -84,6 +85,7 @@ import {
   applyNewChatHostDelete,
   applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
+  putBackNewChatCopy,
   newChatDocumentWorkspace,
   recordNewChatAuthoredEdit,
   restoreNewChatFolders,
@@ -257,10 +259,11 @@ export function openNewChatDraftRow(
   row: {
     readonly epicId: string;
     readonly epicTitle: string | null;
+    /** `null` on the website: no computer has it, and the box finds its own. */
     readonly ownerHostId: string | null;
   },
 ): boolean {
-  if (row.ownerHostId === null) return false;
+  if (row.ownerHostId === null && !isWebApp()) return false;
   const tabId = useEpicCanvasStore
     .getState()
     .resolveTargetTabForEpic(row.epicId, row.epicTitle ?? undefined);
@@ -474,7 +477,13 @@ type OrdinaryDraftMirror = DraftState | NewConversationModalDraftPatch;
 export function capturePoolDraftMirrorDeletion(
   row: PoolDraftRow,
 ): (() => void) | null {
-  if (row.kind === "landing" || row.ownerHostId === POOL_HOST_ID) return null;
+  const { ownerHostId } = row;
+  if (
+    row.kind === "landing" ||
+    ownerHostId === null ||
+    ownerHostId === POOL_HOST_ID
+  )
+    return null;
   const read =
     row.kind === "chat"
       ? () => readComposerDraftSnapshot(row)
@@ -491,7 +500,7 @@ export function capturePoolDraftMirrorDeletion(
   }
   return () => {
     // The live mirror is responsible for its own tombstones and successors.
-    if (hasDraftMirrorSession(row.ownerHostId)) return;
+    if (hasDraftMirrorSession(ownerHostId)) return;
     const current = read();
     if (
       current?.draftId === row.id &&
@@ -922,7 +931,9 @@ export function deleteNewChatDraftRow(
         if (
           useNewConversationModalStore.getState().draftPatchesByEpicId[
             row.epicId
-          ] !== cleared
+          ] !== cleared &&
+          // A copy that waited took the box meanwhile: it can wait again.
+          !putBackNewChatCopy(row.epicId)
         ) {
           return false;
         }

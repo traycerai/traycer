@@ -1,6 +1,6 @@
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { CallController } from "@/components/layout/voice/call-controller";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
 import { TaskSpendLimitDialog } from "@/components/task-bots/task-spend-limit-dialog";
@@ -50,6 +50,7 @@ import { HostCredentialProvisionProvider } from "@/providers/host-credential-pro
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persist-lifecycle-bridge";
+import { AppDataPersonMount } from "@/providers/app-data-person-mount";
 import { ViewReplicaLifecycleMount } from "@/providers/view-replica-lifecycle-mount";
 import { HistoryLocalContributionMount } from "@/providers/history-local-contribution-mount";
 import { AppLocalNotificationsPersistLifecycleBridge } from "@/providers/app-local-notifications-persist-lifecycle-bridge";
@@ -70,6 +71,8 @@ import { NotificationsSessionProvider } from "@/providers/notifications-session-
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
+import { AccountSettingsSyncMount } from "@/hooks/account-settings/use-account-settings-sync";
+import { CloudDraftCopiesMount } from "@/hooks/drafts/use-cloud-draft-copies";
 import { PoolDraftsIngestMount } from "@/hooks/drafts/use-pool-drafts";
 import {
   ProfileUsageRetirementsMount,
@@ -361,10 +364,13 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <PendingSandboxSendsDriver />
                   <CallController />
                   <ViewReplicaLifecycleMount />
+                  <AppDataPersonMount />
                   <HistoryLocalContributionMount />
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
                     <PoolDraftsIngestMount />
+                    <AccountSettingsSyncMount />
+                    <CloudDraftCopiesMount />
                     <CloudDraftChangesMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />

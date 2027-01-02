@@ -1039,7 +1039,7 @@ describe("GettingStartedSettingsPanel", () => {
         expect(await screen.findByText("acme · $42.00 left")).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
         expect(mocks.openLink).toHaveBeenCalledWith(
-          "https://traycer.ai/team/acme/billing",
+          "https://traycer.ai/team/acme/billing?from=app",
           "account",
           expect.objectContaining({ type: "click" }),
         );
@@ -1071,7 +1071,7 @@ describe("GettingStartedSettingsPanel", () => {
         mocks.openLink.mockClear();
         fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
         expect(mocks.openLink).toHaveBeenCalledWith(
-          "https://traycer.ai/team/acme/billing",
+          "https://traycer.ai/team/acme/billing?from=app",
           "account",
           expect.objectContaining({ type: "click" }),
         );
@@ -1081,7 +1081,7 @@ describe("GettingStartedSettingsPanel", () => {
         mocks.openLink.mockClear();
         fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
         expect(mocks.openLink).toHaveBeenCalledWith(
-          "https://traycer.ai/billing",
+          "https://traycer.ai/billing?from=app",
           "account",
           expect.objectContaining({ type: "click" }),
         );

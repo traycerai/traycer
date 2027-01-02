@@ -66,11 +66,12 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `environment.communicationGraph.readPage` and `.readPairPage`, and the
  *   text and origin of their rows, `.readDetails`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`), a person's drafts
- *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
- *   the files of their cloud drafts (`drafts.readFile`), so all of them work
- *   with no computer of the team running. And the titles of artifacts in any of
- *   a person's tasks (`epic.getArtifactTitles`): the request alone names those
+ *   agent guide (`environment.configuration.guide.*`), a person's drafts for
+ *   a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`), the
+ *   files of their cloud drafts (`drafts.readFile`) and the settings that
+ *   follow the account (`userSettings.*`), so all of them work with no
+ *   computer of the team running. And the titles of artifacts in any of a
+ *   person's tasks (`epic.getArtifactTitles`): the request alone names those
  *   tasks, which a computer shared with a team must not learn. Always the pool
  *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
@@ -111,8 +112,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * dispatching one on a pool requester is refused before anything leaves.
  *
  * THE "NO POOL" BRANCH IS A BUILD-CONFIGURATION FACT, NOT A FALLBACK. A build
- * carries a pool address or it does not (production until the pool's
- * production address is published, and every dev build without one). That is
+ * carries a pool address or it does not (a dev build without one). That is
  * read once, when the process builds its {@link HostRpcTierPlan}, and frozen:
  * a build with no pool serves the account-wide and pool-only families from
  * the caller's host, as before this table existed, for the whole process
@@ -927,6 +927,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.getFileDiffs": "target-host",
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
+  "host.agent.makeBot": "target-host",
+  "host.agent.renameChat": "target-host",
   "host.chatFork.get": "target-host",
   // A page follows the feed it resumes: the same peer serves both, and the
   // text and origin of the page's rows.
@@ -1115,6 +1117,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "terminal.plain.rename": "target-host",
   "terminal.readOutput": "target-host",
   "terminal.rename": "target-host",
+  // The settings that follow the account: read and written with no computer.
+  "userSettings.get": "pool-only",
+  "userSettings.merge": "pool-only",
   "workspace.browseFolders": "target-host",
   "workspace.mentionFiles": "target-host",
   "workspace.mentionFolders": "target-host",

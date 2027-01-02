@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 
 /**
  * Whether a given `(hostId, epicId)` is known to have at least one PR - the
@@ -88,7 +89,7 @@ export const usePrPresenceStore = create<PrPresenceStore>()(
     }),
     {
       ...basePersistOptions(PR_PRESENCE_PERSIST_KEY),
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => settingStorage),
       partialize: (state) => ({
         hasItemsByScopeKey: state.hasItemsByScopeKey,
       }),

@@ -308,7 +308,7 @@ const testState = vi.hoisted<TestState>(() => ({
   nestedFocusEnabled: false,
   useRealCanvasStore: false,
   useRealResolver: false,
-  routerPathname: "/epics/0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90/route-sync-tab",
+  routerPathname: "/task/0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90/route-sync-tab",
   // `useNavigate()` returns a function returning a PROMISE; callers attach
   // rejection handlers to it. A bare `vi.fn()` answers `undefined` and makes
   // those call sites throw here for a reason the real API never would.
@@ -914,7 +914,7 @@ function resetStores(): void {
   vi.mocked(testState.canvasStore.renameTab).mockClear();
   tileNavigationMocks.openTile.mockClear();
   tileNavigationMocks.navigationSeams.length = 0;
-  testState.routerPathname = `/epics/${EPIC_ID}/${TAB_ID}`;
+  testState.routerPathname = `/task/${EPIC_ID}/${TAB_ID}`;
   vi.mocked(testState.canvasStore.applyNestedRouteFocus).mockClear();
   vi.mocked(testState.canvasStore.closeCanvasTab).mockClear();
   vi.mocked(testState.canvasStore.replaceArtifactTileInTab).mockClear();
@@ -1346,7 +1346,7 @@ describe("useEpicRouteSynchronization", () => {
       focusTileInstanceId: "tile-current",
     });
     expect(testState.navigate.mock.calls.at(-1)?.[0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: EPIC_ID, tabId: TAB_ID },
       replace: true,
     });
@@ -2057,7 +2057,7 @@ describe("useEpicRouteSynchronization", () => {
     // Landing on the deep link IS the history entry; pushing a second one
     // would make Back a two-press affair for a single navigation.
     expect(testState.navigate.mock.calls.at(-1)?.[0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: EPIC_ID, tabId: TAB_ID },
       replace: true,
     });
@@ -2067,7 +2067,7 @@ describe("useEpicRouteSynchronization", () => {
     testState.nestedFocusEnabled = true;
     // The user is looking at ANOTHER epic tab; a focus write here would pull
     // the router away from it.
-    testState.routerPathname = "/epics/other-epic/other-tab";
+    testState.routerPathname = "/task/other-epic/other-tab";
     renderHook(
       (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
       {
@@ -5517,7 +5517,7 @@ describe("useEpicRouteSynchronization", () => {
       expect(testState.navigate).toHaveBeenCalled();
     });
     expect(testState.navigate.mock.calls.at(-1)?.[0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: EPIC_ID, tabId: TAB_ID },
       replace: true,
     });

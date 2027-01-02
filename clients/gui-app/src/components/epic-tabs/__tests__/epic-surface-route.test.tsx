@@ -94,7 +94,7 @@ function buildRouter(initialPath: string) {
   const root = createRootRoute({ component: Surfaces });
   const page = createRoute({
     getParentRoute: () => root,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: normalizeEpicFocusSearch,
   });
   const draft = createRoute({
@@ -108,7 +108,7 @@ function buildRouter(initialPath: string) {
 }
 
 function pathOf(task: Task): string {
-  return `/epics/${task.epicId}/${task.tabId}`;
+  return `/task/${task.epicId}/${task.tabId}`;
 }
 
 async function openWindow(initialPath: string, window: Window) {

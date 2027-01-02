@@ -10,7 +10,10 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist/keys";
-import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import {
+  createRecordMapStorage,
+  keptInMemoryWhenFull,
+} from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import {
   parseReturnedSandbox,
@@ -193,9 +196,9 @@ function createPendingRetryStorage(
           : stage;
       }
       // Saved now: every window must hold the same new key, and a Retry is
-      // checked against the stored one.
+      // checked against the stored one. A full storage must not fail the read.
       if (Object.keys(repaired).length > 0)
-        storage.setItem(
+        keptInMemoryWhenFull(storage).setItem(
           name,
           JSON.stringify({
             ...snapshot,
@@ -239,11 +242,13 @@ function createPendingRetryStorage(
 }
 
 export function createPendingStageStorage(): StateStorage<void> {
-  return createPendingRetryStorage(
-    "bySurface",
-    retryFor,
-    () => [],
-    (id) => !id.startsWith(TERMINAL_REQUEST_PREFIX),
+  return keptInMemoryWhenFull(
+    createPendingRetryStorage(
+      "bySurface",
+      retryFor,
+      () => [],
+      (id) => !id.startsWith(TERMINAL_REQUEST_PREFIX),
+    ),
   );
 }
 

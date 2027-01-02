@@ -35,6 +35,7 @@ const tab = vi.hoisted(() => {
 });
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => tab.id,
+  generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: tab.subscribe,
 }));
 

@@ -51,7 +51,10 @@ import {
   registerExtraImageRootSource,
 } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
-import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import {
+  createRecordMapStorage,
+  keptInMemoryWhenFull,
+} from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
@@ -997,7 +1000,9 @@ const handoffState: StateCreator<
               () => [],
               () => true,
             )
-          : createRecordMapStorage("handoffs", () => true),
+          : keptInMemoryWhenFull(
+              createRecordMapStorage("handoffs", () => true),
+            ),
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // A rehydrate (another window wrote a record) brings what storage
@@ -1136,8 +1141,8 @@ export function isOpeningPendingConsume(
  * Registers a handoff and answers whether it was saved; a caller sends no
  * create for one that was not, and keeps its draft. On the desktop main may
  * refuse the write (another window changed that record) without an error,
- * so the record is read back. The web and the phone keep Local Storage's
- * behaviour: a failed write throws, as it always has.
+ * so the record is read back, as it is on the website, whose storage can be
+ * full. On the phone a failed write throws.
  */
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
@@ -1917,6 +1922,20 @@ export function selectHasActiveInitialChatHandoffForEpic(
       handoff.userId === userId &&
       handoff.epicId === epicId &&
       handoff.status !== "failed",
+  );
+}
+
+/** Whether this window's create of `chatId` is still without the host's answer. */
+export function selectChatCreateUnanswered(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  epicId: string,
+  chatId: string,
+): boolean {
+  return Object.values(state.handoffs).some(
+    (handoff) =>
+      handoff.epicId === epicId &&
+      handoff.chatId === chatId &&
+      handoff.status === "pending",
   );
 }
 

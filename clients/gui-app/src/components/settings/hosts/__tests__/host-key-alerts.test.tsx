@@ -5,6 +5,7 @@ import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { authQueryKeys } from "@/lib/query-keys";
 
 const shell = vi.hoisted(() => ({
+  temporaryHostKeys: false,
   verifyHostKey: vi.fn(),
   refreshHostFleet: vi.fn(),
   refresh: vi.fn(),
@@ -40,7 +41,19 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 
 afterEach(() => {
   cleanup();
+  shell.temporaryHostKeys = false;
   vi.clearAllMocks();
+});
+
+it("explains temporary computer keys even when there is no key to verify", () => {
+  const notice =
+    "This tab remembers computer keys until you reload or close it.";
+  shell.temporaryHostKeys = true;
+  const { rerender } = render(<HostKeyAlerts team />);
+  expect(screen.getByText(notice)).toBeTruthy();
+  shell.temporaryHostKeys = false;
+  rerender(<HostKeyAlerts team />);
+  expect(screen.queryByText(notice)).toBeNull();
 });
 
 it("keeps blocked computers visible with an empty directory and refreshes every reader only after verification", async () => {

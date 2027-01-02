@@ -47,6 +47,10 @@ import {
   type ComposerToolbarValues,
   type SelectionOnList,
 } from "@/stores/composer/composer-toolbar-store";
+import {
+  recordAccountLastPick,
+  type RunPick,
+} from "@/stores/composer/account-last-pick-store";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
@@ -58,6 +62,7 @@ import { useResolvedSeededProfileId } from "@/hooks/providers/use-resolved-seede
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import type { ComposerSeedSource } from "@/lib/composer/composer-seed-source";
 import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
@@ -159,6 +164,13 @@ export interface ComposerToolbarCatalogScope {
   readonly restingConfiguration?: StageConfiguration;
   /** A mounted landing toolbar must reseed when a different account takes it. */
   readonly seedAccountId?: string | null | undefined;
+  /**
+   * What this composer starts on while nobody has picked an agent
+   * (`useSandboxDefaultAgent`): `null` for the default one, `undefined` while
+   * it is being read, which keeps the agent shown. An empty model is the
+   * agent's default.
+   */
+  readonly startPick?: RunPick | null | undefined;
   /** This composer lets an unchosen account follow the new-agent default. */
   readonly defaultsSignedOutAccount?: boolean;
   /** The Traycer account shown for a message that already went out on it. */
@@ -279,17 +291,32 @@ export function useComposerToolbarStore(
   // `followSeedProfile`, never by replacing what the person picked since.
   const previewSettings = catalog.previewSettings === true;
   const settingsKey = toolbarSeedKey(settingsSeed, previewSettings);
-  const seedKey =
+  const settingsSeedKey =
     seedAccountId === undefined
       ? settingsKey
       : JSON.stringify([seedAccountId, settingsKey]);
+  // The pick a box starts on is part of the seed's identity: it can answer
+  // after the store was created, and must still land.
+  const [startPick, setStartPick] = useState<RunPick | null>(null);
+  const seedKey = seedKeyWithPick(settingsSeedKey, startPick);
   const seededValues = useMemo(
     () =>
       valuesFromSettingsSeed(resolvedSettingsSeed, {
         permission: defaultPermission,
-        selection: defaultSelection,
-        reasoning: defaultReasoning,
-        serviceTier: defaultServiceTier,
+        selection:
+          startPick === null
+            ? defaultSelection
+            : {
+                harnessId: startPick.harnessId,
+                modelSlug: startPick.model,
+                profileId: null,
+              },
+        ...(startPick === null || startPick.model.length === 0
+          ? { reasoning: defaultReasoning, serviceTier: defaultServiceTier }
+          : {
+              reasoning: startPick.reasoningEffort ?? "",
+              serviceTier: startPick.serviceTier ?? "",
+            }),
         ultracode: false,
       }),
     [
@@ -298,10 +325,11 @@ export function useComposerToolbarStore(
       defaultServiceTier,
       defaultSelection,
       resolvedSettingsSeed,
+      startPick,
     ],
   );
-  const [store] = useState(() =>
-    createComposerToolbarStore({
+  const [store] = useState(() => {
+    const created = createComposerToolbarStore({
       // Every surface this hook serves configures a turn about to launch, at
       // the model's own default effort when the sticky one does not apply.
       purpose: "run",
@@ -316,8 +344,17 @@ export function useComposerToolbarStore(
       ultracodeCarried,
       defaultsSignedOutAccount,
       traycerAccounts,
-    }),
-  );
+    });
+    created.setState({ onModelPick: recordAccountLastPick });
+    return created;
+  });
+  const noteEdited = useStartPickAnswer({
+    store,
+    settingsSeedKey,
+    answer: catalog.startPick,
+    startPick,
+    setStartPick,
+  });
   // The store's `onSettingsChange` is ALWAYS this recording wrapper, even when
   // the surface passes `onSettingsChange: null` (fork dialogs / add-node), so
   // their edits still populate memory. It records ONLY when the resolved slug is
@@ -327,6 +364,7 @@ export function useComposerToolbarStore(
   // written. `record()` also self-guards an empty model.
   const recordingOnSettingsChange = useCallback(
     (settings: ChatRunSettings) => {
+      noteEdited();
       if (
         seedAccountId !== undefined &&
         (boundAccountPreferences()?.accountId ?? null) !== seedAccountId
@@ -356,7 +394,7 @@ export function useComposerToolbarStore(
           : settingsFromDerived(state),
       );
     },
-    [store, onSettingsChange, seedAccountId],
+    [store, onSettingsChange, seedAccountId, noteEdited],
   );
   useEffect(() => {
     store.getState().setOnSettingsChange(recordingOnSettingsChange);
@@ -593,6 +631,39 @@ export function useComposerToolbarStore(
   return store;
 }
 
+function seedKeyWithPick(
+  settingsSeedKey: string,
+  startPick: RunPick | null,
+): string {
+  return startPick === null
+    ? settingsSeedKey
+    : JSON.stringify([settingsSeedKey, startPick]);
+}
+
+/**
+ * Keeps `startPick`, the pick in this box's seed, on the answer its surface
+ * read. A new seed key replaces the whole choice, so once the person has edited
+ * over this seed the pick no longer moves. Returns what notes that edit.
+ */
+function useStartPickAnswer(input: {
+  readonly store: ComposerToolbarStore;
+  readonly settingsSeedKey: string;
+  readonly answer: RunPick | null | undefined;
+  readonly startPick: RunPick | null;
+  readonly setStartPick: (pick: RunPick | null) => void;
+}): () => void {
+  const { store, settingsSeedKey, answer, startPick } = input;
+  const [editedSeedKey, setEditedSeedKey] = useState<string | null>(null);
+  const editPending = useStore(store, (s) => s.pendingSettingsEmit);
+  const edited = editPending || editedSeedKey === settingsSeedKey;
+  if (answer !== undefined && !edited && !jsonValuesEqual(answer, startPick))
+    input.setStartPick(answer);
+  return useCallback(
+    () => setEditedSeedKey(settingsSeedKey),
+    [settingsSeedKey],
+  );
+}
+
 function useNewConversationSeed(
   seedSource: ComposerSeedSource,
   activityEnabled: boolean,
@@ -680,7 +751,6 @@ function confirmed(
     providers.isError ||
     harnessesQuery.isError ||
     !harness?.available ||
-    harness.availabilityPending ||
     harness.error !== null ||
     modelsQuery.isError ||
     !modelsLoaded ||

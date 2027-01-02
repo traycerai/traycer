@@ -4,8 +4,10 @@ import {
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
 import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
-import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
+import {
+  ArtifactProofPanel,
+  CanvasProofPanel,
+} from "@/components/settings/panels/developer-proof-panels";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
 import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
@@ -177,8 +179,8 @@ export function SettingsModalContent(
 
 /** Keep the section map exhaustive with `satisfies`. */
 const SETTINGS_PANELS = {
-  "dev-artifact-proof": ArtifactProofRoute,
-  "dev-canvas-proof": CanvasProofRoute,
+  "dev-artifact-proof": ArtifactProofPanel,
+  "dev-canvas-proof": CanvasProofPanel,
   "getting-started": GettingStartedSettingsPanel,
   general: GeneralSettingsPanel,
   browser: BrowserSettingsPanel,

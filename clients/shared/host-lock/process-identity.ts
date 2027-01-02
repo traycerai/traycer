@@ -205,15 +205,41 @@ export async function getPublishedProcessIdentityVerdict(
   pid: number,
   publishedStartIdentity: ProcessStartIdentity | null,
 ): Promise<PublishedProcessIdentityVerdict> {
+  const result = await probePublishedProcessIdentity(
+    pid,
+    publishedStartIdentity,
+  );
+  switch (result) {
+    case "current":
+    case "dead":
+    case "mismatch":
+      return result;
+    default:
+      return "indeterminate";
+  }
+}
+
+export type PublishedIdentityProbe =
+  | Exclude<PublishedProcessIdentityVerdict, "indeterminate">
+  | "liveness"
+  | "missing-stamp"
+  | "creation"
+  | "comparison";
+
+/** Preserve where the check stopped without disclosing either operand. */
+export async function probePublishedProcessIdentity(
+  pid: number,
+  publishedStartIdentity: ProcessStartIdentity | null,
+): Promise<PublishedIdentityProbe> {
   const liveness = await asyncProcessLivenessReader(pid);
   if (liveness === "dead") return "dead";
-  if (liveness !== "alive") return "indeterminate";
+  if (liveness !== "alive") return "liveness";
   // Nothing was recorded to compare against, so probing the live process
   // cannot change the answer - `compareProcessStartIdentity` would return
   // "unknown" whatever comes back. Skipping it matters: this predicate runs on
   // every health tick. For legacy records it would waste a file read on
   // Linux or a subprocess on Windows and macOS each time.
-  if (publishedStartIdentity === null) return "indeterminate";
+  if (publishedStartIdentity === null) return "missing-stamp";
   const observed = await observeProcessStartAsync(pid, publishedStartIdentity);
   switch (compareObservedProcessStart(publishedStartIdentity, observed)) {
     case "same":
@@ -221,7 +247,7 @@ export async function getPublishedProcessIdentityVerdict(
     case "different":
       return "mismatch";
     case "unknown":
-      return "indeterminate";
+      return observed === null ? "creation" : "comparison";
   }
 }
 

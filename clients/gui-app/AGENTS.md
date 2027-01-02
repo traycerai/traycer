@@ -194,7 +194,8 @@ Components read that projection through hooks.
   `AgentSpinningDots`. Never swap labels ("Submitting…"). One exception: a
   retry whose press joins a read already in flight (Settings' offline Try
   again, see `SETTINGS.md`) keeps the spinner, stays enabled and sets
-  `aria-busy`.
+  `aria-busy`. A control that must keep keyboard focus while its own request
+  is pending uses `aria-disabled` and a guard in its handler.
 - Never inline `["mutation", "..."]` keys — add builders under
   `src/lib/query-keys/`.
 
@@ -239,7 +240,11 @@ The landing composer and the New bot dialog do not follow anything then: they
 stay on the pinned host (`composerHonorsPin`).
 Read `honoredSelection`, never `selection`, when resolving a client — the raw
 pin still names the dead host. There is no dead-state banner: the chip renders
-the RESOLVED host, and the dead host's own picker row says `offline`.
+the RESOLVED host, and the dead host's own picker row says `offline`. On the
+website alone, the start page's message box says which of the person's computers
+is offline (`awayComputerNotice`), worked out on every render and never stored.
+There the window's own "No host is available" card is not drawn over the start
+page or a task: the page says it.
 
 Composers have a **target host** (tab host, fork dialog's fixed host, the
 new-conversation modal's host). `null` means "this surface owns its
@@ -409,6 +414,14 @@ other way.
   and it fetches nothing: WebKit's `*` does not admit iOS's `capacitor:`
   scheme from an opaque frame, so a script or font file there never loads.
   `lib/sandbox/__tests__/sandbox-index.test.ts` holds this.
+- **The one frame with `allow-same-origin`.** In a browser tab a worker on a
+  separate site serves an artifact's pages (`lib/sandbox/artifact-pages/`),
+  and it sees a page's requests only if the page has that site's origin. So an
+  artifact page there, and only there, gets `allow-same-origin`, after
+  `sandbox-frame.tsx` has checked that the address is this artifact's own on
+  the pages site (`isOnArtifactPagesSite`) and not the app's origin, where the
+  same rule would hand the page the reader's sign-in. A bridge says it serves
+  this way with `workerServing`; the desktop and the phones never do.
 - **Policies.** An app's CSP is built deny-by-default from normalized metadata (`lib/sandbox/mcp-csp.ts`);
   its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum. A served
   artifact page's frame delegates `fullscreen` and nothing else
@@ -416,8 +429,9 @@ other way.
   page URLs only, so a `<video>` on the page can go fullscreen. That is the
   browser's own element fullscreen, not the overlay owner's below.
 - **Bridge** (`lib/sandbox/bridge-host.ts`). Trust is `event.source ===
-  frame.contentWindow` (the origin is always `"null"`), armed by the loader's
-  nonce; any later document disposes the bridge. App methods go to
+  frame.contentWindow`, armed by the nonce. The origin is `"null"` for every
+  opaque frame and says nothing; a page on the pages site has a real one, and
+  it must match too. In a loader frame any later document disposes the bridge. App methods go to
   `lib/sandbox/mcp-app-bridge.ts`, which reaches the host through the
   `McpAppRpc` seam (`lib/sandbox/mcp-app-rpc.ts`).
 - **Links.** Every `ui/open-link` shows `SandboxLinkConfirm` (D42), on every

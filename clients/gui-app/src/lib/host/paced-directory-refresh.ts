@@ -21,3 +21,20 @@ export function refreshDirectoryPaced(
   void askListing("timer", () => directory.refresh());
   return true;
 }
+
+const probedAt = new WeakMap<HostDirectoryService, number>();
+
+/** A speculative miss must never postpone an ordinary refresh. */
+export function probeDirectoryPaced(
+  directory: HostDirectoryService,
+  now: number,
+  accept: Parameters<HostDirectoryService["refreshIf"]>[0],
+): boolean {
+  for (const last of [refreshedAt.get(directory), probedAt.get(directory)]) {
+    if (last !== undefined && Math.abs(now - last) < DIRECTORY_REFRESH_PACE_MS)
+      return false;
+  }
+  if (!directory.refreshIf(accept)) return false;
+  probedAt.set(directory, now);
+  return true;
+}

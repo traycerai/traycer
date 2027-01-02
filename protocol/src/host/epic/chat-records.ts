@@ -2210,3 +2210,78 @@ export const listChatRecordsResponseV118Schema = lazySchema(() => {
 export type ListChatRecordsResponseV118 = z.infer<
   typeof listChatRecordsResponseV118Schema
 >;
+
+// ─── `epic.listChatRecords@1.19` - the unarchived list ──────────────────────
+
+export const CHAT_RECORD_UNARCHIVED_LIST_MINOR = 19;
+
+export const listChatRecordsSelectV119Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...listChatRecordsSelectV118Schema.options,
+    z.object({ kind: z.literal("unarchived") }),
+  ]),
+);
+
+export const listChatRecordsRequestV119Schema = lazySchema(() =>
+  listChatRecordsRequestV13Schema
+    .extend({ select: listChatRecordsSelectV119Schema.optional() })
+    .refine(
+      (request) =>
+        request.select?.kind !== "ids" || request.knownRevision === null,
+      {
+        path: ["knownRevision"],
+        message: "A request for ids carries `knownRevision: null`.",
+      },
+    ),
+);
+export type ListChatRecordsRequestV119 = z.infer<
+  typeof listChatRecordsRequestV119Schema
+>;
+
+/**
+ * `unarchived` includes every role. Resolve each id's authorized winner before
+ * testing its archive state. If the winner is unarchived, include its
+ * unarchived copies. An archived winner hides every copy of that id.
+ *
+ * Selected answers state `appliedSelect: "unarchived"` and a stamp scoped to
+ * this task, viewer and selection. A stamp from another selection cannot
+ * produce an unchanged answer. Stream stamps from earlier minors describe
+ * their own lists, so they cannot replace an answer to this select.
+ *
+ * If a serving source is incomplete the read fails and can be retried.
+ * Membership is not evidence that an omitted id was deleted. Exact id reads
+ * still answer archived rows.
+ */
+export const listChatRecordsResponseV119Schema = lazySchema(() => {
+  const [snapshot, unchanged, rows] = listChatRecordsResponseV118Schema.options;
+  const select = z.enum(["without-agents", "unarchived"]).optional();
+  return z
+    .discriminatedUnion("kind", [
+      snapshot.extend({ appliedSelect: select }),
+      unchanged.extend({ appliedSelect: select }),
+      rows,
+    ])
+    .superRefine((response, ctx) => {
+      refineRowsAnswer(response, ctx);
+      if (
+        response.kind !== "snapshot" ||
+        response.appliedSelect !== "unarchived"
+      )
+        return;
+      if (response.listStamp === null)
+        ctx.addIssue({
+          code: "custom",
+          path: ["listStamp"],
+          message: "An unarchived answer carries a list stamp.",
+        });
+      if (response.chats.some((row) => row.archived))
+        ctx.addIssue({
+          code: "custom",
+          path: ["chats"],
+          message: "An unarchived answer cannot contain archived rows.",
+        });
+    });
+});
+export type ListChatRecordsResponseV119 = z.infer<
+  typeof listChatRecordsResponseV119Schema
+>;

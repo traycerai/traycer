@@ -280,8 +280,10 @@ import {
   agentListV102,
   agentListV103,
   agentListV104,
+  agentListV105,
   agentListUpgradeV102ToV103,
   agentListUpgradeV103ToV104,
+  agentListUpgradeV104ToV105,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
   agentSelectionGuideGlobalGetV10,
@@ -802,7 +804,13 @@ import {
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
+  hostAgentMakeBotV10,
+  hostAgentRenameChatV10,
   hostAgentCreateFromRemoteSenderV13,
+  hostAgentCreateFromRemoteSenderV14,
+  hostAgentCreateFromRemoteSenderV15,
+  hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
+  hostAgentCreateFromRemoteSenderUpgradeV14ToV15,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -1168,6 +1176,8 @@ import {
   epicListChatRecordsV117,
   epicListChatRecordsUpgradeV117ToV118,
   epicListChatRecordsV118,
+  epicListChatRecordsUpgradeV118ToV119,
+  epicListChatRecordsV119,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1703,6 +1713,10 @@ import {
   providersSettingsFileStatusV10,
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
+import {
+  userSettingsGetV10,
+  userSettingsMergeV10,
+} from "@traycer/protocol/host/user-settings/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
@@ -6295,6 +6309,18 @@ export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMe
     version: { major: 1, minor: 3 },
   };
 
+export const HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.agent.createFromRemoteSender",
+    version: { major: 1, minor: 4 },
+  };
+
+export const HOST_AGENT_CREATE_BOT_IN_TASK_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.agent.createFromRemoteSender",
+    version: { major: 1, minor: 5 },
+  };
+
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "providers.list",
@@ -7863,6 +7889,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: autoPolicySetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The settings that follow the account, answered by the server pool alone.
+  // Optional capabilities, never floor methods - see
+  // `user-settings/contracts.ts`.
+  "userSettings.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "userSettings.merge": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsMergeV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -12176,10 +12231,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.17 adds the request's `select`, which reads chats by id, and the reply
   // arm that answers it.
   // @1.18 adds the select of the list without agents, and `appliedSelect` on
-  // the reply that answers it.
+  // the reply that answers it. @1.19 adds the unarchived selection.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 18,
+      latestMinor: 19,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -12235,6 +12290,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV117ToV118,
           // No `responseGrowthProjectionGated`: `appliedSelect` answers a
           // select that only a 1.18 caller can send.
+        },
+        19: {
+          contract: epicListChatRecordsV119,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV118ToV119,
+          // The new enum value is emitted only for the 1.19 request select.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -13364,15 +13425,51 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "host.agent.makeBot": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostAgentMakeBotV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.agent.renameChat": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostAgentRenameChatV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // Dial-only support for cross-host `create_agent`.
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 5,
       versions: {
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
           upgradeFromPreviousVersion: null,
+        },
+        4: {
+          contract: hostAgentCreateFromRemoteSenderV14,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
+        },
+        5: {
+          contract: hostAgentCreateFromRemoteSenderV15,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -16014,8 +16111,11 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     // projection-gated. The host answers `other_principal` in its place to a
     // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
     // identity.
+    //
+    // @10.5 lets callers exclude archived peers before the host reads their
+    // run settings. Older hosts still return the full listing.
     10: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: agentListV100,
@@ -16037,6 +16137,10 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           contract: agentListV104,
           upgradeFromPreviousVersion: agentListUpgradeV103ToV104,
           responseGrowthProjectionGated: true,
+        },
+        5: {
+          contract: agentListV105,
+          upgradeFromPreviousVersion: agentListUpgradeV104ToV105,
         },
       },
       downgradePathsFromLatest: {

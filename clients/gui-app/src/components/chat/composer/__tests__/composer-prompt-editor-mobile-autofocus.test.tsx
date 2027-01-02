@@ -19,7 +19,7 @@ import { Transaction } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
@@ -36,6 +36,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   setMobileApp(false);
+  setWebApp(false);
 });
 
 function emptyDoc(): JsonContent {
@@ -137,6 +138,27 @@ describe("ComposerPromptEditor autofocus vs the mobile app", () => {
     readyHandle(mounted);
     expect(mounted.viewFocus).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { web: true, takesCaret: false },
+    { web: false, takesCaret: true },
+  ])(
+    "with a finger, leaves the caret alone on the website only (web: $web)",
+    ({ web, takesCaret }) => {
+      const real = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        Object.defineProperty(real(query), "matches", {
+          configurable: true,
+          value: query === "(pointer: coarse)",
+        }),
+      );
+      setWebApp(web);
+      const mounted = mountComposer(true);
+
+      readyHandle(mounted);
+      expect(mounted.viewFocus.mock.calls.length > 0).toBe(takesCaret);
+    },
+  );
 
   it("still focuses on the mobile app when the user asks for it", () => {
     setMobileApp(true);

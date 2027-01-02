@@ -549,7 +549,9 @@ describe("<WindowsBridgeProvider />", () => {
     const tabA = { kind: "epic", id: "tab-a" } as const;
     const tabB = { kind: "epic", id: "tab-b" } as const;
     const tabC = { kind: "epic", id: "tab-c" } as const;
-    const route = "/epics/epic-c/tab-c";
+    // Saved in the old shape; loading the file turns it into the new one.
+    const savedRoute = "/epics/epic-c/tab-c";
+    const restoredRoute = "/task/epic-c/tab-c";
     try {
       const disk = new DesktopStateStore({ filePath, logger });
       await disk.load();
@@ -583,7 +585,7 @@ describe("<WindowsBridgeProvider />", () => {
           leftRatio: 0.4,
         });
         tabs.focusRef(tabC);
-        updateDesktopTabsActiveRoute(route);
+        updateDesktopTabsActiveRoute(savedRoute);
         await flushDesktopTabsPersistence();
         return useTabsStore.getState().items;
       });
@@ -594,6 +596,7 @@ describe("<WindowsBridgeProvider />", () => {
         tabB,
       ]);
       await disk.flush();
+      expect(await readFile(filePath, "utf8")).toContain(savedRoute);
       mounted.unmount();
       resetStores();
 
@@ -602,7 +605,7 @@ describe("<WindowsBridgeProvider />", () => {
       const restarted = new PerWindowState(restartedDisk);
       expect(restarted.landingProjection(windowId)).toMatchObject({
         tabStripLayout: { items: savedLayout },
-        activeRoute: route,
+        activeRoute: restoredRoute,
       });
       mountWindow(restarted);
       await waitFor(() => {
@@ -612,7 +615,7 @@ describe("<WindowsBridgeProvider />", () => {
       });
       expect(getTabSplitCompatibility().supported).toBe(true);
       expect(useTabsStore.getState().items).toEqual(savedLayout);
-      expect(consumeDesktopRestoredRoute()).toBe(route);
+      expect(consumeDesktopRestoredRoute()).toBe(restoredRoute);
     } finally {
       cleanup();
       await rm(directory, { recursive: true, force: true });

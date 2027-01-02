@@ -1,4 +1,13 @@
-import { useState, useRef, type MouseEvent, type ReactNode } from "react";
+import {
+  useState,
+  useRef,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import { moveDialogSize } from "@/components/task-move/task-move-frame";
+import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
+import { cn } from "@/lib/utils";
 import { Laptop, Server, ChevronDown } from "lucide-react";
 import {
   PickerPopover,
@@ -62,7 +71,9 @@ function DestinationList(props: {
   );
 }
 
-interface MoveDialogProps {
+export interface MoveDialogProps {
+  readonly renderPreview?: (boundary: HTMLElement | null) => ReactNode;
+  readonly moveLabel?: string;
   readonly title: string;
   readonly description: string;
   readonly source: HostScopeOption | null;
@@ -134,12 +145,36 @@ function useHostOptionGuard(open: boolean) {
   };
 }
 
+export function MoveDialogContent({
+  group,
+  ...props
+}: ComponentProps<typeof DialogContent> & { group: boolean }) {
+  const phone = useIsMobileViewportWhen(group);
+  return (
+    <DialogContent
+      {...props}
+      fillsScreen={phone}
+      className={
+        group
+          ? cn(
+              "flex flex-col overflow-hidden",
+              !phone && [moveDialogSize, "sm:max-w-none"],
+            )
+          : "sm:max-w-3xl"
+      }
+    />
+  );
+}
+
 export function MoveDialog(props: MoveDialogProps) {
   const [open, setOpen] = useState(false);
   const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
   const { workspace, target, busy, moving } = props;
   const selectedId = target?.hostId ?? null;
   const guard = useHostOptionGuard(open);
+  const body = props.renderPreview
+    ? "@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto *:shrink-0 max-sm:gap-1"
+    : "@container flex min-w-0 flex-col gap-2";
   return (
     <Dialog
       open
@@ -147,10 +182,10 @@ export function MoveDialog(props: MoveDialogProps) {
         if (!next && !moving) props.onClose();
       }}
     >
-      <DialogContent
+      <MoveDialogContent
         ref={setBoundary}
         closeDisabled={moving}
-        className="sm:max-w-3xl"
+        group={!!props.renderPreview}
         onPointerDownCapture={guard}
         onClickCapture={guard}
       >
@@ -159,7 +194,7 @@ export function MoveDialog(props: MoveDialogProps) {
           <DialogDescription>{props.description}</DialogDescription>
         </DialogHeader>
         {props.showPicker ? (
-          <div className="@container flex min-w-0 flex-col gap-2">
+          <div className={body}>
             <MovePairLayout
               header
               left={
@@ -226,12 +261,16 @@ export function MoveDialog(props: MoveDialogProps) {
             {props.note === null ? null : (
               <p className="text-ui-sm text-muted-foreground">{props.note}</p>
             )}
-            <MovePreview
-              workspace={workspace}
-              target={target}
-              busy={busy}
-              boundary={boundary}
-            />
+            {props.renderPreview ? (
+              props.renderPreview(boundary)
+            ) : (
+              <MovePreview
+                workspace={workspace}
+                target={target}
+                busy={busy}
+                boundary={boundary}
+              />
+            )}
             {props.rejectedFolders ? (
               <p role="alert" className="text-destructive">
                 A selected folder or worktree is unavailable. Choose another or
@@ -247,18 +286,19 @@ export function MoveDialog(props: MoveDialogProps) {
           {props.actions}
           {props.showPicker ? (
             <MoveButton
+              label={props.moveLabel ?? "Move"}
               key={selectedId}
               move={workspace?.blocked ? null : props.move}
               busy={busy}
             />
           ) : null}
         </DialogFooter>
-      </DialogContent>
+      </MoveDialogContent>
     </Dialog>
   );
 }
 
-function MovePreview({
+export function MovePreview({
   workspace,
   target,
   busy,
@@ -308,7 +348,11 @@ function MovePreview({
   );
 }
 
-function MoveButton({ move, busy }: Pick<MoveDialogProps, "move" | "busy">) {
+function MoveButton({
+  move,
+  busy,
+  label,
+}: Pick<MoveDialogProps, "move" | "busy"> & { label: string }) {
   return (
     <Button
       disabled={move === null || busy}
@@ -323,7 +367,7 @@ function MoveButton({ move, busy }: Pick<MoveDialogProps, "move" | "busy">) {
           tone={undefined}
         />
       ) : null}
-      Move
+      {label}
     </Button>
   );
 }

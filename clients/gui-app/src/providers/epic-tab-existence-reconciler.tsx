@@ -41,6 +41,7 @@ import { registerCloudEpicTasksClient } from "@/lib/cloud-epic-tasks-query";
 import { epicTabLocalHomeListQueryOptions } from "@/lib/cloud-epic-tasks-query/reconciler-local-home-query";
 import { wasEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -425,11 +426,12 @@ function chunkEpicIds(
  *    create time);
  *  - it has a live open-epic session in the registry (`peek` reads without
  *    disturbing MRU ordering);
+ *  - its page is looking for it or says why it cannot be opened;
  *  - it has an active (non-failed) initial-chat handoff (the GUI-chat flow);
  *  - the host-merged listTasks response tagged it `home: "local"` or
  *    `preservation: "orphaned-local-edits"` (durable across sessions via the
  *    home registry — not session-scoped).
- * The first three mark an epic this session opened or created, for which a
+ * All but the last mark an epic this session opened or created, for which a
  * transient absence from the cloud is propagation lag rather than a deletion.
  * The home and preservation markers are durable counterparts for unpromoted
  * and cloud-deleted-but-locally-preserved epics, respectively.
@@ -448,9 +450,16 @@ function closableStaleEpicIds(
     (epicId) =>
       !wasEpicCreatedThisSession(epicId) &&
       registry.peek(epicId) === null &&
+      !showsWhyItIsNotOpen(epicId) &&
       !selectHasActiveInitialChatHandoffForEpic(handoffState, epicId, userId) &&
       !locallyProtectedEpicIds.has(epicId),
   );
+}
+
+/** Its page is up, looking for the task or saying why it cannot be opened. */
+function showsWhyItIsNotOpen(epicId: string): boolean {
+  const presentation = getEpicSessionController().readPresentation(epicId);
+  return presentation?.kind === "failed" && presentation.unserved !== undefined;
 }
 
 function useVisibleEpicIds(): ReadonlyArray<string> {

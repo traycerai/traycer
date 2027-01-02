@@ -6,11 +6,7 @@ import {
   nextFrames,
   recordTileCrashes,
 } from "./support/fixtures.ts";
-import {
-  chooseQueueSize,
-  openQueue,
-  QUEUE_CHIP,
-} from "./support/message-queue.ts";
+import { chooseQueueSize, QUEUE_CHIP } from "./support/message-queue.ts";
 
 /**
  * A new task's first message is drawn in its chat tile from the press, from
@@ -1095,7 +1091,7 @@ for (const view of ["Focused", "Detailed"] as const) {
 }
 
 for (const view of ["Focused", "Detailed"] as const) {
-  test(`in ${view} view a message typed before the task opens is counted on the Message queue's chip in every frame until it is sent, and nothing moves`, async ({
+  test(`in ${view} view a message typed before the task opens opens the Message queue from its chip in every frame until it is sent, and the box stays put`, async ({
     page,
   }) => {
     await chooseQueueSize(page, "chip");
@@ -1129,11 +1125,9 @@ for (const view of ["Focused", "Detailed"] as const) {
     waiting.forEach((frame, index) => {
       const where = `frame ${String(index)} after Enter`;
       expect(frame.panel.count, `chip in ${where}`).toBe(1);
-      expect(frame.rows, `rows in ${where}`).toEqual([]);
-      expect(
-        drift(frame.panel.rect, settled.panel.rect),
-        `chip moved in ${where}`,
-      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+      expect(frame.rows, `rows in ${where}`).toEqual([
+        expect.stringContaining(FOLLOW_UP),
+      ]);
       expect(
         drift(frame.box.rect, settled.box.rect),
         `box moved in ${where}`,
@@ -1142,7 +1136,7 @@ for (const view of ["Focused", "Detailed"] as const) {
   });
 }
 
-test("the queue's chip opens nothing until the task is created, and a queue opened from it then stays open once the chat is live", async ({
+test("the queue a follow-up opens takes no press until the task is created, and stays open once the chat is live", async ({
   page,
 }) => {
   await chooseQueueSize(page, "chip");
@@ -1150,13 +1144,12 @@ test("the queue's chip opens nothing until the task is created, and a queue open
   await sendFollowUp(page);
   // Until the task's create is answered, only the message box takes input.
   const chip = page.locator(QUEUE_CHIP);
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
   const centre = await centreOf(chip);
   await page.mouse.click(centre.x, centre.y);
   await nextFrames(page, 5);
-  await expect(chip).toHaveAttribute("aria-pressed", "false");
-  await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
   await answerAndGrant(page);
-  await openQueue(page);
   await expect(page.locator(QUEUE_ROW)).toContainText(FOLLOW_UP);
 
   await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());

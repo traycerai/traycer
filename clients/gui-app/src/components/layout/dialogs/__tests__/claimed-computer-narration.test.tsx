@@ -270,7 +270,9 @@ function ClaimConsumers(props: {
 }): ReactNode {
   return (
     <>
-      {props.showWindow ? <WindowHostModalHost bypassed={false} /> : null}
+      {props.showWindow ? (
+        <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
+      ) : null}
       {props.tileHostIds.map((hostId) => (
         <TileClaimConsumer key={hostId} hostId={hostId} />
       ))}
