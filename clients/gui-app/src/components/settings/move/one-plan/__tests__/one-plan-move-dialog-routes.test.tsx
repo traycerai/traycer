@@ -1,3 +1,9 @@
+import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import { taskMoveSchema } from "@traycer/protocol/environment/operation-codecs";
+import { openEnvironmentComputerMove } from "@/stores/settings/one-plan-move-store";
 import {
   beginMove,
   updateMove,
@@ -155,6 +161,7 @@ vi.mock(
       typeof import("@/components/settings/host-scope/use-host-scope")
     >()),
     useNamedHostScope: () => boundary.scope ?? hostScopeFixture({}),
+    useHostScopeFor: () => boundary.scope ?? hostScopeFixture({}),
   }),
 );
 
@@ -272,6 +279,7 @@ function handleRoutesMovePlan(
   const body = rawBody as {
     readonly direction: MoveDirection;
     readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
+    readonly activeTurns?: number;
     readonly isThisHost: boolean;
   };
   const owner = ctx.registeredOwner;
@@ -299,7 +307,17 @@ function handleRoutesMovePlan(
     sourceOnline: ctx.online,
     skills: boundary.moveSkills,
   });
-  return jsonEnvironmentAnswer(built.response);
+  return jsonEnvironmentAnswer(
+    body.activeTurns === undefined
+      ? built.response
+      : {
+          ...built.response,
+          disclosure: {
+            additionalReaderCount: 0,
+            stoppedChatCount: body.activeTurns,
+          },
+        },
+  );
 }
 
 function WarmSidebarCache({
@@ -317,6 +335,35 @@ function WarmSidebarCache({
     envList.isSuccess &&
     environmentIds.every((id) => hostLists.hostsByEnvironmentId.has(id));
   return ready ? <div data-testid="warm-sidebar-ready" /> : null;
+}
+
+function readPlacement(
+  named: { page: DirectoryPage; registration: () => number } | undefined,
+  url: URL,
+) {
+  if (!named || url.pathname !== "/api/v3/hosts/placements") return null;
+  const source = named.page.authorized[0];
+  const id = url.searchParams.get("environmentId");
+  return jsonEnvironmentAnswer({
+    bindings:
+      id === source.environmentId
+        ? [
+            {
+              owner: source.owner,
+              environmentId: id,
+              generation: source.generation,
+              hostId: TEST_HOST_ID,
+              kind: "personal",
+              mode: "personal",
+              boundEnvironmentId: id,
+              registrationGen: named.registration(),
+              sharingGeneration: 2,
+              remoteAccessEpoch: 0,
+              movingAcceptanceId: null,
+            },
+          ]
+        : [],
+  });
 }
 
 function mountRoutesDialog(input: {
@@ -350,6 +397,11 @@ function mountRoutesDialog(input: {
   >;
   readonly warmSidebarCache?: boolean;
   readonly directoryGate?: Promise<void>;
+  readonly named?: {
+    page: DirectoryPage;
+    registration: () => number;
+    executeMinor: number;
+  };
 }): MountedRoutesHarness {
   function githubAnswer(pathname: string) {
     for (const [id, account] of input.githubByEnvironment ?? []) {
@@ -458,10 +510,16 @@ function mountRoutesDialog(input: {
       });
 
   if (input.handshook) {
-    recordNegotiatedHostManifest(TEST_HOST_ID, fullHostManifest());
+    const manifest = fullHostManifest();
+    if (input.named)
+      manifest["environment.move.execute"] = {
+        major: 1,
+        minor: input.named.executeMinor,
+      };
+    recordNegotiatedHostManifest(TEST_HOST_ID, manifest);
   }
 
-  boundary.auth = createFakeEnvironmentCloudAuth({
+  const auth = createFakeEnvironmentCloudAuth({
     listEnvironments: async () => {
       environmentListReads += 1;
       if (input.directoryGate !== undefined) await input.directoryGate;
@@ -475,6 +533,8 @@ function mountRoutesDialog(input: {
       onRequest: (request) => {
         const url = new URL(request.url);
         const pathname = url.pathname;
+        const placement = readPlacement(input.named, url);
+        if (placement) return placement;
         if (
           request.method === "POST" &&
           pathname === `/api/v3/hosts/${TEST_HOST_ID}/move-plan`
@@ -529,9 +589,27 @@ function mountRoutesDialog(input: {
     }),
   });
 
+  boundary.auth = auth;
+  if (input.named)
+    vi.spyOn(auth, "chosenSignIn").mockReturnValue({
+      userId: TEST_USER_ID,
+      identityGeneration: 1,
+      accountGeneration: 1,
+      sessionFamily: "named-move",
+    });
   useAuthStore.setState({
     status: "signed-in",
-    contextMetadata: { userId: TEST_USER_ID, username: TEST_USER_ID },
+    contextMetadata: {
+      userId: TEST_USER_ID,
+      username: TEST_USER_ID,
+      directory: input.named?.page,
+      scopedMethods: new Map(
+        ["directory", "plan", "accept", "settle"].map((method) => [
+          "scoped.host." + method,
+          { major: 1, minor: 0 },
+        ]),
+      ),
+    },
   });
 
   const queryClient = new QueryClient({
@@ -544,6 +622,7 @@ function mountRoutesDialog(input: {
         {input.warmSidebarCache === true ? (
           <WarmSidebarCache environmentIds={envIds} />
         ) : null}
+        {input.named ? <AddHostDialog /> : null}
         <OnePlanMoveDialog />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -582,6 +661,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   cleanup();
   resetNegotiatedManifests();
+  useAddHostDialogStore.getState().closeDialog();
   boundary.client = null;
   boundary.auth = null;
   boundary.localHostId = null;
@@ -3094,4 +3174,194 @@ describe("computer placement resolution", () => {
       ).toEqual({ kind: "unknown" });
     },
   );
+});
+
+function namedComputerPage(): DirectoryPage {
+  const { source, operation } = taskMoveSchema.parse(
+    JSON.parse(scopedBytes.move),
+  );
+  const owner = { kind: "personal" as const, userId: TEST_USER_ID };
+  const base = {
+    owner,
+    audience: "personal" as const,
+    role: "editor",
+    directoryRevision: source.directoryRevision,
+  };
+  return {
+    nextCursor: null,
+    owners: [
+      {
+        owner,
+        seatId: null,
+        total: 2,
+        capabilities: [],
+        directoryRevision: source.directoryRevision,
+      },
+    ],
+    authorized: [
+      {
+        ...source,
+        ...base,
+        name: "Default",
+        isDefault: true,
+        orderKey: "1",
+        capabilities: ["read", "moveComputerOut", "useComputer"],
+      },
+      {
+        ...operation.target,
+        ...base,
+        name: "Projects",
+        isDefault: false,
+        orderKey: "2",
+        capabilities: ["read", "moveComputerIn", "useComputer"],
+      },
+    ],
+  };
+}
+
+function mountNamedComputer(
+  page: DirectoryPage,
+  registration: () => number,
+  executeMinor: number,
+  activeTurns: number,
+) {
+  const [source, target] = page.authorized;
+  return mountRoutesDialog({
+    snapshot: makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: source.environmentId,
+      teamId: null,
+      declarative: {},
+      detectedPathVersions: {},
+    }),
+    destSnapshot: makeCloudSnapshot({
+      environmentId: target.environmentId,
+      label: target.name,
+    }),
+    environments: [],
+    storedSourceTeamSnapshot: null,
+    registeredOwner: undefined,
+    handshook: true,
+    online: true,
+    activeTurns,
+    named: { page, registration, executeMinor },
+  });
+}
+
+function openNamedMove(
+  page: DirectoryPage,
+  registration: () => number,
+  executeMinor: number,
+) {
+  const mounted = mountNamedComputer(page, registration, executeMinor, 0);
+  act(() =>
+    openEnvironmentComputerMove(TEST_HOST_ID, page.authorized[0].environmentId),
+  );
+  return mounted;
+}
+
+describe("Computer Move from a deletion checklist", () => {
+  it("reviews a Personal sibling and sends its exact ID and the source computer’s live count through acceptance and execution", async () => {
+    const page = namedComputerPage();
+    const mounted = openNamedMove(page, () => 1, 1);
+    fireEvent.click(await screen.findByText("Personal / Projects"));
+    await screen.findByText(/0 chats stop\./);
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    const target = {
+      direction: "personal_to_personal",
+      targetEnvironmentId: page.authorized[1].environmentId,
+      activeTurns: 0,
+    };
+    await waitFor(() =>
+      expect(
+        mounted
+          .messengerCalls()
+          .find((call) => call.method === "environment.move.execute")?.params,
+      ).toMatchObject(target),
+    );
+    expect(mounted.acceptances).toMatchObject([target]);
+    expect(mounted.messengerCalls()).toContainEqual(
+      expect.objectContaining({
+        method: "environment.previewLocalFacts",
+        params: {
+          environmentId: page.authorized[0].environmentId,
+          subject: { kind: "computer" },
+        },
+      }),
+    );
+  });
+  it("waits for active turns to finish before a scoped review", async () => {
+    const page = namedComputerPage();
+    const mounted = mountNamedComputer(page, () => 1, 1, 2);
+    act(() =>
+      openEnvironmentComputerMove(
+        TEST_HOST_ID,
+        page.authorized[0].environmentId,
+      ),
+    );
+    fireEvent.click(await screen.findByText("Personal / Projects"));
+    await screen.findByText("Still working.");
+    expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
+    expect(mounted.acceptances).toEqual([]);
+  });
+  it("does not accept a plan after re-registration", async () => {
+    let generation = 1;
+    const mounted = openNamedMove(namedComputerPage(), () => generation, 1);
+    fireEvent.click(await screen.findByText("Personal / Projects"));
+    const confirm = await screen.findByTestId("one-plan-move-confirm");
+    generation++;
+    fireEvent.click(confirm);
+    await screen.findByTestId("one-plan-move-stale-banner");
+    expect(mounted.acceptances).toEqual([]);
+  });
+  it("does not send a sibling preview to a host at execute 1.0", async () => {
+    const mounted = openNamedMove(namedComputerPage(), () => 1, 0);
+    fireEvent.click(await screen.findByText("Personal / Projects"));
+    await screen.findByTestId("one-plan-move-needs-update");
+    expect(mounted.messengerCalls().map((call) => call.method)).not.toContain(
+      "host.effectiveSettings.read",
+    );
+  });
+  it("does not offer an Editor destination missing moveComputerIn", async () => {
+    const page = namedComputerPage();
+    page.authorized[1].capabilities = ["read", "useComputer"];
+    openNamedMove(page, () => 1, 1);
+    await screen.findByText("Personal / Default");
+    expect(screen.queryByText("Personal / Projects")).toBeNull();
+  });
+});
+
+it("only opens a named Move review after the person connects the newly registered computer", async () => {
+  const page = namedComputerPage();
+  const destination = page.authorized[1];
+  destination.capabilities = [...destination.capabilities, "installComputer"];
+  const mounted = mountNamedComputer(page, () => 1, 1, 0);
+  act(() => useAddHostDialogStore.getState().openDialog([]));
+  fireEvent.keyDown(
+    await screen.findByRole("combobox", { name: "Connect to" }),
+    { key: "ArrowDown" },
+  );
+  const option = await screen.findByRole("option", {
+    name: "Personal / Projects",
+  });
+  fireEvent.focus(option);
+  fireEvent.keyDown(option, { key: "Enter" });
+  expect(
+    await screen.findByText(
+      "Studio Mac will use Projects’s settings and sign-ins.",
+    ),
+  ).toBeTruthy();
+  const connect = screen.getByRole("button", { name: "Connect" });
+  await waitFor(() => expect(connect.hasAttribute("disabled")).toBe(false));
+  expect(useOnePlanMoveStore.getState().request).toBeNull();
+  fireEvent.click(connect);
+  await screen.findByTestId("one-plan-move-review-body");
+  expect(useOnePlanMoveStore.getState().request).toMatchObject({
+    hostId: TEST_HOST_ID,
+    from: "personal",
+    to: { kind: "personal", environmentId: destination.environmentId },
+  });
+  expect(mounted.acceptances).toHaveLength(0);
 });

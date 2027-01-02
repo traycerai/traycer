@@ -1,4 +1,13 @@
 import {
+  checkComputerPlan,
+  currentComputerAddress,
+  executionFloor,
+  placementUnchanged,
+  computerMethod,
+  type ComputerAddress,
+} from "./computer-placement";
+import { scopedIdentity } from "./scoped-authn";
+import {
   afterPlacement,
   retirePlacementRead,
 } from "@/lib/query/placement-read";
@@ -87,7 +96,8 @@ export function moveDirectionOf(
       return to.kind === "team" ? "local_to_team" : null;
     case "personal":
       if (to.kind === "local") return "personal_to_local";
-      return to.kind === "team" ? "personal_to_team" : null;
+      if (to.kind === "team") return "personal_to_team";
+      return to.environmentId === undefined ? null : "personal_to_personal";
     case "team":
       if (to.kind === "local") return "team_to_local";
       return to.kind === "team" ? "team_to_team" : "team_to_personal";
@@ -173,11 +183,13 @@ export function useOnePlanMoveMode(
 
 /** The plan authn returned, with the target it was asked for: Confirm sends both back. */
 export interface OnePlanMoveReading {
+  readonly address?: ComputerAddress;
   readonly plan: OnePlanMovePlan;
   readonly target: OnePlanMoveTarget;
 }
 
 interface PlanRead {
+  readonly address?: ComputerAddress;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly direction: MoveDirection;
@@ -238,7 +250,8 @@ export function useOnePlanMovePlanQuery(args: PlanRead) {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const queryKey = onePlanMoveKeys.plan({
+  const { address } = args;
+  const baseKey = onePlanMoveKeys.plan({
     viewerId,
     hostId,
     direction,
@@ -246,6 +259,32 @@ export function useOnePlanMovePlanQuery(args: PlanRead) {
     source,
     isThisHost,
     opening: args.opening,
+  });
+  const queryKey = address
+    ? [
+        ...baseKey,
+        address.identity.actingEnvironmentId,
+        address.binding,
+        address.destination?.id,
+        address.identity.directory,
+      ]
+    : baseKey;
+  const { refetch: readFacts, entryHash: factsHash } = useHostQuery<
+    HostRpcRegistry,
+    "environment.previewLocalFacts"
+  >({
+    client: address && source === "live" ? client : null,
+    method: "environment.previewLocalFacts",
+    params: {
+      environmentId: address?.source.id ?? "",
+      subject: { kind: "computer" },
+    },
+    requiredHostMethodVersion: () => ({
+      method: "environment.previewLocalFacts",
+      version: { major: 1, minor: 0 },
+    }),
+    cacheKeyIdentity: queryKey,
+    options: { enabled: false, gcTime: 0, retry: false },
   });
   // Only the plan read drives this query. Every retry needs a new snapshot
   // and an invalidation must never independently replace a reviewed snapshot.
@@ -272,35 +311,67 @@ export function useOnePlanMovePlanQuery(args: PlanRead) {
       queryFn: async (context) => {
         if (cloud === null) throw new Error("Sign in to move this computer.");
         const operation = cloud();
-        let sourceSnapshot: OnePlanMoveTarget["sourceSnapshot"] = null;
-        if (source === "live") {
-          // Cancel the plan with the dialog. A host-only cancellation can
-          // restore a previous successful snapshot, even after plan_stale.
+        if (address && !currentComputerAddress(address, source === "live"))
+          throw new Error("Could not read what this move changes.");
+        const snapshot = async () => {
+          if (source !== "live") return null;
           const { signal } = context;
           const entry = context.client.getQueryCache().get(entryHash);
           const before = entry?.state.dataUpdateCount ?? 0;
-          const snapshot = await readSnapshot();
+          const result = await readSnapshot();
           signal.throwIfAborted();
-          if (snapshot.isError) throw snapshot.error;
+          if (result.isError) throw result.error;
           if (
-            !snapshot.isSuccess ||
-            entry === undefined ||
+            !result.isSuccess ||
+            !entry ||
             entry.state.dataUpdateCount <= before
           )
             throw new Error("Could not read what this move changes.");
-          sourceSnapshot = snapshot.data;
-        }
+          return result.data;
+        };
+        const sourceSnapshot = await snapshot();
+        const liveActivity = async () => {
+          if (!address) return {};
+          const { binding } = address;
+          if (
+            !sourceSnapshot ||
+            sourceSnapshot.hostId !== binding.hostId ||
+            sourceSnapshot.environmentId !== binding.boundEnvironmentId ||
+            sourceSnapshot.sharingGeneration !== binding.sharingGeneration ||
+            sourceSnapshot.bindingKind !== binding.mode
+          )
+            throw new OnePlanMovePlacedElsewhereError(
+              binding.boundEnvironmentId,
+            );
+          const entry = context.client.getQueryCache().get(factsHash);
+          const before = entry?.state.dataUpdateCount ?? 0;
+          const facts = await readFacts();
+          context.signal.throwIfAborted();
+          if (
+            !facts.isSuccess ||
+            !entry ||
+            entry.state.dataUpdateCount <= before
+          )
+            throw new Error("Could not read what this move changes.");
+          const { activeTurns } = facts.data;
+          if (activeTurns === null)
+            throw new Error("This computer must be online for this move.");
+          if (activeTurns > 0) throw new Error("Still working.");
+          return { activeTurns };
+        };
         const target: OnePlanMoveTarget = {
           direction,
-          targetEnvironmentId: null,
+          targetEnvironmentId: address?.destination?.id ?? null,
+          ...(await liveActivity()),
           targetTeamId,
           sourceSnapshot,
           isThisHost,
         };
-        return {
-          plan: await readOnePlanMovePlan(operation, hostId, target),
-          target,
-        };
+        if (address && !currentComputerAddress(address, source === "live"))
+          throw new Error("Could not read what this move changes.");
+        const plan = await readOnePlanMovePlan(operation, hostId, target);
+        if (address) checkComputerPlan(address, target, plan);
+        return { plan, target, address };
       },
       // A status transition must never retry a failed plan. Its explicit
       // stale/error handlers own the next read.
@@ -405,13 +476,20 @@ export function useMoveVerdict(
 ) {
   const cloud = useEnvironmentCloud();
   const queries = useQueryClient();
+  const metadata = useAuthStore((state) => state.contextMetadata);
+  const identity = scopedIdentity(metadata);
+  const canRead =
+    (!metadata?.directory && !metadata?.directoryIncomplete) ||
+    (identity !== null &&
+      identity.userId === userId &&
+      computerMethod(identity, "scoped.host.settle"));
   const receipt = useQuery(
     // The key names the actor, computer and immutable acceptance.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<OnePlanMoveVerdict>({
       queryKey: onePlanMoveKeys.verdict(userId, move.hostId, move.acceptanceId),
       meta: signInReadMeta(userId, null),
-      enabled: enabled && cloud !== null,
+      enabled: enabled && canRead && cloud !== null,
       queryFn: async () =>
         cloud === null
           ? { kind: "waiting" }
@@ -501,6 +579,7 @@ export type OnePlanMoveOutcome =
         EnvironmentMoveExecuteResponse["staleSignIns"]
       >;
     }
+  | { readonly kind: "still_working" }
   | { readonly kind: "conflict" };
 
 /**
@@ -520,10 +599,38 @@ interface ConfirmPress {
   readonly attemptId: string;
 }
 
+async function confirmPlacement(
+  cloud: EnvironmentCloud,
+  confirm: OnePlanMoveConfirm,
+  address: ComputerAddress,
+) {
+  const { target, plan } = confirm.reading;
+  if (
+    target.sourceSnapshot === null ||
+    target.activeTurns !== 0 ||
+    !currentComputerAddress(address, true) ||
+    !(await placementUnchanged(cloud, address)) ||
+    !confirm.isCurrent() ||
+    !currentComputerAddress(address, true)
+  )
+    return false;
+  checkComputerPlan(address, target, plan);
+  return true;
+}
+
+function mayExecuteMove(confirm: OnePlanMoveConfirm, cloud: EnvironmentCloud) {
+  const { address } = confirm.reading;
+  return (
+    confirm.isCurrent() &&
+    cloud.onOriginSignIn() &&
+    (!address || currentComputerAddress(address, true))
+  );
+}
+
 /**
  * Confirm: records the person's acceptance of exactly the plan the review
  * shows (`move-acceptances`, which authn checks against the plan hash it
- * computes again), then has the host run it (`environment.move.execute@1.0`,
+ * computes again), then has the host run it (`environment.move.execute`,
  * which commits only authn's stored operations). A team computer's claim
  * from stored settings commits in the acceptance itself. One request per
  * press.
@@ -555,8 +662,13 @@ export function useOnePlanMoveConfirmMutation(args: {
           throw new Error("Sign in to move this computer.");
         if (!confirm.isCurrent() || !pressed.cloud.onOriginSignIn())
           return { kind: "stale" };
-        const { plan, target } = confirm.reading;
-        const claim = target.sourceSnapshot === null;
+        const { plan, target, address } = confirm.reading;
+        const claim = !address && target.sourceSnapshot === null;
+        if (
+          address &&
+          !(await confirmPlacement(pressed.cloud, confirm, address))
+        )
+          return { kind: "stale" };
         let acceptanceId: string;
         try {
           const acceptance = await recordOnePlanMoveAcceptance(
@@ -572,6 +684,8 @@ export function useOnePlanMoveConfirmMutation(args: {
               commitNow: claim,
             },
           );
+          if (address && acceptance.planHash !== plan.planHash)
+            return { kind: "stale" };
           acceptanceId = acceptance.acceptanceId;
         } catch (error) {
           if (error instanceof OnePlanMovePlanStaleError)
@@ -595,8 +709,7 @@ export function useOnePlanMoveConfirmMutation(args: {
         if (claim) return { kind: "completed", profileResults: [] };
         // Acceptance can outlive the account that started it. The host
         // resolves its request context at dispatch, after the cloud await.
-        if (!confirm.isCurrent() || !pressed.cloud.onOriginSignIn())
-          return { kind: "stale" };
+        if (!mayExecuteMove(confirm, pressed.cloud)) return { kind: "stale" };
         return executeOnHost(client, confirm, acceptanceId);
       },
       onSettled: (data, _error, confirm) => {
@@ -683,6 +796,53 @@ async function resolveAmbiguousClaimAcceptance(input: {
   return { kind: "placed", placementFence };
 }
 
+function executionAnswer(
+  answer: EnvironmentMoveExecuteResponse,
+  confirm: OnePlanMoveConfirm,
+  acceptanceId: string,
+): OnePlanMoveOutcome {
+  const { target, plan } = confirm.reading;
+  if (
+    confirm.reading.address &&
+    answer.outcome === "completed" &&
+    (answer.newEnvironmentId !== target.targetEnvironmentId ||
+      answer.newSharingGeneration !== plan.sharingGeneration + 1)
+  )
+    return {
+      kind: "lost",
+      acceptanceId,
+      commitGeneration: plan.sharingGeneration + 1,
+      commitKnown: false,
+    };
+  switch (answer.outcome) {
+    case "completed":
+      return {
+        kind: "completed",
+        profileResults: answer.profileResults ?? [],
+      };
+    case "plan_stale":
+      return { kind: "stale" };
+    case "sign-ins-stale":
+      return {
+        kind: "sign_ins_stale",
+        staleSignIns: answer.staleSignIns ?? [],
+      };
+    case "conflict":
+      if (confirm.reading.address && answer.reason === "still_working")
+        return { kind: "still_working" };
+      return answer.reason !== undefined &&
+        COMMITTED_CONFLICT_REASONS.has(answer.reason)
+        ? {
+            kind: "lost",
+            acceptanceId,
+            commitGeneration:
+              answer.newSharingGeneration ?? plan.sharingGeneration + 1,
+            commitKnown: true,
+          }
+        : { kind: "conflict" };
+  }
+}
+
 async function executeOnHost(
   client: HostClient<HostRpcRegistry> | null,
   confirm: OnePlanMoveConfirm,
@@ -693,7 +853,10 @@ async function executeOnHost(
   if (client === null) return { kind: "conflict" };
   if (!confirm.onDispatch(acceptanceId)) return { kind: "stale" };
   try {
-    const answer = await client.request("environment.move.execute", {
+    const payload = {
+      ...(target.activeTurns === undefined
+        ? {}
+        : { activeTurns: target.activeTurns }),
       planId: plan.planId,
       planHash: plan.planHash,
       acceptanceId,
@@ -704,32 +867,16 @@ async function executeOnHost(
       expectedSharingGeneration: plan.sharingGeneration,
       profileMode: confirm.profileMode,
       profileSignIns: [...confirm.profileSignIns],
-    });
-    switch (answer.outcome) {
-      case "completed":
-        return {
-          kind: "completed",
-          profileResults: answer.profileResults ?? [],
-        };
-      case "plan_stale":
-        return { kind: "stale" };
-      case "sign-ins-stale":
-        return {
-          kind: "sign_ins_stale",
-          staleSignIns: answer.staleSignIns ?? [],
-        };
-      case "conflict":
-        return answer.reason !== undefined &&
-          COMMITTED_CONFLICT_REASONS.has(answer.reason)
-          ? {
-              kind: "lost",
-              acceptanceId,
-              commitGeneration:
-                answer.newSharingGeneration ?? plan.sharingGeneration + 1,
-              commitKnown: true,
-            }
-          : { kind: "conflict" };
-    }
+    };
+    const answer = confirm.reading.address
+      ? await client.requestWithSignalRequiringHostMethodVersion(
+          "environment.move.execute",
+          payload,
+          undefined,
+          executionFloor,
+        )
+      : await client.request("environment.move.execute", payload);
+    return executionAnswer(answer, confirm, acceptanceId);
   } catch (error) {
     if (
       error instanceof HostRpcError &&

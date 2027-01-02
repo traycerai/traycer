@@ -17,6 +17,7 @@ const RUN_ON_THE_COMPUTER = "Run this on the computer.";
 export function AddComputerDialog(props: {
   readonly teamName: string;
   readonly teamSelector: string;
+  readonly named?: boolean;
   readonly unattended: ReactNode;
   readonly testId: string;
 }): ReactNode {
@@ -27,7 +28,8 @@ export function AddComputerDialog(props: {
   const windowsSelector = /^[A-Za-z0-9_/-]+$/.test(props.teamSelector)
     ? props.teamSelector
     : `'${props.teamSelector.replaceAll("'", "''")}'`;
-  const command = `traycer host install --team ${selector}`;
+  const flag = props.named ? "--environment" : "--team";
+  const command = `traycer host install ${flag} ${selector}`;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -72,26 +74,28 @@ export function AddComputerDialog(props: {
           />
           {selector === windowsSelector ? null : (
             <InstallCommand
-              command={`traycer host install --team ${windowsSelector}`}
+              command={`traycer host install ${flag} ${windowsSelector}`}
               label="Windows (PowerShell) command"
               testId={`${props.testId}-windows`}
             />
           )}
-          <p className="text-ui-xs text-muted-foreground">
-            Already installed? Run{" "}
-            <code className="break-all">traycer host use {selector}</code>{" "}
-            {selector === windowsSelector ? "on it." : "on macOS and Linux."}
-            {selector === windowsSelector ? null : (
-              <>
-                {" "}
-                In Windows (PowerShell), run{" "}
-                <code className="break-all">
-                  traycer host use {windowsSelector}
-                </code>
-                .
-              </>
-            )}
-          </p>
+          {props.named ? null : (
+            <p className="text-ui-xs text-muted-foreground">
+              Already installed? Run{" "}
+              <code className="break-all">traycer host use {selector}</code>{" "}
+              {selector === windowsSelector ? "on it." : "on macOS and Linux."}
+              {selector === windowsSelector ? null : (
+                <>
+                  {" "}
+                  In Windows (PowerShell), run{" "}
+                  <code className="break-all">
+                    traycer host use {windowsSelector}
+                  </code>
+                  .
+                </>
+              )}
+            </p>
+          )}
           {props.unattended}
         </div>
       </DialogContent>
