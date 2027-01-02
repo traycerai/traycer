@@ -180,6 +180,8 @@ export const cursorScopeSchema = lazySchema(() =>
 export const historyEntrySchema = lazySchema(() =>
   z.strictObject({
     eventId: id,
+    title: id.optional(),
+    detail: id.optional(),
     itemId: id.optional(),
     operationId: id,
     actorRef: id.nullable(),
@@ -582,6 +584,13 @@ export const taskMoveSchema = lazySchema(() =>
     transfer: z.enum(["personalInPlace", "teamSibling", "crossOwner"]),
     dependencyFingerprint: id,
     changedReaders: ids,
+    previousAudienceSize: count.optional(),
+    gainedReaders: ids.optional(),
+    lostReaders: ids.optional(),
+    bots: z.array(z.strictObject({ chatId: id, name: id })).optional(),
+    channels: z
+      .array(z.strictObject({ chatId: id, label: id, provider: id }))
+      .optional(),
     chats: ids,
     retainedShares: ids,
     pausedBots: ids,
@@ -652,6 +661,9 @@ export const checklistSchema = lazySchema(() =>
     blockers: z.array(
       z.strictObject({
         dependencyId: id,
+        label: id.optional(),
+        type: id.optional(),
+        destination: id.optional(),
         kind: z.enum([
           "task",
           "bot",

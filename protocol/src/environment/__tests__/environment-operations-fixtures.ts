@@ -15,6 +15,8 @@ import type {
   ProfileDelivery,
   ScopePreview,
   WorkStatus,
+  WorkStart,
+  WorkFinish,
 } from "../environment-settings";
 import type {
   EnvironmentBinding,
@@ -116,6 +118,15 @@ const move: TaskMove = {
 };
 
 // Independent vectors. Each example stands for a distinct request.
+const start: WorkStart = {
+  operation,
+  workId: "work",
+  workerIncarnation: "worker",
+  binding: receiver,
+  home: { ...home, homeEnvironmentId: target.environmentId },
+  chatId: "chat",
+};
+
 export const scopedBytes = {
   discovery: JSON.stringify(discovery),
   billing: JSON.stringify(billing),
@@ -256,6 +267,8 @@ export const scopedBytes = {
     cost: null,
     affectedBots: [],
   } satisfies ConnectorPreview),
+  start: JSON.stringify(start),
+  finish: JSON.stringify({ start, stopEpisode: "2" } satisfies WorkFinish),
   admission: JSON.stringify({
     workId: "work",
     admissionId: "admit",

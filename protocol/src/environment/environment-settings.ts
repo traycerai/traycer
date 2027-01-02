@@ -4,7 +4,12 @@ import type {
   EnvironmentVersion,
   TargetedOperation,
 } from "./multi-environment";
-import type { Revision, MonthlyTotals, Owner } from "./environment-operations";
+import type {
+  Revision,
+  MonthlyTotals,
+  Owner,
+  TaskHome,
+} from "./environment-operations";
 
 export type ShareScope =
   | { kind: "here"; environmentId: string }
@@ -211,6 +216,15 @@ export type SpendView = {
     | "resumeFailed";
   schedulesWaiting: boolean;
 };
+export type WorkStart = {
+  operation: TargetedOperation;
+  workId: string;
+  workerIncarnation: string;
+  binding: EnvironmentBinding;
+  home: TaskHome;
+  chatId: string;
+};
+export type WorkFinish = { start: WorkStart; stopEpisode: Revision };
 export type WorkStatus = {
   workId: string;
   admissionId: string;
@@ -235,7 +249,7 @@ export type SettingList = {
 export type SettingPreviewRequest = SettingKey & {
   operation: TargetedOperation;
   scope: ShareScope;
-  action: "share" | "onlyHere" | "remove" | "follow";
+  action: "share" | "onlyHere" | "remove" | "follow" | "replace" | "retire";
 };
 export type SettingPreviewResult = {
   preview: ScopePreview;
@@ -245,7 +259,8 @@ export type SettingCommitRequest = SettingPreviewRequest & {
   previewRef: string;
 } & (
     | { action: "onlyHere"; value?: string }
-    | { action: "share" | "remove" | "follow"; value?: never }
+    | { action: "replace"; value: string }
+    | { action: "share" | "remove" | "follow" | "retire"; value?: never }
   );
 export type SettingStatusRequest = Pick<TargetedOperation, "operationId">;
 export type ConnectorRetire = OwnerAction & InstallationVersion;

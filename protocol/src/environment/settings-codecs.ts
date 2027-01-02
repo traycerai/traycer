@@ -11,7 +11,7 @@ import {
   revisionSchema as revision,
   targetedOperationSchema as operation,
 } from "./multi-environment";
-import { monthlyTotalsSchema } from "./operation-codecs";
+import { monthlyTotalsSchema, taskHomeSchema } from "./operation-codecs";
 import type * as Wire from "./environment-settings";
 export { monthlyTotalsSchema };
 
@@ -312,6 +312,19 @@ export const spendViewSchema = lazySchema(() =>
 const work = lazySchema(() =>
   z.strictObject({ workId: id, admissionId: id, stopEpisode: revision }),
 );
+export const workStartSchema = lazySchema(() =>
+  z.strictObject({
+    operation,
+    workId: id,
+    workerIncarnation: id,
+    binding: bindingSchema,
+    home: taskHomeSchema,
+    chatId: id,
+  }),
+) satisfies z.ZodType<Wire.WorkStart>;
+export const workFinishSchema = lazySchema(() =>
+  z.strictObject({ start: workStartSchema, stopEpisode: revision }),
+) satisfies z.ZodType<Wire.WorkFinish>;
 export const workStatusSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
     work.extend({
@@ -338,7 +351,14 @@ export const settingPreviewRequestSchema = lazySchema(() =>
   settingKey.extend({
     operation,
     scope: shareScopeSchema,
-    action: z.enum(["share", "onlyHere", "remove", "follow"]),
+    action: z.enum([
+      "share",
+      "onlyHere",
+      "remove",
+      "follow",
+      "replace",
+      "retire",
+    ]),
   }),
 ) satisfies z.ZodType<Wire.SettingPreviewRequest>;
 export const settingPreviewResultSchema = lazySchema(() =>
@@ -352,7 +372,12 @@ export const settingCommitRequestSchema = lazySchema(() =>
       value: z.string().optional(),
     }),
     settingPreviewRequestSchema.extend({
-      action: z.enum(["share", "remove", "follow"]),
+      action: z.literal("replace"),
+      previewRef: id,
+      value: z.string(),
+    }),
+    settingPreviewRequestSchema.extend({
+      action: z.enum(["share", "remove", "follow", "retire"]),
       previewRef: id,
     }),
   ]),
