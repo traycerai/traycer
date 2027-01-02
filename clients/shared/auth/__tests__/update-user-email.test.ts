@@ -40,7 +40,9 @@ describe("updateUserEmailViaHttp", () => {
   });
 
   it.each([
-    { status: 200, body: {}, kind: "ok" },
+    { status: 200, body: { success: true }, kind: "ok" },
+    { status: 200, body: { success: false }, kind: "network-error" },
+    { status: 200, body: {}, kind: "network-error" },
     {
       status: 401,
       body: { reason: "step_up_required" },
@@ -62,6 +64,20 @@ describe("updateUserEmailViaHttp", () => {
       await updateUserEmailViaHttp(AUTHN_BASE_URL, BEARER, CHANGE),
     ).toEqual({ kind });
   });
+
+  it.each([
+    { label: "an HTML page", body: "<html><body>Sign in</body></html>" },
+    { label: "an empty body", body: "" },
+  ])(
+    "answers network-error for a 200 that is $label, as a proxy sends",
+    async ({ body }) => {
+      fetchMock.mockResolvedValue(new Response(body, { status: 200 }));
+
+      expect(
+        await updateUserEmailViaHttp(AUTHN_BASE_URL, BEARER, CHANGE),
+      ).toEqual({ kind: "network-error" });
+    },
+  );
 
   it("answers network-error when nothing comes back", async () => {
     fetchMock.mockRejectedValue(new TypeError("offline"));

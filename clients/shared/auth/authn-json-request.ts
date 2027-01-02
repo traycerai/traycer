@@ -9,6 +9,16 @@ export interface AuthnJsonAnswer {
   readonly body: unknown;
 }
 
+/** Whether a body is authn's own `success: true`, which a proxy's page isn't. */
+export function saysSuccess(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "success" in body &&
+    body.success === true
+  );
+}
+
 /**
  * One signed-in request to authn, its body included, under one timeout; `null`
  * when nothing came back. The body is read before the abort is cleared: a

@@ -6388,22 +6388,54 @@ exit 1
       return { bridge, invoke, fetchMock, network, bearers };
     }
 
-    it.each([
-      { useStepUpCredential: true, bearer: "step-up-secret" },
-      { useStepUpCredential: false, bearer: "user-jwt" },
-    ])(
-      "changes the email with $bearer when asked for the credential: $useStepUpCredential",
-      async ({ useStepUpCredential, bearer }) => {
+    // The only channels that may send the held credential, with the arguments
+    // after the bearer that ask for it and, where one can, that do not.
+    const held: ReadonlyArray<{
+      readonly channel: string;
+      readonly asked: readonly unknown[];
+      readonly unasked: readonly unknown[] | null;
+    }> = [
+      {
+        channel: RunnerHostInvoke.revokeUserSession,
+        asked: ["family-1", true],
+        unasked: ["family-1", false],
+      },
+      {
+        channel: RunnerHostInvoke.updateUserEmail,
+        asked: [CHANGE, true],
+        unasked: [CHANGE, false],
+      },
+      {
+        channel: RunnerHostInvoke.revokeAllSessions,
+        asked: [],
+        unasked: null,
+      },
+    ];
+
+    it.each(held)(
+      "sends the held credential on $channel when asked",
+      async ({ channel, asked }) => {
         const { bridge, invoke, bearers } = await installHoldingStepUp();
 
-        await invoke(
-          RunnerHostInvoke.updateUserEmail,
-          "user-jwt",
-          CHANGE,
-          useStepUpCredential,
-        );
+        await invoke(channel, "user-jwt", ...asked);
 
-        expect(bearers()).toEqual([bearer]);
+        expect(bearers()).toEqual(["step-up-secret"]);
+        bridge.dispose();
+      },
+    );
+
+    it.each(
+      held.flatMap(({ channel, unasked }) =>
+        unasked === null ? [] : [{ channel, unasked }],
+      ),
+    )(
+      "sends the caller's bearer on $channel when not asked",
+      async ({ channel, unasked }) => {
+        const { bridge, invoke, bearers } = await installHoldingStepUp();
+
+        await invoke(channel, "user-jwt", ...unasked);
+
+        expect(bearers()).toEqual(["user-jwt"]);
         bridge.dispose();
       },
     );
@@ -6438,7 +6470,7 @@ exit 1
 
     const approval = { os: "linux", turnOnCount: 1, approvalNumber: 1 };
     const policy = { updatePolicy: "manual" };
-    // Every other handler that takes the caller's bearer first, with its other
+    // Every other channel that takes the caller's bearer first, with its other
     // arguments.
     const calls: ReadonlyArray<readonly [string, readonly unknown[]]> = [
       [RunnerHostInvoke.validateAuthTokenIdentity, ["validation-1"]],
@@ -6450,8 +6482,6 @@ exit 1
       [RunnerHostInvoke.mintTeamComputerInstallToken, ["env-1"]],
       [RunnerHostInvoke.readHostOwnership, ["host-1"]],
       [RunnerHostInvoke.listUserSessions, []],
-      [RunnerHostInvoke.revokeUserSession, ["family-1", false]],
-      [RunnerHostInvoke.updateUserEmail, [CHANGE, false]],
       [RunnerHostInvoke.claimWhatsNew, ["2.0"]],
       [
         RunnerHostInvoke.mintHostCredential,
@@ -6583,6 +6613,96 @@ exit 1
         bridge.dispose();
       },
     );
+
+    it("sends the sandbox list with the bearer in its request", async () => {
+      const { bridge, bearers } = await installHoldingStepUp();
+      const prepare = ipcMainState.handlers.get(
+        RunnerHostInvoke.prepareSandboxList,
+      );
+      const send = ipcMainState.handlers.get(RunnerHostInvoke.sendSandboxList);
+      if (prepare === undefined || send === undefined) {
+        throw new Error("sandbox list handlers missing");
+      }
+      // Both must come from one window: the prepared read is kept per sender.
+      const event = sender(0);
+      const prepared = (await prepare(event)) as { readonly id: number };
+
+      await send(event, prepared.id, {
+        bearer: "user-jwt",
+        read: "sandbox-page:user-action",
+        fallback: false,
+        timeoutMs: 5_000,
+        body: null,
+      });
+
+      expect(bearers()).toEqual(["user-jwt"]);
+      bridge.dispose();
+    });
+
+    // Channels that send no request with a bearer the page hands over. The
+    // token store and the host tokens send their own, and cannot read the held
+    // credential.
+    const withoutPageBearer: readonly string[] = [
+      RunnerHostInvoke.cancelAuthTokenValidation,
+      RunnerHostInvoke.verifyHostKey,
+      RunnerHostInvoke.authSessionGet,
+      RunnerHostInvoke.authSessionSet,
+      RunnerHostInvoke.authSessionRevoke,
+      RunnerHostInvoke.authSessionRestoreLocal,
+      RunnerHostInvoke.authTokenStoreGet,
+      RunnerHostInvoke.authTokenStoreGetSignInStorageLow,
+      RunnerHostInvoke.authTokenStoreSignIn,
+      RunnerHostInvoke.authTokenStoreRotate,
+      RunnerHostInvoke.authTokenStoreDelete,
+      RunnerHostInvoke.authTokenStoreDeleteIfToken,
+      RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+      RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+      RunnerHostInvoke.authTokenStoreMigrateLegacy,
+      RunnerHostInvoke.hostTokensObtain,
+      RunnerHostInvoke.hostTokensRenew,
+      RunnerHostInvoke.hostTokensAdopt,
+      RunnerHostInvoke.hostTokensForgetUser,
+      RunnerHostInvoke.hostTokensSnapshot,
+      RunnerHostInvoke.prepareSandboxList,
+      RunnerHostInvoke.finishSandboxList,
+      RunnerHostInvoke.setVoiceSessionLive,
+      RunnerHostInvoke.setVoiceSessionIndicator,
+      RunnerHostSync.hostTokensEra,
+      RunnerHostSync.hostTokensSignIn,
+      RunnerHostSync.hostTokensSignInEndsAt,
+    ];
+
+    it("lists every channel registerAuthIpc registers exactly once", async () => {
+      const { registerAuthIpc } = await import("../auth-ipc");
+      const mod = await import("../register-runner-ipc");
+      const bridge = new mod.RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+
+      // Without `install`, so that these are this registration's alone.
+      registerAuthIpc(bridge);
+
+      const listed = [
+        ...calls.map(([channel]) => channel),
+        RunnerHostInvoke.sendSandboxList,
+        ...held.map(({ channel }) => channel),
+        ...withoutPageBearer,
+      ];
+      expect(listed.sort()).toEqual(
+        [
+          ...ipcMainState.handlers.keys(),
+          ...ipcMainState.syncListeners.keys(),
+        ].sort(),
+      );
+      bridge.dispose();
+    });
   });
 
   it("awaits a terminal quit decision and defaults malformed payloads to userCancelled", async () => {

@@ -1,4 +1,4 @@
-import { requestAuthnJson } from "./authn-json-request";
+import { requestAuthnJson, saysSuccess } from "./authn-json-request";
 
 export type SendEmailCodeFetchResult =
   | { readonly kind: "sent" }
@@ -27,12 +27,7 @@ export async function sendEmailCodeViaHttp(
   if (answer === null) return { kind: "network-error" };
   const { status, body } = answer;
   if (status >= 200 && status < 300) {
-    return typeof body === "object" &&
-      body !== null &&
-      "success" in body &&
-      body.success === true
-      ? { kind: "sent" }
-      : { kind: "not-sent" };
+    return saysSuccess(body) ? { kind: "sent" } : { kind: "not-sent" };
   }
   switch (status) {
     case 400:

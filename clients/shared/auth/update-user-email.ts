@@ -1,4 +1,4 @@
-import { requestAuthnJson } from "./authn-json-request";
+import { requestAuthnJson, saysSuccess } from "./authn-json-request";
 
 /** The new address, and the code that was sent to it. */
 export interface UserEmailChange {
@@ -62,7 +62,9 @@ export async function updateUserEmailViaHttp(
   });
   if (answer === null) return { kind: "network-error" };
   const { status, body } = answer;
-  if (status >= 200 && status < 300) return { kind: "ok" };
+  if (status >= 200 && status < 300) {
+    return saysSuccess(body) ? { kind: "ok" } : { kind: "network-error" };
+  }
   switch (status) {
     case 400:
       return refusedChange(body);
