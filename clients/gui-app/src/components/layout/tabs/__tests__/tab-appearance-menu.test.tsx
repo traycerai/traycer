@@ -1071,8 +1071,31 @@ describe("tab appearance controls", () => {
 
       refetch.resolve(ownTask());
       await waitFor(() =>
-        expect(moveItem()?.getAttribute("aria-disabled")).not.toBe("true"),
+        expect(
+          screen
+            .getByRole("menuitem", { name: "Move to…" })
+            .getAttribute("aria-disabled"),
+        ).not.toBe("true"),
       );
+    });
+
+    it("is disabled on the strip's answer while the task's own lookup cannot run", () => {
+      moveHarness.computerReachable = false;
+      organizationState.organization = organizationFixture(accountView());
+      queryClient.setQueryData(
+        hostQueryKeys.epicTaskContexts("host-1", "user-1", [
+          "epic-a",
+          "epic-b",
+        ]),
+        ownTask(),
+      );
+      renderMenu();
+
+      expect(
+        screen
+          .getByRole("menuitem", { name: "Move to…" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
     });
 
     it("is withdrawn when looking the task up again fails", async () => {

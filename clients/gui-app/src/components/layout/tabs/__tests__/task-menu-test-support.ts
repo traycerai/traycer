@@ -44,9 +44,12 @@ export const NORTH: TaskMoveTeam = {
 export const moveHarness: {
   teams: TaskMoveTeams;
   available: boolean | null;
+  /** False, a task's lookup does not run, as with a sleeping computer. */
+  computerReachable: boolean;
 } = {
   teams: { targets: [], adminOf: new Set(), known: false },
   available: null,
+  computerReachable: true,
 };
 
 /** Two teams to move to, no Admin seat, and a server that allows the move. */
@@ -57,6 +60,7 @@ export function resetMoveHarness(): void {
     known: true,
   };
   moveHarness.available = true;
+  moveHarness.computerReachable = true;
 }
 
 /** `useEpicGetTaskContexts` over `load`, for a `vi.mock` of its module. */
@@ -76,7 +80,8 @@ export function taskContextsHookFrom(
           taskIds,
         ),
         queryFn: load,
-        enabled: options.enabled && userId !== null,
+        enabled:
+          options.enabled && userId !== null && moveHarness.computerReachable,
         retry: false,
       }),
     );

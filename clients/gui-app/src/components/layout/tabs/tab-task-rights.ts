@@ -62,8 +62,9 @@ export function useTabTaskRights(epicId: string): {
 /**
  * An open task as its History row would describe it, for a menu that offers
  * what the row's menu offers. `item` is `null` until a lookup answers, and for
- * a task History does not list. `current` is false while the task's own lookup
- * is on its way: what is held can name the owner from before a move.
+ * a task History does not list. `current` is false until the task's own lookup
+ * answers, and while it is on its way again: what is held can name the owner
+ * from before a move. With the computer asleep the lookup does not run.
  *
  * Read while a menu is open: a live session that lost its cloud copy is
  * checked at render, not subscribed to.
@@ -97,7 +98,10 @@ export function useOpenTaskHistoryItem(epicId: string): {
     userId,
     new Set(context.localHomed ? [epicId] : []),
   );
-  return { item: items.at(0) ?? null, current: !context.isFetching };
+  return {
+    item: items.at(0) ?? null,
+    current: !context.isPending && !context.isFetching,
+  };
 }
 
 /**
@@ -161,6 +165,7 @@ function useTabTaskContext(
       contexts.localHomedTaskIds.has(epicId) ||
       (answered === undefined && standInLocalHomed),
     error: contexts.error,
+    isPending: contexts.isPending,
     isFetching: contexts.isFetching,
   };
 }
