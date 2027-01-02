@@ -10,6 +10,8 @@ import type {
 import type {
   EnvironmentCreate,
   EnvironmentCreateDraft,
+  EnvironmentDelete,
+  EnvironmentRename,
   DiscoveryAction,
   EnvironmentAcceptRequest,
   EnvironmentInviteRequest,
@@ -105,12 +107,16 @@ function requireCurrent(
 }
 
 export type PeopleReadMethod =
+  | "scoped.directory.history"
+  | "scoped.environment.previewDelete"
   | "scoped.directory.discovery"
   | "scoped.environment.members"
   | "scoped.environment.invite"
   | "scoped.environment.accept"
   | "scoped.environment.request";
 export type PeopleCommand =
+  | { method: "scoped.environment.rename"; payload: EnvironmentRename }
+  | { method: "scoped.environment.delete"; payload: EnvironmentDelete }
   | { method: "scoped.environment.members"; payload: RosterConfirmation }
   | {
       method: "scoped.environment.request";

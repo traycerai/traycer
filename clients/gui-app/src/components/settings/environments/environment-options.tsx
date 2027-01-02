@@ -14,6 +14,7 @@ export function EnvironmentOptions(props: {
   readonly home: JoinedEnvironment;
   readonly onSettings: () => void;
   readonly onMembers: (() => void) | null;
+  readonly onDelete: (() => void) | null;
 }) {
   const { home } = props;
   return (
@@ -44,6 +45,16 @@ export function EnvironmentOptions(props: {
             <DropdownMenuLabel>
               {home.owner} must keep {home.name}.
             </DropdownMenuLabel>
+          </>
+        ) : null}
+        {props.onDelete &&
+        !home.isDefault &&
+        home.capabilities.includes("delete") ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={props.onDelete}>
+              Delete
+            </DropdownMenuItem>
           </>
         ) : null}
       </DropdownMenuContent>
