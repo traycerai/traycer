@@ -1,6 +1,7 @@
 import { authorizedHomes } from "@/components/environments/authorized-homes";
 import {
   canInstallComputer,
+  onlyPersonalDefault,
   computerMethod,
 } from "@/hooks/environment/computer-placement";
 import { scopedIdentity } from "@/hooks/environment/scoped-authn";
@@ -95,10 +96,11 @@ function useConnectionChoice() {
   }));
   const identity = scopedIdentity(metadata);
   const [selection, select] = useState<string | null>(null);
+  const defaultOnly = onlyPersonalDefault(identity);
   const homes =
     identity &&
     identity.userId === opening.userId &&
-    computerMethod(identity, "scoped.host.directory")
+    (defaultOnly || computerMethod(identity, "scoped.host.directory"))
       ? authorizedHomes(identity.directory, teams, identity.userId).filter(
           (home) => canInstallComputer(identity, home.id),
         )
@@ -108,7 +110,8 @@ function useConnectionChoice() {
       ? home.personal && home.isDefault
       : home.id === selection,
   );
-  const scoped = opening.scoped || directoryExpected;
+  const single = selection === null && target?.personal && defaultOnly;
+  const scoped = (opening.scoped || directoryExpected) && !single;
   return {
     scoped,
     target,

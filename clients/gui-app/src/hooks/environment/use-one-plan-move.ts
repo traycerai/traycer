@@ -331,7 +331,7 @@ export function useOnePlanMovePlanQuery(args: PlanRead) {
         };
         const sourceSnapshot = await snapshot();
         const liveActivity = async () => {
-          if (!address) return {};
+          if (!address || source === "stored") return {};
           const { binding } = address;
           if (
             !sourceSnapshot ||
@@ -605,13 +605,13 @@ async function confirmPlacement(
   address: ComputerAddress,
 ) {
   const { target, plan } = confirm.reading;
+  const live = target.sourceSnapshot !== null;
   if (
-    target.sourceSnapshot === null ||
-    target.activeTurns !== 0 ||
-    !currentComputerAddress(address, true) ||
+    (live && target.activeTurns !== 0) ||
+    !currentComputerAddress(address, live) ||
     !(await placementUnchanged(cloud, address)) ||
     !confirm.isCurrent() ||
-    !currentComputerAddress(address, true)
+    !currentComputerAddress(address, live)
   )
     return false;
   checkComputerPlan(address, target, plan);
@@ -663,7 +663,9 @@ export function useOnePlanMoveConfirmMutation(args: {
         if (!confirm.isCurrent() || !pressed.cloud.onOriginSignIn())
           return { kind: "stale" };
         const { plan, target, address } = confirm.reading;
-        const claim = !address && target.sourceSnapshot === null;
+        const claim =
+          target.direction === "team_to_local" &&
+          target.sourceSnapshot === null;
         if (
           address &&
           !(await confirmPlacement(pressed.cloud, confirm, address))

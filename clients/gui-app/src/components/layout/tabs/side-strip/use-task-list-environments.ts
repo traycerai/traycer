@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
+import { environmentLabel } from "@/components/environments/environment-view";
+import {
+  useContext,
+  useCallback,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -7,6 +15,7 @@ import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
+  TASK_LIST_PERSONAL_ID,
   computerGroupName,
   taskListEnvironments,
   type TaskListEnvironmentOption,
@@ -34,14 +43,25 @@ export interface TaskListEnvironmentsRead {
 
 export function useTaskListEnvironmentsRead(): TaskListEnvironmentsRead {
   const query = useEnvironmentListQuery(true);
-  const answered = query.data !== undefined;
+  const homes = useContext(TaskEnvironmentContext);
+  const answered = homes !== null || query.data !== undefined;
   const directory = query.data?.environments ?? EMPTY_DIRECTORY;
   const hostIds = useHostLocalTasksStore((state) => state.localGroupHostIds);
   const localHosts = useHostNames(hostIds);
-  const listed = useMemo(
-    () => taskListEnvironments(directory, localHosts),
-    [directory, localHosts],
-  );
+  const listed = useMemo(() => {
+    const options = taskListEnvironments(directory, localHosts);
+    if (!homes) return options;
+    const joined = homes.joined.map((home): TaskListEnvironmentOption => ({
+      id: home.personal && home.isDefault ? TASK_LIST_PERSONAL_ID : home.id,
+      directoryId: home.id,
+      label: environmentLabel(home),
+      homeKind: home.isDefault ? "default" : "named",
+      ownerId: home.ownerId,
+      hostId: null,
+      bucket: home.personal ? "personal" : "team",
+    }));
+    return [...joined, ...options.filter((row) => row.bucket === "local")];
+  }, [directory, localHosts, homes]);
   const environments = useConfirmedTeamsWhileLoading(listed, answered);
   return useMemo(() => ({ environments, answered }), [answered, environments]);
 }

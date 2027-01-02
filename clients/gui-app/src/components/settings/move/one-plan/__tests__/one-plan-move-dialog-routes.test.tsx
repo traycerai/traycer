@@ -1,8 +1,6 @@
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import type { DirectoryPage } from "@traycer/protocol/environment/directory";
-import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
-import { taskMoveSchema } from "@traycer/protocol/environment/operation-codecs";
 import { openEnvironmentComputerMove } from "@/stores/settings/one-plan-move-store";
 import {
   beginMove,
@@ -97,6 +95,7 @@ import {
   TEST_TEAM_B_ENV_ID,
   TEST_TEAM_B_ID,
   TEST_USER_ID,
+  namedComputerPage,
 } from "./one-plan-move-test-fixtures";
 import { reviewCells } from "./move-review-cells";
 
@@ -354,7 +353,7 @@ function readPlacement(
               generation: source.generation,
               hostId: TEST_HOST_ID,
               kind: "personal",
-              mode: "personal",
+              mode: source.owner.kind,
               boundEnvironmentId: id,
               registrationGen: named.registration(),
               sharingGeneration: 2,
@@ -599,6 +598,13 @@ function mountRoutesDialog(input: {
     });
   useAuthStore.setState({
     status: "signed-in",
+    shareableTeams: input.environments
+      .filter((row) => row.ownerKind === "organization")
+      .map((row) => ({
+        teamId: row.ownerId,
+        slug: row.label,
+        avatarUrl: null,
+      })),
     contextMetadata: {
       userId: TEST_USER_ID,
       username: TEST_USER_ID,
@@ -2075,73 +2081,114 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     );
   });
 
-  it("renders offline team_to_local with offline wipe note, ClaimRunningWork, commitNow: true, and zero host RPCs", async () => {
-    const teamA = makeEnvironmentDescriptor({
-      environmentId: TEST_TEAM_A_ENV_ID,
-      ownerId: TEST_TEAM_A_ID,
-      label: "Alpha",
-    });
-    const storedSource: MoveStoredTeamSource = {
-      environment: makeCloudSnapshot({
-        kind: "team",
-        environmentId: TEST_TEAM_A_ENV_ID,
+  it.each(["legacy", "viewer", "editor"] as const)(
+    "reclaims an offline team computer as %s with a stored claim and no host RPC",
+    async (role) => {
+      const page = namedComputerPage();
+      const owner = { kind: "team" as const, teamId: TEST_TEAM_A_ID };
+      const source: DirectoryPage["authorized"][number] = {
+        ...page.authorized[0],
+        owner,
+        name: "Production",
+        isDefault: false,
+        role,
+        audience: "chosen" as const,
+        capabilities: ["read", "useComputer"],
+      };
+      const environmentId =
+        role === "legacy" ? TEST_TEAM_A_ENV_ID : source.environmentId;
+      const teamA = makeEnvironmentDescriptor({
+        environmentId,
+        ownerId: TEST_TEAM_A_ID,
         label: "Alpha",
-        teamId: TEST_TEAM_A_ID,
-        items: [
-          {
-            kind: "variable",
-            key: "TEAM_ONLY",
-            os: "any",
-            value: { value: "team-val" },
-          },
-        ],
-      }),
-      hostOverrides: [],
-    };
+      });
+      const storedSource: MoveStoredTeamSource = {
+        environment: makeCloudSnapshot({
+          kind: "team",
+          environmentId,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+          items: [
+            {
+              kind: "variable",
+              key: "TEAM_ONLY",
+              os: "any",
+              value: { value: "team-val" },
+            },
+          ],
+        }),
+        hostOverrides: [],
+      };
 
-    const mounted = mountRoutesDialog({
-      snapshot: null,
-      destSnapshot: null,
-      storedSourceTeamSnapshot: storedSource,
-      environments: [personalDescriptor(1), teamA],
-      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
-      online: false,
-      handshook: false,
-      activeTurns: 0,
-    });
+      const mounted = mountRoutesDialog({
+        ...(role === "legacy"
+          ? {}
+          : {
+              named: {
+                page: {
+                  ...page,
+                  owners: [{ ...page.owners[0], owner, seatId: "seat" }],
+                  authorized: [source],
+                },
+                registration: () => 1,
+                executeMinor: 1,
+              },
+            }),
+        snapshot: null,
+        destSnapshot: null,
+        storedSourceTeamSnapshot: storedSource,
+        environments: [personalDescriptor(1), teamA],
+        registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+        online: false,
+        handshook: false,
+        activeTurns: 0,
+      });
 
-    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+      if (role === "legacy")
+        openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+      else {
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "team",
+          sourceEnvironmentId: environmentId,
+          to: null,
+        });
+        fireEvent.click(await screen.findByText("Local"));
+      }
 
-    const depart = await screen.findByTestId("one-plan-move-section-depart");
-    expect(within(depart).getByText("Removed from this computer")).toBeTruthy();
-    expect(screen.getByTestId("one-plan-move-offline-note").textContent).toBe(
-      `Removed when ${TEST_HOST_NAME} is next online`,
-    );
-    expect(screen.getByText("Running agents will stop.")).toBeTruthy();
-    expect(mounted.messengerCalls()).toEqual([]);
+      const depart = await screen.findByTestId("one-plan-move-section-depart");
+      expect(
+        within(depart).getByText("Removed from this computer"),
+      ).toBeTruthy();
+      expect(screen.getByTestId("one-plan-move-offline-note").textContent).toBe(
+        `Removed when ${TEST_HOST_NAME} is next online`,
+      );
+      expect(screen.getByText("Running agents will stop.")).toBeTruthy();
+      expect(mounted.messengerCalls()).toEqual([]);
 
-    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+      fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
 
-    expect(mounted.acceptances).toHaveLength(1);
-    expect(mounted.acceptances[0]).toMatchObject({
-      direction: "team_to_local",
-      sourceSnapshot: null,
-      commitNow: true,
-    });
-    expect(mounted.messengerCalls()).toEqual([]);
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "local",
-      hostId: TEST_HOST_ID,
-      hostName: TEST_HOST_NAME,
-    });
-    expect(
-      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
-    ).toBe(true);
-    expect(boundary.openedHostTargets).toEqual([
-      expect.objectContaining({ hostId: TEST_HOST_ID, tab: "overview" }),
-    ]);
-  });
+      expect(mounted.acceptances).toHaveLength(1);
+      expect(mounted.acceptances[0]).toMatchObject({
+        direction: "team_to_local",
+        sourceSnapshot: null,
+        commitNow: true,
+      });
+      expect(mounted.messengerCalls()).toEqual([]);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: TEST_HOST_ID,
+        hostName: TEST_HOST_NAME,
+      });
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(true);
+      expect(boundary.openedHostTargets).toEqual([
+        expect.objectContaining({ hostId: TEST_HOST_ID, tab: "overview" }),
+      ]);
+    },
+  );
 
   it("refreshes and uses placement re-read on offline team_to_local malformed 201 without valid acceptanceId", async () => {
     const teamA = makeEnvironmentDescriptor({
@@ -3175,49 +3222,6 @@ describe("computer placement resolution", () => {
     },
   );
 });
-
-function namedComputerPage(): DirectoryPage {
-  const { source, operation } = taskMoveSchema.parse(
-    JSON.parse(scopedBytes.move),
-  );
-  const owner = { kind: "personal" as const, userId: TEST_USER_ID };
-  const base = {
-    owner,
-    audience: "personal" as const,
-    role: "editor",
-    directoryRevision: source.directoryRevision,
-  };
-  return {
-    nextCursor: null,
-    owners: [
-      {
-        owner,
-        seatId: null,
-        total: 2,
-        capabilities: [],
-        directoryRevision: source.directoryRevision,
-      },
-    ],
-    authorized: [
-      {
-        ...source,
-        ...base,
-        name: "Default",
-        isDefault: true,
-        orderKey: "1",
-        capabilities: ["read", "moveComputerOut", "useComputer"],
-      },
-      {
-        ...operation.target,
-        ...base,
-        name: "Projects",
-        isDefault: false,
-        orderKey: "2",
-        capabilities: ["read", "moveComputerIn", "useComputer"],
-      },
-    ],
-  };
-}
 
 function mountNamedComputer(
   page: DirectoryPage,

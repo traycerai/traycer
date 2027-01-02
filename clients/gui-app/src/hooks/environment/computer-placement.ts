@@ -1,3 +1,4 @@
+import { authorizedHomes } from "@/components/environments/authorized-homes";
 import type { JoinedEnvironment } from "@/components/environments/environment-view";
 import { z } from "zod";
 import { SETTINGS_REFUSED_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
@@ -32,6 +33,61 @@ export const executionFloor = {
   version: { major: 1, minor: 1 },
 } as const;
 export { computerMethod };
+
+export function onlyPersonalDefault(identity: DirectoryIdentity | null) {
+  if (!identity || identity.directory.authorized.length !== 1) return false;
+  const [home] = identity.directory.authorized;
+  return (
+    home.isDefault &&
+    home.owner.kind === "personal" &&
+    home.owner.userId === identity.userId &&
+    home.capabilities.includes("read") &&
+    identity.directory.owners.some(
+      (row) =>
+        sameOwner(row.owner, home.owner) &&
+        row.directoryRevision === home.directoryRevision &&
+        row.total === 1,
+    )
+  );
+}
+
+export function useLocalMovePicker() {
+  const metadata = useAuthStore((state) =>
+    state.status === "signed-in" ? state.contextMetadata : null,
+  );
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const identity = scopedIdentity(metadata);
+  return (
+    !!identity &&
+    computerMethod(identity, "scoped.host.directory") &&
+    authorizedHomes(identity.directory, teams, identity.userId).some(
+      (home) =>
+        !(home.personal && home.isDefault) &&
+        home.capabilities.includes("moveComputerIn"),
+    )
+  );
+}
+
+// Only authn knows who gave this computer to the team in its current tenure.
+export function useTeamMoveSource(environmentId: string | null) {
+  const metadata = useAuthStore((state) =>
+    state.status === "signed-in" ? state.contextMetadata : null,
+  );
+  const identity = scopedIdentity(metadata);
+  if (!identity || !computerMethod(identity, "scoped.host.directory"))
+    return null;
+  const source = identity.directory.authorized.find(
+    (entry) => entry.environmentId === environmentId,
+  );
+  if (
+    !source ||
+    source.owner.kind !== "team" ||
+    !source.capabilities.includes("read") ||
+    !source.capabilities.includes("useComputer")
+  )
+    return null;
+  return source.environmentId;
+}
 
 export function canInstallComputer(identity: DirectoryIdentity, id: string) {
   const entry = identity.directory.authorized.find(
@@ -143,6 +199,24 @@ export function currentComputerAddress(
   return binding.mode === "team" && destination === null;
 }
 
+function matchesReview(
+  { binding, destination }: ComputerAddress,
+  target: OnePlanMoveTarget,
+  plan: OnePlanMovePlan,
+) {
+  if (!target.sourceSnapshot) {
+    return (
+      target.direction === "team_to_local" &&
+      binding.mode === "team" &&
+      destination === null &&
+      target.activeTurns === undefined
+    );
+  }
+  return (
+    !!plan.disclosure && plan.disclosure.stoppedChatCount === target.activeTurns
+  );
+}
+
 export function checkComputerPlan(
   address: ComputerAddress,
   target: OnePlanMoveTarget,
@@ -150,8 +224,7 @@ export function checkComputerPlan(
 ) {
   const { binding, destination } = address;
   if (
-    !plan.disclosure ||
-    plan.disclosure.stoppedChatCount !== target.activeTurns ||
+    !matchesReview(address, target, plan) ||
     plan.direction !== target.direction ||
     plan.targetTeamId !== target.targetTeamId ||
     plan.targetEnvironmentId !== (destination?.id ?? null) ||

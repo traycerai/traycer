@@ -312,7 +312,7 @@ export function ComputerDestinations<T>(props: {
             <ArrowRight className="size-4" aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1">
-            <DialogTitle>{`Move ${hostName} to…`}</DialogTitle>
+            <DialogTitle className="wrap-anywhere">{`Move ${hostName} to…`}</DialogTitle>
             <DialogDescription
               className={props.purpose ? "wrap-anywhere" : "sr-only"}
             >

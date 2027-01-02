@@ -1,7 +1,15 @@
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import {
+  taskCreateSchema,
+  spendSummarySchema,
+} from "@traycer/protocol/environment/operation-codecs";
+import { targetedOperationSchema } from "@traycer/protocol/environment/multi-environment";
 import { createServer, connect, type Socket } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { FakeRelayHost } from "../../../../../../clients/shared/host-transport/remote/__tests__/fake-relay-host";
@@ -64,6 +72,7 @@ if (
   !mode ||
   ![
     "remote-no-close",
+    "remote-scoped-denied",
     "remote-ping",
     "remote-connect",
     "remote-connect-stall",
@@ -87,6 +96,7 @@ const hostId = "55555555-5555-4555-8555-000000000001";
 const userId = "synthetic-user";
 const timestamp = "2024-01-01T00:00:00.000Z";
 const date = new Date(timestamp);
+const scoped = mode === "remote-scoped-denied";
 const relay = new FakeRelayHost();
 const releasedHostRefusal: FatalErrorDetails = {
   code: "UNAUTHORIZED",
@@ -124,7 +134,28 @@ relay.unaryResponseFor = ({ method }) => ({
         models: [],
         defaultModel: "model",
       },
-      "epic.create": { roomInfo: null, task: null, initialTurnStarted: false },
+      "epic.create": scoped
+        ? {
+            roomInfo: null,
+            task: null,
+            initialTurnStarted: false,
+            intent: {
+              intentId: "intent",
+              epicId: "task",
+              chatId: "chat",
+              messageId: "message",
+              revision: 1,
+              step: {
+                kind: "task-refused",
+                code: "denied",
+                message: "task-refused denied",
+                remedy: null,
+                reportable: false,
+                draftRecovery: null,
+              },
+            },
+          }
+        : { roomInfo: null, task: null, initialTurnStarted: false },
     }[method] ?? {},
   error: null,
 });
@@ -184,6 +215,60 @@ const userData = {
   payAsYouGoUsage: { allowPayAsYouGo: false },
 };
 
+const create = taskCreateSchema.parse(JSON.parse(scopedBytes.create));
+const execution = { ...create.execution, hostId };
+const target = create.operation.target;
+const production = {
+  ...directory.authorized[0],
+  ...target,
+  name: "Production",
+  orderKey: "b",
+  isDefault: false,
+  role: "editor",
+  capabilities: ["read", "createWork", "useComputer"],
+};
+const team = {
+  id: "team",
+  slug: "acme",
+  privacyMode: false,
+  avatarUrl: null,
+  createdAt: date,
+  updatedAt: date,
+};
+const scopedUser = {
+  ...userData,
+  actingAs: null,
+  teamSubscriptions: [
+    {
+      ...userData.userSubscription,
+      teamID: team.id,
+      team,
+      bundleSummary: { bundleTotal: 0, bundleRemaining: 0, bundleConsumed: 0 },
+      totalPlanCredits: 0,
+      hasActiveBundle: false,
+    },
+  ],
+  environments: {
+    personal: null,
+    teams: [
+      { teamId: team.id, environmentId: directory.authorized[0].environmentId },
+    ],
+    directory: {
+      nextCursor: null,
+      owners: [
+        { ...directory.owners[0], directoryRevision: target.directoryRevision },
+      ],
+      authorized: [
+        {
+          ...directory.authorized[0],
+          directoryRevision: target.directoryRevision,
+        },
+        production,
+      ],
+    },
+  },
+};
+
 let hostDirectoryReads = 0;
 let attachGrantRequests = 0;
 const credentialsLockPath = join(root, ".traycer/cli/dev/credentials.lock");
@@ -204,6 +289,61 @@ const server = Bun.serve({
       })
     )
       return;
+    if (scoped) {
+      if (url.pathname.includes("/user"))
+        return Response.json(scopedUser, {
+          headers: {
+            "x-traycer-user-record-version": "3.1",
+            "x-traycer-scoped-methods":
+              "scoped.directory.list@1.0, scoped.host.directory@1.0",
+          },
+        });
+      if (url.pathname === "/api/v3/hosts")
+        return Response.json({
+          hosts: [
+            { ...host, owner: { kind: "team", id: team.id, name: team.slug } },
+          ],
+        });
+      if (url.pathname === "/api/v3/hosts/placements")
+        return Response.json({ bindings: [execution] });
+      if (url.pathname === "/api/scoped-methods")
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "x-traycer-scoped-methods":
+              "scoped.work.createTarget@1.0, scoped.epic.create@1.0",
+          },
+        });
+      if (
+        url.pathname ===
+        "/api/environments/" + target.environmentId + "/send-preview"
+      ) {
+        const { operation } = z
+          .object({ operation: targetedOperationSchema })
+          .parse(await request.json());
+        const { spend } = spendSummarySchema.parse(
+          JSON.parse(scopedBytes.billing),
+        );
+        return Response.json({
+          operation,
+          selected: target,
+          implied: target,
+          execution,
+          hostName: host.displayName,
+          location: team.slug,
+          audience: production.audience,
+          readerCount: 5,
+          readers: "5 readers",
+          payerId: create.payerId,
+          payerName: team.slug,
+          quote: null,
+          totals: { ...spend, limit: null },
+          remaining: null,
+          expiresAtMs: Date.now() + 60_000,
+          confirmationRef: create.confirmationRef,
+        });
+      }
+    }
     if (url.pathname.includes("/user")) {
       return Response.json(userData, {
         headers: { "x-traycer-user-record-version": "2.0" },
@@ -625,6 +765,14 @@ const environment = {
 const args = [
   "task",
   "create",
+  ...(scoped
+    ? [
+        "--environment",
+        "acme / Production",
+        "--idempotency-key",
+        "scoped-request",
+      ]
+    : []),
   "--host",
   hostId,
   "--harness",
@@ -634,10 +782,19 @@ const args = [
   "--json",
   "--no-progress",
 ];
-const child = spawn(nodeBinary, [bundlePath, ...args], {
-  env: environment,
-  stdio: ["ignore", "pipe", "pipe"],
-});
+const child = spawn(
+  scoped ? "bun" : nodeBinary,
+  [
+    scoped
+      ? join(dirname(fileURLToPath(import.meta.url)), "../../../index.ts")
+      : bundlePath,
+    ...args,
+  ],
+  {
+    env: environment,
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
 const childSafetyTimer = setTimeout(
   () => child.kill("SIGKILL"),
   mode === "remote-connect-stall" ||
