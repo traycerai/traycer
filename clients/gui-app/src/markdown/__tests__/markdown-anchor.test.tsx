@@ -446,39 +446,42 @@ describe("MarkdownAnchor", () => {
     });
   });
 
-  it("parses a trailing line off a rooted file link", () => {
-    const host = createRunnerHost();
-    const openFileLink = vi.fn(() => true);
-    render(
-      <RunnerHostContext.Provider value={host}>
-        <MarkdownLinkContext.Provider
-          value={{ openFileLink, supersedePendingFileLink: () => undefined }}
-        >
-          <TraycerMarkdown
-            className={null}
-            proseSize="normal"
-            components={null}
-            remarkPlugins={null}
-            rehypePlugins={null}
-            quotable={false}
-            isStreaming={false}
+  it.each(["/a/b.ts:1177", "/a/b.ts#L1177", "/a/b.ts:1177-1180"])(
+    "opens the file at the line the link %s names",
+    (href) => {
+      const host = createRunnerHost();
+      const openFileLink = vi.fn(() => true);
+      render(
+        <RunnerHostContext.Provider value={host}>
+          <MarkdownLinkContext.Provider
+            value={{ openFileLink, supersedePendingFileLink: () => undefined }}
           >
-            {"[App](/a/b.ts:1177)"}
-          </TraycerMarkdown>
-        </MarkdownLinkContext.Provider>
-      </RunnerHostContext.Provider>,
-    );
+            <TraycerMarkdown
+              className={null}
+              proseSize="normal"
+              components={null}
+              remarkPlugins={null}
+              rehypePlugins={null}
+              quotable={false}
+              isStreaming={false}
+            >
+              {`[App](${href})`}
+            </TraycerMarkdown>
+          </MarkdownLinkContext.Provider>
+        </RunnerHostContext.Provider>,
+      );
 
-    fireEvent.click(screen.getByRole("link", { name: "App" }));
+      fireEvent.click(screen.getByRole("link", { name: "App" }));
 
-    expect(openFileLink).toHaveBeenCalledWith({
-      path: "/a/b.ts",
-      line: 1177,
-      col: null,
-      isDirectory: false,
-      mustExist: false,
-    });
-  });
+      expect(openFileLink).toHaveBeenCalledWith({
+        path: "/a/b.ts",
+        line: 1177,
+        col: null,
+        isDirectory: false,
+        mustExist: false,
+      });
+    },
+  );
 
   it("routes a Windows drive link through the surface policy end to end", () => {
     // Render through sanitization. An empty href would silently disable
@@ -953,6 +956,33 @@ describe("classifyHref", () => {
       line: 1177,
       col: 5,
     });
+  });
+
+  it.each([
+    ["src/auth.ts#L42", 42, null],
+    ["src/auth.ts#L42C5", 42, 5],
+    ["src/auth.ts#L42-L60", 42, null],
+    ["src/auth.ts#L42C5-L60C8", 42, 5],
+    ["src/auth.ts#L42-60", 42, null],
+    ["src/auth.ts:42-60", 42, null],
+    ["src/auth.ts:42:5-60:8", 42, 5],
+    ["src/auth.ts:42#usage", 42, null],
+    ["src/auth.ts#usage", null, null],
+    ["src/auth.ts#L0", null, null],
+    ["src/auth.ts#Lines", null, null],
+  ])("reads the line %s names", (href, line, col) => {
+    expect(classifyRenderedHref(href)).toEqual({
+      kind: "file",
+      path: "src/auth.ts",
+      line,
+      col,
+    });
+  });
+
+  it("reads a GitHub line off a Windows drive path and a file URL", () => {
+    const target = { kind: "file", path: "C:/x/f.ts", line: 42, col: null };
+    expect(classifyRenderedHref("C:/x/f.ts#L42-L60")).toEqual(target);
+    expect(classifyRenderedHref("file:///C:/x/f.ts#L42")).toEqual(target);
   });
 
   it("leaves a file path without a trailing location unchanged", () => {
