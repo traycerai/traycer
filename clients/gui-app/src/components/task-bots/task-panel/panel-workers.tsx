@@ -1,3 +1,4 @@
+import { SidebarArchiveActive } from "./task-rail-context";
 import type { WorkerCounts } from "./worker-branches";
 import "./worker-touch-targets.css";
 import { useWorkerIndex, useWorkerOrder } from "./use-worker-index";
@@ -13,6 +14,7 @@ import {
   useRef,
   useMemo,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
@@ -355,7 +357,9 @@ export function PanelWorkerProvider(props: {
   showArchived: boolean;
   children: ReactNode;
 }) {
-  const { epicId, tabId, sessionHostId, showArchived } = props;
+  const { epicId, tabId, sessionHostId } = props;
+  const pagedArchive = use(SidebarArchiveActive);
+  const showArchived = props.showArchived && !pagedArchive;
   const current = use(WorkerStatusContext);
   if (!current) throw new Error("Missing worker status");
   const { order } = current;
@@ -481,29 +485,15 @@ export function WorkerArrow({
         open={counts !== undefined && open}
         onOpenChange={setOpen}
       >
-        <button
-          type="button"
-          data-worker-arrow=""
-          data-own-hit-area=""
-          aria-label={`${fold.open ? "Hide" : "Show"} workers of ${title}`}
-          aria-expanded={fold.open}
-          aria-disabled={fold.held}
+        <WorkerFoldButton
+          title={title}
+          open={fold.open}
+          held={fold.held}
           aria-describedby={fallbackId}
-          className="relative z-1 inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onPointerDown={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          onTouchMove={(e) => e.stopPropagation()}
-          onAuxClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (fold.held) return;
+          toggle={(origin) => {
             if (!fold.open)
               request({
-                origin: e.currentTarget,
+                origin,
                 keys: [`worker:${fold.first}`],
                 focus: false,
                 arrow: null,
@@ -514,12 +504,7 @@ export function WorkerArrow({
               extra: null,
             });
           }}
-        >
-          <ChevronRight
-            size={12}
-            className={cn("shrink-0", fold.open && "rotate-90")}
-          />
-        </button>
+        />
       </TooltipWrapper>
       {fallbackId ? (
         <span className="sr-only" id={fallbackId}>
@@ -527,6 +512,50 @@ export function WorkerArrow({
         </span>
       ) : null}
     </>
+  );
+}
+
+export function WorkerFoldButton({
+  title,
+  open,
+  held = false,
+  toggle,
+  ...button
+}: ComponentProps<"button"> & {
+  readonly title: string;
+  readonly open: boolean;
+  readonly held?: boolean;
+  readonly toggle: (origin: HTMLButtonElement) => void;
+}): ReactNode {
+  return (
+    <button
+      {...button}
+      type="button"
+      data-worker-arrow=""
+      data-own-hit-area=""
+      aria-label={`${open ? "Hide" : "Show"} workers of ${title}`}
+      aria-expanded={open}
+      aria-disabled={held}
+      className="relative z-1 inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        button.onPointerDown?.(e);
+      }}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onAuxClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!held) toggle(e.currentTarget);
+        button.onClick?.(e);
+      }}
+    >
+      <ChevronRight size={12} className={cn("shrink-0", open && "rotate-90")} />
+    </button>
   );
 }
 

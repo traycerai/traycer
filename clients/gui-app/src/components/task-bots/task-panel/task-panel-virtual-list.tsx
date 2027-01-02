@@ -11,6 +11,13 @@ import { Button } from "@/components/ui/button";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
 import {
+  ArchivePageInterest,
+  ArchiveLoadingRow,
+  SidebarArchiveRows,
+  type SidebarArchivePlan,
+} from "./panel-archive-windows";
+import { SidebarArchiveActive } from "./task-rail-context";
+import {
   Component,
   useCallback,
   useEffect,
@@ -57,6 +64,13 @@ export interface PanelVirtualRow {
   readonly worker?: TaskChatRow;
   readonly key: string;
   readonly nodeId: string | null;
+  /** Record chat ID used by archive deduplication. Cloud-only rows omit it. */
+  readonly chatId?: string;
+  readonly archiveGroup?: SidebarArchivePlan;
+  readonly archivePage?: {
+    readonly plan: SidebarArchivePlan;
+    readonly offset: number;
+  };
   readonly estimate: number;
   readonly content: ReactNode;
 }
@@ -102,6 +116,12 @@ function measureRow(
   const size = stale
     ? Number.parseFloat(getComputedStyle(element).height)
     : (box?.blockSize ?? measureElement(element, entry, instance));
+  if (
+    size === 0 &&
+    element.hasAttribute("data-empty-row-can-collapse") &&
+    element.getClientRects().length > 0
+  )
+    return 0;
   return Number.isFinite(size) && size > 0
     ? size
     : (instance.measurementsCache.at(instance.indexFromElement(element))
@@ -310,7 +330,7 @@ function insertionIndex(indexes: readonly number[], target: number): number {
   return left;
 }
 
-export function TaskPanelVirtualList(props: {
+interface PanelVirtualListProps {
   readonly rows: readonly PanelVirtualRow[];
   readonly testId: string;
   readonly canFocusRow: (key: string, menuCounts: boolean) => boolean;
@@ -338,10 +358,21 @@ export function TaskPanelVirtualList(props: {
     readonly listId: string;
     readonly onLayout: (layout: BotOrderLayout) => void;
   };
-}): ReactNode {
+}
+
+export function TaskPanelVirtualList(props: PanelVirtualListProps): ReactNode {
+  return (
+    <SidebarArchiveRows rows={props.rows}>
+      {(rows) => <MeasuredTaskPanelList {...props} rows={rows} />}
+    </SidebarArchiveRows>
+  );
+}
+
+function MeasuredTaskPanelList(props: PanelVirtualListProps): ReactNode {
   "use no memo";
   const { rows, canFocusRow, regionRef, ordering } = props;
   const workers = use(ShowWorkersContext);
+  const archiveActive = use(SidebarArchiveActive);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
     (element: HTMLDivElement | null) => {
@@ -968,7 +999,7 @@ export function TaskPanelVirtualList(props: {
           >
             <span data-panel-font-probe="" className="block h-[1rem] w-0" />
           </span>
-          {workers || ordering !== null ? (
+          {[workers, archiveActive, ordering !== null].includes(true) ? (
             <WorkerListPosition
               mounted={mounted}
               lifting={lift !== null}
@@ -1180,6 +1211,10 @@ function VirtualPanelItem(props: {
       ref={bindShell}
       data-index={index}
       data-row-key={row.key}
+      data-empty-row-can-collapse={
+        row.estimate === 0 || row.archiveGroup ? "" : undefined
+      }
+      data-archive-chat={row.archivePage ? row.chatId : undefined}
       className={cn(
         "absolute left-0 w-full",
         lift?.rowKey === row.key && "z-5",
@@ -1205,7 +1240,11 @@ function VirtualPanelItem(props: {
       }}
     >
       <OverlayAnchorHoldContext.Provider value={hold}>
-        {row.content}
+        {row.archivePage ? <ArchivePageInterest {...row.archivePage} /> : null}
+        {row.content ??
+          (row.archivePage && row.estimate > 0 ? (
+            <ArchiveLoadingRow plan={row.archivePage.plan} />
+          ) : null)}
       </OverlayAnchorHoldContext.Provider>
     </div>
   );

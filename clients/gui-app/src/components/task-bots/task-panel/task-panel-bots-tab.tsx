@@ -1,4 +1,19 @@
-import { keptRoot, workerListed, workerUrgency } from "./worker-index";
+import {
+  keptRoot,
+  workerChildren,
+  workerListed,
+  workerUrgency,
+} from "./worker-index";
+import {
+  SidebarArchiveSource,
+  SidebarArchiveThreadTotal,
+  SidebarArchiveWorkerFold,
+  type SidebarArchivePlan,
+} from "./panel-archive-windows";
+import type {
+  ArchivedChatGroup,
+  ArchivedChatIdentity,
+} from "@traycer/protocol/host/epic/archived-chat-pages";
 import {
   KeptBotsContext,
   WorkerInventoryContext,
@@ -237,6 +252,7 @@ import {
 import {
   BotListStatusContext,
   BotsAheadContext,
+  SidebarArchiveActive,
   useBotListPresentation,
   TaskRailBotsContext,
   TaskBotsSearchDraftContext,
@@ -515,17 +531,22 @@ function BotsListContent(
   const rows = (
     <TaskBotsList {...list} archived={archived} showArchived={showArchived} />
   );
-  if (!kept) return rows;
   return (
-    <PanelWorkerProvider
-      epicId={props.epicId}
-      tabId={props.tabId}
-      sessionHostId={props.sessionHostId}
-      showArchived={showArchived}
-    >
-      {rows}
-      {pending && !archived.length ? <PanelLoadingRows /> : null}
-    </PanelWorkerProvider>
+    <SidebarArchiveSource epicId={props.epicId} showArchived={showArchived}>
+      {kept ? (
+        <PanelWorkerProvider
+          epicId={props.epicId}
+          tabId={props.tabId}
+          sessionHostId={props.sessionHostId}
+          showArchived={showArchived}
+        >
+          {rows}
+          {pending && !archived.length ? <PanelLoadingRows /> : null}
+        </PanelWorkerProvider>
+      ) : (
+        rows
+      )}
+    </SidebarArchiveSource>
   );
 }
 
@@ -619,6 +640,7 @@ function TaskBotsList(
   const filtered = filter.length > 0;
   useRevealAddedDraft(tabId, drafts, !filtered);
   const { showArchived, archived } = props;
+  const pagedArchive = use(SidebarArchiveActive);
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
@@ -669,10 +691,18 @@ function TaskBotsList(
     viewerId,
     threadFilter,
     showArchived,
+    pagedArchive,
     levels,
     ordering,
     linkedTitles,
   });
+  const keptArchived = useMemo(
+    () =>
+      pagedArchive
+        ? archived.filter((bot) => workers?.order.keptBots.has(bot.chat.id))
+        : archived,
+    [archived, pagedArchive, workers],
+  );
   const removed =
     (showArchived && complete) || archived.length > 0
       ? archivedBotSection({
@@ -681,7 +711,8 @@ function TaskBotsList(
           epicId,
           tabId,
           sessionHostId: props.sessionHostId,
-          archived,
+          archived: keptArchived,
+          pagedArchive,
           ordering,
           linkedTitles,
         })
@@ -756,6 +787,7 @@ function TaskBotsList(
         // Its bot's own key (`liveBotBlock`): the row is the same one.
         key: `bot:${bot.chatId}`,
         nodeId: bot.chatId,
+        chatId: bot.chatId,
         estimate: 48,
         content: <DraftBotRow epicId={epicId} bot={bot} />,
       })),
@@ -808,24 +840,67 @@ function TaskBotsList(
         !alreadyPlaced(item.id),
     );
   }, [bots.rows, chats, filter, filtered, workers]);
+  const archiveShelf = useMemo((): PanelVirtualRow | null => {
+    if (!pagedArchive) return null;
+    const place = { epicId, tabId, sessionHostId: props.sessionHostId };
+    const workerOrder = workers?.order;
+    return {
+      key: "heading:archived-window",
+      nodeId: null,
+      estimate: 0,
+      content: null,
+      archiveGroup: {
+        group: { kind: "bots" },
+        exclude: new Set(keptArchived.map(({ chat }) => chat.id)),
+        render: (chat) => (
+          <ArchivedBotRow
+            {...place}
+            bot={{ chat, threads: [] }}
+            threadCount={<SidebarArchiveThreadTotal chat={chat} />}
+          />
+        ),
+        childGroups: (row) => {
+          const parent = archiveIdentityOfPageRow(row);
+          const threads = archivedThreadPlan(
+            place,
+            { kind: "threads", parent },
+            undefined,
+            workerOrder,
+          );
+          return workerOrder
+            ? [
+                threads,
+                archivedWorkerPlan(place, parent, {
+                  order: workerOrder,
+                  depth: 1,
+                  inherited: true,
+                }),
+              ]
+            : [threads];
+        },
+      },
+    };
+  }, [epicId, keptArchived, pagedArchive, props.sessionHostId, tabId, workers]);
   const rows = useMemo(() => {
     if (!filtered)
       return [
         ...(empty ? [EMPTY_BOTS_ROW] : []),
         ...bots.rows,
         ...removed.rows,
+        ...(archiveShelf === null ? [] : [archiveShelf]),
       ];
     const matches = [
       ...bots.rows,
       ...hidden.map((item): PanelVirtualRow => ({
         key: `attention:${item.id}`,
         nodeId: item.id,
+        chatId: item.id,
         estimate: 34,
         content: <HiddenChatLink item={item} />,
       })),
     ];
     return complete && matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
-  }, [bots, empty, removed, hidden, filtered, complete]);
+  }, [archiveShelf, bots, empty, removed, hidden, filtered, complete]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
     const own = new Map(
@@ -1321,13 +1396,14 @@ function pushArchivedThreads(
     readonly afterLiveBot: boolean;
   },
 ): void {
-  const { bot, threads, afterLiveBot } = group;
+  const { threads, afterLiveBot } = group;
   threads.forEach((thread, index) => {
     const key = `archived-thread:${thread.id}`;
     section.focusChats.set(key, thread);
     section.rows.push({
       key,
       nodeId: null,
+      chatId: thread.id,
       estimate: 29,
       content: (
         <ThreadRowPlace
@@ -1343,7 +1419,6 @@ function pushArchivedThreads(
             epicId={place.epicId}
             tabId={place.tabId}
             sessionHostId={place.sessionHostId}
-            bot={bot}
             thread={thread}
             first={index === 0}
           />
@@ -1371,6 +1446,7 @@ function withShownThreads(
 }
 
 interface LiveBotInput extends RowPlace {
+  readonly pagedArchive: boolean;
   readonly filtered: boolean;
   readonly workers: PanelWorkers | null;
   readonly cloud: ThreadsOfOwnBots | null;
@@ -1429,6 +1505,7 @@ function liveBotSection(
     input.threadFilter,
     input.filtered,
     input.showArchived,
+    input.pagedArchive,
     input.levels,
     input.ordering,
     input.linkedTitles,
@@ -1508,7 +1585,8 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
     ordering,
     input.linkedTitles,
   );
-  const hasArchived = showArchived && archivedThreads.length > 0;
+  const hasArchived =
+    showArchived && !input.pagedArchive && archivedThreads.length > 0;
   const cloud =
     input.cloud
       ?.get(bot.chat.id)
@@ -1538,6 +1616,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
     rows.push({
       key: `bot:${bot.chat.id}`,
       nodeId: bot.chat.id,
+      chatId: bot.chat.id,
       estimate: 48,
       content: (
         <TaskBotFlatRow
@@ -1559,6 +1638,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       rows.push({
         key: `thread:${chat.id}`,
         nodeId: chat.id,
+        chatId: chat.id,
         estimate: 29,
         content: (
           <TaskBotFlatRow
@@ -1603,6 +1683,12 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
           ordering,
         }),
       );
+    appendArchivedThreadWindow(rows, {
+      place: input,
+      bot: bot.chat,
+      retained: [],
+      workerOrder: undefined,
+    });
   }
   return {
     rank:
@@ -1631,6 +1717,7 @@ type CloudOpener = (
 ) => void;
 
 interface OutlineBlock extends RowPlace {
+  readonly pagedArchive: boolean;
   readonly bot: TaskChatRow;
   readonly projection: WorkerProjection;
   readonly rows: PanelVirtualRow[];
@@ -1666,7 +1753,7 @@ function appendOutline(block: OutlineBlock) {
       id: thread.chat.id,
       thread: { kind: "live", thread },
     });
-  if (live && archivedThreads.length)
+  if (live && archivedThreads.length && !block.pagedArchive)
     entries.push({ kind: "divider", depth: 1 });
   for (const chat of archivedThreads)
     entries.push({
@@ -1695,6 +1782,7 @@ function appendOutline(block: OutlineBlock) {
     key,
     fold,
     nodeId: live ? bot.id : null,
+    chatId: bot.id,
     estimate: 48,
     content: live ? (
       <TaskBotFlatRow
@@ -1712,12 +1800,45 @@ function appendOutline(block: OutlineBlock) {
         epicId={epicId}
         sessionHostId={sessionHostId}
         bot={{ chat: bot, threads: archivedThreads }}
+        threadCount={
+          block.pagedArchive ? (
+            <SidebarArchiveThreadTotal chat={bot} />
+          ) : undefined
+        }
         fold={fold}
       />
     ),
   });
   const parents = new Map([[bot.id, key]]);
+  const archiveParents: { chat: TaskChatRow; depth: number }[] = [];
+  const endArchiveBranches = (depth: number) => {
+    for (
+      let branch = archiveParents.at(-1);
+      branch && branch.depth >= depth;
+      branch = archiveParents.at(-1)
+    ) {
+      archiveParents.pop();
+      const identity = archiveIdentity(branch.chat);
+      if (identity === null) continue;
+      rows.push({
+        key: `archive-window:workers:${branch.chat.id}`,
+        nodeId: null,
+        estimate: 0,
+        content: null,
+        archiveGroup: archivedWorkerPlan(place, identity, {
+          order: projection.order,
+          depth: Math.min(branch.depth + 1, block.levels),
+          inherited:
+            branch.chat.archivedAt !== null ||
+            projection.order.index.workers.get(branch.chat.id)?.archived ===
+              true,
+        }),
+      });
+    }
+  };
+  if (block.pagedArchive) archiveParents.push({ chat: bot, depth: 0 });
   lines.forEach((raw, i) => {
+    endArchiveBranches(raw.depth);
     const line = drawnAt(raw, block.levels);
     const first = i === 0;
     const last = i === lines.length - 1;
@@ -1749,6 +1870,7 @@ function appendOutline(block: OutlineBlock) {
     }
     if (line.kind === "worker") {
       const { chat } = line.worker;
+      if (block.pagedArchive) archiveParents.push({ chat, depth: raw.depth });
       const archived =
         line.worker.archived &&
         workerUrgency(line.worker, projection.order.states) === undefined;
@@ -1758,6 +1880,7 @@ function appendOutline(block: OutlineBlock) {
       rows.push({
         key: rowKey,
         nodeId: null,
+        chatId: chat.id,
         estimate: 29,
         worker: chat,
         fold: arrow,
@@ -1810,6 +1933,7 @@ function appendOutline(block: OutlineBlock) {
       return;
     }
     const chat = thread.kind === "live" ? thread.thread.chat : thread.chat;
+    if (block.pagedArchive) archiveParents.push({ chat, depth: raw.depth });
     const threadKey =
       thread.kind === "live"
         ? `thread:${chat.id}`
@@ -1833,7 +1957,6 @@ function appendOutline(block: OutlineBlock) {
         wrap(
           <ArchivedThreadRow
             {...place}
-            bot={bot}
             thread={chat}
             first={line.startsAtParent}
             fold={arrow}
@@ -1842,13 +1965,142 @@ function appendOutline(block: OutlineBlock) {
       );
     rows.push({
       key: threadKey,
+      chatId: chat.id,
       nodeId: thread.kind === "live" ? chat.id : null,
       estimate: 29,
       fold: arrow,
       content,
     });
   });
+  endArchiveBranches(1);
+  appendArchivedThreadWindow(rows, {
+    place: block,
+    bot,
+    retained: archivedThreads,
+    workerOrder: projection.order,
+  });
+  endArchiveBranches(0);
 }
+
+function appendArchivedThreadWindow(
+  rows: PanelVirtualRow[],
+  input: {
+    readonly place: RowPlace & { readonly pagedArchive: boolean };
+    readonly bot: TaskChatRow;
+    readonly retained: readonly TaskChatRow[];
+    readonly workerOrder: WorkerProjection["order"] | undefined;
+  },
+) {
+  const { place, bot, retained, workerOrder } = input;
+  const parent = archiveIdentity(bot);
+  if (!place.pagedArchive || parent === null) return;
+  rows.push({
+    key: `archive-window:threads:${bot.id}`,
+    nodeId: null,
+    estimate: 0,
+    content: null,
+    archiveGroup: archivedThreadPlan(
+      place,
+      { kind: "threads", parent },
+      new Set(retained.map((thread) => thread.id)),
+      workerOrder,
+    ),
+  });
+}
+
+function archiveIdentity(parent: TaskChatRow): ArchivedChatIdentity | null {
+  const { id, userId, hostId } = parent;
+  if (!id || !userId || !hostId || parent.pendingMove) return null;
+  return { chatId: id, ownerUserId: userId, originHostId: hostId };
+}
+
+function archiveIdentityOfPageRow({
+  chatId,
+  ownerUserId,
+  originHostId,
+}: ArchivedChatIdentity) {
+  return { chatId, ownerUserId, originHostId };
+}
+
+function archivedThreadPlan(
+  place: RowPlace,
+  group: ArchivedChatGroup,
+  exclude: ReadonlySet<string> | undefined,
+  workerOrder: WorkerProjection["order"] | undefined,
+): SidebarArchivePlan {
+  return {
+    group,
+    exclude,
+    render: (thread) => (
+      <ThreadRowPlace
+        line={{ depth: 1, startsAtParent: false, rails: [] }}
+        className="ms-5.5 me-1.5"
+      >
+        <ArchivedThreadRow
+          {...place}
+          thread={thread}
+          first={false}
+          windowedWorkers={workerOrder !== undefined}
+        />
+      </ThreadRowPlace>
+    ),
+    childGroups: (row) =>
+      workerOrder
+        ? [
+            archivedWorkerPlan(place, archiveIdentityOfPageRow(row), {
+              order: workerOrder,
+              depth: 2,
+              inherited: true,
+            }),
+          ]
+        : [],
+  };
+}
+
+function archivedWorkerPlan(
+  place: RowPlace,
+  parent: ArchivedChatIdentity,
+  options: {
+    readonly order: WorkerProjection["order"];
+    readonly depth: number;
+    readonly inherited: boolean;
+  },
+): SidebarArchivePlan {
+  const { order, depth, inherited } = options;
+  const children = workerChildren(order, parent.chatId, false, null);
+  const kept = children?.ids
+    .slice(0, children.total)
+    .filter((id) => order.index.workers.get(id)?.archived);
+  return {
+    group: { kind: "workers", parent },
+    exclude: kept?.length ? new Set(kept) : undefined,
+    depth,
+    inherited,
+    render: (chat) => (
+      <ThreadRowPlace
+        line={{ depth, startsAtParent: false, rails: [] }}
+        className="ms-5.5 me-1.5"
+      >
+        <div className={threadElbowClass(false)}>
+          <PanelWorkerRow
+            epicId={place.epicId}
+            chat={chat}
+            archived
+            fold={undefined}
+          />
+        </div>
+      </ThreadRowPlace>
+    ),
+    childGroups: (row) => [
+      archivedWorkerPlan(place, archiveIdentityOfPageRow(row), {
+        order,
+        depth: Math.min(2, depth + 1),
+        inherited: true,
+      }),
+    ],
+  };
+}
+
 /**
  * How many levels of a bot's thread tree the desktop list draws, the bot's own
  * threads being the first: a deeper thread is drawn at the last one, so its
@@ -1879,6 +2131,7 @@ function drawnAt<T extends ThreadLine>(row: T, levels: number): T {
 }
 
 interface ArchivedInput extends RowPlace {
+  readonly pagedArchive: boolean;
   readonly workers: PanelWorkers | null;
   readonly levels: number;
   readonly ordering: BotsOrdering;
@@ -1913,6 +2166,7 @@ function archivedBotBlock(
     rows.push({
       key: `archived:${bot.chat.id}`,
       nodeId: null,
+      chatId: bot.chat.id,
       estimate: 48,
       content: (
         <ArchivedBotRow
@@ -1943,6 +2197,7 @@ function archivedBotSection(
     input.levels,
     input.ordering,
     input.linkedTitles,
+    input.pagedArchive,
   ];
   return sharedSection(
     archivedSections,
@@ -1953,20 +2208,21 @@ function archivedBotSection(
         rows: [] as PanelVirtualRow[],
         focusChats: new Map<string, TaskChatRow>(),
       };
-      section.rows.push({
-        key: "heading:archived",
-        nodeId: null,
-        estimate: 28,
-        content: (
-          <PanelGroupHeading
-            label="Archived"
-            count={archived.length}
-            add={null}
-            end={null}
-          />
-        ),
-      });
-      if (archived.length === 0)
+      if (!input.pagedArchive)
+        section.rows.push({
+          key: "heading:archived",
+          nodeId: null,
+          estimate: 28,
+          content: (
+            <PanelGroupHeading
+              label="Archived"
+              count={archived.length}
+              add={null}
+              end={null}
+            />
+          ),
+        });
+      if (!input.pagedArchive && archived.length === 0)
         section.rows.push({
           key: "empty:archived",
           nodeId: null,
@@ -2093,6 +2349,7 @@ function ArchivedBotRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly bot: ArchivedTaskBot;
+  readonly threadCount?: ReactNode;
 }): ReactNode {
   const canOpen = usePanelCanOpen("title");
   const { epicId, sessionHostId, bot } = props;
@@ -2173,9 +2430,11 @@ function ArchivedBotRow(props: {
               </span>
             )}
           </ArchivedBotHeading>
-          <span className="truncate text-ui-xs text-muted-foreground">
-            {threads === 1 ? "1 thread" : `${String(threads)} threads`}
-          </span>
+          {props.threadCount ?? (
+            <span className="truncate text-ui-xs text-muted-foreground">
+              {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+            </span>
+          )}
         </div>
         <span className={drawn === null ? "contents" : BOT_CONTROL_PLACE_CLASS}>
           <SidebarRowMoreMenu
@@ -3145,10 +3404,10 @@ function TeammateBotThreadRow(props: {
  */
 function ArchivedThreadRow(props: {
   readonly fold?: WorkerFold | undefined;
+  readonly windowedWorkers?: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionHostId: string;
-  readonly bot: TaskChatRow;
   readonly thread: TaskChatRow;
   readonly first: boolean;
 }): ReactNode {
@@ -3241,7 +3500,17 @@ function ArchivedThreadRow(props: {
             shown={false}
           />
         ) : (
-          <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
+          <span
+            className={cn(
+              "min-w-0 flex-1 wrap-anywhere",
+              props.windowedWorkers && "flex items-center gap-1",
+            )}
+          >
+            {title}
+            {props.windowedWorkers ? (
+              <SidebarArchiveWorkerFold parent={thread} title={title} />
+            ) : null}
+          </span>
         )}
         <ThreadDescription id={workers ? watchId : undefined}>
           <NotificationWatch

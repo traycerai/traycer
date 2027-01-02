@@ -18,6 +18,10 @@ import {
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type {
+  ArchivedChatGroup,
+  ArchivedChatPageRow,
+} from "@traycer/protocol/host/epic/archived-chat-pages";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -73,6 +77,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   applyChatMigrationChange,
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -109,6 +114,10 @@ interface BotsPanelProbe {
   readonly ready: true;
   /** The task's saved archive view: "unarchived", "all" or "archived". */
   readonly archive: (view: "unarchived" | "all" | "archived") => void;
+  readonly releaseArchiveCounts: () => void;
+  readonly rename: (chatId: string, title: string) => void;
+  readonly setArchived: (chatId: string, archived: boolean) => void;
+  readonly archivePageSize: (offset: number) => number | null;
   readonly failed: (chatIds: ReadonlyArray<string>) => void;
   /** The task's "Reveal in Sidebar" for a chat. */
   readonly reveal: (chatId: string) => void;
@@ -141,7 +150,30 @@ function DragStartProbe(): null {
   return null;
 }
 
-useSettingsStore.getState().setTheme("dark");
+const archiveMode = new URLSearchParams(window.location.search).get(
+  "archiveWindows",
+);
+const archiveReview = archiveMode === "1";
+const archiveFixture = archiveReview || archiveMode === "legacy";
+const archiveNesting = new URLSearchParams(window.location.search).has(
+  "archiveNesting",
+);
+const keepArchiveBots = new URLSearchParams(window.location.search).has(
+  "keepArchiveBots",
+);
+const archiveThreadTail = new URLSearchParams(window.location.search).get(
+  "archiveThreadTail",
+);
+const archivePageSizes = new Map<number, number>();
+let delayedArchiveCounts: PromiseWithResolvers<void> | null = null;
+const heldArchiveCounts =
+  new URLSearchParams(window.location.search).get("holdArchiveCounts") === "1"
+    ? Promise.withResolvers<void>()
+    : null;
+const theme = new URLSearchParams(window.location.search).get("theme");
+useSettingsStore
+  .getState()
+  .setTheme(archiveFixture && theme === "light" ? "light" : "dark");
 const EPIC_ID = "bots-panel-epic";
 const HOST_ID = "bots-panel-host";
 const VIEWER_ID = "bots-panel-viewer";
@@ -159,7 +191,80 @@ recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 0 },
+  ...(archiveReview
+    ? { "epic.listArchivedChatRecords": { major: 1, minor: 0 } }
+    : {}),
 });
+
+function archiveRows(group: ArchivedChatGroup): ArchivedChatPageRow[] {
+  const kind = { bots: "bot", threads: "thread", workers: "worker" } as const;
+  const known = SESSION.store.getState().chats.byId;
+  return CHATS.flatMap((original): ArchivedChatPageRow[] => {
+    const row = chatRow(known, original.id) ?? original;
+    const archivedAt =
+      row.archivedAt ??
+      (group.kind === "workers"
+        ? chatRow(known, group.parent.chatId)?.archivedAt
+        : null);
+    if (archivedAt === null || archivedAt === undefined) return [];
+    if (group.kind === "bots" && row.chatKind !== "bot") return [];
+    if (
+      group.kind === "threads" &&
+      (row.chatKind !== "thread" || row.threadOf !== group.parent.chatId)
+    )
+      return [];
+    if (
+      group.kind === "workers" &&
+      (row.chatKind !== "agent" || row.parentId !== group.parent.chatId)
+    )
+      return [];
+    return [
+      {
+        kind: kind[group.kind],
+        chatId: row.id,
+        title: row.title,
+        ownerUserId: VIEWER_ID,
+        originHostId: HOST_ID,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        archivedAt,
+      },
+    ];
+  }).sort((left, right) => right.createdAt - left.createdAt);
+}
+
+const ARCHIVE_HANDLERS: MockHandlerMap<HostRpcRegistry> = archiveReview
+  ? {
+      "epic.listArchivedChatRecords": async (request) => {
+        // Show the placeholders a person sees when the peer is slow.
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 480));
+        if (request.kind === "counts") {
+          await heldArchiveCounts?.promise;
+          await delayedArchiveCounts?.promise;
+          return {
+            kind: "counts",
+            counts: request.groups.map((group) => ({
+              kind: "count",
+              group,
+              count: archiveRows(group).length,
+            })),
+          };
+        }
+        const rows = archiveRows(request.group);
+        const offset =
+          request.position.kind === "offset" ? request.position.offset : 0;
+        const page = rows.slice(offset, offset + request.limit);
+        archivePageSizes.set(offset, page.length);
+        return {
+          kind: "window",
+          group: request.group,
+          rows: page,
+          next: offset + request.limit < rows.length ? "next" : null,
+        };
+      },
+    }
+  : {};
+
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "epic.listCloudChats": () => ({ chats: [] }),
   "terminal.list": () => ({
@@ -277,12 +382,22 @@ const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-column-session",
   bearerToken: "tok-1",
-  handlers: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS },
+  handlers: {
+    ...TERMINAL_HANDLERS,
+    ...INDICATOR_HANDLERS,
+    ...ARCHIVE_HANDLERS,
+  },
 });
+const sessionHostId = SESSION_HOST_CLIENT.getActiveHostId();
+if (archiveReview && sessionHostId !== null) {
+  recordNegotiatedHostManifest(sessionHostId, {
+    "epic.listArchivedChatRecords": { major: 1, minor: 0 },
+  });
+}
 
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-column",
-  extra: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS },
+  extra: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS, ...ARCHIVE_HANDLERS },
 });
 
 function makeMeta(): EarlyMetaEpic {
@@ -386,7 +501,7 @@ function chat(input: {
     hostId: HOST_ID,
     // No owner user: the fixture lists no computers, so an owned row would
     // draw the offline lock of a chat whose computer is away.
-    userId: null,
+    userId: archiveFixture ? VIEWER_ID : null,
     pendingMove: input.pendingMove === true,
     chatKind: input.kind,
     threadOf:
@@ -656,6 +771,96 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
             )
           : BASE_CHATS),
         ...Object.values(nestedChats.byId),
+        ...(archiveFixture
+          ? [
+              ...Array.from(
+                { length: archiveThreadTail === null ? 320 : 73 },
+                (_, index) =>
+                  chat({
+                    id: `archive-review-thread-${index}`,
+                    title: `Release check ${String(index + 1).padStart(3, "0")}`,
+                    kind: "thread",
+                    parentId: "wp-release-bot",
+                    age: 20_000 + index,
+                    archived: archiveThreadTail !== "72" || index !== 72,
+                  }),
+              ),
+              chat({
+                id: "wp-old-release-check",
+                title: "Previous release checklist",
+                kind: "agent",
+                parentId: "wp-release-bot",
+                age: 18_000,
+                archived: true,
+              }),
+              ...(archiveNesting
+                ? [
+                    ...Array.from({ length: 80 }, (_, index) =>
+                      chat({
+                        id: `archive-review-bot-${index}`,
+                        title: `Older bot ${index + 1}`,
+                        kind: "bot",
+                        parentId: null,
+                        age: index + 1,
+                        archived: true,
+                      }),
+                    ),
+                    ...(keepArchiveBots
+                      ? Array.from({ length: 72 }, (_, index) =>
+                          chat({
+                            id: `archive-kept-worker-${index}`,
+                            title: `Active work ${index + 1}`,
+                            kind: "agent",
+                            parentId: `archive-review-bot-${index}`,
+                            age: index + 100,
+                          }),
+                        )
+                      : []),
+                    ...(keepArchiveBots
+                      ? [
+                          chat({
+                            id: "archive-kept-thread",
+                            title: "An earlier retained bot thread",
+                            kind: "thread",
+                            parentId: "archive-review-bot-71",
+                            age: 100,
+                            archived: true,
+                          }),
+                        ]
+                      : []),
+                    ...Array.from({ length: 120 }, (_, index) =>
+                      chat({
+                        id: `triage-archive-thread-${index}`,
+                        title:
+                          index === 119
+                            ? "Triage check 120 with a long conversation title that wraps across several lines"
+                            : `Triage check ${index + 1}`,
+                        kind: "thread",
+                        parentId: "wp-triage-bot",
+                        age: 25_000 + index,
+                        archived: true,
+                      }),
+                    ),
+                    chat({
+                      id: "triage-review-worker",
+                      title: "Prior triage summary",
+                      kind: "agent",
+                      parentId: "triage-archive-thread-119",
+                      age: 21_000,
+                    }),
+                  ]
+                : [
+                    chat({
+                      id: "triage-archive-thread",
+                      title: "Triage check",
+                      kind: "thread",
+                      parentId: "wp-triage-bot",
+                      age: 25_000,
+                      archived: true,
+                    }),
+                  ]),
+            ]
+          : []),
         ...(MANY_WORKER_COUNT > 0
           ? [
               chat({
@@ -721,7 +926,16 @@ const workingChatIds = LAST_ROOT_FOCUS
   ? []
   : ["wp-deps", "wp-api-ref", "wp-screens"];
 if (!LAST_ROOT_FOCUS && !ARCHIVED_PATH) workingChatIds.push("wp-changelog");
-const WORKING = new Set(workingChatIds);
+const WORKING = new Set(
+  keepArchiveBots
+    ? [
+        ...workingChatIds,
+        ...CHATS.map((chat) => chat.id).filter((id) =>
+          id.startsWith("archive-kept-worker-"),
+        ),
+      ]
+    : workingChatIds,
+);
 
 useAgentActivityStore.setState((state) => {
   const next = new Map(state.byHost);
@@ -910,8 +1124,11 @@ if (DEPTH)
     .getState()
     .openTileInTab(VIEW_TAB_ID, makeBotsDepthTileRef(EPIC_ID));
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
-if (!DRAWER)
-  useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
+if (!DRAWER) {
+  const sidebar = useLeftPanelStore.getState();
+  if (!sidebar.panelSectionCollapsedByPanelId.artifacts)
+    sidebar.togglePanelSectionCollapsed("artifacts");
+}
 
 const ARCHIVE_VIEWS: Readonly<
   Record<"unarchived" | "all" | "archived", ChatArchiveVisibility>
@@ -949,6 +1166,47 @@ export function Column(): ReactNode {
         useLeftPanelStore
           .getState()
           .setChatArchiveVisibility(EPIC_ID, ARCHIVE_VIEWS[view]);
+      },
+      releaseArchiveCounts: () => {
+        heldArchiveCounts?.resolve();
+        delayedArchiveCounts?.resolve();
+        delayedArchiveCounts = null;
+      },
+      setArchived: (chatId, archived) => {
+        const { chats } = SESSION.store.getState();
+        const chat = chatRow(chats.byId, chatId);
+        if (chat === null) return;
+        if (!archived) delayedArchiveCounts = Promise.withResolvers<void>();
+        SESSION.store.setState({
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [chatId]: { ...chat, archivedAt: archived ? NOW : null },
+            },
+          },
+        });
+        void queryClient.refetchQueries({
+          type: "active",
+          predicate: ({ queryKey }) =>
+            hostQueryKeys.matchesTaskMethodOnAnyHost(
+              queryKey,
+              "epic.listArchivedChatRecords",
+              EPIC_ID,
+            ),
+        });
+      },
+      archivePageSize: (offset) => archivePageSizes.get(offset) ?? null,
+      rename: (chatId, title) => {
+        const { chats } = SESSION.store.getState();
+        const chat = chatRow(chats.byId, chatId);
+        if (chat === null) return;
+        SESSION.store.setState({
+          chats: {
+            ...chats,
+            byId: { ...chats.byId, [chatId]: { ...chat, title } },
+          },
+        });
       },
       failed: (chatIds) => {
         failedChatIds = new Set(chatIds);

@@ -19,6 +19,10 @@ declare global {
     __botsPanelProbe?: {
       readonly ready: true;
       readonly archive: (view: "unarchived" | "all" | "archived") => void;
+      readonly releaseArchiveCounts: () => void;
+      readonly rename: (chatId: string, title: string) => void;
+      readonly setArchived: (chatId: string, archived: boolean) => void;
+      readonly archivePageSize: (offset: number) => number | null;
       readonly failed: (chatIds: ReadonlyArray<string>) => void;
       readonly reveal: (chatId: string) => void;
       readonly openedChatIds: () => ReadonlyArray<string>;
@@ -182,6 +186,408 @@ function scrollerOf(page: Page): Locator {
   return page
     .getByTestId("task-panel-bots")
     .locator("xpath=ancestor::*[contains(@class,'overflow-y-auto')][1]");
+}
+
+function liveRowPositions(page: Page) {
+  return page.getByTestId("task-panel-bots").evaluate((panel) => {
+    let archiveHeight = 0;
+    const origin = panel.getBoundingClientRect().top;
+    const rows: { key: string; top: number; left: number }[] = [];
+    for (const row of panel.querySelectorAll<HTMLElement>("[data-row-key]")) {
+      const key = row.dataset.rowKey ?? "";
+      const box = row.getBoundingClientRect();
+      if (row.hasAttribute("data-empty-row-can-collapse")) {
+        archiveHeight += box.height;
+        continue;
+      }
+      if (!/^(bot|worker|thread):/.test(key)) continue;
+      const body = row.querySelector("[data-chat-id], [data-sidebar-node-id]");
+      if (body === null) continue;
+      rows.push({
+        key,
+        top: Math.round(box.top - origin - archiveHeight),
+        left: Math.round(body.getBoundingClientRect().left),
+      });
+    }
+    return rows;
+  });
+}
+
+test("scrolls a long archive without unloading its archived bot or hiding its thread workers", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?archiveWindows=1&archiveNesting=1");
+  await setShowWorkers(page, true);
+  await setArchive(page, "all");
+  await page.getByRole("button", { name: "Archived 81", exact: true }).click();
+  const triage = page.getByRole("button", {
+    name: "Triage helper",
+    exact: true,
+  });
+  await expect(triage).toHaveCount(1);
+  const threads = page.getByRole("button", {
+    name: "120 archived threads",
+    exact: true,
+  });
+  await threads.click();
+  const firstThread = page.getByRole("button", {
+    name: /^Triage check 120 with a long conversation title/,
+  });
+  await expect(firstThread).toBeVisible();
+  await page
+    .getByRole("button", { name: /^Show workers of Triage check 120/ })
+    .click();
+  await expect(workerRowOf(page, "triage-review-worker")).toHaveCount(1);
+  await page
+    .getByRole("button", { name: /^Hide workers of Triage check 120/ })
+    .click();
+
+  const scroller = scrollerOf(page);
+  const before = await scroller.evaluate((element) => element.scrollTop);
+  const distance = (await boxOf(firstThread)).y - (await boxOf(scroller)).y;
+  await scroller.evaluate(
+    (element, offset) => {
+      element.scrollTop += offset;
+    },
+    distance + 70 * 29 - 40,
+  );
+  await expect(
+    page.getByRole("button", { name: "Triage check 50", exact: true }),
+  ).toBeInViewport();
+  await scroller.evaluate((element, offset) => {
+    element.scrollTop = offset;
+  }, before);
+  await expect(triage).toHaveCount(1);
+  await expect(threads).toHaveAttribute("aria-expanded", "true");
+});
+
+test("scrolls a long archive through its last slot in a tall panel", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1120 });
+  await open(page, "?archiveWindows=1&archiveThreadTail=1");
+  await setArchive(page, "all");
+  await page.getByRole("button", { name: "73 archived threads" }).click();
+  await expect(
+    page.getByRole("button", { name: "Release check 073", exact: true }),
+  ).toBeVisible();
+  await scrollerOf(page).evaluate((element) => {
+    element.scrollTop = element.scrollHeight - element.clientHeight;
+  });
+  await expect(
+    page.getByRole("button", { name: "Release check 001", exact: true }),
+  ).toBeInViewport();
+});
+
+test("scrolls a long archive through growth and an empty tail with its heading away", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?archiveWindows=1&archiveThreadTail=72");
+  await setArchive(page, "all");
+  const disclosure = page.getByRole("button", { name: "72 archived threads" });
+  await expect(disclosure).toBeVisible();
+  await disclosure.click();
+  await expect(
+    page.getByRole("button", { name: "Release check 072", exact: true }),
+  ).toBeVisible();
+  await page.getByTestId("bots-panel-main").click();
+
+  const scroller = scrollerOf(page);
+  const bottom = () =>
+    scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+  await bottom();
+  const last = page.getByRole("button", {
+    name: "Release check 001",
+    exact: true,
+  });
+  await expect(last).toBeInViewport();
+  await expect(disclosure).toHaveCount(0);
+
+  await page.evaluate(() =>
+    window.__botsPanelProbe?.setArchived("archive-review-thread-72", true),
+  );
+  await expect
+    .poll(async () => {
+      await bottom();
+      return page.evaluate(() => window.__botsPanelProbe?.archivePageSize(72));
+    })
+    .toBe(1);
+  await expect(last).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: "73 archived threads" }),
+  ).toHaveCount(0);
+
+  await page.evaluate(() =>
+    window.__botsPanelProbe?.setArchived("archive-review-thread-72", false),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__botsPanelProbe?.archivePageSize(72)),
+    )
+    .toBe(0);
+  await expect(
+    page.getByTestId("task-panel-archive-window-loading"),
+  ).toHaveCount(0);
+  await page.evaluate(() => window.__botsPanelProbe?.releaseArchiveCounts());
+  await expect(last).toBeInViewport();
+});
+
+test("archive windows in overscan do not move the visible live rows when refreshed", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await open(page, "?archiveWindows=1");
+  await setShowWorkers(page, true);
+  await setArchive(page, "all");
+  await page
+    .getByRole("button", { name: "1 archived worker", exact: true })
+    .first()
+    .click();
+  const archived = workerRowOf(page, "wp-old-glossary");
+  await expect(archived).toBeVisible();
+  const live = page.getByRole("button", {
+    name: "Release helper",
+    exact: true,
+  });
+  const scroller = scrollerOf(page);
+  const archivedBox = await boxOf(archived);
+  const offset =
+    archivedBox.y + archivedBox.height - (await boxOf(scroller)).y + 1;
+  await scroller.evaluate((element, distance) => {
+    element.scrollTop += distance;
+  }, offset);
+  await nextFrames(page, 6);
+
+  const before = await boxOf(live);
+  await expect(live).toBeInViewport();
+  const offscreen = await boxOf(archived);
+  expect(offscreen.y + offscreen.height).toBeLessThanOrEqual(
+    (await boxOf(scroller)).y,
+  );
+  await page.evaluate(() =>
+    window.__botsPanelProbe?.rename(
+      "wp-old-glossary",
+      "Earlier glossary import",
+    ),
+  );
+  await expect(archived).toHaveAccessibleName("Earlier glossary import");
+  await nextFrames(page, 6);
+  expect(Math.abs((await boxOf(live)).y - before.y)).toBeLessThan(1);
+});
+
+test("archive windows in the sidebar preserve raw offsets past retained bots", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page, "?archiveWindows=1&archiveNesting=1&keepArchiveBots=1");
+  await setShowWorkers(page, true);
+  await setArchive(page, "all");
+  const scroller = scrollerOf(page);
+  const moveToEnd = () =>
+    scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+  await moveToEnd();
+  const retained = page.locator(
+    '[data-testid="task-panel-archived-bot-row"][data-chat-id="archive-review-bot-71"]',
+  );
+  await expect(retained.getByText("1 thread", { exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "Archived 9", exact: true }).click();
+  await moveToEnd();
+  await expect(
+    page
+      .locator('[data-archive-chat^="archive-review-bot-"]')
+      .getByRole("button", {
+        name: /^Older bot /,
+      }),
+  ).toHaveCount(8);
+});
+
+test("closed archive groups preserve the legacy live row layout and scroll anchor", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?archiveWindows=legacy&theme=light");
+  await setShowWorkers(page, true);
+  await expect(workerRowOf(page, "wp-deps")).toBeVisible();
+  const legacy = await liveRowPositions(page);
+  expect(legacy.length).toBeGreaterThan(8);
+  await testInfo.attach("legacy-live-row-positions", {
+    body: JSON.stringify(legacy),
+    contentType: "application/json",
+  });
+  await page.getByTestId("bots-panel-main").click();
+  await park(page);
+  await page.screenshot({ path: testInfo.outputPath("legacy-live-rows.png") });
+
+  await open(page, "?archiveWindows=1&theme=light&holdArchiveCounts=1");
+  await setShowWorkers(page, true);
+  await setArchive(page, "all");
+  const threads = page.getByRole("button", { name: "320 archived threads" });
+  await expect(threads).toHaveCount(0);
+  await expect.poll(() => liveRowPositions(page)).toEqual(legacy);
+
+  const scroller = scrollerOf(page);
+  await page.setViewportSize({ width: 1280, height: 300 });
+  await nextFrames(page, 6);
+  await scroller.evaluate((element) => {
+    element.scrollTop = 200;
+  });
+  await nextFrames(page, 6);
+  const anchor = workerRowOf(page, "wp-deps");
+  const before = await boxOf(anchor);
+  const previousScroll = await scroller.evaluate(
+    (element) => element.scrollTop,
+  );
+  expect(previousScroll).toBeGreaterThan(0);
+  const pendingGroup = page.locator(
+    '[data-row-key="archive-window:workers:wp-docs-bot"]',
+  );
+  expect(
+    await pendingGroup.evaluate(
+      (element) => element.getBoundingClientRect().top,
+    ),
+  ).toBeLessThan((await boxOf(scroller)).y);
+  await page.evaluate(() => window.__botsPanelProbe?.releaseArchiveCounts());
+  await expect(threads).toHaveAttribute("aria-expanded", "false");
+  await nextFrames(page, 6);
+  expect(
+    await scroller.evaluate((element) => element.scrollTop),
+  ).toBeGreaterThan(previousScroll);
+  expect(Math.abs((await boxOf(anchor)).y - before.y)).toBeLessThan(1);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await nextFrames(page, 6);
+  await expect.poll(() => liveRowPositions(page)).toEqual(legacy);
+  await page.getByTestId("bots-panel-main").click();
+  await park(page);
+  await page.screenshot({ path: testInfo.outputPath("closed-live-rows.png") });
+});
+
+for (const view of [
+  { name: "desktop light", width: 1280, height: 800, query: "&theme=light" },
+  { name: "phone dark", width: 390, height: 844, query: "&drawer=1" },
+]) {
+  test(`archive windows in the ${view.name} Bots panel`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await open(page, `?archiveWindows=1${view.query}`);
+    await setArchive(page, "all");
+    const threads = page.getByRole("button", { name: "320 archived threads" });
+    const firstThread = page.getByRole("button", {
+      name: "Release check 320",
+      exact: true,
+    });
+    await expect(threads).toHaveAttribute("aria-expanded", "false");
+    await expect(firstThread).toHaveCount(0);
+    await park(page);
+    await page.screenshot({ path: testInfo.outputPath("threads-closed.png") });
+
+    await threads.click();
+    await expect(
+      page.getByTestId("task-panel-archive-window-loading").first(),
+    ).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("threads-loading.png") });
+    await expect(firstThread).toBeInViewport();
+    await expect(firstThread).toHaveCount(1);
+    await park(page);
+    await page.screenshot({ path: testInfo.outputPath("threads-open.png") });
+
+    const scroller = scrollerOf(page);
+    const previousTop = await scroller.evaluate((element) => {
+      const top = element.scrollTop;
+      element.scrollTop += 230 * 29;
+      return top;
+    });
+    const archivedWindowRows = page.locator(
+      '[data-archive-chat^="archive-review-thread-"]',
+    );
+    await expect
+      .poll(async () => {
+        const rows = await archivedWindowRows.evaluateAll((elements) =>
+          elements.map((element) => {
+            const id = element.getAttribute("data-archive-chat") ?? "";
+            const button = element.querySelector(
+              'button[data-testid="task-panel-archived-thread-row"]',
+            );
+            if (button === null) return null;
+            const box = button.getBoundingClientRect();
+            return { id, top: box.top, bottom: box.bottom };
+          }),
+        );
+        return rows.some(
+          (row) =>
+            row !== null &&
+            Number(row.id.split("-").at(-1)) < 120 &&
+            row.bottom > 0 &&
+            row.top < view.height,
+        );
+      })
+      .toBe(true);
+    expect(await archivedWindowRows.count()).toBeLessThanOrEqual(72);
+    await page.screenshot({ path: testInfo.outputPath("threads-scroll.png") });
+    await scroller.evaluate((element, top) => {
+      element.scrollTop = top;
+    }, previousTop);
+    await threads.click();
+    await setShowWorkers(page, true);
+    const releaseWorkers = page.getByRole("button", {
+      name: "2 archived workers",
+      exact: true,
+    });
+    expect((await boxOf(threads)).y).toBeLessThan(
+      (await boxOf(releaseWorkers)).y,
+    );
+
+    for (const [label, id, screenshot] of [
+      ["1 archived worker", "wp-old-glossary", "one-worker.png"],
+      ["2 archived workers", "wp-old-notes", "two-workers.png"],
+    ] as const) {
+      const group = page
+        .getByRole("button", { name: label, exact: true })
+        .first();
+      await expect(workerRowOf(page, id)).toHaveCount(0);
+      await group.click();
+      await expect(workerRowOf(page, id)).toHaveCount(1);
+      await workerRowOf(page, id).scrollIntoViewIfNeeded();
+      await park(page);
+      await page.screenshot({ path: testInfo.outputPath(screenshot) });
+      await group.click();
+    }
+
+    const bots = page.getByRole("button", { name: "Archived 1", exact: true });
+    await bots.click();
+    const triage = page.getByRole("button", {
+      name: "Triage helper",
+      exact: true,
+    });
+    await expect(triage).toHaveCount(1);
+    await triage.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await expect(triage).toBeInViewport({ ratio: 1 });
+    await expect(page.getByText("1 thread", { exact: true })).toBeVisible();
+    const triageThreads = page.getByRole("button", {
+      name: "1 archived thread",
+      exact: true,
+    });
+    const triageWorkers = page.locator(
+      '[data-row-key="archive-window:workers:wp-triage-bot:disclosure"]',
+    );
+    expect((await boxOf(triageThreads)).y).toBeLessThan(
+      (await boxOf(triageWorkers)).y,
+    );
+    await park(page);
+    await page.screenshot({ path: testInfo.outputPath("archived-bots.png") });
+  });
 }
 
 /** No worker of the task is drawn anywhere in the Bots panel. */
