@@ -64,6 +64,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
   moveChatKey,
+  type MoveFacts,
   buildMoveOverview as buildMoveFacts,
 } from "@/lib/task-move/task-move-facts";
 import {
@@ -518,6 +519,14 @@ function currentPreview(query: UseQueryResult<TaskMovePreviewRead>) {
   return answer;
 }
 
+function missingCopies(facts: MoveFacts) {
+  return new Map(
+    facts.trees
+      .filter((tree) => tree.offline?.disabledBy)
+      .map((tree) => [tree.root.chatId, tree.offline?.disabledBy]),
+  );
+}
+
 function usePreviewedFacts(
   inputs: MoveInputs,
   choices: MoveChoices,
@@ -528,9 +537,26 @@ function usePreviewedFacts(
   const candidate = pendingPersonal ? null : draft.draftPlan;
   const probe = useTaskMovePreviewQuery(taskId, candidate);
   const result = candidate ? currentPreview(probe) : undefined;
+  // A capped blocker list can reveal another unavailable copy each time
+  // we omit a tree. Carry these findings only until the next full check.
+  const [extra, setExtra] = useState<{
+    probe: TaskMovePreviewRead;
+    updatedAt: number;
+    missing: MoveInputs["unavailableCopies"];
+  } | null>(null);
   const checked =
     result?.kind === "preview"
-      ? buildMoveFacts({ ...inputs, preview: result.preview }, choices)
+      ? buildMoveFacts(
+          {
+            ...inputs,
+            preview: result.preview,
+            unavailableCopies:
+              extra?.probe === result && extra.updatedAt === probe.dataUpdatedAt
+                ? extra.missing
+                : undefined,
+          },
+          choices,
+        )
       : draft;
   // A preview that leaves a bot behind cannot tell us if its copy has
   // appeared. Keep checking the original selection as well as the actual plan.
@@ -541,7 +567,7 @@ function usePreviewedFacts(
     taskId,
     changed ? checked.draftPlan : null,
   );
-  if (!changed || probe.isError || probe.isFetching)
+  if (!result || !changed || probe.isFetching)
     return {
       draftPlan: candidate,
       previewQuery: probe,
@@ -549,22 +575,28 @@ function usePreviewedFacts(
       facts: checked,
     };
   const answer = currentPreview(final);
+  const unavailableCopies = missingCopies(checked);
   const facts =
     answer?.kind === "preview"
       ? buildMoveFacts(
-          {
-            ...inputs,
-            preview: answer.preview,
-            unavailableCopies: new Map(
-              checked.trees.map((tree) => [
-                tree.root.chatId,
-                tree.offline?.disabledBy,
-              ]),
-            ),
-          },
+          { ...inputs, preview: answer.preview, unavailableCopies },
           choices,
         )
       : checked;
+  if (
+    facts.trees.some(
+      ({ root, offline }) =>
+        offline?.answer === "leave" &&
+        offline.disabledBy &&
+        !unavailableCopies.has(root.chatId),
+    )
+  ) {
+    setExtra({
+      probe: result,
+      updatedAt: probe.dataUpdatedAt,
+      missing: missingCopies(facts),
+    });
+  }
   return { draftPlan: checked.draftPlan, previewQuery: final, answer, facts };
 }
 

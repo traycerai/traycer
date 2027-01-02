@@ -11,7 +11,7 @@ import {
 } from "@/lib/task-move/task-move-facts";
 import {
   listWords,
-  savedOn,
+  savedDate,
   dirty,
   staySummary,
   onlyViewerBots,
@@ -106,17 +106,7 @@ function blockedCopy(tree: MoveTree, facts: MoveFacts): string | null {
 }
 
 function goesSummary(facts: MoveFacts, moving: readonly MoveTree[]): ReactNode {
-  if (facts.selection?.count === 0)
-    return (
-      <>
-        Only the task and its artifacts
-        {onlyViewerBots(facts) && (
-          <span className="block text-ui-xs text-muted-foreground">
-            Every bot stays with you, private.
-          </span>
-        )}
-      </>
-    );
+  if (facts.selection?.count === 0) return "Only the task and its artifacts";
   const workers = moving.reduce((sum, t) => sum + t.members.length - 1, 0);
   const total = facts.selection
     ? ` (${(workers + moving.length).toLocaleString("en-US")} chats)`
@@ -129,6 +119,10 @@ function goesSummary(facts: MoveFacts, moving: readonly MoveTree[]): ReactNode {
     .filter(Boolean)
     .join(", ");
 }
+
+const copyGroup =
+  "grid gap-x-2.5 gap-y-1 @min-[31rem]:grid-cols-[7.5rem_minmax(0,1fr)]";
+const copyLabel = "text-[0.8125rem] font-semibold text-muted-foreground";
 
 function Goes(
   props: ReviewProps & {
@@ -162,42 +156,46 @@ function Goes(
         </>
       }
     >
-      {current.length > 0 && saved.length > 0 && (
-        <p className="font-medium">As they are now</p>
-      )}
       {current.length > 0 && (
-        <ul className="flex flex-wrap gap-x-3.5 gap-y-1.5">
-          {current.map((tree) => (
-            <li
-              key={botKey(tree)}
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              <BotName taskId={taskId} tree={tree} />
-              {tree.owner === "other" && (
-                <span className="text-ui-xs text-muted-foreground">
-                  Owned by {tree.ownerName ?? "another person"}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+        <div className={saved.length ? copyGroup : undefined}>
+          {saved.length > 0 && <p className={copyLabel}>As they are now</p>}
+          <ul className="flex flex-wrap gap-x-3.5 gap-y-1.5">
+            {current.map((tree) => (
+              <li
+                key={botKey(tree)}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <BotName taskId={taskId} tree={tree} />
+                {tree.owner === "other" && (
+                  <span className="text-ui-xs text-muted-foreground">
+                    Owned by {tree.ownerName ?? "another person"}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {saved.length > 0 && (
-        <div>
-          <p className="font-medium">Saved copies</p>
-          {saved.map((tree) => (
-            <div
-              key={botKey(tree)}
-              className="flex flex-wrap items-center gap-2"
-            >
-              <BotName tree={tree} taskId={taskId} />
-              <span className="text-ui-xs text-muted-foreground">
-                {tree.fate.kind === "saved" && savedOn(tree.fate.publishedAt)}
-                {tree.owner === "other" &&
-                  ` · Owned by ${tree.ownerName ?? "another person"}`}
-              </span>
-            </div>
-          ))}
+        <div className={copyGroup}>
+          <p className={copyLabel}>Saved copies</p>
+          <div className="space-y-1.5">
+            {saved.map((tree) => (
+              <div
+                key={botKey(tree)}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <BotName tree={tree} taskId={taskId} />
+                <span className="text-ui-xs text-muted-foreground">
+                  {tree.fate.kind === "saved" && tree.fate.publishedAt !== null
+                    ? "Saved " + savedDate(tree.fate.publishedAt)
+                    : "Saved copy"}
+                  {tree.owner === "other" &&
+                    ` · Owned by ${tree.ownerName ?? "another person"}`}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {here.map((tree) => {
@@ -223,7 +221,13 @@ function Goes(
           </p>
         );
       })}
-      {!moving.length && !here.length && <p>No bots move.</p>}
+      {!moving.length && !here.length && (
+        <p className="text-[0.8125rem] leading-4.5 text-muted-foreground">
+          {facts.selection?.count === 0 && onlyViewerBots(facts)
+            ? "Every bot stays with you, private."
+            : "No bots move."}
+        </p>
+      )}
       {facts.activeTurns.length > 0 && (
         <p>Active answers need to finish or be stopped.</p>
       )}
@@ -461,13 +465,13 @@ export function ReviewRows(
       (inMovePreview(t) || !blockedCopy(t, facts)),
   );
   const open =
+    facts.selection !== null ||
     (moving.length > 0 &&
-      (facts.selection !== null ||
-        facts.trees.some(
-          (tree) =>
-            tree.offline !== null ||
-            (tree.fate.kind === "stays" && tree.fate.reason === "choice"),
-        ))) ||
+      facts.trees.some(
+        (tree) =>
+          tree.offline !== null ||
+          (tree.fate.kind === "stays" && tree.fate.reason === "choice"),
+      )) ||
     (!props.setupOpen &&
       !available.length &&
       !staying.length &&

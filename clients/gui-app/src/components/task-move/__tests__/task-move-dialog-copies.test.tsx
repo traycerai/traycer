@@ -19,6 +19,7 @@ import {
 
 describe("task move review of saved copies", () => {
   it("distinguishes older saved copies from this year's copies", async () => {
+    const user = userEvent.setup();
     const year = new Date().getFullYear();
     harness.inputs = {
       ...INPUTS,
@@ -32,6 +33,12 @@ describe("task move review of saved copies", () => {
     mount();
     await screen.findByText(new RegExp(`Saved 5 May ${year - 1}`));
     expect(screen.getByText(/Saved 5 May, 11:30/)).toBeTruthy();
+    await user.click(
+      screen.getByRole("radio", { name: /Move the saved copies/ }),
+    );
+    await continueMove(user);
+    await screen.findByText("Saved copies");
+    expect(screen.getByText("Saved 5 May, 11:30")).toBeTruthy();
   });
 
   it("requires consent before moving a private source team bot from an offline computer", async () => {

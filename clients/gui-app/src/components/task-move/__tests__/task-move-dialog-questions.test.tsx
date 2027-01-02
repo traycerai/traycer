@@ -64,6 +64,78 @@ describe("task move questions", () => {
     );
   });
 
+  it.each([2, 3])(
+    "previews every forced stay when %i bots fill successive blocker lists",
+    async (count) => {
+      const user = userEvent.setup();
+      const preview = INPUTS.preview;
+      if (!preview) throw new Error("Expected preview");
+      const bots = INPUTS.chats
+        .slice(0, count)
+        .map((chat) => ({ ...chat, hostId: MINI }));
+      harness.inputs = { ...INPUTS, chats: bots };
+      const respond = harness.taskMove.getMockImplementation();
+      if (!respond) throw new Error("Expected handler");
+      const asked: string[][] = [];
+      harness.taskMove.mockImplementation((call) => {
+        if (call.op !== "preview") return respond(call);
+        const left = call.body.plan.leaveChatIds;
+        asked.push([...left]);
+        const missing = (harness.inputs?.chats ?? [])
+          .filter((chat) => !left.includes(chat.parentChatId ?? chat.chatId))
+          .slice(0, 1000);
+        return Promise.resolve({
+          kind: "preview",
+          preview: {
+            ...preview,
+            blockingChats: missing.map(({ chatId }) => ({
+              chatId,
+              reason: "no-synced-copy" as const,
+            })),
+          },
+        });
+      });
+      mount();
+      await screen.findAllByText(/No saved copy/);
+      await continueMove(user);
+      await waitFor(() =>
+        expect(screen.getByTestId("task-move-start")).toHaveProperty(
+          "disabled",
+          false,
+        ),
+      );
+      asked.length = 0;
+      harness.inputs = {
+        ...INPUTS,
+        chats: bots.flatMap((bot, i) =>
+          i === count - 1
+            ? [bot]
+            : [
+                bot,
+                ...LARGE_MOVE.chats.slice(1, 1000).map((worker) => ({
+                  ...worker,
+                  hostId: MINI,
+                  chatId: bot.chatId + worker.chatId,
+                  parentChatId: bot.chatId,
+                })),
+              ],
+        ),
+      };
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.previews(),
+        }),
+      );
+      const ids = bots.map(({ chatId }) => chatId);
+      await waitFor(() =>
+        expect(asked.slice(-count)).toEqual(
+          ids.map((_, i) => ids.slice(0, i + 1)),
+        ),
+      );
+      expect((await startMove(user)).leaveChatIds).toEqual(ids);
+    },
+  );
+
   it("checks for a newly available copy even after previewing a plan without it", async () => {
     const user = userEvent.setup();
     const preview = INPUTS.preview;

@@ -141,7 +141,7 @@ export function OfflineQuestion({
       )}
       <ul className="divide-y rounded-lg border">
         <li className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-foreground/3 px-3.5 py-2">
-          <span className="font-medium">
+          <span className="font-semibold">
             {count} on {name}
           </span>
           {!shared && available.length > 1 && (
@@ -173,8 +173,9 @@ export function OfflineQuestion({
           <li className="px-3.5 py-2">
             <Button
               type="button"
-              variant="ghost"
-              size="sm"
+              variant="link"
+              size="inline"
+              className="underline"
               onClick={() => setExpanded(true)}
             >
               Show {bots.length - 4} more
@@ -236,7 +237,7 @@ function GroupChoices({
         >
           <label htmlFor={id + "sync"} className={card}>
             <RadioGroupItem id={id + "sync"} value="sync" className="mt-0.5" />
-            <span className="font-medium">Move the saved copies</span>
+            <span className="font-semibold">Move the saved copies</span>
             <span className="col-start-2 space-y-1 text-[0.8125rem] leading-4.5 text-muted-foreground">
               <span className="block">
                 {team} gets their chats as last saved
@@ -251,7 +252,7 @@ function GroupChoices({
               value="leave"
               className="mt-0.5"
             />
-            <span className="font-medium">
+            <span className="font-semibold">
               Keep them with {other ? whom : "me"}
             </span>
             <span className="col-start-2 space-y-1 text-[0.8125rem] leading-4.5 text-muted-foreground">
@@ -334,7 +335,7 @@ function OfflineHeading({
       </h3>
       <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-foreground/3 p-3.5">
         <Laptop aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <p className="min-w-0 flex-1 basis-44 font-medium">
+        <p className="min-w-0 flex-1 basis-44 font-semibold">
           {other ? `Ask ${whom} to turn ${pronoun} on` : `Turn on ${name}`} to
           move everything as it is now
         </p>

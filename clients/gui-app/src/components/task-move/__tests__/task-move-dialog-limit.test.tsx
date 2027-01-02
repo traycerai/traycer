@@ -171,6 +171,11 @@ describe("task move chat limit", () => {
     expect(screen.getByRole("status").textContent).toContain("No bots go");
     await continueMove(user);
     await screen.findByText("No bots move");
+    const goes = screen.getByRole("button", { name: /Goes to Acme/ });
+    expect(goes.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen.getByText("Every bot stays with you, private.").closest("button"),
+    ).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /To set up/ })).toBeNull();
     const start = screen.getByRole("button", { name: /Move to Acme/ });
