@@ -93,6 +93,7 @@ export function InviteDialog(props: {
   readonly busy: boolean;
   /** Shown under the address while the form is open; it reads the seats itself. */
   readonly seatLine: ReactNode;
+  readonly renderDestinations?: (role: TeamRole) => ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   readonly onInvite: (input: {
     readonly email: string;
@@ -125,7 +126,7 @@ export function InviteDialog(props: {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
-        className="sm:max-w-lg"
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
         data-testid="members-invite-dialog"
       >
         <DialogHeader>
@@ -179,6 +180,7 @@ export function InviteDialog(props: {
                 {inviteRoleLine(phase.role)}
               </p>
             </div>
+            {props.renderDestinations?.(phase.role)}
           </div>
         ) : null}
         {phase.kind === "refused" ? (

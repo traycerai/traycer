@@ -1,3 +1,5 @@
+import { useOutsideEnvironments } from "./use-outside-environments";
+import type { Discovery } from "@traycer/protocol/environment/environment-operations";
 import { configurationForHome } from "./configuration-for-home";
 import { useMemo, type ReactNode } from "react";
 import type { JoinedEnvironment } from "@/components/environments/environment-view";
@@ -29,6 +31,9 @@ function supportsDirectory(identity: DirectoryIdentity) {
     negotiated(identity, "scoped.host.directory") ||
     negotiated(identity, "scoped.environment.counts") ||
     negotiated(identity, "scoped.environment.create") ||
+    negotiated(identity, "scoped.directory.discovery") ||
+    negotiated(identity, "scoped.environment.members") ||
+    negotiated(identity, "scoped.environment.accept") ||
     negotiated(identity, "scoped.directory.list")
   );
 }
@@ -44,6 +49,7 @@ function matchesPick(home: JoinedEnvironment, pick: EnvironmentPick) {
 
 function useNamedDirectory(
   identity: DirectoryIdentity | null,
+  outside: ReadonlyMap<string, readonly Discovery[]>,
 ): SettingsDirectory | null {
   const teams = useAuthStore((state) => state.shareableTeams);
   const homes = useMemo(
@@ -59,23 +65,46 @@ function useNamedDirectory(
     (state) => state.clearAfterSwitch,
   );
   if (!identity || !supportsDirectory(identity)) return null;
-  const selected = homes.find((home) => matchesPick(home, pick)) ?? null;
-  if (!selected && pick.kind !== "unresolved") return null;
+  const picked = homes.find((home) => matchesPick(home, pick)) ?? null;
+  if (!picked && pick.kind !== "unresolved") return null;
+  const withdrawn =
+    picked &&
+    !picked.personal &&
+    outside.get(picked.ownerId)?.find((row) => row.environmentId === picked.id);
+  const selected =
+    picked && withdrawn
+      ? {
+          ...picked,
+          name: withdrawn.name,
+          isDefault: false,
+          role: null,
+          capabilities: [],
+        }
+      : picked;
   const currentId = selected?.id;
   const groups: SettingsPickerProps["groups"] =
     identity.directory.owners.flatMap(({ owner, directoryRevision }) => {
       const personal = owner.kind === "personal";
       const id = personal ? owner.userId : owner.teamId;
+      const other = personal ? [] : (outside.get(id) ?? []);
+      const withdrawnIds = new Set(other.map((row) => row.environmentId));
       const choices = homes.filter(
-        (home) => home.ownerId === id && home.personal === personal,
+        (home) =>
+          home.ownerId === id &&
+          home.personal === personal &&
+          !withdrawnIds.has(home.id),
       );
-      if (!choices.length) return [];
+      const name =
+        choices.at(0)?.owner ?? teams.find((team) => team.teamId === id)?.slug;
+      if (!name || (!choices.length && !other.length)) return [];
       return [
-        { id, name: choices[0].owner, personal, choices, directoryRevision },
+        { id, name, personal, choices, outside: other, directoryRevision },
       ];
     });
   function onSelect(id: string): ConfigurationPick | null {
-    const home = homes.find((item) => item.id === id);
+    const home = groups
+      .flatMap((group) => group.choices)
+      .find((item) => item.id === id);
     // A local settings source can share the Personal Default placement.
     if (!home || currentId === id) return null;
     const target = configurationForHome(home);
@@ -91,13 +120,29 @@ export function NamedSettingsProvider({ children }: { children: ReactNode }) {
     state.status === "signed-in" ? state.contextMetadata : null,
   );
   const identity = useMemo(() => scopedIdentity(metadata), [metadata]);
-  const directory = useNamedDirectory(identity);
+  // A continuation arriving must not remount a settings form mid-edit.
+  if (!metadata) return children;
+  return (
+    <SignedInDirectory key={metadata.userId} identity={identity}>
+      {children}
+    </SignedInDirectory>
+  );
+}
+
+function SignedInDirectory({
+  children,
+  identity,
+}: {
+  children: ReactNode;
+  identity: DirectoryIdentity | null;
+}) {
+  const outside = useOutsideEnvironments(identity);
+  const directory = useNamedDirectory(identity, outside);
   const picker = directory?.selected
     ? { ...directory, selected: directory.selected }
     : null;
-  // A continuation arriving must not remount a settings form mid-edit.
   return (
-    <SettingsDirectoryContext key={metadata?.userId} value={directory}>
+    <SettingsDirectoryContext value={directory}>
       <SettingsPickerContext value={picker}>{children}</SettingsPickerContext>
     </SettingsDirectoryContext>
   );

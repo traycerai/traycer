@@ -13,7 +13,7 @@ export function InviteAcceptGrant(props: {
   readonly noticeText: string;
   readonly paidPlan: boolean;
   readonly accepting: boolean;
-  readonly onAccept: () => void;
+  readonly onAccept: (() => void) | null;
 }): ReactNode {
   return (
     <div className="flex flex-col gap-3" data-testid="invite-accept-grant">
@@ -26,8 +26,8 @@ export function InviteAcceptGrant(props: {
       </p>
       <Button
         type="button"
-        onClick={props.onAccept}
-        disabled={props.accepting}
+        onClick={props.onAccept ?? undefined}
+        disabled={props.accepting || !props.onAccept}
         data-testid="invite-accept"
       >
         {props.accepting ? (

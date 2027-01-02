@@ -16,6 +16,57 @@ import {
 import { useEnvironmentInvitationAcceptMutation } from "@/hooks/environment/use-environment-invitations";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
+import {
+  negotiated,
+  usePeopleIdentity,
+  useScopedPeople,
+} from "./people-service";
+import { TeamInvitation } from "./pending-environment-invitations";
+import { PeopleDialog, PeopleFailure } from "./people-dialog";
+
+type Props = {
+  readonly invitation: EnvironmentInvitation | null;
+  readonly onClose: () => void;
+  readonly onAccepted: () => void;
+};
+
+export function InviteAcceptDialog(props: Props): ReactNode {
+  const identity = usePeopleIdentity();
+  const scoped = useScopedPeople();
+  if (!scoped) return <InvitationReview {...props} allowLegacyAccept />;
+  if (
+    identity &&
+    !identity.actingEnvironmentId &&
+    !negotiated(identity, "scoped.environment.accept")
+  )
+    return <InvitationReview {...props} allowLegacyAccept={false} />;
+  if (!props.invitation) return null;
+  const slug = props.invitation.teamName;
+  if (!identity || identity.actingEnvironmentId)
+    return (
+      <PeopleDialog
+        title={inviteAcceptTitle(slug)}
+        description={slug}
+        onClose={props.onClose}
+      >
+        <PeopleFailure retry={null} />
+      </PeopleDialog>
+    );
+  return (
+    <TeamInvitation
+      key={JSON.stringify([
+        identity.userId,
+        identity.actingEnvironmentId,
+        slug,
+      ])}
+      identity={identity}
+      slug={slug}
+      onAccepted={props.onAccepted}
+      onClose={props.onClose}
+    />
+  );
+}
+
 /**
  * The Environment dropdown's `Review` on an invited team: the grant, the
  * seat line and Accept. Accepting joins the team and picks it, as the act of
@@ -23,12 +74,9 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
  * the membership still finishes. An invitation withdrawn meanwhile says so
  * instead.
  */
-export function InviteAcceptDialog(props: {
-  readonly invitation: EnvironmentInvitation | null;
-  readonly onClose: () => void;
-  /** The team is joined; the dialog has picked it if nothing was picked since. */
-  readonly onAccepted: () => void;
-}): ReactNode {
+function InvitationReview(
+  props: Props & { allowLegacyAccept: boolean },
+): ReactNode {
   const accept = useEnvironmentInvitationAcceptMutation();
   const [gone, setGone] = useState(false);
   const invitation = props.invitation;
@@ -38,7 +86,7 @@ export function InviteAcceptDialog(props: {
     props.onClose();
   };
   const submit = (): void => {
-    if (invitation === null) return;
+    if (!props.allowLegacyAccept || invitation === null) return;
     const { environmentId } = invitation;
     const act = useSettingsEnvironmentPickStore.getState().startFollow();
     accept.mutate(
@@ -71,6 +119,7 @@ export function InviteAcceptDialog(props: {
               {inviteAcceptTitle(invitation.teamName)}
             </DialogDescription>
           </DialogHeader>
+          {!props.allowLegacyAccept ? <PeopleFailure retry={null} /> : null}
           {gone ? (
             <p
               className="max-w-[72ch] text-ui-sm text-destructive"
@@ -85,7 +134,7 @@ export function InviteAcceptDialog(props: {
               noticeText={dataHandlingNoticeText()}
               paidPlan={invitation.paidPlan}
               accepting={accept.isPending}
-              onAccept={submit}
+              onAccept={props.allowLegacyAccept ? submit : null}
             />
           )}
         </DialogContent>
