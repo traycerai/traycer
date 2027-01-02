@@ -7,7 +7,10 @@ export const STEP_UP_CODE_LENGTH = 6;
  * challenge/verify round trip is identical - but the copy is what tells the
  * user WHY a code was suddenly demanded.
  */
-export type StepUpPromptPurpose = "session-revoke" | "global-revoke";
+export type StepUpPromptPurpose =
+  | "session-revoke"
+  | "global-revoke"
+  | "email-change";
 
 export interface StepUpPromptRequest {
   readonly id: number;
@@ -33,8 +36,8 @@ export function isStepUpCanceledError(error: unknown): boolean {
 
 /**
  * Raised when the person chose to sign in again instead of entering a code.
- * The sign-out is finished on the web Sessions page, so this attempt ends
- * without a failure to report.
+ * The action is finished on the website, so this attempt ends without a
+ * failure to report.
  */
 export class StepUpSignInAgainError extends Error {
   constructor() {

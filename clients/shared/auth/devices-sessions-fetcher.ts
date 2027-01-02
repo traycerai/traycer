@@ -78,12 +78,14 @@ export type MintHostCredentialFetchResult =
 
 export type StepUpChallengeFetchResult =
   | { readonly kind: "ok"; readonly response: StepUpChallengeResponse }
+  | { readonly kind: "too-many-requests" }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "network-error" };
 
 export type StepUpVerifyFetchResult =
   | { readonly kind: "ok"; readonly response: VerifyStepUpResponse }
   | { readonly kind: "invalid" }
+  | { readonly kind: "too-many-requests" }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "network-error" };
 
@@ -94,6 +96,7 @@ export type RetainedStepUpVerifyResponse = {
 export type RetainedStepUpVerifyFetchResult =
   | { readonly kind: "ok"; readonly response: RetainedStepUpVerifyResponse }
   | { readonly kind: "invalid" }
+  | { readonly kind: "too-many-requests" }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "network-error" };
 
@@ -441,6 +444,9 @@ export async function requestStepUpChallengeViaHttp(
   if (response.status === 401 || response.status === 403) {
     return { kind: "unauthorized" };
   }
+  if (response.status === 429) {
+    return { kind: "too-many-requests" };
+  }
   return finalizeResult(response, stepUpChallengeResponseSchema);
 }
 
@@ -467,6 +473,9 @@ export async function verifyStepUpChallengeViaHttp(
   }
   if (response.status === 401 || response.status === 403) {
     return { kind: "unauthorized" };
+  }
+  if (response.status === 429) {
+    return { kind: "too-many-requests" };
   }
   return finalizeResult(response, verifyStepUpResponseSchema);
 }

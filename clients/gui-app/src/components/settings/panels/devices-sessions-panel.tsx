@@ -29,6 +29,7 @@ import {
   useAuthRevokeUserSession,
 } from "@/hooks/auth/use-revoke-user-session-mutation";
 import { useAuthRevokeAllSessions } from "@/hooks/auth/use-revoke-all-sessions-mutation";
+import { useStepUpPrompt } from "@/hooks/auth/use-step-up-prompt";
 import { useAuthFetchUserSessions } from "@/hooks/auth/use-user-sessions-query";
 import {
   isStepUpRequiredError,
@@ -36,13 +37,7 @@ import {
   type StepUpCredential,
 } from "@/lib/auth/step-up-flow";
 import { StepUpChallengeDialog } from "@/components/auth/step-up-challenge-dialog";
-import {
-  actionErrorFromStepUpError,
-  StepUpCanceledError,
-  StepUpSignInAgainError,
-  type StepUpPromptPurpose,
-  type StepUpPromptRequest,
-} from "@/lib/auth/step-up-prompt";
+import { actionErrorFromStepUpError } from "@/lib/auth/step-up-prompt";
 import { dashboardUrl } from "@/lib/auth/platform-base-url";
 import { useHostBinding } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -218,23 +213,18 @@ function sessionIcon(session: UserSessionListItem): ReactNode {
 export function DevicesSessionsPanel() {
   const queryClient = useQueryClient();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
-  const hasSavedEmail = useAuthStore(
-    (s) => savedEmailOrNull(s.profile?.email) !== null,
-  );
+  const savedEmail = useAuthStore((s) => savedEmailOrNull(s.profile?.email));
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
   const binding = useHostBinding();
   const query = useAuthFetchUserSessions();
   const revokeAllSessions = useAuthRevokeAllSessions();
   const [actionError, setActionError] = useState<string | null>(null);
-  const [stepUpPrompt, setStepUpPrompt] = useState<StepUpPromptRequest | null>(
-    null,
-  );
+  const prompt = useStepUpPrompt();
   const [activeSessionFamilyId, setActiveSessionFamilyId] = useState<
     string | null
   >(null);
   const [confirming, setConfirming] = useState<SessionSignOut | null>(null);
-  const stepUpPromptIdRef = useRef(0);
   const stepUpCredentialRef = useRef<StepUpCredential | null>(null);
   const listed = query.data?.sessions;
   const sessions = useMemo(
@@ -248,46 +238,13 @@ export function DevicesSessionsPanel() {
   const actionBusy =
     activeSessionFamilyId !== null ||
     revokeAllSessions.isPending ||
-    stepUpPrompt !== null;
-
-  const requestStepUpCredential = useCallback(
-    (purpose: StepUpPromptPurpose): Promise<StepUpCredential> => {
-      const id = stepUpPromptIdRef.current + 1;
-      stepUpPromptIdRef.current = id;
-      return new Promise((resolve, reject) => {
-        setStepUpPrompt({ id, purpose, resolve, reject });
-      });
-    },
-    [],
-  );
-
-  const handleStepUpVerified = useCallback(
-    (credential: StepUpCredential) => {
-      if (stepUpPrompt === null) {
-        return;
-      }
-      stepUpPrompt.resolve(credential);
-      setStepUpPrompt(null);
-    },
-    [stepUpPrompt],
-  );
-
-  const handleStepUpCanceled = useCallback(() => {
-    if (stepUpPrompt === null) {
-      return;
-    }
-    stepUpPrompt.reject(new StepUpCanceledError());
-    setStepUpPrompt(null);
-  }, [stepUpPrompt]);
+    prompt.request !== null;
+  const askStepUp = prompt.ask;
 
   // No saved address, so no code: the web Sessions page takes it from here,
   // where the person signs in again and signs the session out.
-  const handleSignInAgain = useCallback(() => {
-    if (stepUpPrompt === null) {
-      return;
-    }
-    stepUpPrompt.reject(new StepUpSignInAgainError());
-    setStepUpPrompt(null);
+  const handleSignInAgain = (): void => {
+    prompt.leaveForWebsite();
     const sessionsUrl = dashboardUrl(runnerHost.signInUrl, "/_/sessions");
     // The browser didn't open: the address still gets the person there.
     openLink(sessionsUrl, "account", null).catch(() => {
@@ -295,7 +252,7 @@ export function DevicesSessionsPanel() {
         `Open ${sessionsUrl} in your browser to finish signing out.`,
       );
     });
-  }, [openLink, runnerHost.signInUrl, stepUpPrompt]);
+  };
 
   const handleRevokeSession = useCallback(
     async (
@@ -316,7 +273,7 @@ export function DevicesSessionsPanel() {
           setCredential: (credential) => {
             stepUpCredentialRef.current = credential;
           },
-          requestCredential: () => requestStepUpCredential("session-revoke"),
+          requestCredential: () => askStepUp("session-revoke"),
           action: (useStepUpCredential) =>
             mutation.mutateAsync({
               familyId: session.familyId,
@@ -336,7 +293,7 @@ export function DevicesSessionsPanel() {
         setActiveSessionFamilyId(null);
       }
     },
-    [activeSessionFamilyId, binding, queryClient, requestStepUpCredential],
+    [activeSessionFamilyId, binding, queryClient, askStepUp],
   );
 
   const handleSignOut = useCallback(
@@ -360,7 +317,7 @@ export function DevicesSessionsPanel() {
     setActionError(null);
     const revocation = binding.auth.prepareSessionRevocation(null);
     const revokeAll = async () => {
-      await requestStepUpCredential("global-revoke");
+      await askStepUp("global-revoke");
       return revokeAllSessions.mutateAsync(revocation.isCurrent);
     };
     try {
@@ -379,7 +336,7 @@ export function DevicesSessionsPanel() {
     } catch (error) {
       setActionError(actionErrorFromStepUpError(error));
     }
-  }, [binding, queryClient, requestStepUpCredential, revokeAllSessions]);
+  }, [binding, queryClient, askStepUp, revokeAllSessions]);
 
   return (
     <>
@@ -454,11 +411,11 @@ export function DevicesSessionsPanel() {
         />
       )}
       <StepUpChallengeDialog
-        request={stepUpPrompt}
-        hasSavedEmail={hasSavedEmail}
+        request={prompt.request}
+        savedEmail={savedEmail}
         mayStopSandboxes={mayStopSandboxes}
-        onVerified={handleStepUpVerified}
-        onCancel={handleStepUpCanceled}
+        onVerified={prompt.verified}
+        onCancel={prompt.cancel}
         onSignInAgain={handleSignInAgain}
       />
     </>

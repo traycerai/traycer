@@ -7796,6 +7796,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   server's word. **Ways to sign in** opens the website, which alone can add or
   remove one. That row and the deletion stay usable when the read fails.
 
+  **Change** opens the form in the Email row (`panels/profile-email.tsx`): a
+  code to the new address first, then `StepUpChallengeDialog`'s code to the
+  saved one, when the server asks who it is (`useAuthUpdateUserEmail`). The
+  address and its code stay in the form through that dialog, also when it is
+  closed. The dialog links to the website for a person who can't open the saved
+  inbox. Without a saved email no such code can be sent, so the row offers
+  **Add on website** and no form. The form is keyed by person, so the next one
+  on this window finds nothing typed.
+
   **Delete account** is the end of this page, in every build
   (`panels/profile-delete-account.tsx`). The `delete-account` id is retired into
   `profile`, and `/settings/delete-account` redirects there. App Store review

@@ -29,6 +29,8 @@ export const authMutationKeys = {
   revokeAllSessions: () => ["auth", "revokeAllSessions"] as const,
   claimCreditOffer: () => ["auth", "claimCreditOffer"] as const,
   openBillingPortal: () => ["auth", "openBillingPortal"] as const,
+  sendEmailCode: () => ["auth", "sendEmailCode"] as const,
+  updateUserEmail: () => ["auth", "updateUserEmail"] as const,
   requestStepUpChallenge: () => ["auth", "requestStepUpChallenge"] as const,
   verifyStepUpChallenge: () => ["auth", "verifyStepUpChallenge"] as const,
 };

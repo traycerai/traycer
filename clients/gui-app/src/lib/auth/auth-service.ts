@@ -184,6 +184,14 @@ import {
   type RemoveHostFetchResult,
 } from "@traycer-clients/shared/auth/remove-host";
 import {
+  sendEmailCodeViaHttp,
+  type SendEmailCodeFetchResult,
+} from "@traycer-clients/shared/auth/send-email-code";
+import type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "@traycer-clients/shared/auth/update-user-email";
+import {
   readReferralsViaHttp,
   type ReadReferralsFetchResult,
 } from "@traycer-clients/shared/auth/referrals";
@@ -5044,6 +5052,27 @@ export class AuthService
       return { kind: "unauthorized" };
     }
     return this.runnerHost.mintHostCredential(bearer, request);
+  }
+
+  /** Emails a code to a new address for `updateUserEmail`. */
+  async sendEmailCode(email: string): Promise<SendEmailCodeFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return sendEmailCodeViaHttp(this.runnerHost.authnBaseUrl, bearer, email);
+  }
+
+  /** Changes the account's email. `useStepUpCredential` as for a session. */
+  async updateUserEmail(
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.updateUserEmail(bearer, change, useStepUpCredential);
   }
 
   async requestStepUpChallenge(): Promise<StepUpChallengeFetchResult> {

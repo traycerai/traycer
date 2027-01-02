@@ -273,6 +273,24 @@ describe("devices/sessions authn fetcher", () => {
     expect(result.kind).toBe("invalid");
   });
 
+  it.each([
+    {
+      name: "the step-up challenge",
+      send: () => requestStepUpChallengeViaHttp(AUTHN, "jwt"),
+    },
+    {
+      name: "the step-up verify",
+      send: () => verifyStepUpChallengeViaHttp(AUTHN, "jwt", "123456"),
+    },
+  ])("maps a 429 on $name to too-many-requests", async ({ send }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(429, {})),
+    );
+
+    await expect(send()).resolves.toEqual({ kind: "too-many-requests" });
+  });
+
   it("fails closed on a contract-violating verify success body", async () => {
     vi.stubGlobal(
       "fetch",

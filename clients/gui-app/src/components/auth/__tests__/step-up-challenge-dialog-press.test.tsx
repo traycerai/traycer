@@ -53,7 +53,7 @@ function renderDialog(): void {
           resolve: () => undefined,
           reject: () => undefined,
         }}
-        hasSavedEmail
+        savedEmail="person@example.com"
         mayStopSandboxes={false}
         onVerified={() => undefined}
         onCancel={() => undefined}

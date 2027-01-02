@@ -30,9 +30,14 @@ import {
 } from "@/lib/auth/step-up-prompt";
 
 function dialogTitle(request: StepUpPromptRequest): string {
-  return request.purpose === "global-revoke"
-    ? "Verify sign out everywhere"
-    : "Verify session sign-out";
+  switch (request.purpose) {
+    case "global-revoke":
+      return "Verify sign out everywhere";
+    case "session-revoke":
+      return "Verify session sign-out";
+    case "email-change":
+      return "Confirm it's you";
+  }
 }
 
 function stopsSandboxesLine(
@@ -44,20 +49,30 @@ function stopsSandboxesLine(
     : null;
 }
 
-function sentCodeDescription(request: StepUpPromptRequest): string {
-  return request.purpose === "global-revoke"
-    ? "Enter the code sent to your email before signing out every session."
-    : "Enter the code sent to your email to continue signing out sessions.";
+function sentCodeDescription(
+  request: StepUpPromptRequest,
+  savedEmail: string,
+): string {
+  switch (request.purpose) {
+    case "global-revoke":
+      return "Enter the code sent to your email before signing out every session.";
+    case "session-revoke":
+      return "Enter the code sent to your email to continue signing out sessions.";
+    case "email-change":
+      // Two addresses are in play, so it says which one has this code.
+      return `Enter the code we sent to ${savedEmail} to change it.`;
+  }
 }
 
 /** A code is described as sent only once the request for it has succeeded. */
 function codeDescription(
   request: StepUpPromptRequest,
   challenge: ChallengeStatus,
+  savedEmail: string,
 ): string {
   switch (challenge) {
     case "sent":
-      return sentCodeDescription(request);
+      return sentCodeDescription(request, savedEmail);
     case "sending":
       return "Sending code";
     case "unsent":
@@ -67,8 +82,8 @@ function codeDescription(
 
 export function StepUpChallengeDialog(props: {
   readonly request: StepUpPromptRequest | null;
-  /** Without a saved address no code can be sent; the account signs in again. */
-  readonly hasSavedEmail: boolean;
+  /** Where the code goes. Without one the account signs in again. */
+  readonly savedEmail: string | null;
   /** Whether signing out everywhere has a sandbox to stop. */
   readonly mayStopSandboxes: boolean;
   readonly onVerified: (credential: StepUpCredential) => void;
@@ -79,7 +94,7 @@ export function StepUpChallengeDialog(props: {
     return null;
   }
   const alsoStops = stopsSandboxesLine(props.request, props.mayStopSandboxes);
-  if (!props.hasSavedEmail) {
+  if (props.savedEmail === null) {
     return (
       <StepUpSignInAgainDialog
         request={props.request}
@@ -93,9 +108,11 @@ export function StepUpChallengeDialog(props: {
     <StepUpChallengeDialogActive
       key={props.request.id}
       request={props.request}
+      savedEmail={props.savedEmail}
       alsoStops={alsoStops}
       onVerified={props.onVerified}
       onCancel={props.onCancel}
+      onSignInAgain={props.onSignInAgain}
     />
   );
 }
@@ -156,9 +173,11 @@ type ChallengeStatus = "sending" | "sent" | "unsent";
 
 function StepUpChallengeDialogActive(props: {
   readonly request: StepUpPromptRequest;
+  readonly savedEmail: string;
   readonly alsoStops: string | null;
   readonly onVerified: (credential: StepUpCredential) => void;
   readonly onCancel: () => void;
+  readonly onSignInAgain: () => void;
 }) {
   const requestChallenge = useAuthRequestStepUpChallenge();
   const [code, setCode] = useState("");
@@ -179,7 +198,11 @@ function StepUpChallengeDialogActive(props: {
   const mountedRef = useRef(true);
   const autoSentRef = useRef(false);
   const sendAttemptRef = useRef(0);
-  const description = codeDescription(props.request, challenge);
+  const description = codeDescription(
+    props.request,
+    challenge,
+    props.savedEmail,
+  );
 
   // Set on every effect RUN, not only at declaration: StrictMode's cleanup
   // between its two setups would otherwise leave this false for the life of
@@ -327,6 +350,22 @@ function StepUpChallengeDialogActive(props: {
                 {error}
               </p>
             )}
+            {/* People change their email mostly because they lost the old one,
+                and that is where this code goes. */}
+            {props.request.purpose === "email-change" ? (
+              <p className="text-ui-xs text-muted-foreground">
+                Can&apos;t open that inbox?{" "}
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline"
+                  disabled={busy}
+                  onClick={props.onSignInAgain}
+                >
+                  Change it on the website
+                </Button>
+              </p>
+            ) : null}
           </div>
 
           <DialogFooter>

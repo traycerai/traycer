@@ -14,6 +14,9 @@ import type {
 import { useHostBinding } from "@/lib/host";
 import { authMutationKeys } from "@/lib/query-keys";
 
+// The server counts these for everyone behind one network address.
+const TOO_MANY_REQUESTS = "Too many requests. Wait a moment and try again.";
+
 function unwrapStepUpChallengeResult(
   result: StepUpChallengeFetchResult,
 ): StepUpChallengeResponse {
@@ -22,6 +25,9 @@ function unwrapStepUpChallengeResult(
   }
   if (result.kind === "unauthorized") {
     throw new Error("Sign in again to verify this action.");
+  }
+  if (result.kind === "too-many-requests") {
+    throw new Error(TOO_MANY_REQUESTS);
   }
   throw new Error("Couldn't send a verification code. Try again.");
 }
@@ -37,6 +43,9 @@ function unwrapStepUpVerifyResult(
   }
   if (result.kind === "unauthorized") {
     throw new Error("Sign in again to verify this action.");
+  }
+  if (result.kind === "too-many-requests") {
+    throw new Error(TOO_MANY_REQUESTS);
   }
   throw new Error("Couldn't verify that code. Try again.");
 }

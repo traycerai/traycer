@@ -13,6 +13,7 @@ import {
   BillingCard,
   BillingCardLoading,
 } from "@/components/settings/panels/billing-card";
+import { ProfileEmail } from "@/components/settings/panels/profile-email";
 import { ProfileDeleteAccount } from "@/components/settings/panels/profile-delete-account";
 import { PROFILE } from "@/components/settings/panels/profile-settings.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
@@ -21,7 +22,7 @@ import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { dashboardUrl } from "@/lib/auth/platform-base-url";
-import { useOpenLink } from "@/lib/links/open-link";
+import { useOpenLink, type LinkClickEvent } from "@/lib/links/open-link";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   accountUserId,
@@ -43,6 +44,10 @@ export function ProfileSettingsPanel(): ReactNode {
   const unread = query.isError || query.data === null || unverified;
   const failed = unread && !query.isFetching;
   const retry = (): void => void query.refetch();
+  const { signInUrl } = useRunnerHost();
+  const openLink = useOpenLink();
+  const openWebsite = (event: LinkClickEvent | null): void =>
+    void openLink(dashboardUrl(signInUrl, "/settings"), "account", event);
   return (
     <SettingsPanelShell
       title={PROFILE.page.label}
@@ -76,10 +81,12 @@ export function ProfileSettingsPanel(): ReactNode {
           >
             {person === undefined ? null : (
               <ProfileEmail
+                key={person.id}
                 email={savedEmailOrNull(person.email ?? undefined)}
+                onOpenWebsite={openWebsite}
               />
             )}
-            <ProfileSignIn />
+            <ProfileSignIn onOpenWebsite={openWebsite} />
           </SettingsGroup>
           <ProfileDeleteAccount
             email={savedEmailOrNull(person?.email ?? undefined)}
@@ -147,25 +154,9 @@ function ProfilePerson(props: {
   );
 }
 
-function ProfileEmail(props: { readonly email: string | null }): ReactNode {
-  const { email } = props;
-  const row = PROFILE.definitions.email;
-  return (
-    <SettingsRow
-      row={row}
-      dataTestId="profile-email"
-      control={
-        <span className="text-ui-sm wrap-anywhere text-foreground">
-          {email ?? "No email"}
-        </span>
-      }
-    />
-  );
-}
-
-function ProfileSignIn(): ReactNode {
-  const { signInUrl } = useRunnerHost();
-  const openLink = useOpenLink();
+function ProfileSignIn(props: {
+  readonly onOpenWebsite: (event: LinkClickEvent) => void;
+}): ReactNode {
   return (
     <SettingsRow
       row={PROFILE.definitions.signIn}
@@ -175,13 +166,7 @@ function ProfileSignIn(): ReactNode {
           type="button"
           variant="outline"
           size="sm"
-          onClick={(event) =>
-            void openLink(
-              dashboardUrl(signInUrl, "/settings"),
-              "account",
-              event,
-            )
-          }
+          onClick={props.onOpenWebsite}
         >
           Open website
           <ExternalLink aria-hidden />

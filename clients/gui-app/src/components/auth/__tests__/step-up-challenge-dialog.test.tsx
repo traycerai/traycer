@@ -60,7 +60,7 @@ const MOUNT_MODES = [
 
 interface DialogOptions {
   readonly onVerified: (credential: StepUpCredential) => void;
-  readonly hasSavedEmail: boolean;
+  readonly savedEmail: string | null;
   readonly purpose: StepUpPromptPurpose;
   readonly onSignInAgain: () => void;
 }
@@ -71,7 +71,7 @@ function renderDialog(
 ) {
   const options: DialogOptions = {
     onVerified: () => undefined,
-    hasSavedEmail: true,
+    savedEmail: "person@example.com",
     purpose: "session-revoke",
     onSignInAgain: () => undefined,
     ...overrides,
@@ -84,7 +84,7 @@ function renderDialog(
       <QueryClientProvider client={queryClient}>
         <StepUpChallengeDialog
           request={prompt(options.purpose)}
-          hasSavedEmail={options.hasSavedEmail}
+          savedEmail={options.savedEmail}
           mayStopSandboxes={false}
           onVerified={options.onVerified}
           onCancel={() => undefined}
@@ -234,6 +234,61 @@ describe("<StepUpChallengeDialog /> code copy", () => {
   });
 });
 
+describe("<StepUpChallengeDialog /> for an email change", () => {
+  it("names the saved address once the code is sent, and offers the website", async () => {
+    const onSignInAgain = vi.fn();
+    renderDialog(Fragment, { purpose: "email-change", onSignInAgain });
+
+    screen.getByRole("dialog", { name: "Confirm it's you" });
+    await screen.findByText(
+      "Enter the code we sent to person@example.com to change it.",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change it on the website" }),
+    );
+
+    expect(onSignInAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<StepUpPromptPurpose>(["session-revoke", "global-revoke"])(
+    "offers no website change for %s",
+    async (purpose) => {
+      renderDialog(Fragment, { purpose });
+
+      await screen.findByText("Check your email for the verification code.");
+      expect(
+        screen.queryByRole("button", { name: "Change it on the website" }),
+      ).toBeNull();
+    },
+  );
+});
+
+describe("<StepUpChallengeDialog /> when the server counts too many requests", () => {
+  const TOO_MANY = "Too many requests. Wait a moment and try again.";
+
+  it("says so for the send of the code", async () => {
+    auth.requestStepUpChallenge.mockResolvedValue({
+      kind: "too-many-requests",
+    });
+    renderDialog(Fragment, {});
+
+    expect((await screen.findByRole("alert")).textContent).toBe(TOO_MANY);
+  });
+
+  it("says so for the check of the code", async () => {
+    auth.verifyStepUpChallenge.mockResolvedValue({
+      kind: "too-many-requests",
+    });
+    renderDialog(Fragment, {});
+    await screen.findByText("Check your email for the verification code.");
+
+    fireEvent.change(codeField(), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(TOO_MANY);
+  });
+});
+
 describe("<StepUpChallengeDialog /> with no saved address", () => {
   it.each<{
     readonly purpose: StepUpPromptPurpose;
@@ -251,7 +306,7 @@ describe("<StepUpChallengeDialog /> with no saved address", () => {
     "asks to sign in again for $title, with no code request",
     ({ purpose, title }) => {
       const onSignInAgain = vi.fn();
-      renderDialog(Fragment, { hasSavedEmail: false, purpose, onSignInAgain });
+      renderDialog(Fragment, { savedEmail: null, purpose, onSignInAgain });
 
       screen.getByText(title);
       expect(
