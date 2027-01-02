@@ -280,6 +280,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/epic/archived-chat-pages.ts)",
+    {
+      count: 1,
+      reason:
+        "The archive title refinement calls the shared UTF-8 helper outside the scanned src tree. It encodes the supplied title and reads the length of the fresh byte array.",
+    },
+  ],
+  [
     "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
     {
       count: 1,
