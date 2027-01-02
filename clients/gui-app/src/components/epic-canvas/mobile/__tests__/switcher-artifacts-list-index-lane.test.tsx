@@ -685,7 +685,7 @@ describe("the phone artifact category on the index lane", () => {
       "translateY(0px)",
       "translateY(45.5px)",
     ]);
-    const spacer = screen.getByRole("tree").firstElementChild;
+    const spacer = screen.getByRole("tree").lastElementChild;
     if (!(spacer instanceof HTMLElement)) throw new Error("no spacer");
     expect(spacer.style.height).toBe("89.5px");
   });

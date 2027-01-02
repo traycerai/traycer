@@ -369,6 +369,20 @@ export function createArtifactPageSession(
     schedule(scope);
   }
 
+  function requestAfterNotice(scope: ActiveReadSource): void {
+    const size = scope.size;
+    if (size?.blocked !== true) {
+      request(scope, false);
+    } else if (scope.retryTimer === null) {
+      scope.retryTimer = window.setTimeout(() => {
+        if (!isCurrent(scope)) return;
+        size.blocked = false;
+        request(scope, false);
+        publish(store.getState().cache, undefined, undefined);
+      }, INITIAL_READ_RETRY_MS);
+    }
+  }
+
   function hasMissingData(cache: ArtifactPageCache): boolean {
     const missing = plannedRead(cache, demand, false, EPIC_INDEX_MAX_IDS);
     return missing.windows.length > 0 || missing.ids.length > 0;
@@ -793,7 +807,7 @@ export function createArtifactPageSession(
           scope.reading = null;
           lookup.abort.abort();
         }
-        request(scope, false);
+        requestAfterNotice(scope);
         const state = store.getState();
         const changedDeletion =
           notice.deletionsOverflowed ||
@@ -854,7 +868,9 @@ export function createArtifactPageSession(
     if (input.ids.length > 1)
       size.idBatchSize = Math.floor(input.ids.length / 2);
     else size.blocked = true;
+    const noticePending = scope.pending;
     replaceDemand(previous);
+    if (size.blocked && noticePending) requestAfterNotice(scope);
   }
 
   function updateDemand(): void {
@@ -930,6 +946,7 @@ export function createArtifactPageSession(
       const { cache } = store.getState();
       const refreshGeneration = cache.refreshGeneration + 1;
       active.explicitRefreshGeneration = refreshGeneration;
+      if (active.size !== null) active.size.blocked = false;
       publish({ ...cache, refreshGeneration }, undefined, undefined);
       request(active, false);
     },

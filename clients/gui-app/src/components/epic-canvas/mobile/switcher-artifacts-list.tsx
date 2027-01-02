@@ -77,6 +77,7 @@ import {
 import {
   ArtifactSearchStatus,
   ArtifactTypePage,
+  PagedArtifactReadError,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-type-results";
 import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
 import {
@@ -453,7 +454,10 @@ function IndexedSwitcherBrowse(
     return confirmed && tree.rootTotal === 0 ? (
       <SwitcherArtifactsEmpty />
     ) : (
-      <SwitcherArtifactsLoading />
+      <PagedArtifactReadError
+        session={session}
+        fallback={<SwitcherArtifactsLoading />}
+      />
     );
   }
   return <IndexedSwitcherWindow {...props} tree={tree} />;
@@ -541,7 +545,11 @@ function IndexedSwitcherWindow(
   const { rowHeight, stride } = window;
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   return (
-    <SwitcherTreeScroller ref={scroller}>
+    <SwitcherTreeScroller
+      ref={scroller}
+      disableScrollAnchoring={props.session.pages !== undefined}
+    >
+      <PagedArtifactReadError session={props.session} fallback={null} />
       <div
         className="relative w-full"
         style={{
@@ -869,16 +877,21 @@ function SwitcherArtifactWindow({
 function SwitcherTreeScroller({
   ref,
   children,
+  disableScrollAnchoring,
 }: {
   readonly ref: Ref<HTMLDivElement>;
   readonly children: ReactNode;
+  readonly disableScrollAnchoring?: boolean;
 }) {
   return (
     <div
       ref={ref}
       role="tree"
       aria-label="Task artifacts tree"
-      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom"
+      className={cn(
+        "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom",
+        disableScrollAnchoring && "[overflow-anchor:none]",
+      )}
     >
       {children}
     </div>
