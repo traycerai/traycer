@@ -57,7 +57,14 @@ const page = (
     ...directory,
     nextCursor,
     owners: directory.owners.map((row) => ({ ...row, directoryRevision })),
-    authorized: [{ ...defaultEntry, environmentId, directoryRevision }],
+    authorized: [
+      {
+        ...defaultEntry,
+        environmentId,
+        directoryRevision,
+        isDefault: environmentId === defaultEntry.environmentId,
+      },
+    ],
   });
 
 describe("environment compatibility", () => {
@@ -167,6 +174,30 @@ describe("environment compatibility", () => {
     const initialPage = page("cursor-1", "env_00000000000000000000000001", "4");
     const previous = { viewer: actor, page: initialPage };
     const next = page("cursor-2", "env_00000000000000000000000002", "4");
+    expect(
+      readDirectoryPage(
+        actor,
+        { ...initialPage, authorized: [defaultEntry, defaultEntry] },
+        null,
+      ),
+    ).toBe("restart");
+    expect(
+      readDirectoryPage(
+        actor,
+        { ...next, authorized: [{ ...next.authorized[0], isDefault: true }] },
+        previous,
+      ),
+    ).toBe("restart");
+    expect(
+      readDirectoryPage(
+        actor,
+        {
+          ...next,
+          owners: next.owners.map((row) => ({ ...row, capabilities: [] })),
+        },
+        previous,
+      ),
+    ).toBe("restart");
     expect(readDirectoryPage(actor, next, previous)).toEqual({
       viewer: actor,
       page: { ...next, authorized: [defaultEntry, ...next.authorized] },

@@ -369,6 +369,13 @@ export type ComputerMove = {
     stoppedChats: readonly string[];
   };
 };
+export type PlacementIntent = Pick<
+  ComputerMove,
+  "acceptanceId" | "source" | "destinationMode"
+> & {
+  operationId: string;
+  destination: EnvironmentTarget;
+};
 export type PlacementStatus = { operationId: string; acceptanceId: string } & (
   | {
       state:
@@ -460,11 +467,15 @@ export type TaskMoveStatus = { operationId: string; moveId: string } & (
       chats: readonly { chatId: string; epoch: Revision; adopted: boolean }[];
     }
 );
+export type SendPreviewRequest = { operation: TargetedOperation } & (
+  | { hostId: string; sandboxShape: null }
+  | { hostId: null; sandboxShape: string }
+);
 export type SendPreview = {
   operation: TargetedOperation;
   selected: EnvironmentVersion;
   implied: EnvironmentVersion;
-  execution: EnvironmentBinding;
+  execution: EnvironmentBinding | null;
   hostName: string;
   location: string;
   audience: "everyone" | "chosen" | "personal";

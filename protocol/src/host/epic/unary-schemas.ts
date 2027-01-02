@@ -1,3 +1,8 @@
+import {
+  taskCreateSchema,
+  taskHomeSchema,
+  discoverySchema,
+} from "@traycer/protocol/environment/operation-codecs";
 import { taskKindFactsSchema } from "./task-kind";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 import {
@@ -1444,11 +1449,20 @@ export const listTasksResponseSchemaPre112 = lazySchema(() =>
     tasks: z.array(listTaskLightSchema),
   }),
 );
-export const listTasksResponseSchema = lazySchema(() =>
+export const listTasksResponseSchemaPre114 = lazySchema(() =>
   listTasksResponseSchemaPre112.extend({
     syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
+export const listTasksResponseSchemaV114 = lazySchema(() =>
+  listTasksResponseSchemaPre114.extend({
+    // The existing home field identifies local versus cloud durability.
+    tasks: z.array(
+      listTaskLightSchema.extend({ taskHome: taskHomeSchema.optional() }),
+    ),
+  }),
+);
+export const listTasksResponseSchema = listTasksResponseSchemaV114;
 export type ListTasksResponse = z.infer<typeof listTasksResponseSchema>;
 
 // ─── Personal history pinning (epic.setPinned@1.0, @1.1) ────────────────────
@@ -1677,11 +1691,17 @@ export const getTaskContextsResponseSchemaPre17 = lazySchema(() =>
   }),
 );
 
-export const getTaskContextsResponseSchema = lazySchema(() =>
+export const getTaskContextsResponseSchemaPre18 = lazySchema(() =>
   getTaskContextsResponseSchemaPre17.extend({
     syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
+export const getTaskContextsResponseSchemaV18 = lazySchema(() =>
+  getTaskContextsResponseSchemaPre18.extend({
+    homeByTaskId: z.record(z.string(), taskHomeSchema).optional(),
+  }),
+);
+export const getTaskContextsResponseSchema = getTaskContextsResponseSchemaV18;
 export type GetTaskContextsResponse = z.infer<
   typeof getTaskContextsResponseSchema
 >;
@@ -4434,3 +4454,35 @@ export const createEpicResponseSchemaV17 = lazySchema(() =>
   }),
 );
 export type CreateEpicResponseV17 = z.infer<typeof createEpicResponseSchemaV17>;
+
+// Only send a target after negotiating 1.8. Absence on older responses
+// cannot establish a task's environment or its home revision.
+export const createEpicRequestSchemaV18 = lazySchema(() =>
+  createEpicRequestSchemaV15.extend({
+    target: taskCreateSchema.optional(),
+  }),
+);
+export const createEpicResponseSchemaV18 = lazySchema(() =>
+  createEpicResponseSchemaV17.extend({
+    home: taskHomeSchema.optional(),
+  }),
+);
+
+export const discoverTaskRequestSchema = lazySchema(() =>
+  z.strictObject({ taskId: z.string().min(1) }),
+);
+export const discoverTaskResponseSchema = lazySchema(() =>
+  z.strictObject({
+    result: z
+      .strictObject({ teamId: z.string().min(1), entry: discoverySchema })
+      .nullable(),
+  }),
+);
+export type CreateEpicRequestV18 = z.infer<typeof createEpicRequestSchemaV18>;
+export type CreateEpicResponseV18 = z.infer<typeof createEpicResponseSchemaV18>;
+export type ListTasksResponseV114 = z.infer<typeof listTasksResponseSchemaV114>;
+export type GetTaskContextsResponseV18 = z.infer<
+  typeof getTaskContextsResponseSchemaV18
+>;
+export type DiscoverTaskRequest = z.infer<typeof discoverTaskRequestSchema>;
+export type DiscoverTaskResponse = z.infer<typeof discoverTaskResponseSchema>;

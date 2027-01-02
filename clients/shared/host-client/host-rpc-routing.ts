@@ -818,6 +818,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.deletedArtifacts.list": "addressed-peer",
   "epic.deletedArtifacts.read": "addressed-peer",
   "epic.deletedArtifacts.revive": "addressed-peer",
+  "epic.discoverTask": "account-wide",
   "epic.editArtboard": "addressed-peer",
   "epic.editComment": "addressed-peer",
   "epic.fetchArtifactAttachment": "addressed-peer",

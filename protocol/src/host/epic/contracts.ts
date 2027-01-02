@@ -1,4 +1,10 @@
 import {
+  createEpicRequestSchemaV18,
+  createEpicResponseSchemaV18,
+  listTasksResponseSchemaV114,
+  getTaskContextsResponseSchemaV18,
+  discoverTaskRequestSchema,
+  discoverTaskResponseSchema,
   createChatResponseSchemaV17,
   createChatResponseSchemaV18,
   createEpicResponseSchemaV16,
@@ -101,12 +107,12 @@ import {
   listEpicCollaboratorsResponseSchemaPre11,
   listEpicCollaboratorsResponseSchemaPre12,
   getTaskContextsRequestSchema,
-  getTaskContextsResponseSchema,
+  getTaskContextsResponseSchemaPre18,
   getTaskContextsResponseSchemaPre16,
   getTaskContextsResponseSchemaPre17,
   listTasksRequestSchema,
   listTasksRequestSchemaPre113,
-  listTasksResponseSchema,
+  listTasksResponseSchemaPre114,
   listTasksResponseSchemaPre112,
   prepareArtifactImageRequestSchema,
   prepareArtifactImageResponseSchema,
@@ -347,7 +353,7 @@ export const epicListTasksV112 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 12 } as const,
   requestSchema: listTasksRequestSchemaPre113,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre114,
 });
 
 export const epicListTasksUpgradeV111ToV112 = defineUpgradePath<
@@ -364,7 +370,7 @@ export const epicListTasksV113 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 13 } as const,
   requestSchema: listTasksRequestSchema,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre114,
 });
 
 export const epicListTasksUpgradeV112ToV113 = defineUpgradePath<
@@ -472,7 +478,7 @@ export const epicGetTaskContextsV17 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 7 } as const,
   requestSchema: getTaskContextsRequestSchema,
-  responseSchema: getTaskContextsResponseSchema,
+  responseSchema: getTaskContextsResponseSchemaPre18,
 });
 
 export const epicGetTaskContextsUpgradeV15ToV16 = defineUpgradePath<
@@ -2999,4 +3005,59 @@ export const epicGetChatRunSettingsBatchV22 = defineRpcContract({
   schemaVersion: { major: 2, minor: 2 } as const,
   requestSchema: getChatRunSettingsBatchRequestSchema,
   responseSchema: getChatRunSettingsBatchResponseSchemaV22,
+});
+
+export const epicCreateV18 = defineRpcContract({
+  method: "epic.create",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: createEpicRequestSchemaV18,
+  responseSchema: createEpicResponseSchemaV18,
+});
+export const epicCreateUpgradeV17ToV18 = defineUpgradePath<
+  typeof epicCreateV17,
+  typeof epicCreateV18
+>({
+  from: epicCreateV17.schemaVersion,
+  to: epicCreateV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListTasksV114 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 14 } as const,
+  requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchemaV114,
+});
+export const epicListTasksUpgradeV113ToV114 = defineUpgradePath<
+  typeof epicListTasksV113,
+  typeof epicListTasksV114
+>({
+  from: epicListTasksV113.schemaVersion,
+  to: epicListTasksV114.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicGetTaskContextsV18 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaV18,
+});
+export const epicGetTaskContextsUpgradeV17ToV18 = defineUpgradePath<
+  typeof epicGetTaskContextsV17,
+  typeof epicGetTaskContextsV18
+>({
+  from: epicGetTaskContextsV17.schemaVersion,
+  to: epicGetTaskContextsV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicDiscoverTaskV10 = defineRpcContract({
+  method: "epic.discoverTask",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: discoverTaskRequestSchema,
+  responseSchema: discoverTaskResponseSchema,
 });

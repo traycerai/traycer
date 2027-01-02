@@ -5,7 +5,8 @@ import {
   type MethodVersionRegistry,
   type SchemaVersion,
 } from "../../framework/index";
-import { HostRpcError } from "./rpc-types";
+import type { OperationOutcome } from "../../environment/environment-operations";
+import { HostRpcError, negotiatedVersionMeetsRequirement } from "./rpc-types";
 
 export interface PreparedRequest<Payload> {
   readonly onWireVersion: SchemaVersion;
@@ -20,6 +21,51 @@ export function prepareRequestPayload<Payload>(
   requestId: string,
   method: string,
 ): PreparedRequest<Payload> {
+  // A 1.7 projection would retain the team owner but silently create in
+  // Default. Check both ends on each attempt, before any projection.
+  if (
+    method === "epic.create" &&
+    typeof params === "object" &&
+    params !== null &&
+    "target" in params &&
+    params.target !== undefined
+  ) {
+    const requirement = { method, version: { major: 1, minor: 8 } };
+    if (
+      !negotiatedVersionMeetsRequirement(hostCanonical, requirement) ||
+      !negotiatedVersionMeetsRequirement(clientCanonical, requirement)
+    ) {
+      const error = new HostRpcError({
+        code: "DOWNGRADE_UNSUPPORTED",
+        message: "Targeted task creation requires epic.create 1.8",
+        requestId,
+        method,
+        fatalDetails: null,
+      });
+      const target = params.target;
+      if (
+        typeof target !== "object" ||
+        target === null ||
+        !("operation" in target)
+      )
+        throw error;
+      const operation = target.operation;
+      if (
+        typeof operation !== "object" ||
+        operation === null ||
+        !("operationId" in operation) ||
+        typeof operation.operationId !== "string"
+      )
+        throw error;
+      throw Object.assign(error, {
+        kind: "upgradeRequired",
+        capability: method,
+        minimumVersion: "1.8",
+        operationId: operation.operationId,
+      } satisfies Extract<OperationOutcome, { kind: "upgradeRequired" }>);
+    }
+  }
+
   if (clientCanonical.major === hostCanonical.major) {
     if (clientCanonical.minor <= hostCanonical.minor) {
       return { onWireVersion: clientCanonical, onWirePayload: params };

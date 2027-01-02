@@ -46,6 +46,7 @@ const origin: EnvironmentBinding = {
   generation: "1",
   boundEnvironmentId: source.environmentId,
   hostId: "origin",
+  registrationGen: 2,
   mode: "team",
   kind: "personal",
   sharingGeneration: 1,

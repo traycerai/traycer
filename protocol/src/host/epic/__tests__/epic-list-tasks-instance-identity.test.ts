@@ -10,13 +10,13 @@ import {
 // Identity catches copies that structural checks would miss. Cloud reuse
 // is tested in the consumer package.
 describe("epic.listTasks instance identity", () => {
-  // The LATEST installed minor, which `@1.13` now is - bump alongside
+  // The LATEST installed minor, which `@1.14` now is - bump alongside
   // `latestMinor` in the registry. The index is spelled rather than derived
   // because the invariant is about the canonical contract specifically; a
   // derived lookup would keep passing while silently pointing at whatever
   // happened to be last.
   const hostContract =
-    hostRpcRegistry["epic.listTasks"][1].versions[13].contract;
+    hostRpcRegistry["epic.listTasks"][1].versions[14].contract;
 
   it("host request schema is the canonical listTasksRequestSchema instance", () => {
     expect(hostContract.requestSchema).toBe(listTasksRequestSchema);
@@ -26,10 +26,10 @@ describe("epic.listTasks instance identity", () => {
     expect(hostContract.responseSchema).toBe(listTasksResponseSchema);
   });
 
-  it("adds omitFacets at @1.13 and leaves @1.11/@1.12 requests unchanged", () => {
+  it("keeps @1.14 request compatibility and carries TaskHome on new rows", () => {
     const line = hostRpcRegistry["epic.listTasks"][1];
-    expect(line.latestMinor).toBe(13);
-    expect(Object.keys(line.versions)).toEqual(["11", "12", "13"]);
+    expect(line.latestMinor).toBe(14);
+    expect(Object.keys(line.versions)).toEqual(["11", "12", "13", "14"]);
     expect(line.versions[11].upgradeFromPreviousVersion).toBeNull();
     expect(line.versions[12].upgradeFromPreviousVersion).not.toBeNull();
     const pending = {
@@ -211,6 +211,27 @@ describe("epic.listTasks instance identity", () => {
       hasMore: false,
     });
     expect(parsed.tasks[0]?.home).toBe("local");
+  });
+
+  it("carries the optional task home alongside the legacy home marker", () => {
+    const taskHome = {
+      taskId: "task-1",
+      homeEnvironmentId: "env_00000000000000000000000001",
+      homeRevision: "7",
+    };
+    const parsed = listTasksResponseSchema.parse({
+      tasks: [
+        {
+          epic: null,
+          phase: null,
+          pinned: false,
+          home: "local",
+          taskHome,
+        },
+      ],
+      hasMore: false,
+    });
+    expect(parsed.tasks[0]).toMatchObject({ home: "local", taskHome });
   });
 });
 

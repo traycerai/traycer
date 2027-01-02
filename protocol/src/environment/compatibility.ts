@@ -95,6 +95,18 @@ export function readDirectoryPage(
     )
   )
     return "restart";
+  const entries = previous
+    ? [...previous.page.authorized, ...page.authorized]
+    : page.authorized;
+  const byId = new Set<string>();
+  const defaults = new Set<string>();
+  for (const entry of entries) {
+    const key = ownerKey(entry.owner);
+    if (byId.has(entry.environmentId) || (entry.isDefault && defaults.has(key)))
+      return "restart";
+    byId.add(entry.environmentId);
+    if (entry.isDefault) defaults.add(key);
+  }
   if (!previous) return { viewer, page };
   const { viewer: prior, page: seen } = previous;
   if (
@@ -110,15 +122,13 @@ export function readDirectoryPage(
         !b ||
         a.seatId !== b.seatId ||
         a.directoryRevision !== b.directoryRevision ||
-        a.total !== b.total
+        a.total !== b.total ||
+        a.capabilities.length !== b.capabilities.length ||
+        a.capabilities.some((right) => !b.capabilities.includes(right)) ||
+        b.capabilities.some((right) => !a.capabilities.includes(right))
       );
     })
   )
     return "restart";
-  const authorized = [...seen.authorized, ...page.authorized];
-  if (
-    new Set(authorized.map((e) => e.environmentId)).size !== authorized.length
-  )
-    return "restart";
-  return { viewer, page: { ...page, authorized } };
+  return { viewer, page: { ...page, authorized: entries } };
 }

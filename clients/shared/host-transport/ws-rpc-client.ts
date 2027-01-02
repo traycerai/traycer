@@ -1,3 +1,4 @@
+import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { mintLocalSessionGrant } from "./create-local-open-auth";
 import { responseTimeoutMessage } from "./transport-config";
 import {
@@ -28,7 +29,6 @@ import type {
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
 import {
-  downgradeRequestAcrossMajors,
   isRpcErrorCode,
   mergeConnectionManifests,
   SERVES_EVERY_INSTALLED_MAJOR,
@@ -2634,92 +2634,7 @@ async function executeUnavailableMethodDegrade<
   })) as ResponseOfMethod<Registry, Method>;
 }
 
-interface PreparedRequest<Payload> {
-  readonly onWireVersion: SchemaVersion;
-  readonly onWirePayload: Payload;
-}
-
-/**
- * Applies the asymmetric per-method transform on the request leg. When the
- * client is the older side the caller's canonical payload travels unchanged;
- * when the client is the newer side we downgrade via `downgradeRequestAcrossMajors`
- * (cross-major) or Zod-strip on the older minor's request schema (same-major).
- */
-export function prepareRequestPayload<Payload>(
-  methodRegistry: MethodVersionRegistry,
-  clientCanonical: SchemaVersion,
-  hostCanonical: SchemaVersion,
-  params: Payload,
-  requestId: string,
-  method: string,
-): PreparedRequest<Payload> {
-  if (clientCanonical.major === hostCanonical.major) {
-    if (clientCanonical.minor <= hostCanonical.minor) {
-      return {
-        onWireVersion: clientCanonical,
-        onWirePayload: params,
-      };
-    }
-    const olderLine = methodRegistry[hostCanonical.major];
-    const olderEntry = olderLine.versions[hostCanonical.minor];
-    if (olderEntry === undefined) {
-      throw new HostRpcError({
-        code: "RPC_ERROR",
-        message: `No installed contract for method '${method}' ${hostCanonical.major}.${hostCanonical.minor}`,
-        requestId,
-        method,
-        fatalDetails: null,
-      });
-    }
-    const strippedParse = olderEntry.contract.requestSchema.safeParse(params);
-    if (!strippedParse.success) {
-      // Same-major counterpart to the cross-major no-bridge case below: the
-      // caller's request genuinely doesn't fit the older peer's schema (a
-      // newer-minor-only capability, not an additive field the peer would
-      // just ignore). `DOWNGRADE_UNSUPPORTED` - not the generic `RPC_ERROR`
-      // transport/network code - lets a caller distinguish "this host is too
-      // old for what I just asked" from a real connectivity failure.
-      throw new HostRpcError({
-        code: "DOWNGRADE_UNSUPPORTED",
-        message: `Failed to project request params onto ${hostCanonical.major}.${hostCanonical.minor}: ${strippedParse.error.message}`,
-        requestId,
-        method,
-        fatalDetails: null,
-      });
-    }
-    return {
-      onWireVersion: hostCanonical,
-      onWirePayload: strippedParse.data as Payload,
-    };
-  }
-
-  if (clientCanonical.major < hostCanonical.major) {
-    return {
-      onWireVersion: clientCanonical,
-      onWirePayload: params,
-    };
-  }
-
-  const downgraded = downgradeRequestAcrossMajors(
-    methodRegistry,
-    clientCanonical.major,
-    hostCanonical.major,
-    params as never,
-  );
-  if (!downgraded.ok) {
-    throw new HostRpcError({
-      code: "DOWNGRADE_UNSUPPORTED",
-      message: downgraded.error.message,
-      requestId,
-      method,
-      fatalDetails: null,
-    });
-  }
-  return {
-    onWireVersion: hostCanonical,
-    onWirePayload: downgraded.value as Payload,
-  };
-}
+export { prepareRequestPayload };
 
 /**
  * Response counterpart to `prepareRequestPayload`. When the client is the older
