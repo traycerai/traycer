@@ -4,7 +4,9 @@ import {
   settingCommitRequestSchema,
   settingPreviewRequestSchema,
 } from "@traycer/protocol/environment/settings-codecs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { runCommandWithExit } from "../../runner/runner";
+import * as stdWrite from "../../runner/std-write";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as paths from "../../store/paths";
@@ -1842,7 +1844,7 @@ function settingsIdentity() {
     auth,
     scopedMethods,
   });
-  return { other, here, scopedMethods };
+  return { other, here, scopedMethods, directory };
 }
 
 async function reviewScope(which: "fixed" | "here") {
@@ -2043,7 +2045,77 @@ describe("traycer settings", () => {
     }
   });
 
-  it("accepts the newly issued source ID for the first share of a Personal variable", async () => {
+  it("prints one permission refusal and saves no confirmation when narrowing would affect a private environment", async () => {
+    const { directory } = settingsIdentity();
+    directory.authorized.pop();
+    const owner = directory.owners[0];
+    owner.total = 1;
+    owner.capabilities.push("shareWithFuture");
+    respondWith({
+      items: [
+        {
+          ...secret,
+          kind: "variable",
+          key: "REGION",
+          source: { ...sample.source, kind: "variable" },
+        },
+      ],
+    });
+    mocks.transport.mockResolvedValueOnce({
+      status: 403,
+      text: JSON.stringify({
+        statusCode: 403,
+        code: "environment_action_forbidden",
+        error: "write is not allowed here environment=" + DEFAULT_ID,
+      }),
+    });
+    const errors: string[] = [];
+    const stderr = vi
+      .spyOn(stdWrite, "writeStderr")
+      .mockImplementation((text) => {
+        errors.push(text);
+      });
+    const stdout = vi
+      .spyOn(stdWrite, "writeStdout")
+      .mockImplementation(() => undefined);
+    const exits: number[] = [];
+    try {
+      await runCommandWithExit(
+        buildEnvironmentCommand({
+          ...REVIEW,
+          key: "REGION",
+          environment: DEFAULT_ID,
+        }),
+        { json: false, quiet: false, noProgress: true, noBootstrap: false },
+        async (code) => {
+          exits.push(code);
+        },
+      );
+      expect(stdout).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+    }
+    expect(exits).toEqual([1]);
+    expect(errors).toEqual([
+      process.stderr.isTTY
+        ? "error: This change needs permission.\n"
+        : "error: This change needs permission. [code=E_FORBIDDEN]\n",
+    ]);
+    const url =
+      AUTHN_BASE_URL + "/api/v3/environments/" + DEFAULT_ID + "/settings";
+    expect(
+      mocks.transport.mock.calls.map(([call]) => [call.method, call.url]),
+    ).toEqual([
+      ["GET", url],
+      ["POST", url + "/preview"],
+    ]);
+    expect(await readdir(paths.cliHomeDir(undefined))).not.toContain(
+      "environment-operations",
+    );
+  });
+
+  it("leaves a native variable in the sole Personal Default without creating a source or confirmation", async () => {
     const { scopedMethods } = settingsIdentity();
     const user = signedInUser({ includePersonalDefault: true });
     const here = user.environments.directory?.authorized.find(
@@ -2069,77 +2141,40 @@ describe("traycer settings", () => {
       source: null,
     };
     respondWith({ items: [variable] });
-    mocks.transport.mockImplementationOnce(async ({ body }) => {
-      const { operation, scope } = settingPreviewRequestSchema.parse(body);
-      const before = {
-        ...sample.after[0],
-        key: variable.key,
-        target: operation.target,
-        capabilities: here.capabilities,
-        itemRevision: "7",
-        secretVersion: null,
-        sourceRevision: "0",
-        computers: [],
-      };
-      const source = {
-        kind: "variable",
-        version: "0",
-        scopeGeneration: "0",
-        scope,
-        sourceId: operation.operationId,
-      };
-      return {
-        status: 200,
-        text: JSON.stringify({
-          previewRef: "personal-ref",
-          preview: {
-            ...sample,
-            source,
-            operation,
-            previousScope: null,
-            capabilities: here.capabilities,
-            before: [before],
-            after: [
-              {
-                ...before,
-                itemRevision: "11",
-                environmentRevision: "11",
-                sourceRevision: "1",
-              },
-            ],
-          },
-        }),
-      };
-    });
-    await buildEnvironmentCommand({
+    const input = {
       ...REVIEW,
       environment: PERSONAL_DEFAULT_ID,
       key: variable.key,
-    })(makeCtx());
-    const { operation } = settingPreviewRequestSchema.parse(
-      mocks.transport.mock.calls[1][0].body,
+    };
+    expect(await buildEnvironmentCommand(input)(makeCtx())).toEqual({
+      data: {
+        environmentId: PERSONAL_DEFAULT_ID,
+        key: variable.key,
+        revision: "7",
+        changed: false,
+      },
+      human: "REGION is already limited to Default.",
+      exitCode: 0,
+    });
+    expect(
+      mocks.transport.mock.calls.map(([call]) => [call.method, call.url]),
+    ).toEqual([
+      [
+        "GET",
+        AUTHN_BASE_URL +
+          "/api/v3/environments/" +
+          PERSONAL_DEFAULT_ID +
+          "/settings",
+      ],
+    ]);
+    expect(await readdir(paths.cliHomeDir(undefined))).not.toContain(
+      "environment-operations",
     );
-    expect(operation).toMatchObject({
-      actor: { personId: PERSON_ID, seatId: null, actingAs: null },
-      target: { owner: PERSONAL_OWNER, environmentId: PERSONAL_DEFAULT_ID },
-    });
-    const { operationId } = operation;
-    respondWith({
-      kind: "applied",
-      operationId,
-      receiptId: "promoted",
-      effectIds: ["assigned-source"],
-    });
-    const confirmed = await buildEnvironmentCommand({
-      kind: "confirmScope",
-      operationId,
-      revision: "7",
-    })(makeCtx());
-    expect(confirmed.data).toEqual({
-      environmentId: PERSONAL_DEFAULT_ID,
-      key: variable.key,
-      revision: "11",
-      operationId,
+    respondWith({ items: [variable] });
+    await expect(
+      buildEnvironmentCommand({ ...input, revision: "6" })(makeCtx()),
+    ).rejects.toMatchObject({
+      details: { kind: "stalePreview" },
     });
   });
 
