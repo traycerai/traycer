@@ -14,6 +14,7 @@ interface DirectoryGroup {
     readonly isDefault: boolean;
     readonly description: string;
     readonly actions: ReactNode;
+    readonly detail: ReactNode;
   }[];
 }
 
@@ -66,6 +67,7 @@ export function EnvironmentDirectory(props: {
                     </>
                   }
                 />
+                {row.detail}
                 {row.id === props.computerRow?.id && props.computerRow.content}
               </div>
             );

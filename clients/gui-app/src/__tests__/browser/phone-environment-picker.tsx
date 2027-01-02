@@ -75,11 +75,13 @@ function Manage() {
           description: personal
             ? "Only you · This computer"
             : "4 people · 2 computers",
+          detail: null,
           actions: (
             <EnvironmentOptions
               home={home}
               onSettings={() => select(home.id)}
               onMembers={null}
+              onDelete={null}
             />
           ),
         };

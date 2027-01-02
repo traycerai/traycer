@@ -1,7 +1,12 @@
-import { JoinedActions, OutsidePeople } from "./directory-people";
+import {
+  DirectoryActions,
+  DirectoryDetail,
+  type DirectoryAction,
+} from "./directory-actions";
+import { OutsidePeople } from "./directory-people";
 import { CreateEnvironmentButton } from "./create-environment-button";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { environmentCountsListSchema } from "@traycer/protocol/environment/operation-codecs";
 import type { EnvironmentCounts } from "@traycer/protocol/environment/environment-operations";
@@ -215,6 +220,7 @@ function NamedDirectory({
 }) {
   const counts = useDirectoryFacts(identity, picker);
   const here = useThisComputer(computer, identity, picker);
+  const [active, setActive] = useState<DirectoryAction | null>(null);
   const groups = picker.groups
     .map((group) => {
       const matches = (name: string) =>
@@ -236,7 +242,29 @@ function NamedDirectory({
             id: home.id,
             name: home.name,
             actions: (
-              <JoinedActions identity={identity} picker={picker} home={home} />
+              <DirectoryActions
+                identity={identity}
+                picker={picker}
+                home={home}
+                onAction={(kind) =>
+                  setActive((current) =>
+                    current?.kind === kind && current.id === home.id
+                      ? null
+                      : { id: home.id, kind },
+                  )
+                }
+              />
+            ),
+            detail: active?.id === home.id && (
+              <DirectoryDetail
+                kind={active.kind}
+                identity={identity}
+                picker={picker}
+                home={home}
+                close={() =>
+                  setActive((current) => (current === active ? null : current))
+                }
+              />
             ),
             isDefault: home.isDefault,
             description: description(
