@@ -308,7 +308,9 @@ export function createStreamFlushCoordinator(
           if (!entry.active) return;
           entry.active = false;
           entries.delete(entry);
-          if (entries.size === 0) disarm();
+          if (entries.size > 0) return;
+          disarm();
+          restsUntil = Number.NEGATIVE_INFINITY;
         },
       };
     },
