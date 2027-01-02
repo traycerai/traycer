@@ -93,8 +93,8 @@ export function VacantEnvironment(props: {
         <div>
           <p className="font-medium">The last Editor left {props.name}</p>
           <p className="mt-1 text-muted-foreground">
-            An {props.team} admin can add an Editor to manage members and answer
-            join requests.
+            An admin of {props.team} can add an Editor to manage members and
+            answer join requests.
           </p>
         </div>
         <Button size="sm" onClick={props.onAppoint}>
