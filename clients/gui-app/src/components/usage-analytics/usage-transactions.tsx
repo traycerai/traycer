@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { CreditTransaction } from "@traycer/protocol/auth/credit-transactions";
 import type { CreditTransactionsRequest } from "@traycer-clients/shared/auth/credit-transactions";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -9,10 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuthListCreditTransactions } from "@/hooks/auth/use-credit-transactions-query";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
-import {
-  formatTransactionAmount,
-  offerWords,
-} from "@/lib/auth/traycer-subscription-content";
+import { formatTransactionAmount } from "@/lib/auth/traycer-subscription-content";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useSampledNow } from "@/lib/relative-time";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
@@ -34,6 +31,8 @@ interface UsageTransactionsProps {
   /** Days of the person's own choice, in place of `windowDays`. */
   readonly dates: TransactionDates | null;
   readonly onDatesChange: (dates: TransactionDates | null) => void;
+  /** Whose credit this is, where the picker's own name says something else. */
+  readonly note: string | null;
 }
 
 /** What was taken from the signed-in person's credit, newest first. */
@@ -48,16 +47,22 @@ export function UsageTransactions(props: UsageTransactionsProps): ReactNode {
   return (
     <>
       <PeriodPicker {...props} timeZone={timeZone} now={now} />
+      {props.note === null ? null : (
+        <p className="text-ui-sm text-muted-foreground">{props.note}</p>
+      )}
       <p className="text-ui-xs text-muted-foreground">
-        Listed by the day they were charged. Models and Sandboxes go by the day
-        of use.
+        Listed by the day they were charged, not the day of use.
       </p>
       {period.kind === "invalid" ? (
         <p role="status" className="text-ui-sm text-muted-foreground">
           {period.message}
         </p>
       ) : (
-        <TransactionList from={period.from} to={period.to} />
+        <TransactionList
+          from={period.from}
+          to={period.to}
+          timeZone={timeZone}
+        />
       )}
     </>
   );
@@ -89,7 +94,7 @@ function PeriodPicker(
           props.onWindowDaysChange(option.value);
         }}
       >
-        <TabsList aria-label="Window" className="max-w-full flex-wrap">
+        <TabsList aria-label="Window" size="wrap">
           {USAGE_WINDOW_OPTIONS.map((option) => (
             <TabsTrigger key={option.value} value={String(option.value)}>
               {option.label}
@@ -140,7 +145,9 @@ function DateField(props: {
 }
 
 function TransactionList(
-  props: Pick<CreditTransactionsRequest, "from" | "to">,
+  props: Pick<CreditTransactionsRequest, "from" | "to"> & {
+    readonly timeZone: string;
+  },
 ): ReactNode {
   const list = useAuthListCreditTransactions({
     from: props.from,
@@ -163,17 +170,25 @@ function TransactionList(
       </div>
     );
   }
-  if (list.data.length === 0) {
-    return (
-      <p className="text-ui-sm text-muted-foreground">
-        No transactions in this period.
-      </p>
-    );
-  }
+  // A read in flight still carries the last one's error, and may be of the other
+  // kind, so neither line is said before a read ends.
+  const settled = !list.isFetching;
   return (
     <>
-      <TransactionTable transactions={list.data} />
-      {list.isFetchNextPageError ? (
+      {settled && list.isRefetchError ? (
+        <TeamReadFailed
+          message="Couldn't refresh your transactions."
+          onRetry={() => void list.refetch()}
+        />
+      ) : null}
+      {list.data.length === 0 ? (
+        <p className="text-ui-sm text-muted-foreground">
+          No transactions in this period.
+        </p>
+      ) : (
+        <TransactionTable transactions={list.data} timeZone={props.timeZone} />
+      )}
+      {settled && list.isFetchNextPageError ? (
         <p role="alert" className="text-ui-sm text-muted-foreground">
           Couldn&apos;t load more transactions.
         </p>
@@ -201,24 +216,29 @@ function TransactionList(
   );
 }
 
-const postedFormat = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
-
 /** The moment it was posted, which a narrow column breaks after the day alone. */
-function postedAt(createdAt: string): string {
-  return postedFormat
-    .format(Date.parse(createdAt))
-    .replace(/([^,])\s/g, "$1\u00a0");
+function postedAt(createdAt: string, format: Intl.DateTimeFormat): string {
+  return format.format(Date.parse(createdAt)).replace(/([^,])\s/g, "$1\u00a0");
 }
 
 function TransactionTable(props: {
   readonly transactions: readonly CreditTransaction[];
+  /** The one the period's days are counted in. */
+  readonly timeZone: string;
 }): ReactNode {
   const installedApp = isMobileApp();
+  const { timeZone } = props;
+  const postedFormat = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone,
+      }),
+    [timeZone],
+  );
   return (
     <table
       className="w-full border-collapse text-ui-sm"
@@ -245,6 +265,7 @@ function TransactionTable(props: {
           <TransactionRow
             key={transaction.id}
             transaction={transaction}
+            postedFormat={postedFormat}
             installedApp={installedApp}
           />
         ))}
@@ -255,15 +276,16 @@ function TransactionTable(props: {
 
 function TransactionRow(props: {
   readonly transaction: CreditTransaction;
+  readonly postedFormat: Intl.DateTimeFormat;
   readonly installedApp: boolean;
 }): ReactNode {
-  const { transaction, installedApp } = props;
+  const { transaction, postedFormat, installedApp } = props;
   // Only a finished one was charged; any other amount is not a charge yet.
   const charged = transaction.status === "SUCCESS";
   return (
     <tr className="border-b border-border/40 align-top last:border-b-0">
       <td className="py-1.5 pr-3 text-muted-foreground sm:whitespace-nowrap">
-        {postedAt(transaction.createdAt)}
+        {postedAt(transaction.createdAt, postedFormat)}
       </td>
       {/* `wrap-anywhere`: one unbroken word of a request or a source's name
           would otherwise widen the table past a phone. */}
@@ -307,6 +329,18 @@ function TransactionStatus(props: { readonly status: string }): ReactNode {
   }
 }
 
+/**
+ * The installed app shows no price, and no check finds every price in a name
+ * that people wrote. Plan and bonus are the server's own fixed words.
+ */
+function sourceName(
+  source: CreditTransaction["sources"][number],
+  installedApp: boolean,
+): string {
+  const fixed = source.kind === "plan" || source.kind === "bonus";
+  return fixed || !installedApp ? source.label : "Bundle";
+}
+
 /** One source pays the row's amount; several each say their share, a line each. */
 function transactionSources(
   sources: CreditTransaction["sources"],
@@ -314,7 +348,7 @@ function transactionSources(
 ): string {
   return sources
     .map((source) => {
-      const name = offerWords(source.label, installedApp) ?? "Bundle";
+      const name = sourceName(source, installedApp);
       return sources.length === 1
         ? name
         : `${name} ${formatTransactionAmount(source.amount, installedApp)}`;

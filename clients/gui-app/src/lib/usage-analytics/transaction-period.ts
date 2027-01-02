@@ -10,12 +10,12 @@ export interface TransactionDates {
   readonly to: string;
 }
 
-export const TRANSACTIONS_MAX_DAYS = 90;
+const TRANSACTIONS_MAX_DAYS = 90;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What to read, or what is wrong with the chosen days. */
-export type TransactionPeriod =
+type TransactionPeriod =
   | ({ readonly kind: "ready" } & Pick<
       CreditTransactionsRequest,
       "from" | "to"

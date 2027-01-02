@@ -36,7 +36,6 @@ function renderPanel(input: {
         ? input.response(request)
         : input.response,
     null,
-    null,
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

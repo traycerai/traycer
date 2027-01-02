@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -21,11 +21,35 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { UsageSettingsPanelForClient } from "@/components/settings/panels/usage-settings-panel";
+import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { resetEnvironmentPick } from "./credits-environment-fixture";
+
+const usageHost = vi.hoisted(
+  (): { client: HostClient<HostRpcRegistry> | null } => ({ client: null }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => usageHost.client,
+}));
+vi.mock("@/hooks/host/use-addressable-host-id", async () => {
+  const { mockLocalHostEntry: entry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  return { useAddressableHostId: () => entry.hostId };
+});
+vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
+  const { mockLocalHostEntry: entry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  return {
+    useAccountHostScope: () => ({
+      hosts: [{ hostId: entry.hostId, name: "This machine" }],
+      activeHost: { hostId: entry.hostId, name: "This machine" },
+      isLoading: false,
+    }),
+  };
+});
 
 type UsageSummaryResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -142,7 +166,7 @@ function makeUsageSummaryResponse(): UsageSummaryResponse {
   };
 }
 
-function renderPanel(usageSummary: UsageSummaryResponse | undefined): void {
+function renderPanel(usageSummary: UsageSummaryResponse): void {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
@@ -158,9 +182,6 @@ function renderPanel(usageSummary: UsageSummaryResponse | undefined): void {
           if (usageResponseOverride.current !== null) {
             return usageResponseOverride.current(params);
           }
-          if (usageSummary === undefined) {
-            throw new Error("host.usage.summary not configured for this test");
-          }
           return usageSummary;
         },
       },
@@ -169,7 +190,7 @@ function renderPanel(usageSummary: UsageSummaryResponse | undefined): void {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  const client = spine.createRequester(mockLocalHostEntry);
+  usageHost.client = spine.createRequester(mockLocalHostEntry);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -178,7 +199,7 @@ function renderPanel(usageSummary: UsageSummaryResponse | undefined): void {
       {props.children}
     </QueryClientProvider>
   );
-  render(<UsageSettingsPanelForClient client={client} />, { wrapper });
+  render(<UsageSettingsPanel />, { wrapper });
 }
 
 describe("<UsageSettingsPanel />", () => {
@@ -295,9 +316,13 @@ describe("<UsageSettingsPanel />", () => {
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
       "host.usage.summary",
     ]);
-    renderPanel(undefined);
+    usageResponseOverride.current = () => {
+      throw new Error("host.usage.summary: cloud call failed");
+    };
+    renderPanel(makeUsageSummaryResponse());
 
-    expect(await screen.findByTestId("usage-error-card")).toBeTruthy();
+    const card = await screen.findByTestId("usage-error-card");
+    expect(card.textContent).toBe("Couldn't load usage data.Retry");
     expect(screen.getByTestId("usage-error-retry")).toBeTruthy();
     expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
   });

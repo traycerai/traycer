@@ -222,7 +222,6 @@ const usageClient =
             servedBy: "cloud",
             hostBuckets: [hostBucket("usage-host", 2.5)],
           }),
-        null,
         CHARGED
           ? (request) =>
               sandboxUsageAnswer(request, {

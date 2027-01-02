@@ -26,12 +26,9 @@ export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
       data-testid="usage-error-card"
       role="alert"
     >
-      <div>
-        <p className="font-medium text-destructive">
-          {errorHeadline(props.error)}
-        </p>
-        <p className="text-muted-foreground">{props.error.message}</p>
-      </div>
+      <p className="font-medium text-destructive">
+        {errorHeadline(props.error)}
+      </p>
       <Button
         type="button"
         size="sm"
@@ -51,8 +48,7 @@ export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
  * `servedBy`, so at the moment a request fails the plane is genuinely
  * unknown - naming Traycer Cloud there sends a local-plane account chasing
  * connectivity for what was a host-transport or local-database failure. The
- * specific cause is not lost: the card renders `error.message` underneath,
- * and the host's cloud-unavailable path says so in that message.
+ * error's own message is written for a log, so the card never shows it.
  */
 const USAGE_ERROR_HEADLINE = "Couldn't load usage data.";
 

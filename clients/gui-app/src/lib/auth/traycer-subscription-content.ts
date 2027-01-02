@@ -248,12 +248,18 @@ export function formatCreditAmount(
 /**
  * {@link formatCreditAmount} for one transaction, to the thousandth of a credit
  * the account is charged by: two decimals would show most of them as nothing.
+ * `toFixed` rounds as the website's own list does, and an amount too small for
+ * it is never shown as zero.
  */
 export function formatTransactionAmount(
   credits: number,
   installedApp: boolean,
 ): string {
-  const amount = formatSandboxMillicredits(Math.round(credits * 1000));
+  const millicredits = Math.round(Number(credits.toFixed(3)) * 1000);
+  const amount =
+    millicredits === 0 && credits !== 0
+      ? `${credits < 0 ? "-" : ""}<$0.001`
+      : formatSandboxMillicredits(millicredits);
   return installedApp ? `${amount.replace("$", "")} credits` : amount;
 }
 

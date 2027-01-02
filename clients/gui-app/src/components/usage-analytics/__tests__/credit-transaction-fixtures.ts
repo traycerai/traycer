@@ -12,7 +12,7 @@ export function creditTransaction(
     userQuery: null,
     status: "SUCCESS",
     amount: 0.055,
-    sources: [{ label: "Plan", amount: 0.055 }],
+    sources: [{ kind: "plan", label: "Plan", amount: 0.055 }],
     ...overrides,
   };
 }

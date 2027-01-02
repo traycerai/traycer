@@ -16,13 +16,11 @@ import { SettingsPageLoading } from "@/components/settings/settings-page-loading
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useAccountUsageClient } from "@/hooks/usage-analytics/use-account-usage-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { negotiatedUsageServesLocalOnly } from "@/lib/usage-plane-admission";
 import {
   accountUserId,
-  authorizesCloudCapability,
   signedInUserId,
   useAuthStore,
 } from "@/stores/auth/auth-store";
@@ -125,7 +123,8 @@ function UsageAccountPanel(props: {
     cloudAuthorized,
   });
   const signedIn = useAuthStore((state) => signedInUserId(state) !== null);
-  const listsTransactions = signedIn && account.kind === "personal";
+  // A computer in no environment is paid for from the person's own credit.
+  const listsTransactions = signedIn && account.kind !== "team";
   return (
     <UsageSummaryPanel
       client={client}
@@ -222,41 +221,6 @@ function usageProblemNotice(
     <TeamReadFailed message={problem.line} onRetry={problem.onRetry} />
   );
 }
-
-/**
- * Direct-client entry point for tests - bypasses `useHostScope`. Passes an
- * EMPTY host-name map,
- * which is the honest shape without the settings shell around it: every host
- * id then renders through the truncated-id fallback, exactly as one absent
- * from a real directory would.
- */
-export function UsageSettingsPanelForClient(props: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-}): ReactNode {
-  const pick = useEnvironmentPick();
-  const hostId = useRequesterHostId(props.client);
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  if (pick.kind === "unresolved") return null;
-  return (
-    <UsageAccountPanel
-      pick={pick}
-      host={{
-        client: props.client,
-        hostId,
-        name: hostId ?? "this host",
-        hostNames: EMPTY_HOST_NAMES,
-        resolving: false,
-        cloudAuthorized,
-        needsPersonalHost: false,
-      }}
-    />
-  );
-}
-
-/** Stable identity so the panel's `hostOptions` memo is not invalidated every render. */
-const EMPTY_HOST_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
  * What an `unverified` session sees instead of the dashboard, on a host that

@@ -128,7 +128,7 @@ const EXPECTED_DATE_RANGE = formatDateRangeLabel(
 // image follows it with no toggle beside it. The separator and the metric
 // wording are asserted literally - this is the text a reader of the exported PNG
 // sees.
-const EXPECTED_SUBHEADING = `${EXPECTED_DATE_RANGE} · Cost`;
+const EXPECTED_SUBHEADING = `No environment · ${EXPECTED_DATE_RANGE} · Cost`;
 
 function usageSummaryResponse(): UsageSummaryResponse {
   return {
@@ -358,7 +358,7 @@ describe("<UsageSummaryPanel /> image export", () => {
       expect(mocks.captureUsageExportImageBlob).toHaveBeenCalledWith({
         region: screen.getByTestId("usage-export-region"),
         heading: "Usage",
-        subheading: `${EXPECTED_DATE_RANGE} · Tokens`,
+        subheading: `No environment · ${EXPECTED_DATE_RANGE} · Tokens`,
       });
     });
   });
@@ -515,7 +515,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     await waitFor(() => {
       expect(mocks.captureUsageExportImageBlob).toHaveBeenCalledWith(
         expect.objectContaining({
-          subheading: `Team · ${EXPECTED_SUBHEADING}`,
+          subheading: `Team · ${EXPECTED_DATE_RANGE} · Cost`,
         }),
       );
     });

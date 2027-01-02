@@ -25,7 +25,7 @@ const PAGE: CreditTransactionsPage = {
       userQuery: "build it",
       status: "SUCCESS",
       amount: 0.055,
-      sources: [{ label: "Plan", amount: 0.055 }],
+      sources: [{ kind: "plan", label: "Plan", amount: 0.055 }],
     },
   ],
   pagination: { nextCursor: "next" },

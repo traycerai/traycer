@@ -27,6 +27,18 @@ import { setMobileApp } from "@/lib/mobile-app";
 import type { TransactionDates } from "@/lib/usage-analytics/transaction-period";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+const viewerZone = vi.hoisted((): { current: string | null } => ({
+  current: null,
+}));
+vi.mock("@/lib/usage-analytics/viewer-timezone", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/usage-analytics/viewer-timezone")
+    >();
+  return {
+    getViewerTimeZone: () => viewerZone.current ?? actual.getViewerTimeZone(),
+  };
+});
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => useCreditsAuthFixture(),
@@ -43,6 +55,7 @@ function Transactions(): ReactNode {
       onWindowDaysChange={setWindowDays}
       dates={dates}
       onDatesChange={setDates}
+      note={null}
     />
   );
 }
@@ -84,8 +97,8 @@ const SHARES = creditTransaction({
   userQuery: "Fix the build",
   amount: 0.06,
   sources: [
-    { label: "Plan", amount: 0.005 },
-    { label: "$5 bundle", amount: 0.055 },
+    { kind: "plan", label: "Plan", amount: 0.005 },
+    { kind: "bundle", label: "$5 bundle", amount: 0.055 },
   ],
 });
 const ONE_SOURCE = creditTransaction({ id: "log-one" });
@@ -124,6 +137,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   setMobileApp(false);
+  viewerZone.current = null;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -147,8 +161,15 @@ describe("<UsageTransactions />", () => {
 
   it("shows credits, and no price in a bundle's name, in the installed phone app", async () => {
     setMobileApp(true);
+    const priced = creditTransaction({
+      ...SHARES,
+      sources: [
+        { kind: "plan", label: "Plan", amount: 0.005 },
+        { kind: "bundle", label: "Starter CAD 20", amount: 0.055 },
+      ],
+    });
     creditsAuth.listCreditTransactions.mockResolvedValue(
-      transactionsAnswer([ONE_SOURCE, SHARES], null),
+      transactionsAnswer([ONE_SOURCE, priced], null),
     );
     mount();
     await screen.findByTestId("usage-transactions");
@@ -158,6 +179,53 @@ describe("<UsageTransactions />", () => {
       "Plan 0.005 credits\nBundle 0.055 credits",
       "0.06 credits",
     ]);
+    expect(document.body.textContent).not.toContain("CAD");
+  });
+
+  it.each([
+    { amount: 0.0045, desktop: "$0.004", phone: "0.004 credits" },
+    { amount: -0.0005, desktop: "-$0.001", phone: "-0.001 credits" },
+    { amount: 0.0004, desktop: "<$0.001", phone: "<0.001 credits" },
+    { amount: -0.0004, desktop: "-<$0.001", phone: "-<0.001 credits" },
+    { amount: 0, desktop: "$0.00", phone: "0.00 credits" },
+  ])(
+    "shows a row of $amount as $desktop, and $phone in the installed phone app",
+    async ({ amount, desktop, phone }) => {
+      creditsAuth.listCreditTransactions.mockResolvedValue(
+        transactionsAnswer(
+          [
+            creditTransaction({
+              amount,
+              sources: [{ kind: "plan", label: "Plan", amount }],
+            }),
+          ],
+          null,
+        ),
+      );
+      mount();
+      await screen.findByTestId("usage-transactions");
+      expect(paidAndAmount("Sandbox compute")).toEqual(["Plan", desktop]);
+
+      cleanup();
+      setMobileApp(true);
+      mount();
+      await screen.findByTestId("usage-transactions");
+      expect(paidAndAmount("Sandbox compute")).toEqual(["Plan", phone]);
+    },
+  );
+
+  it("dates a row by the day in the zone the period's days are counted in", async () => {
+    viewerZone.current = "Pacific/Kiritimati";
+    creditsAuth.listCreditTransactions.mockResolvedValue(
+      transactionsAnswer(
+        [creditTransaction({ createdAt: "2027-01-01T12:00:00.000Z" })],
+        null,
+      ),
+    );
+    mount();
+    await screen.findByTestId("usage-transactions");
+
+    expect(cellsOf("Sandbox compute")[0]?.textContent).toMatch(/Jan\s2\b/);
   });
 
   it("marks a row in progress or failed, and shows no amount or source for it", async () => {
@@ -215,6 +283,30 @@ describe("<UsageTransactions />", () => {
     expect(screen.queryByText("Couldn't read your transactions.")).toBeNull();
   });
 
+  it("keeps the rows through a failed refresh, says so, and refreshes them on Retry", async () => {
+    creditsAuth.listCreditTransactions
+      .mockResolvedValueOnce(OLD_ANSWER)
+      .mockResolvedValueOnce({ kind: "network-error" })
+      .mockResolvedValueOnce(NEW_ANSWER);
+    mount();
+    await screen.findByText("Old row");
+
+    await act(() => queryClient.invalidateQueries());
+
+    expect(
+      await screen.findByText("Couldn't refresh your transactions."),
+    ).toBeTruthy();
+    expect(screen.getByText("Old row")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load more transactions.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("New row")).toBeTruthy();
+    expect(
+      screen.queryByText("Couldn't refresh your transactions."),
+    ).toBeNull();
+  });
+
   it("adds the next page with Show more, keeping the rows through a failed one, until the last", async () => {
     const user = userEvent.setup();
     creditsAuth.listCreditTransactions
@@ -239,6 +331,9 @@ describe("<UsageTransactions />", () => {
       await screen.findByText("Couldn't load more transactions."),
     ).toBeTruthy();
     expect(screen.getByText("First page row")).toBeTruthy();
+    expect(
+      screen.queryByText("Couldn't refresh your transactions."),
+    ).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Show more" }));
     expect(await screen.findByText("Second page row")).toBeTruthy();

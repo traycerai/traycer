@@ -20,10 +20,6 @@ export type UsageSummaryRequest = RequestOfMethod<
   HostRpcRegistry,
   "host.usage.summary"
 >;
-type EnvironmentStatusResult = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.status"
->;
 type SandboxSummaryResult = ResponseOfMethod<
   HostRpcRegistry,
   "host.usage.sandboxSummary"
@@ -113,14 +109,12 @@ export function response(input: {
 /**
  * A requester over a mock host whose `host.usage.summary` answers through
  * `respond`; every request it receives is recorded in `requests`. A host that
- * should answer `environment.status` passes its handler, else `null`; one
- * that should report sandbox charges passes `sandboxSummary`, else `null`.
+ * should report sandbox charges passes `sandboxSummary`, else `null`.
  */
 export function createUsageHostClient(
   respond: (
     request: UsageSummaryRequest,
   ) => UsageSummaryResponse | Promise<UsageSummaryResponse>,
-  environmentStatus: (() => EnvironmentStatusResult) | null,
   sandboxSummary:
     | ((request: HostSandboxUsageSummaryRequest) => SandboxSummaryResult)
     | null,
@@ -143,9 +137,6 @@ export function createUsageHostClient(
           requests.push(params);
           return respond(params);
         },
-        ...(environmentStatus === null
-          ? {}
-          : { "environment.status": environmentStatus }),
         ...(sandboxSummary === null
           ? {}
           : { "host.usage.sandboxSummary": sandboxSummary }),
@@ -195,9 +186,9 @@ export const TEAM_ACCOUNT: UsageAccount = {
   exportName: "Team",
 };
 
-/** Only what is under no environment, which has no name to export. */
+/** Only what is under no environment. */
 export const NO_ENVIRONMENT_ACCOUNT: UsageAccount = {
   ...PERSONAL_ACCOUNT,
   owner: { kind: "none" },
-  exportName: null,
+  exportName: "No environment",
 };

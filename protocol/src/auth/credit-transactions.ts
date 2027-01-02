@@ -7,11 +7,18 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * much come in the server's words and figures; a client only formats them.
  *
  * Lenient for the same reason as `credit-offers.ts`: unknown keys are
- * stripped, and a status this client does not know is one without an amount.
+ * stripped, a status this client does not know is one without an amount, and a
+ * source of a kind it does not know may be named with a price.
  */
 
 /** One source's share of a transaction, in credits. */
-export type CreditTransactionSource = { label: string; amount: number };
+type CreditTransactionSource = {
+  /** `plan`, `bonus` or `bundle`. */
+  kind: string;
+  /** A bundle's own name, which can hold a price. */
+  label: string;
+  amount: number;
+};
 
 export type CreditTransaction = {
   id: string;
@@ -45,7 +52,13 @@ export const creditTransactionsPageSchema: z.ZodType<CreditTransactionsPage> =
           userQuery: z.string().nullable(),
           status: z.string(),
           amount: z.number(),
-          sources: z.array(z.object({ label: z.string(), amount: z.number() })),
+          sources: z.array(
+            z.object({
+              kind: z.string(),
+              label: z.string(),
+              amount: z.number(),
+            }),
+          ),
         }),
       ),
       pagination: z.object({ nextCursor: z.string().nullable() }),

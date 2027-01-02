@@ -7632,7 +7632,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   error card rather than silently falling back to local-looking data (the
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
-  offers Retry unconditionally instead).
+  offers Retry unconditionally instead, and never shows the error's own message,
+  which is written for a log).
   - **Three panes: Models, Sandboxes and Transactions.** Model cost is an
     estimate at list prices and a sandbox charge is billed, so no figure on
     the page adds the two. The tabs come first. Under them, Models and
@@ -7641,9 +7642,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     are drawn on Models only; a picked host is kept while another pane is open,
     because charges are per account and not per host. Models opens first and
     the choice is not saved. Personal has all three panes whenever the person is
-    signed in, a team has Models and Sandboxes, and a local computer has Models
-    alone, with no tabs. What a host can't serve is said in place of the first
-    two panes.
+    signed in, a team has Models and Sandboxes, and a local computer, which the
+    person's own credit pays for, has Models and Transactions. What a host
+    can't serve is said in place of the first two panes.
     - **Transactions** (`usage-transactions.tsx`) lists what was taken from the
       person's own credit, newest first: date, what it was used for, what paid,
       and the amount. It reads `api/user/usage-logs` straight from the account
@@ -7651,10 +7652,14 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       needs no computer and no Traycer cloud. The server sends the name and the
       sources in its own words. A request in progress or failed has no amount.
       It opens on the other panes' window and takes custom dates, up to 90
-      days; **Show more** adds 50, and a failed next page keeps the rows. The
-      person and the dates are in the query key and nothing is kept after the
-      pane closes. The installed mobile app names amounts in credits and never
-      a price.
+      days; **Show more** adds 50. A failed refresh and a failed next page both
+      keep the rows, and each says so in its own line. The person and the dates
+      are in the query key and nothing is kept after the pane closes. On a local
+      computer a line says the person's Personal credit pays. An amount under a
+      thousandth of a credit is shown as less than that, never as zero. The
+      installed mobile app names amounts in credits and never a price: every
+      bundle there reads **Bundle**, by the kind the server sends with each
+      source, because a bundle's own name can hold a price.
     - **Models** is everything the bullets below describe.
     - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) shows four
       top figures (**Charged**, **Sandboxes charged**, and when the live
@@ -7759,8 +7764,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Personal and for that computer. No other account's figures ever stand in.
     The epic and chat dialogs send a `null` owner: every owner the viewer can
     read in that task or chat. An exported image names the account's kind in its
-    subheading ("Personal", "Team" or "No environment"), never a team's or a
-    computer's own name.
+    subheading ("Personal", "Team", "No environment", or for one computer's own
+    usage "One computer, no environment"), never a team's or a computer's own
+    name.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile

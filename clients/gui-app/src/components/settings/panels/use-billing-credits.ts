@@ -71,7 +71,7 @@ export interface BillingAccount {
 export function useBillingCredits() {
   const pick = useEnvironmentPick();
   const asked = useAskedAccount();
-  const team = useBillingTeam(asked, pick);
+  const team = useNamedTeam(teamKeyOf(asked, pick), asked?.act ?? null);
   const row = team?.listed.row ?? null;
   const target = asked === null ? pick : pickOf(asked.payer, row);
   useFollowAsked(asked, target, pick);
@@ -85,7 +85,7 @@ export function useBillingCredits() {
     picked,
     pending: credits.pending,
     figure: credits.figure,
-    unread: unreadCredit(credits.roster.data ?? null, payer),
+    unread: unreadCredit(credits.roster.data, payer),
   });
   const rereadList = useRereadEnvironmentList();
 
@@ -129,10 +129,10 @@ function billingAccount(
 }
 
 function unreadCredit(
-  user: AuthenticatedUser | null,
+  user: AuthenticatedUser | null | undefined,
   payer: AccountContext | null,
 ): UnreadTeamCredit | null {
-  return user !== null && payer?.type === "TEAM"
+  return user && payer?.type === "TEAM"
     ? unreadTeamCredit(user, payer.teamId)
     : null;
 }
@@ -144,6 +144,7 @@ function useAskedAccount(): CreditsDestination | null {
   return destination?.act === acts ? destination : null;
 }
 
+/** The team the page is about, or `null` when it is about no team. */
 function teamKeyOf(
   asked: CreditsDestination | null,
   pick: EnvironmentPick,
@@ -155,14 +156,6 @@ function teamKeyOf(
   return pick.kind === "team"
     ? { teamId: null, environmentId: pick.environmentId }
     : null;
-}
-
-/** The team the page is about, or `null` when it is about no team. */
-function useBillingTeam(
-  asked: CreditsDestination | null,
-  pick: EnvironmentPick,
-): NamedTeam | null {
-  return useNamedTeam(teamKeyOf(asked, pick), asked?.act ?? null);
 }
 
 /** Moves the picker to the asked account, once the list holds it. */

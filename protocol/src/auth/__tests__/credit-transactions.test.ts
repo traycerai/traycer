@@ -11,7 +11,7 @@ const ROW: CreditTransaction = {
   userQuery: null,
   status: "SUCCESS",
   amount: 0.055,
-  sources: [{ label: "Plan", amount: 0.055 }],
+  sources: [{ kind: "plan", label: "Plan", amount: 0.055 }],
 };
 
 const PAGINATION = { nextCursor: "next" };
@@ -47,6 +47,15 @@ describe("creditTransactionsPageSchema", () => {
 
     const parsed = creditTransactionsPageSchema.safeParse({
       logs: [withoutSources],
+      pagination: PAGINATION,
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it("refuses a source without its kind", () => {
+    const parsed = creditTransactionsPageSchema.safeParse({
+      logs: [{ ...ROW, sources: [{ label: "Plan", amount: 0.055 }] }],
       pagination: PAGINATION,
     });
 

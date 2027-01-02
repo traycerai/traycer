@@ -32,7 +32,7 @@ export interface UsageAccount {
    * What an exported image calls the account: its kind, never a team's or a
    * computer's own name, which a shared image would carry outside.
    */
-  readonly exportName: string | null;
+  readonly exportName: string;
   /** What the figures leave out, where the picker's own name promises more. */
   readonly note: string | null;
   readonly problem: {
@@ -43,7 +43,7 @@ export interface UsageAccount {
 }
 
 /** The host the page reads through. */
-export interface UsageReader {
+interface UsageReader {
   readonly hostId: string | null;
   readonly name: string;
   /** Its `host.usage.summary` version. */
@@ -98,12 +98,15 @@ export function useUsageAccount(
   return {
     ...PERSONAL,
     owner: USAGE_NO_ENVIRONMENT_OWNER,
-    exportName: null,
+    exportName: reader.cloudAuthorized ? "No environment" : ONE_COMPUTER,
     note: reader.cloudAuthorized
       ? `Only your usage outside any environment. Update ${reader.name} to see the rest.`
       : "Only your usage outside any environment.",
   };
 }
+
+/** What an image calls the records of one computer alone. */
+const ONE_COMPUTER = "One computer, no environment";
 
 const PERSONAL: UsageAccount = {
   kind: "personal",
@@ -137,7 +140,7 @@ function localAccount(
     kind: "local",
     owner: readable ? USAGE_NO_ENVIRONMENT_OWNER : null,
     host: { hostId, name: hostName },
-    exportName: "No environment",
+    exportName: ONE_COMPUTER,
     note: `Only your usage on ${hostName}, outside any environment.`,
     problem: readable
       ? null
@@ -161,21 +164,20 @@ function teamAccount(
     problem: null,
   };
   if (listed.state === "loading") return account;
+  // Nothing reads the list again until the sign-in is confirmed.
+  const retry = reader.cloudAuthorized ? onRetry : null;
   if (isOutsideTeam(team)) {
     const line =
       team.name === null
         ? CREDITS_PAGE.noAccess(name)
         : CREDITS_PAGE.leftTeam(name);
-    return { ...account, problem: { line, onRetry } };
+    return { ...account, problem: { line, onRetry: retry } };
   }
   // Without the cloud, a host has only its own share of a team's usage.
   if (listed.state !== "listed" || !reader.cloudAuthorized) {
     return {
       ...account,
-      problem: {
-        line: `Couldn't read ${name}'s usage.`,
-        onRetry: reader.cloudAuthorized ? onRetry : null,
-      },
+      problem: { line: `Couldn't read ${name}'s usage.`, onRetry: retry },
     };
   }
   if (!negotiatedUsageTakesOwnerScope(reader.version)) {

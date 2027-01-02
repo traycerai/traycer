@@ -129,7 +129,7 @@ export interface UsageSummaryPanelProps {
    * Nothing is read through it then.
    */
   readonly notice: ReactNode | null;
-  /** Whether the account is the signed-in person's, whose credit is listed. */
+  /** Whether the signed-in person's credit pays for the account, and is listed. */
   readonly transactions: boolean;
 }
 
@@ -151,6 +151,9 @@ const PANE_LABELS: Readonly<Record<UsagePane, string>> = {
 const MODELS_ONLY: readonly UsagePane[] = ["models"];
 const HOST_PANES: readonly UsagePane[] = ["models", "sandboxes"];
 const PERSONAL_PANES: readonly UsagePane[] = [...HOST_PANES, "transactions"];
+const COMPUTER_PANES: readonly UsagePane[] = ["models", "transactions"];
+
+const NO_HOST_IDS: readonly string[] = [];
 
 interface OwnerHostFilter {
   readonly ownerKey: string;
@@ -174,15 +177,15 @@ function ownerSelectionFrom(
 }
 
 /**
- * The panes this account has. The person's own always has all three, so a host
- * that comes and goes never takes their transactions away. A computer in no
- * environment has no sandboxes, and a read of a host's own records no charges.
+ * The panes this account has. What the person's own credit pays for always has
+ * its transactions, so a host that comes and goes never takes them away. A
+ * computer in no environment has no sandboxes, and a read of a host's own
+ * records no charges.
  */
 function usagePanes(props: UsageSummaryPanelProps): readonly UsagePane[] {
-  if (props.transactions) return PERSONAL_PANES;
-  return props.plane === null &&
-    props.account.kind !== "local" &&
-    props.notice === null
+  const local = props.account.kind === "local";
+  if (props.transactions) return local ? COMPUTER_PANES : PERSONAL_PANES;
+  return props.plane === null && !local && props.notice === null
     ? HOST_PANES
     : MODELS_ONLY;
 }
@@ -319,9 +322,34 @@ function useUsageHostFilter(
 }
 
 /**
+ * Host ids learned from the owner's last UNFILTERED response.
+ *
+ * The shared aggregator applies the `hostId` filter to the FACTS before it
+ * groups them, so a filtered response's `hostBuckets` holds only the host
+ * that was asked for. Only an unfiltered response is evidence about
+ * hosts OTHER than the selected one, so only that one updates this. It is
+ * evidence about its own owner alone: a team's computer is not the person's.
+ */
+function useDiscoveredHostIds(
+  ownerKey: string | null,
+  hostId: string | null,
+  responseHostIds: readonly string[],
+): readonly string[] {
+  const [byOwner, setByOwner] = useState<
+    ReadonlyMap<string, readonly string[]>
+  >(() => new Map());
+  if (ownerKey === null) return NO_HOST_IDS;
+  const discovered = byOwner.get(ownerKey) ?? NO_HOST_IDS;
+  if (hostId === null && !sameHostIds(responseHostIds, discovered)) {
+    setByOwner(new Map(byOwner).set(ownerKey, responseHostIds));
+  }
+  return discovered;
+}
+
+/**
  * The Usage page's full body: Models (what the agents' tokens cost),
- * Sandboxes (what the account's sandboxes were charged) and, for the person's
- * own account, Transactions (what was taken from their credit). Model cost is
+ * Sandboxes (what the account's sandboxes were charged) and, where the person's
+ * own credit pays, Transactions (what was taken from it). Model cost is
  * an estimate and a sandbox charge is billed, so nothing here adds the two.
  */
 export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
@@ -417,18 +445,11 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       ),
     [query.data, activityQuery.data],
   );
-  // Host ids learned from the last UNFILTERED response.
-  //
-  // The shared aggregator applies the `hostId` filter to the FACTS before it
-  // groups them, so a filtered response's `hostBuckets` holds only the host
-  // that was asked for. Only an unfiltered response is evidence about
-  // hosts OTHER than the selected one, so only that one updates this.
-  const [discoveredHostIds, setDiscoveredHostIds] = useState<readonly string[]>(
-    [],
+  const discoveredHostIds = useDiscoveredHostIds(
+    ownerKey,
+    hostId,
+    responseHostIds,
   );
-  if (hostId === null && !sameHostIds(responseHostIds, discoveredHostIds)) {
-    setDiscoveredHostIds(responseHostIds);
-  }
   const hostOptions = useMemo(
     () =>
       buildUsageHostFilterOptions({
@@ -470,10 +491,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       // would take for dollars. The date range alone describes only half the
       // scope of what the image shows. The account sits outside the capture
       // region.
-      subheading: usageExportSubheading(
-        account.exportName,
-        `${formatDateRangeLabel(days)} · ${USAGE_METRIC_LABELS[metric]}`,
-      ),
+      subheading: `${account.exportName} · ${formatDateRangeLabel(days)} · ${USAGE_METRIC_LABELS[metric]}`,
       errorSource: "Usage settings",
       analyticsSource: "settings",
     });
@@ -559,6 +577,11 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
             onWindowDaysChange={setWindowDays}
             dates={transactionDates}
             onDatesChange={setTransactionDates}
+            note={
+              account.kind === "local"
+                ? "These are paid from your Personal credit."
+                : null
+            }
           />
         ) : (
           hostPane
@@ -1147,11 +1170,4 @@ function usageExportLanesSettled(
     query.data !== undefined &&
     (activity.data !== undefined || activity.error !== null)
   );
-}
-
-function usageExportSubheading(
-  ownerName: string | null,
-  scope: string,
-): string {
-  return ownerName === null ? scope : `${ownerName} · ${scope}`;
 }

@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +66,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => usageHost.hostId,
+}));
+const captureUsageExportImageBlob = vi.hoisted(() =>
+  vi.fn<(input: { readonly subheading: string }) => Promise<Blob>>(),
+);
+vi.mock("@/lib/usage-analytics/usage-export-image", () => ({
+  USAGE_EXPORT_REGION_SELECTOR: "[data-usage-export-region]",
+  captureUsageExportImageBlob,
 }));
 // Usage mounts no team configuration, so it asks for no team host. A frame that
 // did would reach the team's settings, which need no computer in this suite.
@@ -168,11 +176,17 @@ function setUpHost(): Harness {
   let failing = false;
   const answer = (request: UsageSummaryRequest): UsageSummaryResponse => {
     if (failing) throw new Error("host.usage.summary failed");
+    // A team's other computer is one no list of the person's can name.
+    const other =
+      request.owner?.kind === "environment" &&
+      request.owner.environmentId === TEAM_ID
+        ? "host-retired"
+        : "host-b";
     return response({
       servedBy: "cloud",
       hostBuckets: [
         hostBucket("host-a", amountOf(request)),
-        hostBucket("host-b", 0),
+        hostBucket(other, 0),
       ],
     });
   };
@@ -181,7 +195,6 @@ function setUpHost(): Harness {
       if (gate === null) return answer(request);
       return gate.then(() => answer(request));
     },
-    null,
     () => {
       sandboxReads += 1;
       return destroyedSandboxReport(1250);
@@ -257,6 +270,8 @@ beforeEach(() => {
     status: 200,
     text: JSON.stringify({ hosts: [] }),
   });
+  captureUsageExportImageBlob.mockReset();
+  captureUsageExportImageBlob.mockResolvedValue(new Blob(["png"]));
   creditsAuth.listCreditTransactions.mockReset();
   creditsAuth.listCreditTransactions.mockResolvedValue(
     transactionsAnswer([creditTransaction({ name: "Voice minutes" })], null),
@@ -386,7 +401,7 @@ describe("Settings › Usage shows the account the Environment picker picked", (
     expect(host.requests.slice(before)).toEqual([]);
   });
 
-  it("reads only what is under no environment on a computer, on that computer, with no tabs or computer filter", async () => {
+  it("reads only what is under no environment on a computer, on that computer, with no computer filter", async () => {
     serveHost(4);
     const host = setUpHost();
     pickLocal(HOST_ID);
@@ -399,7 +414,6 @@ describe("Settings › Usage shows the account the Environment picker picked", (
       expect(request.owner).toEqual({ kind: "none" });
       expect(request.hostId).toBe(HOST_ID);
     }
-    expect(screen.queryByRole("tablist", { name: "Usage" })).toBeNull();
     expect(screen.queryByTestId("usage-host-filter")).toBeNull();
   });
 
@@ -489,6 +503,91 @@ describe("Settings › Usage shows the account the Environment picker picked", (
     );
   });
 
+  it("offers only the owner's own computers in the filter, after another owner's were shown", async () => {
+    const user = userEvent.setup();
+    serveHost(4);
+    setUpHost();
+    mountPage();
+    await expectCost("$3.00");
+    await user.click(screen.getByTestId("usage-host-filter"));
+    await user.click(
+      await screen.findByTestId("usage-host-filter-option-host-a"),
+    );
+    await expectCost("$1.00");
+
+    act(() => pickTeam(ACME));
+    await expectCost("$8.00");
+    act(() => pickPersonal());
+    await expectCost("$1.00");
+    await user.click(screen.getByTestId("usage-host-filter"));
+
+    expect(
+      await screen.findByTestId("usage-host-filter-option-host-b"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByTestId("usage-host-filter-option-host-retired"),
+    ).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "a computer in no environment",
+      arrange: () => {
+        serveHost(4);
+        pickLocal(HOST_ID);
+      },
+      exportName: "One computer, no environment",
+    },
+    {
+      name: "Personal on a host older than owners",
+      arrange: () => serveHost(2),
+      exportName: "No environment",
+    },
+    {
+      name: "Personal with the sign-in not confirmed",
+      arrange: () => {
+        serveHost(4);
+        loseConfirmation("u1");
+      },
+      exportName: "One computer, no environment",
+    },
+    {
+      name: "Personal",
+      arrange: () => serveHost(4),
+      exportName: "Personal",
+    },
+    {
+      name: "a team",
+      arrange: () => {
+        serveHost(4);
+        pickTeam(ACME);
+      },
+      exportName: "Team",
+    },
+  ])(
+    "names $name by its kind alone in an exported image",
+    async ({ arrange, exportName }) => {
+      const user = userEvent.setup();
+      setUpHost();
+      arrange();
+      mountPage();
+      const download = await screen.findByTestId("usage-download-image");
+      await waitFor(() =>
+        expect(download.hasAttribute("disabled")).toBe(false),
+      );
+
+      await user.click(download);
+
+      await waitFor(() =>
+        expect(captureUsageExportImageBlob).toHaveBeenCalled(),
+      );
+      const subheading =
+        captureUsageExportImageBlob.mock.calls[0][0].subheading;
+      expect(subheading.split(" · ")[0]).toBe(exportName);
+      expect(subheading).not.toMatch(/studio|acme|This machine/);
+    },
+  );
+
   it("shows no first person's page to the next one to sign in", async () => {
     const user = userEvent.setup();
     serveHost(4);
@@ -562,6 +661,26 @@ describe("Settings › Usage while the sign-in is not confirmed", () => {
     expect(host.requests.slice(before)).toEqual([]);
   });
 
+  it("offers no Retry for a team that is gone, since its list can't be read again", async () => {
+    serveHost(4);
+    setUpHost();
+    signIn("u1", []);
+    listCreditsEnvironments(creditsAuth, []);
+    pickTeam(ACME);
+    mountPage();
+    expect(
+      await screen.findByText("You don't have access to this team."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    act(() => loseConfirmation("u1"));
+
+    expect(
+      screen.getByText("You don't have access to this team."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("can't read a computer other than the one that answers", async () => {
     serveHost(4);
     const host = setUpHost();
@@ -577,7 +696,8 @@ describe("Settings › Usage while the sign-in is not confirmed", () => {
 });
 
 describe("Settings › Usage transactions", () => {
-  it("offers the tab on Personal and neither on a team nor on a computer", async () => {
+  it("offers the tab on Personal and on a computer, which Personal's credit pays for, and none on a team", async () => {
+    const paidByPersonal = "These are paid from your Personal credit.";
     serveHost(4);
     setUpHost();
     mountPage();
@@ -590,8 +710,22 @@ describe("Settings › Usage transactions", () => {
 
     act(() => pickLocal(HOST_ID));
     await waitFor(() => expect(note()).toContain("studio"));
-    expect(transactionsTab()).toBeNull();
+    const tabs = within(
+      screen.getByRole("tablist", { name: "Usage" }),
+    ).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Models",
+      "Transactions",
+    ]);
     expect(creditsAuth.listCreditTransactions).not.toHaveBeenCalled();
+
+    await openTransactions();
+    expect(await screen.findByText("Voice minutes")).toBeTruthy();
+    expect(screen.getByText(paidByPersonal)).toBeTruthy();
+
+    act(() => pickPersonal());
+    expect(await screen.findByText("Voice minutes")).toBeTruthy();
+    expect(screen.queryByText(paidByPersonal)).toBeNull();
   });
 
   it.each([
