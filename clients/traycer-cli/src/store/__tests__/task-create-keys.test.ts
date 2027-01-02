@@ -204,9 +204,15 @@ describe("task create key lock", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const first = withTaskCreateKeyLock(path, 1_000, false, () => held);
-    // Let the first holder take the lock file before the second asks.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    let acquired = (): void => undefined;
+    const ready = new Promise<void>((resolve) => {
+      acquired = resolve;
+    });
+    const first = withTaskCreateKeyLock(path, 1_000, false, () => {
+      acquired();
+      return held;
+    });
+    await ready;
     let secondRan = false;
     const second = withTaskCreateKeyLock(path, 100, false, () => {
       secondRan = true;

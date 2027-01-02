@@ -1,3 +1,11 @@
+import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
+import { taskHomeSchema } from "@traycer/protocol/environment/operation-codecs";
+import {
+  selectTaskEnvironment,
+  verifyTaskTarget,
+  type TaskEnvironmentPreview,
+  type TaskEnvironmentReceipt,
+} from "./environment-task";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { createHash, randomUUID } from "node:crypto";
@@ -5,7 +13,7 @@ import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import { listHarnessModelsResponseSchema } from "@traycer/protocol/host/agent/shared";
 import {
-  createEpicResponseSchemaV17,
+  createEpicResponseSchemaV18,
   isEpicCreateIntentChatCommitted,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
@@ -110,6 +118,7 @@ import {
  * accepted the task, first agent and initial message.
  */
 export interface TaskCreateOptions {
+  readonly environmentSelector?: string;
   readonly title: string | null;
   readonly message: string;
   readonly workspaces: readonly string[];
@@ -201,12 +210,33 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
     }
     const input = parseTaskCreateInput(opts);
     const host = opts.host;
+    if (
+      opts.environmentSelector !== undefined &&
+      (!host || opts.team !== null || opts.sandbox)
+    )
+      throw invalid("Use --environment with --host.");
     // A local invocation resolves its endpoint before reading the replay record.
     const caller = await resolveTaskCaller(host === null && !opts.sandbox);
+    const selectedCloud =
+      opts.environmentSelector !== undefined
+        ? await readTaskCloud(personAuth(caller))
+        : null;
+    const selectedHost =
+      selectedCloud && host !== null
+        ? selectTaskHost(await readTaskHosts(selectedCloud), host)
+        : null;
+    const scoped =
+      opts.environmentSelector !== undefined && selectedHost
+        ? await selectTaskEnvironment(
+            opts.environmentSelector,
+            selectedHost,
+            caller.userId,
+          )
+        : null;
     const local = caller.local;
     const readNamed = async (cloud: TaskCloud) => {
       if (host === null) return null;
-      return selectTaskHost(await readTaskHosts(cloud), host);
+      return selectedHost ?? selectTaskHost(await readTaskHosts(cloud), host);
     };
     const openPlacement = async (
       cloud: TaskCloud | null,
@@ -217,13 +247,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         throw new Error("Missing task placement");
       }
       const row =
-        named.kind === "sandbox"
+        named.kind === "sandbox" && !scoped
           ? await readyTaskSandbox(cloud, named.hostId, null, input.settings)
           : named;
       return openTaskPlacement(cloud, row);
     };
 
-    if (opts.idempotencyKey === null && !opts.sandbox) {
+    if (opts.idempotencyKey === null && !opts.sandbox && !scoped) {
       const ids = mintIds();
       const cloud =
         host === null ? null : await readTaskCloud(personAuth(caller));
@@ -235,13 +265,26 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           opts.profile !== null,
           target,
         );
-        const outcome = await sendCreate(input, settings, ids, caller, target);
+        const send = { settings, ids, caller, target, preview: null };
+        const request = buildRequest({
+          ...send,
+          input,
+          opening: {
+            messageId: randomUUID(),
+            clientActionId: randomUUID(),
+            createdAt: Date.now(),
+          },
+        });
+        const outcome = await sendCreate({ ...send, request });
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
         return created(
           ids,
           false,
-          named?.kind === "sandbox" ? named.displayName : null,
-          input.settings.model === null ? settings.model : null,
+          {
+            sandboxName: named?.kind === "sandbox" ? named.displayName : null,
+            defaultModel: input.settings.model === null ? settings.model : null,
+          },
+          null,
         );
       } finally {
         target.close();
@@ -264,7 +307,14 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ? ["sandbox", opts.team]
           : hostId === null
             ? null
-            : ["host", hostId],
+            : scoped
+              ? [
+                  "host",
+                  hostId,
+                  scoped.target.environmentId,
+                  scoped.target.generation,
+                ]
+              : ["host", hostId],
         version === undefined ? null : specifiedOptions,
       );
     const matchesFingerprint = (
@@ -276,7 +326,15 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
     // Keep the lookup key stable across fingerprint versions so a rerun can
     // find an unsettled sandbox purchase written by an earlier CLI.
     const key =
-      opts.idempotencyKey ?? `sandbox:${fingerprintFor(host, undefined)}`;
+      opts.idempotencyKey ??
+      (scoped
+        ? "environment:" +
+          fingerprintOf(
+            input,
+            ["host", host, opts.environmentSelector ?? null],
+            null,
+          )
+        : "sandbox:" + fingerprintFor(host, undefined));
     const recordPath = taskCreateKeyRecordPath(
       cliTaskCreateKeysDir(config.environment),
       caller.userId,
@@ -285,11 +343,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
     return withTaskCreateKeyLock(
       recordPath,
       keyLockWaitMs(),
-      implicitKey,
+      implicitKey && scoped ? "environment" : implicitKey,
       async () => {
         const existing = await readTaskCreateKey(recordPath, Date.now());
         const keyDescription = implicitKey
-          ? "sandbox create"
+          ? scoped
+            ? "task create"
+            : "sandbox create"
           : "--idempotency-key";
         const retryDescription = implicitKey
           ? "Rerunning the same command"
@@ -305,9 +365,20 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             exitCode: 1,
           });
         }
-        // An unsettled send is reported whatever this run asked for: a Task
-        // may exist, and that is the fact a rerun has to act on.
-        if (existing.kind === "intent") {
+        // Only a scoped opening can be reconstructed exactly. Older intents
+        // do not retain the original message identity or confirmed target.
+        const retry =
+          existing.kind === "intent"
+            ? existing.record.environmentReceipt
+            : undefined;
+        if (
+          retry &&
+          (!scoped ||
+            existing.kind !== "intent" ||
+            !matchesFingerprint(existing.record, scoped.execution.hostId))
+        )
+          throw invalid("Check the selected computer.");
+        if (existing.kind === "intent" && !retry) {
           const { sandboxPurchase } = existing.record;
           const advice =
             sandboxPurchase === undefined
@@ -341,7 +412,11 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           const destination = existing.record.destination;
           let replayHostId = host;
           if (destination !== undefined && host !== null) {
-            if (host !== destination.selector && host !== destination.hostId) {
+            if (
+              host !== destination.selector &&
+              host !== destination.hostId &&
+              selectedHost?.hostId !== destination.hostId
+            ) {
               throw invalid(
                 "task create: this --idempotency-key was used with a different destination.",
               );
@@ -361,8 +436,16 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           return created(
             existing.record,
             true,
-            existing.record.sandboxName ?? null,
-            existing.record.defaultModel ?? null,
+            {
+              sandboxName: existing.record.sandboxName ?? null,
+              defaultModel: existing.record.defaultModel ?? null,
+            },
+            scoped
+              ? await scoped.replay(
+                  existing.record.taskId,
+                  existing.record.environmentReceipt,
+                )
+              : null,
           );
         }
         if (existing.kind === "sandbox") {
@@ -396,7 +479,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         const cloud =
           host === null && !opts.sandbox
             ? null
-            : await readTaskCloud(personAuth(caller));
+            : (selectedCloud ?? (await readTaskCloud(personAuth(caller))));
         const named = cloud === null ? null : await readNamed(cloud);
         const namedSandbox =
           named?.kind === "sandbox" ? named.displayName : null;
@@ -407,7 +490,19 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ),
           fingerprintVersion: TASK_CREATE_FINGERPRINT_VERSION,
         } as const;
-        const ids = existing.kind === "sandbox" ? existing.record : mintIds();
+        const ids =
+          existing.kind === "sandbox" || existing.kind === "intent"
+            ? existing.record
+            : mintIds();
+        const preview = scoped
+          ? retry
+            ? await scoped.retry(ids.taskId, retry)
+            : await scoped.preview(
+                ids.taskId,
+                ids.agentId,
+                fingerprint.fingerprint,
+              )
+          : null;
         let sandboxRecord: Extract<
           TaskCreateKeyRecord,
           { state: "sandbox" }
@@ -489,20 +584,53 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           });
           const defaultModel =
             input.settings.model === null ? settings.model : null;
+          const opening = retry?.opening ?? {
+            messageId: randomUUID(),
+            clientActionId: randomUUID(),
+            createdAt: Date.now(),
+          };
+          const request = buildRequest({
+            input,
+            settings,
+            ids,
+            caller,
+            target,
+            preview,
+            opening,
+          });
+          const environmentReceipt = preview
+            ? {
+                create: preview.create,
+                readerCount: preview.readerCount,
+                payerName: preview.payerName,
+                expiresAtMs: preview.expiresAtMs,
+                opening: { ...opening, digest: canonicalJsonSha256(request) },
+              }
+            : undefined;
+          if (
+            retry &&
+            retry.opening.digest !== environmentReceipt?.opening.digest
+          )
+            throw invalid("Review the changes and try again.");
+          const scopedReceipt = environmentReceipt
+            ? { environmentReceipt }
+            : {};
           // Durable before the request goes out, so a run that dies after the
           // send leaves a record the next run refuses on. If this write fails the
           // command stops here having sent nothing, and removes the record: the
           // atomic write renames before it flushes the folder, so a late failure
           // can leave an intent the next run would read as a send.
           try {
-            await writeTaskCreateKey(recordPath, {
-              state: "intent",
-              ...(sandboxPurchase === undefined ? {} : { sandboxPurchase }),
-              taskId: ids.taskId,
-              agentId: ids.agentId,
-              ...fingerprint,
-              writtenAt: Date.now(),
-            });
+            if (!retry)
+              await writeTaskCreateKey(recordPath, {
+                state: "intent",
+                ...scopedReceipt,
+                ...(sandboxPurchase === undefined ? {} : { sandboxPurchase }),
+                taskId: ids.taskId,
+                agentId: ids.agentId,
+                ...fingerprint,
+                writtenAt: Date.now(),
+              });
           } catch (error) {
             await (
               sandboxRecord === null
@@ -511,19 +639,22 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             ).catch(() => undefined);
             throw error;
           }
-          const outcome = await sendCreate(
-            input,
+          const outcome = await sendCreate({
+            request,
             settings,
             ids,
             caller,
             target,
-          );
+            preview,
+          });
           if (outcome.kind === "not-created") {
+            if (retry) throw uncertainTask(ids, retry);
             if (sandboxRecord === null) await clearTaskCreateKey(recordPath);
             else await writeTaskCreateKey(recordPath, sandboxRecord);
             throw failureFor(outcome, ids, "");
           }
           if (outcome.kind === "unknown") {
+            if (preview) throw uncertainTask(ids, preview);
             const advice =
               sandboxPurchase === undefined
                 ? `${retryDescription} refuses until you check your Task list and delete ${recordPath}.`
@@ -532,6 +663,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           }
           const sandboxName = sandboxRecord?.plan.name ?? namedSandbox;
           if (outcome.kind === "created-opening-failed") {
+            if (preview) throw failureFor(outcome, ids, "");
             if (implicitKey) {
               await clearTaskCreateKey(recordPath).catch(() => undefined);
             } else {
@@ -539,6 +671,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                 taskId: ids.taskId,
                 agentId: ids.agentId,
                 state: "done",
+                ...scopedReceipt,
                 ...(named === null || host === null
                   ? {}
                   : { destination: { selector: host, hostId: named.hostId } }),
@@ -558,6 +691,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                 taskId: ids.taskId,
                 agentId: ids.agentId,
                 state: "done",
+                ...scopedReceipt,
                 ...(named === null || host === null
                   ? {}
                   : { destination: { selector: host, hostId: named.hostId } }),
@@ -601,7 +735,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
               exitCode: 1,
             });
           }
-          return created(ids, false, sandboxName, defaultModel);
+          return created(ids, false, { sandboxName, defaultModel }, preview);
         } finally {
           target.close();
         }
@@ -970,16 +1104,44 @@ function createFloor(
     : { method: "epic.create", version: { major: 1, minor: 3 } };
 }
 
-async function sendCreate(
-  input: TaskCreateInput,
-  settings: RequestSettings,
-  ids: TaskIds,
-  caller: TaskCaller,
-  target: TaskPlacement,
-): Promise<CreateOutcome> {
-  const now = Date.now();
+function uncertainTask(ids: TaskIds, receipt: TaskEnvironmentReceipt) {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message: "Check your Task list before starting it again.",
+    details: {
+      kind: "unknown",
+      taskId: ids.taskId,
+      agentId: ids.agentId,
+      operationId: receipt.create.operation.operationId,
+    },
+    exitCode: 1,
+  });
+}
+
+interface CreateSend {
+  settings: RequestSettings;
+  ids: TaskIds;
+  caller: TaskCaller;
+  target: TaskPlacement;
+  preview: TaskEnvironmentPreview | null;
+}
+
+function buildRequest({
+  input,
+  settings,
+  ids,
+  caller,
+  target,
+  preview,
+  opening,
+}: CreateSend & {
+  input: TaskCreateInput;
+  opening: { messageId: string; clientActionId: string; createdAt: number };
+}): EpicCreateRequest {
   const named = namedTraycerAccount(settings);
-  const request: EpicCreateRequest = {
+  const now = opening.createdAt;
+  return {
+    ...(preview ? { target: preview.create } : {}),
     epic: {
       id: ids.taskId,
       title: input.title,
@@ -1005,8 +1167,8 @@ async function sendCreate(
       workspaceMode: input.workspaces.length === 0 ? "folderless" : "inherit",
       worktreeIntent: null,
       initialMessage: {
-        messageId: randomUUID(),
-        clientActionId: randomUUID(),
+        messageId: opening.messageId,
+        clientActionId: opening.clientActionId,
         content: plainTextPromptContent(input.message),
         sender: { type: "user", userId: caller.userId },
         settings,
@@ -1017,9 +1179,34 @@ async function sendCreate(
     owner:
       target.teamId === null ? null : { kind: "team", teamId: target.teamId },
   };
+}
+
+async function sendCreate({
+  request,
+  settings,
+  ids,
+  caller,
+  target,
+  preview,
+}: CreateSend & { request: EpicCreateRequest }): Promise<CreateOutcome> {
+  const named = namedTraycerAccount(settings);
+  if (preview) {
+    try {
+      verifyTaskTarget(preview, target.hostId, target.teamId);
+      if (
+        named &&
+        (named.type === "TEAM" ? named.teamId : null) !== target.teamId
+      )
+        throw invalid("Review the changes and try again.");
+    } catch (error) {
+      return { kind: "not-created", error };
+    }
+  }
   const dispatch: HostRpcDispatch = {
     responseTimeoutMs: null,
-    requiredHostMethodVersion: createFloor(target, named),
+    requiredHostMethodVersion: preview
+      ? { method: "epic.create", version: { major: 1, minor: 8 } }
+      : createFloor(target, named),
     signal: null,
     // One transport attempt. A retry after a send whose answer was lost can
     // come back as the typed refusal, which is DATA, and data carries no
@@ -1032,8 +1219,7 @@ async function sendCreate(
     // have reached the host, so that UNAUTHORIZED comes back here and keeps
     // the record.
     reauthenticate: "before-request",
-    // The Task id this run minted. A second RUN mints new ids, so this is not
-    // the dedupe across runs; the key record is.
+    // Scoped retries keep this id and the original opening message.
     idempotencyKey: ids.taskId,
   };
   let response: unknown;
@@ -1047,7 +1233,7 @@ async function sendCreate(
   try {
     const parsed = parseCanonicalHostResponse(
       "epic.create",
-      createEpicResponseSchemaV17,
+      createEpicResponseSchemaV18,
       response,
     );
     if (parsed.refusal !== undefined) {
@@ -1064,6 +1250,21 @@ async function sendCreate(
       return mismatch
         ? { kind: "unknown", error }
         : { kind: "not-created", error };
+    }
+    if (
+      preview &&
+      parsed.intent?.step.kind !== "task-refused" &&
+      parsed.intent?.step.kind !== "abandoned"
+    ) {
+      const home = taskHomeSchema.safeParse(parsed.home);
+      if (
+        !home.success ||
+        home.data.taskId !== ids.taskId ||
+        home.data.homeEnvironmentId !==
+          preview.create.operation.target.environmentId ||
+        !preview.current()
+      )
+        return { kind: "unknown", error: invalidHostResponseError() };
     }
     if (parsed.intent !== undefined) {
       const { step } = parsed.intent;
@@ -1244,9 +1445,40 @@ function failureFor(
 function created(
   ids: TaskIds,
   alreadyCreated: boolean,
-  sandboxName: string | null,
-  defaultModel: string | null,
+  {
+    sandboxName,
+    defaultModel,
+  }: { sandboxName: string | null; defaultModel: string | null },
+  preview: (TaskEnvironmentReceipt & { label: string }) | null,
 ): CommandResult {
+  if (preview) {
+    const { readerCount, payerName, create, label } = preview;
+    return {
+      data: {
+        taskId: ids.taskId,
+        agentId: ids.agentId,
+        environmentId: create.operation.target.environmentId,
+        hostId: create.execution?.hostId,
+        payerId: create.payerId,
+        readerCount,
+        alreadyCreated,
+        operationId: create.operation.operationId,
+      },
+      human:
+        ids.taskId +
+        " " +
+        ids.agentId +
+        "\n" +
+        label +
+        " · " +
+        readerCount +
+        (readerCount === 1 ? " reader" : " readers") +
+        " · " +
+        payerName +
+        " pays",
+      exitCode: 0,
+    };
+  }
   const summary = [ids.taskId, ids.agentId, sandboxName]
     .filter((part) => part !== null)
     .join(" ");
