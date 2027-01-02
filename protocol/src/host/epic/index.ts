@@ -10,6 +10,7 @@ export * from "./chat-backup-status";
 // exported before the three modules that consume it.
 export * from "./record-list-revision";
 export * from "./chat-records";
+export * from "./archived-chat-pages";
 export * from "./chat-hydration";
 export * from "./tui-agent-records";
 export * from "./chat-replica-read";
