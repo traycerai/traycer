@@ -10,6 +10,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   type ReactNode,
 } from "react";
@@ -63,6 +64,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
+import { ArchiveRowActionContext } from "./task-rail-context";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
 import {
@@ -145,6 +147,7 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
   const ahead = useChatsDrawnAhead();
   const canMutate = canEdit && connected && !provisional && !ahead;
   const hold = use(OverlayAnchorHoldContext);
+  const archiveAction = use(ArchiveRowActionContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
   const bindRow = useCallback((element: HTMLDivElement | null) => {
@@ -161,6 +164,7 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
     artifactType: "chat",
     canMutate,
     holdArchive: hold,
+    canSubmit: archiveAction?.canSubmit,
   });
   const pressOpensMenu = useRowPressOpensMenu();
   // The phone's drawer with a mouse: shown without a hover.
@@ -175,14 +179,15 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
   const [making, setMaking] = useRowQuestion<"thread" | "bot">(canMutate);
+  const holdArchivePages = archiveAction?.hold;
+  const actionOpen = isRenaming || deletion.open;
+  useLayoutEffect(() => {
+    if (actionOpen) return holdArchivePages?.();
+  }, [actionOpen, holdArchivePages]);
   const [stopping, setStopping] =
     useRowQuestion<ReadonlyArray<AgentRow>>(canMutate);
   useOverlayAnchorHold(
-    making !== null ||
-      stopping !== null ||
-      isRenaming ||
-      deletion.open ||
-      deletion.pending,
+    making !== null || stopping !== null || actionOpen || deletion.pending,
   );
   const pick = useMenuPick();
   const more = {

@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -27,13 +28,19 @@ import { useHoldChats } from "@/hooks/chats/use-chat-lookups";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { WorkerFoldButton } from "./panel-workers";
 import { PanelListFailure } from "./task-panel-parts";
-import { SidebarArchiveActive } from "./task-rail-context";
+import {
+  ArchiveRowActionContext,
+  SidebarArchiveActive,
+} from "./task-rail-context";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 import type { PanelVirtualRow } from "./task-panel-virtual-list";
 
@@ -55,10 +62,16 @@ export interface SidebarArchivePlan {
 }
 
 type Page = readonly ArchivedChatPageRow[] | typeof READ_FAILED;
-type Counts = ReadonlyMap<
-  string,
-  { readonly total: number | null; readonly failed: boolean }
->;
+type ArchiveCount = { readonly total: number | null; readonly failed: boolean };
+type Counts = ReadonlyMap<string, ArchiveCount>;
+type Pages = ReadonlyMap<number, Page>;
+type ArchiveChatRecords = Pick<OpenEpicState, "chats" | "chatRetractions">;
+
+interface ArchiveHold {
+  readonly count: ArchiveCount | undefined;
+  readonly pages: Pages | undefined;
+  readonly actions: number;
+}
 
 interface ArchiveState {
   readonly requested: ReadonlyMap<
@@ -66,7 +79,8 @@ interface ArchiveState {
     { group: ArchivedChatGroup; readers: number }
   >;
   readonly counts: Counts;
-  readonly pages: ReadonlyMap<string, ReadonlyMap<number, Page>>;
+  readonly pages: ReadonlyMap<string, Pages>;
+  readonly heldGroups: ReadonlyMap<string, ArchiveHold>;
   readonly open: ReadonlyMap<string, ArchivedChatGroup>;
   readonly pagesInView: ReadonlyMap<string, ReadonlyMap<number, number>>;
 }
@@ -76,6 +90,7 @@ function createArchiveStore() {
     requested: new Map(),
     counts: new Map(),
     pages: new Map(),
+    heldGroups: new Map(),
     open: new Map(),
     pagesInView: new Map(),
   }));
@@ -157,14 +172,6 @@ function ArchiveSourceState(props: {
             key={JSON.stringify(groups.map(archivedChatGroupKey))}
             epicId={epicId}
             groups={groups}
-            store={store}
-          />
-        ))}
-        {[...open].map(([key, group]) => (
-          <OpenArchiveGroup
-            key={key}
-            epicId={epicId}
-            group={group}
             store={store}
           />
         ))}
@@ -290,10 +297,13 @@ function ArchiveRowsWithScope(props: {
   const { rows, scope } = props;
   const counts = useStore(scope.store, (state) => state.counts);
   const pages = useStore(scope.store, (state) => state.pages);
+  const heldGroups = useStore(scope.store, (state) => state.heldGroups);
   const open = useStore(scope.store, (state) => state.open);
   const coarse = useCoarsePointer();
-  const knownChats = useEpicStore((state) => state.chats.byId);
+  const chats = useEpicStore((state) => state.chats);
+  const retractions = useEpicStore((state) => state.chatRetractions);
   const flattened = useMemo(() => {
+    const records = { chats, chatRetractions: retractions };
     const seen = new Set(
       rows.flatMap((row) => {
         const id = row.chatId ?? row.nodeId ?? row.worker?.id;
@@ -301,14 +311,23 @@ function ArchiveRowsWithScope(props: {
       }),
     );
     const result: PanelVirtualRow[] = [];
+    const openInList = new Map<string, ArchivedChatGroup>();
 
-    function append(plan: SidebarArchivePlan): void {
+    function append(
+      plan: SidebarArchivePlan,
+      parents: readonly string[],
+    ): void {
       const groupKey = archivedChatGroupKey(plan.group);
-      const known = counts.get(groupKey);
+      const openGroup = open.get(groupKey);
+      if (openGroup) openInList.set(groupKey, openGroup);
+      const { count: known, pages: held } = heldGroups.get(groupKey) ?? {
+        count: counts.get(groupKey),
+        pages: pages.get(groupKey),
+      };
       const total = known?.total ?? null;
       const visible =
         total === null ? null : Math.max(0, total - (plan.exclude?.size ?? 0));
-      const expanded = open.has(groupKey) && total !== null;
+      const expanded = openGroup !== undefined && total !== null;
       const empty = visible === 0 || known === undefined;
       const key =
         plan.group.kind === "bots"
@@ -332,61 +351,79 @@ function ArchiveRowsWithScope(props: {
       });
       if (!expanded || !visible) return;
 
-      const held = pages.get(groupKey);
-      const failed = held && [...held].find(([, page]) => page === READ_FAILED);
-      if (failed) {
-        result.push({
-          key: `archive-error:${groupKey}`,
-          nodeId: null,
-          estimate: 36,
-          archivePage: { plan, offset: failed[0] },
-          content: <ArchivePageFailure epicId={scope.epicId} />,
-        });
-        return;
-      }
-
       const chatEstimate = coarse ? 44 : 29;
       appendSlots({
+        epicId: scope.epicId,
         plan,
         total,
         groupKey,
         held,
         result,
         seen,
-        knownChats,
+        records,
+        ancestors: [...parents, groupKey],
         chatEstimate,
         append,
       });
     }
 
     for (const row of rows) {
-      if (row.archiveGroup) append(row.archiveGroup);
+      if (row.archiveGroup) append(row.archiveGroup, []);
       else result.push(row);
     }
-    return result;
-  }, [coarse, counts, knownChats, open, pages, rows, scope.epicId]);
-  return props.children(flattened);
+    return { rows: result, openInList };
+  }, [
+    coarse,
+    chats,
+    counts,
+    heldGroups,
+    open,
+    pages,
+    retractions,
+    rows,
+    scope.epicId,
+  ]);
+  return (
+    <>
+      {[...flattened.openInList].map(([key, group]) => (
+        <OpenArchiveGroup
+          key={key}
+          epicId={scope.epicId}
+          group={group}
+          store={scope.store}
+        />
+      ))}
+      {props.children(flattened.rows)}
+    </>
+  );
 }
 
 function appendSlots(input: {
+  readonly epicId: string;
   readonly plan: SidebarArchivePlan;
   readonly total: number;
   readonly groupKey: string;
-  readonly held: ReadonlyMap<number, Page> | undefined;
+  readonly held: Pages | undefined;
   readonly result: PanelVirtualRow[];
   readonly seen: Set<string>;
-  readonly knownChats: Readonly<Record<string, ChatProjection>>;
+  readonly records: ArchiveChatRecords;
+  readonly ancestors: readonly string[];
   readonly chatEstimate: number;
-  readonly append: (plan: SidebarArchivePlan) => void;
+  readonly append: (
+    plan: SidebarArchivePlan,
+    parents: readonly string[],
+  ) => void;
 }) {
   const {
+    epicId,
     plan,
     total,
     groupKey,
     held,
     result,
     seen,
-    knownChats,
+    records,
+    ancestors,
     chatEstimate,
     append,
   } = input;
@@ -406,20 +443,30 @@ function appendSlots(input: {
         });
       continue;
     }
-    if (page === READ_FAILED) continue;
+    if (page === READ_FAILED) {
+      result.push({
+        key: `archive-error:${groupKey}:${offset}`,
+        nodeId: null,
+        estimate: 36,
+        archivePage,
+        content: <ArchivePageFailure epicId={epicId} />,
+      });
+      continue;
+    }
     const first = result.length;
     for (const row of page.slice(0, limit)) {
-      if (!shouldDrawSlot(plan, row, seen, knownChats)) continue;
+      if (!shouldDrawSlot(plan, row, seen, records)) continue;
       result.push({
         key: `archive-chat:${archivedChatIdentityKey(row)}`,
         nodeId: null,
         chatId: row.chatId,
         estimate,
         archivePage,
-        content: <HeldArchiveRow row={row} plan={plan} />,
+        content: <HeldArchiveRow row={row} plan={plan} groupPath={ancestors} />,
       });
       seen.add(row.chatId);
-      for (const child of plan.childGroups?.(row) ?? NO_CHILDREN) append(child);
+      for (const child of plan.childGroups?.(row) ?? NO_CHILDREN)
+        append(child, ancestors);
     }
     if (first === result.length) {
       // Rows already drawn elsewhere take no space. The raw page still
@@ -439,11 +486,25 @@ function shouldDrawSlot(
   plan: SidebarArchivePlan,
   row: ArchivedChatPageRow,
   seen: ReadonlySet<string>,
-  knownChats: Readonly<Record<string, ChatProjection>>,
+  records: ArchiveChatRecords,
 ): boolean {
   if (seen.has(row.chatId) || plan.exclude?.has(row.chatId)) return false;
-  const current = chatRow(knownChats, row.chatId);
+  if (archiveRowRetracted(records, row)) return false;
+  const current = chatRow(records.chats.byId, row.chatId);
   return current === null || isCurrentArchiveRow(plan, row, current);
+}
+
+function archiveRowRetracted(
+  records: ArchiveChatRecords,
+  row: ArchivedChatPageRow,
+) {
+  return (
+    chatRetractionReason(records, {
+      chatId: row.chatId,
+      hostId: row.originHostId,
+      ownerUserId: row.ownerUserId,
+    }) !== null
+  );
 }
 
 function ArchiveDisclosure(props: {
@@ -537,6 +598,43 @@ function toggleGroup(
     pages.delete(key);
     return { open, pages };
   });
+}
+
+function holdArchiveGroups(
+  store: StoreApi<ArchiveState>,
+  keys: readonly string[],
+) {
+  // Keep the displayed pages together while an action belongs to one of
+  // their rows. Readers can still refresh the latest pages and count.
+  store.setState((state) => {
+    const heldGroups = new Map(state.heldGroups);
+    for (const key of keys) {
+      const held = heldGroups.get(key);
+      heldGroups.set(
+        key,
+        held
+          ? { ...held, actions: held.actions + 1 }
+          : {
+              count: state.counts.get(key),
+              pages: state.pages.get(key),
+              actions: 1,
+            },
+      );
+    }
+    return { heldGroups };
+  });
+  return () => {
+    store.setState((state) => {
+      const heldGroups = new Map(state.heldGroups);
+      for (const key of keys) {
+        const held = heldGroups.get(key);
+        if (held && held.actions > 1)
+          heldGroups.set(key, { ...held, actions: held.actions - 1 });
+        else heldGroups.delete(key);
+      }
+      return { heldGroups };
+    });
+  };
 }
 
 export function SidebarArchiveWorkerFold(props: {
@@ -750,16 +848,41 @@ export function ArchiveLoadingRow({
 function HeldArchiveRow(props: {
   readonly row: ArchivedChatPageRow;
   readonly plan: SidebarArchivePlan;
+  readonly groupPath: readonly string[];
 }) {
   const { row, plan } = props;
   const id = row.chatId;
+  const scope = use(ArchiveScope);
+  const epicStore = useOpenEpicHandle().store;
+  const groupPath = useStableValue(
+    props.groupPath,
+    (a, b) =>
+      a.length === b.length && a.every((key, index) => key === b[index]),
+  );
+  const hold = useCallback(
+    () => (scope ? holdArchiveGroups(scope.store, groupPath) : () => {}),
+    [groupPath, scope],
+  );
+  const canSubmit = useCallback(() => {
+    const state = epicStore.getState();
+    const current = chatRow(state.chats.byId, id);
+    return (
+      current !== null &&
+      !archiveRowRetracted(state, row) &&
+      isCurrentArchiveRow(plan, row, current)
+    );
+  }, [epicStore, id, plan, row]);
   const chat = useEpicStore((state) => chatRow(state.chats.byId, id));
   const starters = useEpicStore((state) => state.chatRecordStarters);
   const wanted = useMemo(() => new Set([id]), [id]);
   useHoldChats(wanted);
   if (chat === null) return <ArchiveLoadingRow plan={plan} />;
   if (!isCurrentArchiveRow(plan, row, chat)) return null;
-  return plan.render(taskChatRowOf(chat, starters));
+  return (
+    <ArchiveRowActionContext value={{ hold, canSubmit }}>
+      {plan.render(taskChatRowOf(chat, starters))}
+    </ArchiveRowActionContext>
+  );
 }
 
 function isCurrentArchiveRow(

@@ -32,6 +32,10 @@ export const BotsAheadContext =
 export type BotListStatus = "pending" | "failed" | "complete";
 export const BotListStatusContext = createContext<BotListStatus>("complete");
 export const SidebarArchiveActive = createContext(false);
+export const ArchiveRowActionContext = createContext<{
+  readonly hold: () => () => void;
+  readonly canSubmit: () => boolean;
+} | null>(null);
 
 /**
  * Whether the bots of the task's own list are all it has, so that nobody else

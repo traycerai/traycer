@@ -859,6 +859,7 @@ export function useChatRowManage(args: {
   readonly artifactType: EpicNodeKind;
   readonly canMutate: boolean;
   readonly holdArchive: (() => () => void) | null;
+  readonly canSubmit?: (() => boolean) | undefined;
 }): ChatRowManage {
   const {
     epicId,
@@ -867,6 +868,7 @@ export function useChatRowManage(args: {
     nodeName,
     artifactType,
     canMutate,
+    canSubmit,
     holdArchive,
   } = args;
   const epicHandle = useOpenEpicHandle();
@@ -974,7 +976,7 @@ export function useChatRowManage(args: {
   // `Promise<void>` is assignable to one returning `void`.
   const commitRename = useCallback(async () => {
     const trimmed = renameValue.trim();
-    if (trimmed.length === 0) {
+    if (trimmed.length === 0 || canSubmit?.() === false) {
       setIsRenaming(false);
       return;
     }
@@ -995,6 +997,10 @@ export function useChatRowManage(args: {
         .getState()
         .retirePendingMutation(requestId, outcome);
     };
+    if (canSubmit?.() === false) {
+      await retire("failed");
+      return;
+    }
     const landed = async (): Promise<void> => {
       await retire("landed");
       // The tab snapshot only on settlement - it is a persisted fallback with
@@ -1041,6 +1047,7 @@ export function useChatRowManage(args: {
     }
   }, [
     artifactType,
+    canSubmit,
     epicHandle,
     epicId,
     nodeName,
@@ -1080,7 +1087,8 @@ export function useChatRowManage(args: {
   const confirmDelete = () => {
     // Read again at the press: the person may have lost the right since the
     // confirmation opened.
-    if (!canMutate || artifactType !== "chat") return;
+    if (!canMutate || artifactType !== "chat" || canSubmit?.() === false)
+      return;
     const now = epicHandle.store.getState();
     if (isProvisionalRecordRow(now, nodeId)) return;
     // A bot this deletes is leaving from here on, so no other delete or

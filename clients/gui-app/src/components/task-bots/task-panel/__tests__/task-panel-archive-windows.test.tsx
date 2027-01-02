@@ -35,10 +35,13 @@ const mocks = vi.hoisted(() => ({
   held: [] as ReadonlySet<string>[],
   botIds: ["removed"],
   threadIds: ["older"],
+  removedThreadIds: [] as string[],
+  threadPages: new Map<number, string[]>(),
   rename: vi.fn<(input: unknown) => Promise<void>>(),
   deleteChat: vi.fn<(input: unknown) => Promise<{ deleted: boolean }>>(),
   countFails: false,
   windowFails: false,
+  failedOffset: null as number | null,
   refetch: vi.fn(),
 }));
 
@@ -118,27 +121,34 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
       }
       const { group } = request;
       const ids = idsForGroup(group);
+      const offset =
+        request.position.kind === "offset" ? request.position.offset : 0;
+      const page =
+        (group.kind === "threads" && group.parent.chatId === "root"
+          ? mocks.threadPages.get(offset)
+          : undefined) ?? ids.slice(offset, offset + request.limit);
       const kind = { bots: "bot", threads: "thread", workers: "worker" }[
         group.kind
       ];
       return {
-        data: mocks.windowFails
-          ? { kind: "incomplete", group }
-          : {
-              kind: "window",
-              group,
-              rows: ids.map((chatId) => ({
-                chatId,
-                ownerUserId: OWNER,
-                originHostId: HOST,
-                kind,
-                title: "Older chat",
-                createdAt: 1,
-                updatedAt: 2,
-                archivedAt: 5,
-              })),
-              next: null,
-            },
+        data:
+          mocks.windowFails || mocks.failedOffset === offset
+            ? { kind: "incomplete", group }
+            : {
+                kind: "window",
+                group,
+                rows: page.map((chatId) => ({
+                  chatId,
+                  ownerUserId: OWNER,
+                  originHostId: HOST,
+                  kind,
+                  title: "Older chat",
+                  createdAt: 1,
+                  updatedAt: 2,
+                  archivedAt: 5,
+                })),
+                next: offset + page.length < ids.length ? "next-page" : null,
+              },
         isError: false,
         refetch: mocks.refetch,
       };
@@ -148,6 +158,8 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
 
 function idsForGroup(group: ArchivedChatGroup): string[] {
   if (group.kind === "bots") return mocks.botIds;
+  if (group.kind === "threads" && group.parent.chatId === "removed")
+    return mocks.removedThreadIds;
   if (group.parent.chatId !== "root") return [];
   return group.kind === "threads" ? mocks.threadIds : ["restored"];
 }
@@ -169,6 +181,9 @@ beforeEach(() => {
   mocks.held.length = 0;
   mocks.botIds = ["removed"];
   mocks.threadIds = ["older"];
+  mocks.removedThreadIds = [];
+  mocks.threadPages.clear();
+  mocks.failedOffset = null;
   mocks.rename.mockReset().mockResolvedValue(undefined);
   mocks.deleteChat.mockReset().mockResolvedValue({ deleted: true });
   mocks.countFails = false;
@@ -235,17 +250,23 @@ describe("archived threads from the addressed sidebar reader", () => {
     });
   });
 
-  async function openArchivedThreadActions(action: "Rename" | "Delete") {
-    mocks.threadIds = ["older", "newer"];
+  async function openArchivedThreadActions(
+    action: "Rename" | "Delete",
+    ids: string[],
+  ) {
+    mocks.threadIds = ids;
     const mounted = mountBotsList([
       bot("root", 1),
-      archived(thread("older", "root", 2)),
-      archived(thread("newer", "root", 3)),
+      ...[...new Set([...ids, "newer"])].map((id, index) =>
+        archived(thread(id, "root", index + 2)),
+      ),
     ]);
     setShowArchived(true);
     const panel = within(screen.getByTestId("task-panel-bots"));
     fireEvent.click(
-      await panel.findByRole("button", { name: "2 archived threads" }),
+      await panel.findByRole("button", {
+        name: `${ids.length} archived threads`,
+      }),
     );
     const user = userEvent.setup();
     await user.click(await panel.findByTestId("epic-sidebar-more-older"));
@@ -254,7 +275,10 @@ describe("archived threads from the addressed sidebar reader", () => {
   }
 
   it("keeps a rename draft with its chat across an archive reorder", async () => {
-    const { view, panelTree, user } = await openArchivedThreadActions("Rename");
+    const { view, panelTree, user } = await openArchivedThreadActions(
+      "Rename",
+      ["older", "newer"],
+    );
     const input = await screen.findByTestId(
       "task-panel-thread-rename-input-older",
     );
@@ -263,13 +287,10 @@ describe("archived threads from the addressed sidebar reader", () => {
 
     mocks.threadIds = ["newer", "older"];
     view.rerender(panelTree("visible"));
-    await waitFor(() => {
-      const rows = screen.getAllByTestId("task-panel-archived-thread-row");
-      expect(rows[0].getAttribute("data-chat-id")).toBe("newer");
-      expect(screen.getByTestId("task-panel-thread-rename-input-older")).toBe(
-        input,
-      );
-    });
+    expect(archiveRowOrder()).toEqual(["older", "newer"]);
+    expect(screen.getByTestId("task-panel-thread-rename-input-older")).toBe(
+      input,
+    );
     await user.type(input, "{Enter}");
     await waitFor(() =>
       expect(mocks.rename).toHaveBeenCalledExactlyOnceWith({
@@ -279,20 +300,37 @@ describe("archived threads from the addressed sidebar reader", () => {
         title: "Renamed older chat",
       }),
     );
+    expect(
+      screen
+        .getAllByTestId("task-panel-archived-thread-row")[0]
+        .getAttribute("data-chat-id"),
+    ).toBe("newer");
   });
 
+  function archiveRowOrder() {
+    return Array.from(
+      screen
+        .getByTestId("task-panel-bots")
+        .querySelectorAll("[data-archive-chat]"),
+      (row) => row.getAttribute("data-archive-chat"),
+    );
+  }
+
   it("keeps a delete confirmation with the same chat across an archive reorder", async () => {
-    const { view, panelTree, user, panel } =
-      await openArchivedThreadActions("Delete");
+    const { view, panelTree, user, panel } = await openArchivedThreadActions(
+      "Delete",
+      ["older", "newer"],
+    );
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(/Thread older/)).toBeTruthy();
 
     mocks.threadIds = ["newer", "older"];
     view.rerender(panelTree("visible"));
-    await waitFor(() => {
-      const rows = panel.getAllByTestId("task-panel-archived-thread-row");
-      expect(rows[0].getAttribute("data-chat-id")).toBe("newer");
-    });
+    expect(
+      panel
+        .getAllByTestId("task-panel-archived-thread-row")[0]
+        .getAttribute("data-chat-id"),
+    ).toBe("older");
     expect(dialog.getByText(/Thread older/)).toBeTruthy();
     await user.click(dialog.getByRole("button", { name: "Delete thread" }));
     await waitFor(() =>
@@ -304,10 +342,89 @@ describe("archived threads from the addressed sidebar reader", () => {
     );
   });
 
+  it.each([
+    ["Rename", 0, 24],
+    ["Rename", 24, 0],
+    ["Delete", 0, 24],
+    ["Delete", 24, 0],
+  ] as const)(
+    "holds both pages during %s when offset %s replies before %s",
+    async (action, firstReply, secondReply) => {
+      const ids = [
+        ...Array.from({ length: 23 }, (_, index) => `thread-${index}`),
+        "older",
+        "tail",
+      ];
+      const { view, panelTree, user, panel } = await openArchivedThreadActions(
+        action,
+        ids,
+      );
+      const input =
+        action === "Rename"
+          ? await screen.findByRole<HTMLInputElement>("textbox", {
+              name: "Rename Thread older",
+            })
+          : null;
+      const dialog =
+        action === "Delete" ? await screen.findByRole("dialog") : null;
+      if (input) {
+        await user.clear(input);
+        await user.type(input, "Kept draft");
+      }
+
+      const updated = ["newer", ...ids];
+      mocks.threadIds = updated;
+      // Hold the old answer on each page until that particular reply arrives.
+      mocks.threadPages.set(0, ids.slice(0, 24));
+      mocks.threadPages.set(24, ids.slice(24, 48));
+      for (const offset of [firstReply, secondReply]) {
+        mocks.threadPages.set(offset, updated.slice(offset, offset + 24));
+        view.rerender(panelTree("visible"));
+        expect(archiveRowOrder()).toEqual(ids);
+        if (input) expect(input.value).toBe("Kept draft");
+        if (dialog)
+          expect(within(dialog).getByText(/Thread older/)).toBeTruthy();
+      }
+
+      if (input) {
+        await user.type(input, "{Enter}");
+        await waitFor(() =>
+          expect(mocks.rename).toHaveBeenCalledExactlyOnceWith({
+            epicId: EPIC_ID,
+            chatId: "older",
+            hostId: HOST,
+            title: "Kept draft",
+          }),
+        );
+      } else if (dialog) {
+        await user.click(
+          within(dialog).getByRole("button", { name: "Delete thread" }),
+        );
+        await waitFor(() =>
+          expect(mocks.deleteChat).toHaveBeenCalledExactlyOnceWith({
+            epicId: EPIC_ID,
+            chatId: "older",
+            hostId: HOST,
+          }),
+        );
+      }
+      await waitFor(() => {
+        expect(
+          panel
+            .getAllByTestId("task-panel-archived-thread-row")
+            .map((row) => row.getAttribute("data-chat-id")),
+        ).toEqual(updated);
+      });
+    },
+  );
+
   it.each(["Rename", "Delete"] as const)(
     "closes %s without sending it when the archived chat leaves the list",
     async (action) => {
-      const { view, panelTree, user } = await openArchivedThreadActions(action);
+      const { view, panelTree, user } = await openArchivedThreadActions(
+        action,
+        ["older", "newer"],
+      );
       if (action === "Rename") {
         const input = await screen.findByTestId(
           "task-panel-thread-rename-input-older",
@@ -317,6 +434,22 @@ describe("archived threads from the addressed sidebar reader", () => {
         expect(await screen.findByRole("dialog")).toBeTruthy();
       }
 
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("Expected a mounted task");
+      act(() => {
+        if (action === "Delete") {
+          handle.store.setState({
+            chatRetractions: { older: { [HOST]: { [OWNER]: "deleted" } } },
+          });
+        } else {
+          handle.store.setState(({ chats }) => ({
+            chats: {
+              ...chats,
+              byId: { ...chats.byId, older: thread("older", "root", 2) },
+            },
+          }));
+        }
+      });
       mocks.threadIds = ["newer"];
       view.rerender(panelTree("visible"));
       await waitFor(() => {
@@ -331,6 +464,50 @@ describe("archived threads from the addressed sidebar reader", () => {
       expect(mocks.deleteChat).not.toHaveBeenCalled();
     },
   );
+
+  it("releases a nested group reader when its parent closes and remembers the fold", async () => {
+    mocks.threadIds = [];
+    mocks.removedThreadIds = ["nested-thread"];
+    const { view, panelTree } = mountBotsList([
+      bot("root", 1),
+      archived(bot("removed", 2)),
+      archived(thread("nested-thread", "removed", 3)),
+    ]);
+    setShowArchived(true);
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    const shelf = await panel.findByRole("button", { name: /^Archived\s*1$/i });
+    fireEvent.click(shelf);
+    fireEvent.click(
+      await panel.findByRole("button", { name: "1 archived thread" }),
+    );
+    const nestedReads = () =>
+      mocks.archiveReads.filter((request) =>
+        request.kind === "counts"
+          ? request.groups.some(
+              (group) =>
+                group.kind === "threads" && group.parent.chatId === "removed",
+            )
+          : request.group.kind === "threads" &&
+            request.group.parent.chatId === "removed",
+      );
+    expect(
+      (await panel.findByTestId("task-panel-archived-thread-row")).getAttribute(
+        "data-chat-id",
+      ),
+    ).toBe("nested-thread");
+    fireEvent.click(shelf);
+    expect(panel.queryByTestId("task-panel-archived-thread-row")).toBeNull();
+    const stoppedAt = nestedReads().length;
+    view.rerender(panelTree("visible"));
+    expect(nestedReads()).toHaveLength(stoppedAt);
+    fireEvent.click(shelf);
+    expect(
+      (await panel.findByTestId("task-panel-archived-thread-row")).getAttribute(
+        "data-chat-id",
+      ),
+    ).toBe("nested-thread");
+    expect(nestedReads().length).toBeGreaterThan(stoppedAt);
+  });
 
   it("reads a replacement when the closed group's only old chat has moved to the live list", async () => {
     const older = thread("older", "root", 2);
@@ -452,6 +629,27 @@ describe("archived threads from the addressed sidebar reader", () => {
         .getByRole("button", { name: current.title })
         .closest("[data-archive-chat]"),
     ).toBeNull();
+  });
+
+  it("keeps loaded rows visible when a different archive page fails", async () => {
+    const ids = Array.from({ length: 25 }, (_, index) => `thread-${index}`);
+    mocks.threadIds = ids;
+    mocks.failedOffset = 24;
+    mountBotsList([
+      bot("root", 1),
+      ...ids.map((id, index) => archived(thread(id, "root", index + 2))),
+    ]);
+    setShowArchived(true);
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    fireEvent.click(
+      await panel.findByRole("button", { name: "25 archived threads" }),
+    );
+    expect(
+      await panel.findByRole("button", { name: "Try again" }),
+    ).toBeTruthy();
+    expect(panel.getAllByTestId("task-panel-archived-thread-row")).toHaveLength(
+      24,
+    );
   });
 
   it("keeps the existing sidebar rows on a peer without the method", () => {
