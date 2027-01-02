@@ -65,10 +65,19 @@ type Counts = ReadonlyMap<string, ArchiveCount>;
 type Pages = ReadonlyMap<number, Page>;
 type ArchiveChatRecords = Pick<OpenEpicState, "chats" | "chatRetractions">;
 
-interface ArchiveHold {
+interface ArchiveGroupView {
   readonly count: ArchiveCount | undefined;
   readonly pages: Pages | undefined;
+  readonly exclude: ReadonlySet<string> | undefined;
+}
+
+interface ArchiveHold extends ArchiveGroupView {
   readonly actions: number;
+}
+
+interface ArchiveGroupInPath {
+  readonly key: string;
+  readonly view: ArchiveGroupView;
 }
 
 interface ArchiveState {
@@ -307,18 +316,20 @@ function ArchiveRowsWithScope(props: {
 
     function append(
       plan: SidebarArchivePlan,
-      parents: readonly string[],
+      parents: readonly ArchiveGroupInPath[],
     ): void {
       const groupKey = archivedChatGroupKey(plan.group);
       const openGroup = open.get(groupKey);
       if (openGroup) openInList.set(groupKey, openGroup);
-      const { count: known, pages: held } = heldGroups.get(groupKey) ?? {
+      const view = heldGroups.get(groupKey) ?? {
         count: counts.get(groupKey),
         pages: pages.get(groupKey),
+        exclude: plan.exclude,
       };
+      const { count: known } = view;
       const total = known?.total ?? null;
       const visible =
-        total === null ? null : Math.max(0, total - (plan.exclude?.size ?? 0));
+        total === null ? null : Math.max(0, total - (view.exclude?.size ?? 0));
       const expanded = openGroup !== undefined && total !== null;
       const empty = visible === 0 || known === undefined;
       const key =
@@ -349,11 +360,11 @@ function ArchiveRowsWithScope(props: {
         plan,
         total,
         groupKey,
-        held,
+        view,
         result,
         seen,
         records,
-        ancestors: [...parents, groupKey],
+        ancestors: [...parents, { key: groupKey, view }],
         chatEstimate,
         append,
       });
@@ -395,15 +406,15 @@ function appendSlots(input: {
   readonly plan: SidebarArchivePlan;
   readonly total: number;
   readonly groupKey: string;
-  readonly held: Pages | undefined;
+  readonly view: ArchiveGroupView;
   readonly result: PanelVirtualRow[];
   readonly seen: Set<string>;
   readonly records: ArchiveChatRecords;
-  readonly ancestors: readonly string[];
+  readonly ancestors: readonly ArchiveGroupInPath[];
   readonly chatEstimate: number;
   readonly append: (
     plan: SidebarArchivePlan,
-    parents: readonly string[],
+    parents: readonly ArchiveGroupInPath[],
   ) => void;
 }) {
   const {
@@ -411,7 +422,7 @@ function appendSlots(input: {
     plan,
     total,
     groupKey,
-    held,
+    view,
     result,
     seen,
     records,
@@ -421,7 +432,7 @@ function appendSlots(input: {
   } = input;
   const estimate = plan.group.kind === "bots" ? 48 : chatEstimate;
   for (let offset = 0; offset < total; offset += PAGE_ROWS) {
-    const page = held?.get(offset);
+    const page = view.pages?.get(offset);
     const limit = Math.min(total - offset, PAGE_ROWS);
     const archivePage = { plan, offset };
     if (page === undefined) {
@@ -447,7 +458,11 @@ function appendSlots(input: {
     }
     const first = result.length;
     for (const row of page.slice(0, limit)) {
-      if (!shouldDrawSlot(plan, row, seen, records)) continue;
+      if (
+        view.exclude?.has(row.chatId) ||
+        !shouldDrawSlot(plan, row, seen, records)
+      )
+        continue;
       result.push({
         key: `archive-chat:${archivedChatIdentityKey(row)}`,
         nodeId: null,
@@ -480,7 +495,7 @@ function shouldDrawSlot(
   seen: ReadonlySet<string>,
   records: ArchiveChatRecords,
 ): boolean {
-  if (seen.has(row.chatId) || plan.exclude?.has(row.chatId)) return false;
+  if (seen.has(row.chatId)) return false;
   if (archiveRowRetracted(records, row)) return false;
   const current = chatRow(records.chats.byId, row.chatId);
   return current === null || isCurrentArchiveRow(plan, row, current);
@@ -594,23 +609,17 @@ function toggleGroup(
 
 function holdArchiveGroups(
   store: StoreApi<ArchiveState>,
-  keys: readonly string[],
+  groupPath: readonly ArchiveGroupInPath[],
 ) {
   // Keep the displayed pages together while an action belongs to one of
   // their rows. Readers can still refresh the latest pages and count.
   store.setState((state) => {
     const heldGroups = new Map(state.heldGroups);
-    for (const key of keys) {
+    for (const { key, view } of groupPath) {
       const held = heldGroups.get(key);
       heldGroups.set(
         key,
-        held
-          ? { ...held, actions: held.actions + 1 }
-          : {
-              count: state.counts.get(key),
-              pages: state.pages.get(key),
-              actions: 1,
-            },
+        held ? { ...held, actions: held.actions + 1 } : { ...view, actions: 1 },
       );
     }
     return { heldGroups };
@@ -618,7 +627,7 @@ function holdArchiveGroups(
   return () => {
     store.setState((state) => {
       const heldGroups = new Map(state.heldGroups);
-      for (const key of keys) {
+      for (const { key } of groupPath) {
         const held = heldGroups.get(key);
         if (held && held.actions > 1)
           heldGroups.set(key, { ...held, actions: held.actions - 1 });
@@ -627,6 +636,11 @@ function holdArchiveGroups(
       return { heldGroups };
     });
   };
+}
+
+function displayedArchiveCount(state: ArchiveState, key: string) {
+  const held = state.heldGroups.get(key);
+  return (held ? held.count : state.counts.get(key))?.total;
 }
 
 export function SidebarArchiveWorkerFold(props: {
@@ -655,7 +669,9 @@ function ArchiveWorkerFold(props: {
 }): ReactNode {
   const { group, store, title } = props;
   const groupKey = archivedChatGroupKey(group);
-  const count = useStore(store, (state) => state.counts.get(groupKey)?.total);
+  const count = useStore(store, (state) =>
+    displayedArchiveCount(state, groupKey),
+  );
   const open = useStore(store, (state) => state.open.has(groupKey));
   if (!count) return null;
   return (
@@ -693,9 +709,8 @@ function ArchiveThreadTotal(props: {
   readonly groupKey: string;
   readonly store: StoreApi<ArchiveState>;
 }) {
-  const total = useStore(
-    props.store,
-    (state) => state.counts.get(props.groupKey)?.total,
+  const total = useStore(props.store, (state) =>
+    displayedArchiveCount(state, props.groupKey),
   );
   if (total === null || total === undefined) return null;
   return (
@@ -769,14 +784,15 @@ function ArchivePageReader(props: {
     store.setState((state) => {
       if (!state.open.has(key)) return state;
       const sameGroup = state.pages.get(key);
+      const heldGroups = firstPageDuringHold(state, key, offset, page);
       if (
         sameGroup &&
         replaceEqualDeep(sameGroup.get(offset), page) === sameGroup.get(offset)
       )
-        return state;
+        return heldGroups === state.heldGroups ? state : { heldGroups };
       const groups = new Map(state.pages);
       groups.set(key, new Map(sameGroup).set(offset, page));
-      return { pages: groups };
+      return { pages: groups, heldGroups };
     });
     if (data?.kind !== "window" || page === READ_FAILED) return;
     const total = store.getState().counts.get(key)?.total;
@@ -789,6 +805,31 @@ function ArchivePageReader(props: {
     if (mismatch) void refetchCount();
   }, [data, key, offset, page, query.isError, refetchCount, store]);
   return null;
+}
+
+function firstPageDuringHold(
+  state: ArchiveState,
+  key: string,
+  offset: number,
+  page: Page,
+) {
+  const hold = state.heldGroups.get(key);
+  const previous = hold?.pages?.get(offset);
+  if (
+    !hold ||
+    page === READ_FAILED ||
+    (previous !== undefined && previous !== READ_FAILED)
+  )
+    return state.heldGroups;
+  // A newly filled slot cannot displace a row already in the held picture,
+  // even when the server now lists that row at an earlier offset.
+  const shown = new Set<string>();
+  for (const held of hold.pages?.values() ?? []) {
+    if (held !== READ_FAILED) for (const row of held) shown.add(row.chatId);
+  }
+  const rows = page.filter((row) => !shown.has(row.chatId));
+  const pages = new Map(hold.pages).set(offset, rows);
+  return new Map(state.heldGroups).set(key, { ...hold, pages });
 }
 
 function ArchivePageFailure({ epicId }: { readonly epicId: string }) {
@@ -840,21 +881,13 @@ export function ArchiveLoadingRow({
 function HeldArchiveRow(props: {
   readonly row: ArchivedChatPageRow;
   readonly plan: SidebarArchivePlan;
-  readonly groupPath: readonly string[];
+  readonly groupPath: readonly ArchiveGroupInPath[];
 }) {
   const { row, plan } = props;
   const id = row.chatId;
   const scope = use(ArchiveScope);
   const epicStore = useOpenEpicHandle().store;
-  const groupPath = useStableValue(
-    props.groupPath,
-    (a, b) =>
-      a.length === b.length && a.every((key, index) => key === b[index]),
-  );
-  const hold = useCallback(
-    () => (scope ? holdArchiveGroups(scope.store, groupPath) : () => {}),
-    [groupPath, scope],
-  );
+  const hold = () => scope && holdArchiveGroups(scope.store, props.groupPath);
   const canSubmit = useCallback(() => {
     const state = epicStore.getState();
     const current = chatRow(state.chats.byId, id);

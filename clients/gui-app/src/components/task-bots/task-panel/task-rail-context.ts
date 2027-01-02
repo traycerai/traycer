@@ -33,7 +33,7 @@ export type BotListStatus = "pending" | "failed" | "complete";
 export const BotListStatusContext = createContext<BotListStatus>("complete");
 export const SidebarArchiveActive = createContext(false);
 export const ArchiveRowActionContext = createContext<{
-  readonly hold: () => () => void;
+  readonly hold: () => (() => void) | null;
   readonly canSubmit: () => boolean;
 } | null>(null);
 

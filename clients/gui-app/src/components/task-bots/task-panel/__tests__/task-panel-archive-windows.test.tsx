@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   threadIds: ["older"],
   removedThreadIds: [] as string[],
   threadPages: new Map<number, string[]>(),
+  pendingThreadOffsets: new Set<number>(),
   rename: vi.fn<(input: unknown) => Promise<void>>(),
   deleteChat: vi.fn<(input: unknown) => Promise<{ deleted: boolean }>>(),
   countFails: false,
@@ -123,6 +124,8 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
       const ids = idsForGroup(group);
       const offset =
         request.position.kind === "offset" ? request.position.offset : 0;
+      if (group.kind === "threads" && mocks.pendingThreadOffsets.has(offset))
+        return { data: undefined, isError: false, refetch: mocks.refetch };
       const page =
         (group.kind === "threads" && group.parent.chatId === "root"
           ? mocks.threadPages.get(offset)
@@ -183,6 +186,7 @@ beforeEach(() => {
   mocks.threadIds = ["older"];
   mocks.removedThreadIds = [];
   mocks.threadPages.clear();
+  mocks.pendingThreadOffsets.clear();
   mocks.failedOffset = null;
   mocks.rename.mockReset().mockResolvedValue(undefined);
   mocks.deleteChat.mockReset().mockResolvedValue({ deleted: true });
@@ -417,6 +421,130 @@ describe("archived threads from the addressed sidebar reader", () => {
       });
     },
   );
+
+  it("keeps the draft when an unrelated archived thread enters the retained worker outline", async () => {
+    const { view, panelTree } = mountBotsList([
+      bot("root", 1),
+      archived(thread("older", "root", 2)),
+      archived(thread("newer", "root", 3)),
+      worker("unread-worker", "newer", 4),
+    ]);
+    setShowArchived(true);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    fireEvent.click(
+      await panel.findByRole("button", { name: "1 archived thread" }),
+    );
+    const user = userEvent.setup();
+    await user.click(await panel.findByTestId("epic-sidebar-more-older"));
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await panel.findByRole<HTMLInputElement>("textbox", {
+      name: "Rename Thread older",
+    });
+    await user.clear(input);
+    await user.type(input, "Still here");
+    mocks.threadIds = ["newer", "older"];
+    view.rerender(panelTree("visible"));
+    expect(
+      panel.getByRole("button", { name: "1 archived thread" }),
+    ).toBeTruthy();
+
+    botsListState.unreadFailures = new Set(["unread-worker"]);
+    view.rerender(panelTree("visible"));
+    expect(
+      (await panel.findByRole("button", { name: "Thread newer" })).closest(
+        "[data-archive-chat]",
+      ),
+    ).toBeNull();
+    expect(archiveRowOrder()).toEqual(["older"]);
+    expect(
+      panel.getByRole("button", { name: "1 archived thread" }),
+    ).toBeTruthy();
+    expect(panel.getByRole("textbox", { name: "Rename Thread older" })).toBe(
+      input,
+    );
+    expect(input.value).toBe("Still here");
+    await user.type(input, "{Enter}");
+    await waitFor(() =>
+      expect(mocks.rename).toHaveBeenCalledExactlyOnceWith({
+        epicId: EPIC_ID,
+        chatId: "older",
+        hostId: HOST,
+        title: "Still here",
+      }),
+    );
+  });
+
+  it("can fill a previously unloaded offset without displacing an edited row", async () => {
+    const ids = [
+      ...Array.from({ length: 24 }, (_, index) => `thread-${index}`),
+      "older",
+    ];
+    mocks.pendingThreadOffsets.add(0);
+    const { view, panelTree, panel, user } = await openArchivedThreadActions(
+      "Rename",
+      ids,
+    );
+    const input = await panel.findByRole<HTMLInputElement>("textbox", {
+      name: "Rename Thread older",
+    });
+    await user.clear(input);
+    await user.type(input, "Draft on the second page");
+    expect(archiveRowOrder()).toEqual(["older"]);
+
+    const firstPage = ["older", ...ids.slice(0, 23)];
+    mocks.threadPages.set(0, firstPage);
+    mocks.pendingThreadOffsets.delete(0);
+    view.rerender(panelTree("visible"));
+    expect(archiveRowOrder()).toEqual([...firstPage.slice(1), "older"]);
+    expect(panel.getByRole("textbox", { name: "Rename Thread older" })).toBe(
+      input,
+    );
+    expect(input.value).toBe("Draft on the second page");
+    await user.type(input, "{Escape}");
+    expect(archiveRowOrder()).toEqual(firstPage);
+    expect(mocks.rename).not.toHaveBeenCalled();
+  });
+
+  it("uses the saved count for an archived bot subtitle and its thread disclosure", async () => {
+    mocks.threadIds = [];
+    mocks.removedThreadIds = ["nested-thread"];
+    const { view, panelTree } = mountBotsList([
+      archived(bot("removed", 1)),
+      archived(thread("nested-thread", "removed", 2)),
+      archived(thread("second-thread", "removed", 3)),
+    ]);
+    setShowArchived(true);
+    const panel = within(screen.getByTestId("task-panel-bots"));
+    fireEvent.click(
+      await panel.findByRole("button", { name: /^Archived\s*1$/i }),
+    );
+    fireEvent.click(
+      await panel.findByRole("button", { name: "1 archived thread" }),
+    );
+    const user = userEvent.setup();
+    await user.click(
+      await panel.findByTestId("epic-sidebar-more-nested-thread"),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await panel.findByRole("textbox", {
+      name: "Rename Thread nested-thread",
+    });
+    mocks.removedThreadIds = ["second-thread", "nested-thread"];
+    view.rerender(panelTree("visible"));
+    const parent = within(panel.getByTestId("task-panel-archived-bot-row"));
+    expect(parent.getByText("1 thread", { exact: true })).toBeTruthy();
+    expect(
+      panel.getByRole("button", { name: "1 archived thread" }),
+    ).toBeTruthy();
+    await user.type(input, "{Escape}");
+    expect(parent.getByText("2 threads", { exact: true })).toBeTruthy();
+    expect(
+      panel.getByRole("button", { name: "2 archived threads" }),
+    ).toBeTruthy();
+  });
 
   it.each(["Rename", "Delete"] as const)(
     "closes %s without sending it when the archived chat leaves the list",

@@ -10,6 +10,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   type ReactNode,
@@ -179,11 +180,11 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
   const [making, setMaking] = useRowQuestion<"thread" | "bot">(canMutate);
-  const holdArchivePages = archiveAction?.hold;
+  const holdArchivePages = useEffectEvent(() => archiveAction?.hold());
   const actionOpen = isRenaming || deletion.open;
   useLayoutEffect(() => {
-    if (actionOpen) return holdArchivePages?.();
-  }, [actionOpen, holdArchivePages]);
+    if (actionOpen) return holdArchivePages() ?? undefined;
+  }, [actionOpen]);
   const [stopping, setStopping] =
     useRowQuestion<ReadonlyArray<AgentRow>>(canMutate);
   useOverlayAnchorHold(
