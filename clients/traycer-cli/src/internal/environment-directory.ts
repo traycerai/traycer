@@ -131,6 +131,7 @@ type DirectoryMethod =
   | "scoped.item.commit"
   | "scoped.item.status"
   | "scoped.directory.discovery"
+  | "scoped.directory.history"
   | "scoped.environment.previewCreate"
   | "scoped.environment.create"
   | "scoped.environment.request"

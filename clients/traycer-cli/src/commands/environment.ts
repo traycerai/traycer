@@ -26,7 +26,7 @@ export type EnvironmentCommand =
   | { kind: "list" }
   | { kind: "create"; team: string | null; name: string; members: string }
   | { kind: "status"; operationId: string }
-  | { kind: "access" | "request"; environment: string }
+  | { kind: "access" | "request" | "history"; environment: string }
   | { kind: "approve"; requestId: string; role: string; revision: string }
   | { kind: "requestStatus"; requestId: string }
   | { kind: "move"; resource: "host"; id: string; from: string; to: string }

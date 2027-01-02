@@ -927,7 +927,7 @@ function registerEnvironmentCommands(program: Command): void {
         members: String(opts.members),
       }),
   );
-  for (const kind of ["request", "access", "spend"] as const) {
+  for (const kind of ["request", "access", "spend", "history"] as const) {
     withRunner(
       environment.command(kind).argument("<environment>"),
       (_, [selector]) =>
