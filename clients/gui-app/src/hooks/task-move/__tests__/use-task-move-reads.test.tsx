@@ -4,7 +4,15 @@ import {
   useQuery,
   queryOptions,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import {
   afterEach,
@@ -21,11 +29,19 @@ import type { SourceComputer } from "@/lib/task-move/task-move-overview";
 import { runningShell } from "@/stores/chats/test-support/running-shell";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { warmChatSession } from "./warm-chat-session";
+import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
+import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { invalidateAfterRead } from "@/lib/query/invalidate-after-read";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+
+const REVIEW_INVENTORY_KEY = ["test-move-review-inventory"] as const;
 
 interface Collaborators {
   readonly data:
     | {
         readonly directUsers: ReadonlyArray<unknown>;
+        readonly teams?: readonly [];
         readonly ownerTeam: {
           readonly teamId: string;
           readonly role: "owner" | "editor";
@@ -77,6 +93,10 @@ const harness = vi.hoisted(() => ({
   chatListFailed: false,
   refreshMembers: vi.fn<() => Promise<void>>(),
   refreshChats: vi.fn<() => Promise<{ isSuccess: boolean }>>(),
+  reviewInventory: null as
+    | (() => Promise<{ chats: ReadonlyArray<object> }>)
+    | null,
+  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   secretsReachComputers: false,
 }));
 
@@ -166,6 +186,7 @@ vi.mock("@/lib/registries/epic-session-registry", async () => ({
   ...(
     await import("@/lib/registries/test-support/session-controller-load-stubs")
   ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
+  EpicSessionContext: (await import("react")).createContext(null),
   getOpenEpicRegistry: () => ({
     nextByteEvictionGraceDeadlineMs: () => null,
     subscribe: () => () => undefined,
@@ -180,11 +201,45 @@ vi.mock("@/lib/registries/epic-session-registry", async () => ({
   }),
 }));
 
-vi.mock("@/lib/host", () => ({ useHostClient: () => null }));
+const reviewAuth = {
+  ...signalSource("user-me").auth,
+  taskMove: harness.taskMove,
+  chosenSignIn: () => ({
+    userId: "user-me",
+    identityGeneration: 1,
+    accountGeneration: 1,
+    sessionFamily: "fixture-session",
+  }),
+};
+vi.mock("@/lib/host", () => ({
+  useHostClient: () => null,
+  useHostBinding: () => ({ auth: reviewAuth }),
+}));
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => vi.fn(),
+  useRouterState: (options: {
+    select: (state: {
+      location: { pathname: string; search: string };
+    }) => unknown;
+  }) => options.select({ location: { pathname: "/", search: "" } }),
+}));
+vi.mock("@/hooks/task-move/use-task-move-navigation", () => ({
+  useTaskMoveNavigation: () => vi.fn(),
+}));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
-  useCloudChatList: () =>
-    harness.chatListFailed
+  useCloudChatList: () => {
+    const review = useQuery(
+      queryOptions({
+        queryKey: REVIEW_INVENTORY_KEY,
+        queryFn: () =>
+          harness.reviewInventory?.() ?? Promise.resolve({ chats: [] }),
+        enabled: harness.reviewInventory !== null,
+      }),
+    );
+    if (harness.reviewInventory !== null) return review;
+    return harness.chatListFailed
       ? {
           data: undefined,
           isError: true,
@@ -224,7 +279,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
           },
           isError: harness.chatIsError,
           refetch: harness.refreshChats,
-        },
+        };
+  },
 }));
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => ({
@@ -358,7 +414,8 @@ vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
       isRefetching: false,
     };
   },
-  useTaskMoveTargetComputers: () => [],
+  useTaskMoveTargetComputers: () =>
+    harness.reviewInventory === null ? [] : INPUTS.targets,
 }));
 
 const { useTaskMoveReads } = await import("../use-task-move-reads");
@@ -435,6 +492,8 @@ beforeEach(() => {
   harness.projectedTitles = null;
   harness.extraChats = [];
   harness.chatListFailed = false;
+  harness.reviewInventory = null;
+  harness.taskMove.mockReset();
   harness.refreshMembers.mockReset().mockResolvedValue(undefined);
   harness.refreshChats
     .mockReset()
@@ -446,8 +505,106 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useTaskMoveDialogStore.getState().reset();
   __getChatSessionRegistryForTests().disposeAll();
 });
+
+it.each([true, false])(
+  "Check again reports the explicit answer (successful: %s) while a follow-up waits",
+  async (succeeds) => {
+    const { TaskMoveDialogHost } =
+      await import("@/components/task-move/task-move-dialog");
+    const client = newClient();
+    const previousStatus = useAuthStore.getState().status;
+    onTestFinished(() => useAuthStore.setState({ status: previousStatus }));
+    useAuthStore.setState({ status: "signed-in" });
+    const inventory = {
+      chats: [
+        {
+          identity: {
+            taskId: TARGET.taskId,
+            chatId: "c-api",
+            ownerUserId: "user-me",
+          },
+          ownerHostId: "host-local",
+          visibility: "task",
+          title: "Find the p99 regression",
+          parentChatId: null,
+        },
+      ],
+    };
+    const explicit = Promise.withResolvers<typeof inventory>();
+    const followUp = Promise.withResolvers<typeof inventory>();
+    const read = vi
+      .fn<() => Promise<{ chats: ReadonlyArray<object> }>>()
+      .mockResolvedValue(inventory)
+      .mockResolvedValueOnce(inventory)
+      .mockReturnValueOnce(explicit.promise)
+      .mockReturnValueOnce(followUp.promise);
+    harness.reviewInventory = read;
+    harness.collaborators = {
+      data: {
+        directUsers: [{ userId: "user-me", role: "owner" }],
+        teams: [],
+        ownerTeam: null,
+      },
+      isError: false,
+    };
+    harness.directory = [
+      { hostId: "host-local", label: "Laptop", kind: "local" },
+    ];
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("Missing the move preview fixture");
+    let refused = true;
+    harness.taskMove.mockImplementation((call) =>
+      Promise.resolve(
+        call.op === "preview"
+          ? {
+              kind: "preview",
+              preview: {
+                ...preview,
+                refusals: refused ? ["CO_OWNER_OUTSIDE_TEAM"] : [],
+              },
+            }
+          : { kind: "move", move: null, startsAllowed: true },
+      ),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    act(() => useTaskMoveDialogStore.getState().openOverview(TARGET));
+    const button = await screen.findByRole("button", { name: "Check again" });
+    refused = false;
+    await userEvent.click(button);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+
+    const queued = invalidateAfterRead(client, REVIEW_INVENTORY_KEY);
+    await act(async () => {
+      if (succeeds) explicit.resolve(inventory);
+      else explicit.reject(new Error("The explicit inventory read failed"));
+      await explicit.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    expect(client.isFetching({ queryKey: REVIEW_INVENTORY_KEY })).toBe(1);
+    if (succeeds) {
+      expect(await screen.findByTestId("task-move-start")).toBeTruthy();
+    } else {
+      await screen.findByText("We couldn’t check this move");
+    }
+    await act(async () => {
+      followUp.resolve(inventory);
+      await queued;
+    });
+    if (succeeds) {
+      expect(screen.queryByText("We couldn’t check this move")).toBeNull();
+    } else {
+      expect(screen.queryByTestId("task-move-start")).toBeNull();
+      expect(screen.getByText("We couldn’t check this move")).toBeTruthy();
+    }
+  },
+);
 
 it("updates the move warning when a managed shell starts in an open chat", () => {
   warmChatSession("c-dana", "host-dana");
