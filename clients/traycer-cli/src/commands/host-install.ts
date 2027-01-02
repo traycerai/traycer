@@ -294,7 +294,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         ? null
         : await (
             await import("./environment-hosts")
-          ).installTarget(args.environmentSelector);
+          ).installTarget(args.environmentSelector, ctx.runtime.environment);
     const install = async (
       preparedTeamToken: PreparedTeamTokenInstall | null,
       attended: AttendedTeamInstall | null,
@@ -513,6 +513,20 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                 authPreflight,
               )
             : null;
+        if (
+          scoped?.token === null &&
+          handle !== null &&
+          handle.state.postSwapError === null &&
+          handle.state.postSwapWarning === null
+        ) {
+          // A Personal computer registers Local. Its settings change only
+          // after the person confirms the plan for the requested destination.
+          const { previewInstalledMove } = await import("./host-use");
+          return await previewInstalledMove(
+            scoped.session,
+            scoped.environmentId,
+          );
+        }
         const teamResult =
           args.team !== null &&
           teamSession !== null &&
@@ -670,6 +684,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
       }
     };
     if (scoped !== null) {
+      if (scoped.token === null) return install(null, null, () => {});
       return withStagedTeamToken(
         ctx.runtime.environment,
         scoped.token,

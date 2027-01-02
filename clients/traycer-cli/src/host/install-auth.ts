@@ -908,7 +908,7 @@ function unwordedMintRefusalCliError(): CliError {
  * Only the record's proven absence picks the token path: an unreadable record takes
  * the give, which asks consent, not a token authn would refuse for a known host.
  */
-async function hostIdentityMayExist(
+export async function hostIdentityMayExist(
   environment: Environment,
 ): Promise<boolean> {
   try {

@@ -50,6 +50,13 @@ async function previewNamedMove(selector: string) {
   const session = await openDirectory();
   if (signedIn.userId !== session.personId || session.actingAs !== null)
     throw denied();
+  return previewInstalledMove(session, selector);
+}
+
+export async function previewInstalledMove(
+  session: EnvironmentSession,
+  selector: string,
+) {
   const destination = resolveEnvironment(session, selector);
   if (!destination.capabilities.includes("moveComputerIn")) throw denied();
   const { hostId, from } = await installedComputer(session);

@@ -6,6 +6,7 @@ import {
   recordOnePlanMoveAcceptance,
 } from "@traycer-clients/shared/environment/one-plan-move";
 import {
+  type MoveRow,
   moveDisclosureSchema,
   moveDirectionSchema,
 } from "@traycer/protocol/environment/move-plan";
@@ -25,6 +26,7 @@ import {
   openTaskPlacement,
 } from "../internal/task-placement";
 import {
+  invalid,
   denied,
   stalePreview,
   missing,
@@ -42,6 +44,18 @@ import {
 import type { CommandResult } from "../runner/runner";
 import type { Endpoints } from "./environment-move";
 import { hostPlacement } from "./environment-task";
+
+function settingLine(row: MoveRow) {
+  const display = (value: string | null, detail: string | null) =>
+    [value, detail].filter((part) => part !== null).join(" · ") || "—";
+  return (
+    row.label +
+    " · " +
+    display(row.before, row.beforeDetail) +
+    " → " +
+    display(row.after, row.afterDetail)
+  );
+}
 
 function stillWorking() {
   return cliError({
@@ -135,6 +149,8 @@ export async function computerMove(
   requireMethod(session, "scoped.host.settle");
   const binding = await hostPlacement(session, source, hostId);
   if (binding.kind === "sandbox") throw denied();
+  if (binding.mode !== "local" && from.environmentId === to.environmentId)
+    throw invalid("Check the source and destination.");
   const auth = await resolveHostAuth("required");
   if (
     !auth ||
@@ -192,7 +208,7 @@ export async function computerMove(
         throw hostRpcToCliError(error);
       });
     if (activeTurns === null) throw unavailable();
-    if (activeTurns > 0) throw stillWorking();
+    if (confirm && activeTurns > 0) throw stillWorking();
     const activity = { activeTurns };
     const target = {
       ...activity,
@@ -238,23 +254,24 @@ export async function computerMove(
     if (!confirm) {
       const identity = identify(session, to.owner, saved);
       await saveOperation(session, to.owner, identity, saved);
-      const sourceName = binding.mode === "local" ? "Local" : source.name;
+      const sourceName = binding.mode === "local" ? "Local" : source.label;
       const human = [
         (host.displayName ?? hostId) +
           " · " +
           sourceName +
           " → " +
-          destination.name +
+          destination.label +
           ". Files stay on this computer.",
         additionalReaderCount +
           (additionalReaderCount === 1 ? " more person" : " more people") +
           " can use it. " +
           stoppedChatCount +
           (stoppedChatCount === 1 ? " chat stops. " : " chats stop. ") +
-          destination.name +
+          destination.label +
           "’s settings replace " +
           sourceName +
           "’s.",
+        ...plan.rows.map(settingLine),
         "Confirm with traycer host move --confirm " + identity.operationId,
       ].join("\n");
       return {
@@ -263,6 +280,7 @@ export async function computerMove(
           from,
           to,
           operationId: identity.operationId,
+          rows: plan.rows,
           ...plan.disclosure,
         },
         human,

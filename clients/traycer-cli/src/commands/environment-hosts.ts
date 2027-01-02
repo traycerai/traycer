@@ -1,3 +1,7 @@
+import { hostIdentityMayExist } from "../host/install-auth";
+import { teamUseCommand } from "../host/team-install-token";
+import type { Environment } from "../runner/environment";
+import { cliError, CLI_ERROR_CODES } from "../runner/errors";
 import { dispatchScoped } from "@traycer/protocol/environment/compatibility";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
 import { storedCredentialRejectedCliError } from "../internal/host-door-words";
@@ -15,7 +19,10 @@ import {
   missing,
   unavailable,
 } from "../internal/environment-directory";
-export async function installTarget(selector: string) {
+export async function installTarget(
+  selector: string,
+  environment: Environment,
+) {
   const session = await openDirectory();
   if (!session.rows.some((row) => row.environmentId === selector))
     await discover(session);
@@ -25,8 +32,38 @@ export async function installTarget(selector: string) {
     !row.capabilities.includes("installComputer")
   )
     throw denied();
-  if (!row.entry || row.owner.kind !== "team")
-    throw unsupported("scoped.host.install");
+  if (!row.entry) throw denied();
+  if (await hostIdentityMayExist(environment)) {
+    throw cliError({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+      message:
+        "This computer is already registered. Run `" +
+        teamUseCommand(row.environmentId) +
+        "` on this computer.",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (row.owner.kind === "personal") {
+    if (
+      row.owner.userId !== session.personId ||
+      !row.capabilities.includes("moveComputerIn")
+    )
+      throw denied();
+    for (const method of [
+      "scoped.host.directory",
+      "scoped.host.plan",
+      "scoped.host.accept",
+      "scoped.host.settle",
+    ] as const)
+      requireMethod(session, method);
+    return {
+      label: row.label,
+      environmentId: row.environmentId,
+      token: null,
+      session,
+    };
+  }
   requireMethod(session, "scoped.host.install");
   await requireTeamRedeemer(session.cloud.authnBaseUrl);
   const bearer = session.cloud.bearer.getBearerToken();
