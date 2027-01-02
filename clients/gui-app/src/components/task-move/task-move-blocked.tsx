@@ -6,9 +6,9 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@/components/ui/dialog";
 import { displayPersonName } from "@/lib/identity/person-name";
 import type { MoveFacts } from "@/lib/task-move/task-move-facts";
-import { listWords } from "@/lib/task-move/task-move-overview";
+import { listWords, teamPlace } from "@/lib/task-move/task-move-overview";
 import type { BlockedMove, MoveRemedy } from "@/lib/task-move/task-move-reason";
-import { MoveStrip, TaskMoveFrame } from "./task-move-frame";
+import { MoveStrip, TaskMoveFrame, MoveRoute } from "./task-move-frame";
 
 import {
   DeclineMove,
@@ -78,7 +78,9 @@ function waysTitle(reason: BlockedMove): string {
 
 export interface TaskMoveBlockedProps {
   readonly taskTitle: string;
-  readonly mode: TaskMoveReviewMode;
+  readonly mode:
+    | TaskMoveReviewMode
+    | { readonly kind: "request"; readonly teamName: string };
   readonly viewer: string;
   readonly now: Present;
   readonly reason: BlockedMove;
@@ -98,7 +100,16 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
   return (
     <TaskMoveFrame
       title={`“${props.taskTitle}” can’t move yet`}
-      subtitle={<TaskMoveReviewRoute mode={props.mode} />}
+      subtitle={
+        props.mode.kind === "request" ? (
+          <MoveRoute
+            from={teamPlace(props.mode.teamName)}
+            to={{ kind: "personal", name: "Personal" }}
+          />
+        ) : (
+          <TaskMoveReviewRoute mode={props.mode} />
+        )
+      }
       step={reason.code}
       bodyTestId="task-move-blocker"
       strip={
