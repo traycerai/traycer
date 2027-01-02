@@ -103,14 +103,17 @@ export async function hostPlacement(
   return binding;
 }
 
-function matchesInventory(binding: EnvironmentBinding, host: HostListItem) {
+export function matchesInventory(
+  binding: EnvironmentBinding,
+  host: HostListItem,
+) {
   if ((host.kind === "sandbox") !== (binding.kind === "sandbox")) return false;
   return binding.owner.kind === "team"
     ? host.owner?.kind === "team" && host.owner.id === binding.owner.teamId
     : host.owner?.kind === "user" && host.owner.id === binding.owner.userId;
 }
 
-async function requireVisibleTask(
+export async function findVisibleTask(
   server: EnvironmentSession,
   source: EnvironmentRow,
   taskId: string,
@@ -134,7 +137,7 @@ async function requireVisibleTask(
         !sameOwner(row.owner, source.owner)
       )
         throw unavailable();
-      if (row.home.taskId === taskId) return;
+      if (row.home.taskId === taskId) return row.home;
     }
     cursor = page.nextCursor;
     if (cursor !== null) {
@@ -142,7 +145,15 @@ async function requireVisibleTask(
       seen.add(cursor);
     }
   } while (cursor !== null);
-  throw missing();
+  return null;
+}
+
+async function requireVisibleTask(
+  server: EnvironmentSession,
+  source: EnvironmentRow,
+  taskId: string,
+) {
+  if (!(await findVisibleTask(server, source, taskId))) throw missing();
 }
 
 export async function selectTaskEnvironment(

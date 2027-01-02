@@ -64,6 +64,7 @@ export async function previewInstalledMove(
   return move(session, {
     kind: "move",
     resource: "host",
+    host: null,
     id: hostId,
     from,
     to: destination.environmentId,

@@ -1158,14 +1158,14 @@ function registerAuthCommands(program: Command): void {
   );
 }
 
-function registerMove(parent: Command): void {
+function registerMove(parent: Command, resource: "task" | "host"): void {
   const move = parent
     .command("move")
     .argument("[id]")
     .option("--from <environment>")
     .option("--to <environment>")
     .option("--confirm <operation-id>");
-
+  if (resource === "task") move.option("--host <host-id>");
   withRunner(move, (opts, [id]) => {
     if (
       typeof opts.confirm === "string" &&
@@ -1177,15 +1177,16 @@ function registerMove(parent: Command): void {
     )
       return buildEnvironmentCommand({
         kind: "confirmMove",
-        resource: "host",
+        resource,
         operationId: opts.confirm,
       });
-
+    const host = typeof opts.host === "string" ? opts.host : null;
     if (
       !id ||
       typeof opts.from !== "string" ||
       typeof opts.to !== "string" ||
-      opts.confirm !== undefined
+      opts.confirm !== undefined ||
+      (resource === "task" && !host)
     )
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -1195,10 +1196,11 @@ function registerMove(parent: Command): void {
       });
     return buildEnvironmentCommand({
       kind: "move",
-      resource: "host",
+      resource,
       id,
       from: opts.from,
       to: opts.to,
+      host,
     });
   });
 }
@@ -1211,7 +1213,7 @@ function registerHostCommands(program: Command): void {
       "Install, run, update, and troubleshoot the Traycer host on this machine",
     );
 
-  registerMove(host);
+  registerMove(host, "host");
   withRunner(
     host.command("list").requiredOption("--environment <environment>"),
     (opts) =>
@@ -3239,6 +3241,7 @@ function registerTaskCommands(program: Command): void {
   const task = program
     .command("task")
     .description("Start Tasks from a shell or a scheduled job");
+  registerMove(task, "task");
 
   withRunner(
     task
