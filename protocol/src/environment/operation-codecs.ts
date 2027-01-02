@@ -9,6 +9,7 @@ import {
   directoryEntrySchema,
   environmentKeySchema as environmentId,
   environmentVersionSchema as version,
+  type EnvironmentVersion,
   ownerSchema,
   referenceSchema as id,
   revisionSchema as revision,
@@ -17,7 +18,9 @@ import {
 import type * as Wire from "./environment-operations";
 
 const ids = lazySchema(() => z.array(id));
-const identity = lazySchema(() => operation.omit({ target: true }));
+export const statusRequestSchema = lazySchema(() =>
+  operation.omit({ target: true }),
+) satisfies z.ZodType<Wire.StatusRequest>;
 const applied = lazySchema(() =>
   z.strictObject({
     operationId: id,
@@ -37,13 +40,14 @@ export const rosterMemberSchema = lazySchema(() =>
   z.strictObject({
     seatId: id,
     memberId: id,
+    name: id.optional(),
     teamRole: id,
     role: id,
     provenance: z.enum(["inherited", "explicit", "snapshot"]),
   }),
 ) satisfies z.ZodType<Wire.RosterMember>;
-export const environmentCreateSchema = lazySchema(() =>
-  identity.extend({
+export const environmentCreateDraftSchema = lazySchema(() =>
+  statusRequestSchema.extend({
     owner: ownerSchema,
     expectedDirectoryRevision: revision,
     name: id,
@@ -52,8 +56,41 @@ export const environmentCreateSchema = lazySchema(() =>
       rosterMemberSchema.pick({ seatId: true, memberId: true, role: true }),
     ),
     copyFrom: version.nullable(),
+    initialLimit: revision.nullable(),
   }),
+) satisfies z.ZodType<Wire.EnvironmentCreateDraft>;
+export const environmentCreateSchema = lazySchema(() =>
+  environmentCreateDraftSchema.extend({ previewRef: id }),
 ) satisfies z.ZodType<Wire.EnvironmentCreate>;
+const sharedName = lazySchema(() =>
+  z.strictObject({
+    kind: z.enum(["secret", "variable", "connector", "profile", "skill"]),
+    name: id,
+  }),
+);
+export const environmentCreatePreviewSchema = lazySchema(() =>
+  z.strictObject({
+    operationId: id,
+    previewRef: id,
+    everywhere: z.array(sharedName),
+    shared: z.array(sharedName),
+    copied: z.array(
+      z.enum([
+        "models",
+        "providers",
+        "selectionGuide",
+        "approval",
+        "safety",
+        "sandbox",
+        "shell",
+        "setupScript",
+      ]),
+    ),
+    peopleCount: count,
+    roleCounts: z.record(id, count),
+    capabilities: capabilitiesSchema,
+  }),
+) satisfies z.ZodType<Wire.EnvironmentCreatePreview>;
 export const environmentCreatedSchema = lazySchema(() =>
   applied.extend({ environmentId }),
 ) satisfies z.ZodType<Wire.EnvironmentCreated>;
@@ -76,7 +113,7 @@ export const discoverySchema = lazySchema(() =>
     }),
   ]),
 ) satisfies z.ZodType<Wire.Discovery>;
-const action = lazySchema(() => identity.extend({ environmentId }));
+const action = lazySchema(() => statusRequestSchema.extend({ environmentId }));
 export const discoveryActionSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     action.extend({ kind: z.literal("askToJoin") }),
@@ -143,6 +180,7 @@ export const cursorScopeSchema = lazySchema(() =>
 export const historyEntrySchema = lazySchema(() =>
   z.strictObject({
     eventId: id,
+    itemId: id.optional(),
     operationId: id,
     actorRef: id.nullable(),
     action: id,
@@ -156,6 +194,32 @@ export const historyEntrySchema = lazySchema(() =>
     ),
   }),
 ) satisfies z.ZodType<Wire.HistoryEntry>;
+export const environmentCountsSchema = lazySchema(() =>
+  z.strictObject({
+    environmentId,
+    peopleCount: count,
+    computerCount: count.nullable(),
+    directoryRevision: revision,
+  }),
+) satisfies z.ZodType<Wire.EnvironmentCounts>;
+export const rosterChangeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    operation.extend({ kind: z.literal("leave") }),
+    operation.extend({ kind: z.literal("remove"), seatId: id }),
+    operation.extend({ kind: z.enum(["add", "role"]), seatId: id, role: id }),
+    operation.extend({
+      kind: z.literal("audience"),
+      audience: z.enum(["everyone", "chosen"]),
+    }),
+  ]),
+) satisfies z.ZodType<Wire.RosterChange>;
+export const rosterConfirmationSchema = lazySchema(() =>
+  z.strictObject({
+    change: rosterChangeSchema,
+    previewRef: id,
+    lastEditorConfirmed: z.boolean(),
+  }),
+) satisfies z.ZodType<Wire.RosterConfirmation>;
 export const rosterPreviewSchema = lazySchema(() =>
   z.strictObject({
     operation,
@@ -165,6 +229,9 @@ export const rosterPreviewSchema = lazySchema(() =>
     computerCount: count,
     roleCounts: z.record(id, count),
     futureSeats: z.boolean(),
+    previewRef: id,
+    lastEditorConfirmationRequired: z.boolean(),
+    joiningRoleCounts: z.record(id, count),
     changedSeatIds: ids,
     affectedInviteIds: ids,
     capabilities: capabilitiesSchema,
@@ -199,8 +266,106 @@ export const inviteResultSchema = lazySchema(() =>
     }),
   ]),
 ) satisfies z.ZodType<Wire.InviteResult>;
+const invitationChoices = lazySchema(() =>
+  z
+    .array(
+      inviteChoiceSchema.pick({
+        destination: true,
+        role: true,
+        intent: true,
+        lockedDefault: true,
+      }),
+    )
+    .refine(
+      (choices) =>
+        new Set(choices.map(({ destination }) => destination.environmentId))
+          .size === choices.length,
+    ),
+);
+const invitationBase = lazySchema(() =>
+  statusRequestSchema.extend({
+    teamId: id,
+    expectedDirectoryRevision: revision,
+  }),
+);
+function sameTeam(
+  teamId: string,
+  choices: readonly { destination: EnvironmentVersion }[],
+): boolean {
+  return choices.every(
+    ({ destination }) =>
+      destination.owner.kind === "team" && destination.owner.teamId === teamId,
+  );
+}
+export const environmentInvitationSchema = lazySchema(() =>
+  invitationBase
+    .extend({ choices: invitationChoices })
+    .refine(({ teamId, choices }) => sameTeam(teamId, choices)),
+) satisfies z.ZodType<Wire.EnvironmentInvitation>;
+export const environmentInviteRequestSchema = lazySchema(() =>
+  invitationBase
+    .extend({
+      recipients: z
+        .array(
+          z.strictObject({
+            email: id,
+            role: z.enum(["ADMIN", "EDITOR", "VIEWER"]),
+            choices: invitationChoices,
+          }),
+        )
+        .min(1),
+      paymentMethodId: id.nullable(),
+    })
+    .refine(({ teamId, recipients }) =>
+      recipients.every(({ choices }) => sameTeam(teamId, choices)),
+    ),
+) satisfies z.ZodType<Wire.EnvironmentInviteRequest>;
+export const environmentInviteOptionsSchema = lazySchema(() =>
+  z
+    .strictObject({
+      teamId: id,
+      directoryRevision: revision,
+      options: z.array(
+        z.strictObject({
+          destination: version,
+          name: id,
+          automatic: z.boolean(),
+          editable: z.boolean(),
+        }),
+      ),
+    })
+    .refine(({ teamId, options }) => sameTeam(teamId, options)),
+) satisfies z.ZodType<Wire.EnvironmentInviteOptions>;
+const pendingInvitation = lazySchema(() =>
+  invite.omit({ environmentId: true }).extend({ teamId: id }),
+);
+export const environmentPendingInvitationSchema = lazySchema(() =>
+  pendingInvitation.extend({
+    teamName: id,
+    role: z.enum(["admin", "editor", "viewer"]),
+    paidPlan: z.boolean(),
+  }),
+) satisfies z.ZodType<Wire.EnvironmentPendingInvitation>;
+export const environmentAcceptRequestSchema = lazySchema(() =>
+  statusRequestSchema.extend(pendingInvitation.shape),
+) satisfies z.ZodType<Wire.EnvironmentAcceptRequest>;
+export const invitationLandingSchema = lazySchema(() =>
+  pendingInvitation
+    .extend({ results: z.array(inviteResultSchema) })
+    .refine(({ invitationId, seatId, results }) =>
+      results.every(
+        (result) =>
+          result.invitationId === invitationId && result.seatId === seatId,
+      ),
+    ),
+) satisfies z.ZodType<Wire.InvitationLanding>;
 const join = lazySchema(() =>
-  z.strictObject({ requestId: id, seatId: id, environmentId }),
+  z.strictObject({
+    requestId: id,
+    seatId: id,
+    environmentId,
+    name: id.optional(),
+  }),
 );
 export const joinRequestSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
@@ -273,6 +438,30 @@ export const operationOutcomeSchema = lazySchema(() =>
     }),
   ]),
 ) satisfies z.ZodType<Wire.OperationOutcome>;
+
+export const environmentStatusSchema = lazySchema(() =>
+  z.union([environmentCreatedSchema, operationOutcomeSchema]),
+);
+export const environmentRenameSchema = lazySchema(() =>
+  operation.extend({ name: id }),
+) satisfies z.ZodType<Wire.EnvironmentRename>;
+export const environmentDeleteSchema = lazySchema(() =>
+  operation.extend({ checklistRevision: revision }),
+) satisfies z.ZodType<Wire.EnvironmentDelete>;
+export const requestAnswerSchema = lazySchema(() =>
+  z.discriminatedUnion("answer", [
+    operation.extend({ requestId: id, answer: z.literal("approve"), role: id }),
+    operation.extend({ requestId: id, answer: z.literal("decline") }),
+  ]),
+) satisfies z.ZodType<Wire.RequestAnswer>;
+export const discoveryListSchema = lazySchema(() => z.array(discoverySchema));
+export const environmentCountsListSchema = lazySchema(() =>
+  z.array(environmentCountsSchema),
+);
+export const rosterListSchema = lazySchema(() => z.array(rosterMemberSchema));
+export const joinRequestListSchema = lazySchema(() =>
+  z.array(joinRequestSchema),
+);
 
 export const installTargetSchema = lazySchema(() =>
   z.strictObject({
@@ -484,3 +673,11 @@ export const checklistSchema = lazySchema(() =>
     survivingShares: ids,
   }),
 ) satisfies z.ZodType<Wire.Checklist>;
+
+export const environmentCandidatesSchema = lazySchema(() =>
+  z.array(
+    rosterMemberSchema
+      .pick({ seatId: true, memberId: true, teamRole: true })
+      .extend({ name: id, environmentNames: ids }),
+  ),
+) satisfies z.ZodType<readonly Wire.EnvironmentCandidate[]>;

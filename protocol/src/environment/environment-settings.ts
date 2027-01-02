@@ -4,7 +4,7 @@ import type {
   EnvironmentVersion,
   TargetedOperation,
 } from "./multi-environment";
-import type { Revision, MonthlyTotals } from "./environment-operations";
+import type { Revision, MonthlyTotals, Owner } from "./environment-operations";
 
 export type ShareScope =
   | { kind: "here"; environmentId: string }
@@ -80,6 +80,65 @@ export type ProfileDelivery = {
       recordRevision: Revision;
     }
 );
+type ConnectorDestination = {
+  environmentId: string;
+  name: string;
+  capabilities: Capabilities;
+};
+type InstallationVersion = {
+  installationId: string;
+  installationGeneration: Revision;
+  scopeGeneration: Revision;
+};
+/** Filter destinations by name visibility before serialization. An omitted
+ * recipient never means removal. Local absence keeps future sharing intact. */
+export type ConnectorInventory = {
+  owner: Owner;
+  directoryRevision: Revision;
+  environmentId: string | null;
+  capabilities: Capabilities;
+  destinations: readonly ConnectorDestination[];
+  installations: readonly (InstallationVersion & {
+    provider: string;
+    name: string;
+    accountLabel: string | null;
+    originEnvironmentId: string | null;
+    capabilities: Capabilities;
+    scope: "fixed" | "includingFuture";
+    usedIn: readonly ConnectorDestination[];
+    excluded: readonly ConnectorDestination[];
+    available: boolean | null;
+  })[];
+};
+type OwnerAction = Omit<TargetedOperation, "target"> & {
+  owner: Owner;
+  expectedDirectoryRevision: Revision;
+};
+export type ConnectorScopeChange = OwnerAction &
+  InstallationVersion &
+  (
+    | { kind: "exclude" | "restore"; target: EnvironmentVersion }
+    | { kind: "includingFuture" }
+    | { kind: "fixed"; add: readonly string[]; remove: readonly string[] }
+  );
+export type ConnectorSetup = OwnerAction & {
+  originEnvironmentId: string | null;
+  provider: string;
+  scope: Extract<ShareScope, { kind: "fixed" | "includingFuture" }>;
+};
+/** Callback resolves the server-held setup by operation ID. The provider
+ * never gets to replace its owner, scope or initiating principal. */
+export type ConnectorSetupReturn = Pick<
+  ConnectorSetup,
+  "operationId" | "owner"
+> &
+  (
+    | {
+        status: "cancelled" | "failed" | "expired" | "lostAccess";
+        installation?: never;
+      }
+    | { status: "available" | "duplicate"; installation: InstallationVersion }
+  );
 export type ConnectorAttachment = {
   installationId: string;
   installationGeneration: Revision;
@@ -160,3 +219,38 @@ export type WorkStatus = {
   | { state: "pending" | "denied" | "cancelled" | "lost" | "finished" }
   | { state: "active"; workerIncarnation: string }
 );
+
+type SettingKey = {
+  kind: string;
+  key: string;
+  os: string;
+  itemRevision: Revision;
+};
+export type SettingList = {
+  items: readonly (SettingKey & {
+    source: SettingSource | null;
+    state: SettingDestination["state"];
+  })[];
+};
+export type SettingPreviewRequest = SettingKey & {
+  operation: TargetedOperation;
+  scope: ShareScope;
+  action: "share" | "onlyHere" | "remove" | "follow";
+};
+export type SettingPreviewResult = {
+  preview: ScopePreview;
+  previewRef: string;
+};
+export type SettingCommitRequest = SettingPreviewRequest & {
+  previewRef: string;
+} & (
+    | { action: "onlyHere"; value?: string }
+    | { action: "share" | "remove" | "follow"; value?: never }
+  );
+export type SettingStatusRequest = Pick<TargetedOperation, "operationId">;
+export type ConnectorRetire = OwnerAction & InstallationVersion;
+export type ConnectorSetupStart = {
+  operationId: string;
+  environmentId: string;
+};
+export type ConnectorCallback = Pick<ConnectorSetup, "operationId" | "owner">;

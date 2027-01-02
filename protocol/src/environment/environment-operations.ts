@@ -20,13 +20,50 @@ export type OwnerCapabilities = {
   capabilities: Capabilities;
 };
 type OperationIdentity = Omit<TargetedOperation, "target">;
-export type EnvironmentCreate = OperationIdentity & {
+export type StatusRequest = OperationIdentity;
+export type EnvironmentRename = TargetedOperation & { name: string };
+export type EnvironmentDelete = TargetedOperation & {
+  checklistRevision: Revision;
+};
+export type RequestAnswer = TargetedOperation & { requestId: string } & (
+    | { answer: "approve"; role: LocalRole }
+    | { answer: "decline" }
+  );
+export type EnvironmentCreateDraft = OperationIdentity & {
   owner: Owner;
   expectedDirectoryRevision: Revision;
   name: string;
   audience: "personal" | "everyone" | "chosen";
   chosen: readonly Pick<RosterMember, "seatId" | "memberId" | "role">[];
   copyFrom: EnvironmentVersion | null;
+  /** Same units as MonthlyTotals. Null is unlimited and "0" stops starts. */
+  initialLimit: MonthlyTotals["limit"];
+};
+export type EnvironmentCreate = EnvironmentCreateDraft & { previewRef: string };
+type SharedName = {
+  kind: "secret" | "variable" | "connector" | "profile" | "skill";
+  name: string;
+};
+/** The opaque reference binds the draft and exact source versions, including
+ * local exceptions. Only names and categories leave the settings service. */
+export type EnvironmentCreatePreview = {
+  operationId: string;
+  previewRef: string;
+  everywhere: readonly SharedName[];
+  shared: readonly SharedName[];
+  copied: readonly (
+    | "models"
+    | "providers"
+    | "selectionGuide"
+    | "approval"
+    | "safety"
+    | "sandbox"
+    | "shell"
+    | "setupScript"
+  )[];
+  peopleCount: number;
+  roleCounts: Readonly<Record<string, number>>;
+  capabilities: Capabilities;
 };
 export type EnvironmentCreated = Extract<
   OperationOutcome,
@@ -99,6 +136,7 @@ export type CursorScope = {
   access: readonly EnvironmentVersion[];
 };
 export type HistoryEntry = {
+  itemId?: string;
   eventId: string;
   operationId: string;
   actorRef: string | null;
@@ -111,11 +149,30 @@ export type HistoryEntry = {
   }[];
 };
 export type RosterMember = {
+  name?: string;
   seatId: string;
   memberId: string;
   teamRole: string;
   role: LocalRole;
   provenance: "inherited" | "explicit" | "snapshot";
+};
+export type EnvironmentCounts = {
+  environmentId: string;
+  peopleCount: number;
+  computerCount: number | null;
+  directoryRevision: Revision;
+};
+export type RosterChange = TargetedOperation &
+  (
+    | { kind: "leave" }
+    | { kind: "remove"; seatId: string }
+    | { kind: "add" | "role"; seatId: string; role: LocalRole }
+    | { kind: "audience"; audience: "everyone" | "chosen" }
+  );
+export type RosterConfirmation = {
+  change: RosterChange;
+  previewRef: string;
+  lastEditorConfirmed: boolean;
 };
 export type RosterPreview = {
   operation: TargetedOperation;
@@ -125,6 +182,9 @@ export type RosterPreview = {
   computerCount: number;
   roleCounts: Readonly<Record<string, number>>;
   futureSeats: boolean;
+  previewRef: string;
+  lastEditorConfirmationRequired: boolean;
+  joiningRoleCounts: Readonly<Record<string, number>>;
   changedSeatIds: readonly string[];
   affectedInviteIds: readonly string[];
   capabilities: Capabilities;
@@ -154,7 +214,55 @@ export type InviteResult = {
         | "expired";
     }
 );
+/** No invitation or seat exists yet when the sender chooses destinations. */
+export type EnvironmentInvitation = OperationIdentity & {
+  teamId: string;
+  expectedDirectoryRevision: Revision;
+  choices: readonly Pick<
+    InviteChoice,
+    "destination" | "role" | "intent" | "lockedDefault"
+  >[];
+};
+export type EnvironmentInviteRequest = Omit<
+  EnvironmentInvitation,
+  "choices"
+> & {
+  recipients: readonly {
+    email: string;
+    role: "ADMIN" | "EDITOR" | "VIEWER";
+    choices: EnvironmentInvitation["choices"];
+  }[];
+  paymentMethodId: string | null;
+};
+export type EnvironmentInviteOptions = {
+  teamId: string;
+  directoryRevision: Revision;
+  options: readonly {
+    destination: EnvironmentVersion;
+    name: string;
+    automatic: boolean;
+    editable: boolean;
+  }[];
+};
+export type EnvironmentPendingInvitation = {
+  invitationId: string;
+  seatId: string;
+  teamId: string;
+  teamName: string;
+  role: "admin" | "editor" | "viewer";
+  paidPlan: boolean;
+};
+export type EnvironmentAcceptRequest = OperationIdentity &
+  Pick<EnvironmentPendingInvitation, "teamId" | "invitationId" | "seatId">;
+export type InvitationLanding = Pick<
+  InviteResult,
+  "invitationId" | "seatId"
+> & {
+  teamId: string;
+  results: readonly InviteResult[];
+};
 export type JoinRequest = {
+  name?: string;
   requestId: string;
   seatId: string;
   environmentId: string;
@@ -396,4 +504,12 @@ export type Checklist = {
     actions: readonly string[];
   }[];
   survivingShares: readonly string[];
+};
+
+export type EnvironmentCandidate = Pick<
+  RosterMember,
+  "seatId" | "memberId" | "teamRole"
+> & {
+  name: string;
+  environmentNames: readonly string[];
 };
