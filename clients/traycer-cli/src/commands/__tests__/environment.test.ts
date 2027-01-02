@@ -1403,3 +1403,179 @@ describe("traycer environment requests and access", () => {
     },
   );
 });
+
+describe("environment spend and limit", () => {
+  beforeEach(privateHome);
+  const totals = {
+    monthUtc: "2027-01",
+    resetAtMs: Date.parse("2027-02-01T00:00:00Z"),
+    total: "500000000",
+    sandboxes: "370000000",
+    models: "106000000",
+    storage: "24000000",
+    limit: "500000000",
+    postingRevision: "4",
+    spendPolicyRevision: "12",
+  };
+
+  const methods = new Map(METHODS)
+    .set("scoped.credit.usage", { major: 1, minor: 0 })
+    .set("scoped.credit.policy", { major: 1, minor: 0 });
+  const limit = buildEnvironmentCommand({
+    kind: "limit",
+    environment: PRODUCTION_ID,
+    revision: "12",
+    credits: "600",
+  });
+  function editor() {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce({
+      user: signedInUser({
+        productionCapabilities: ["readSpendSummary", "setSpendLimit"],
+      }),
+      auth,
+      scopedMethods: methods,
+    });
+  }
+  beforeEach(() => {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValue({
+      user: signedInUser({}),
+      auth,
+      scopedMethods: methods,
+    });
+  });
+  it("uses identical writes across a lost response, pending settlement and process restart", async () => {
+    editor();
+    respondWith(totals);
+    mocks.transport.mockRejectedValueOnce(new Error("lost reply"));
+    mocks.transport.mockImplementationOnce(async ({ body }) => ({
+      status: 200,
+      text: JSON.stringify({
+        kind: "pendingRecovery",
+        operationId: discoveryActionSchema.parse(body).operationId,
+      }),
+    }));
+    await expect(limit(makeCtx())).rejects.toMatchObject({
+      details: { kind: "unknown" },
+    });
+    editor();
+    mocks.transport.mockImplementationOnce(async (request) => {
+      const { operationId } = discoveryActionSchema.parse(request.body);
+      return {
+        status: 200,
+        text: JSON.stringify({
+          kind: "applied",
+          receiptId: "receipt",
+          operationId,
+          effectIds: [PRODUCTION_ID],
+        }),
+      };
+    });
+    respondWith({ ...totals, limit: "600000000", spendPolicyRevision: "13" });
+    const result = await buildEnvironmentCommand({
+      kind: "limit",
+      environment: PRODUCTION_ID,
+      revision: "12",
+      credits: "600",
+    })(makeCtx());
+    const writes = mocks.transport.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request.method === "POST");
+    const sent = discoveryActionSchema.parse(writes[0].body);
+    expect(sent).toMatchObject({
+      environmentId: PRODUCTION_ID,
+      kind: "setSpendLimit",
+      spendPolicyRevision: "12",
+      limit: "600000000",
+    });
+
+    expect(writes).toHaveLength(3);
+    for (const write of writes) {
+      expect(write.url).toBe(
+        AUTHN_BASE_URL + "/api/environments/" + PRODUCTION_ID + "/spend/limit",
+      );
+      expect(write.body).toEqual(sent);
+    }
+    expect(result.human).toBe(
+      "Acme / Production · 500 of 600 credits used · revision 13 · " +
+        sent.operationId,
+    );
+  });
+  it("refuses a billing reader and a stale policy before writes", async () => {
+    await expect(limit(makeCtx())).rejects.toMatchObject({
+      details: { kind: "denied" },
+    });
+    expect(mocks.transport).not.toHaveBeenCalled();
+    editor();
+    respondWith({ ...totals, spendPolicyRevision: "13" });
+    await expect(limit(makeCtx())).rejects.toMatchObject({
+      details: { kind: "stalePreview" },
+    });
+    expect(mocks.transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a receipt for another environment without displaying a limit change", async () => {
+    editor();
+    respondWith(totals);
+    mocks.transport.mockImplementationOnce(async ({ body }) => ({
+      status: 200,
+      text: JSON.stringify({
+        kind: "applied",
+        operationId: discoveryActionSchema.parse(body).operationId,
+        effectIds: [DEFAULT_ID],
+        receiptId: "receipt",
+      }),
+    }));
+    await expect(limit(makeCtx())).rejects.toMatchObject({
+      details: { kind: "unknown" },
+    });
+    expect(mocks.transport).toHaveBeenCalledTimes(2);
+  });
+  it("leaves a missing month unavailable and never assumes zero usage", async () => {
+    mocks.transport.mockResolvedValueOnce({ status: 503, text: null });
+    await expect(
+      buildEnvironmentCommand({ kind: "spend", environment: PRODUCTION_ID })(
+        makeCtx(),
+      ),
+    ).rejects.toMatchObject({ details: { kind: "unavailable" } });
+  });
+  it("shows the first counted date and exact overshoot on an upgraded Default", async () => {
+    respondWith({
+      ...totals,
+      countedFromUtc: "2027-01-02",
+      limit: "499999999",
+    });
+    const result = await buildEnvironmentCommand({
+      kind: "spend",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toContain(
+      "Spend since 2 January (UTC)\n500 of 499.999999 credits used · 0.000001 over",
+    );
+    expect(result.data).toMatchObject({ remaining: "0", overshoot: "1" });
+  });
+  it("prints the UTC spend totals from the environment spend command", async () => {
+    respondWith(totals);
+
+    const result = await buildEnvironmentCommand({
+      kind: "spend",
+      environment: "Acme / Production",
+    })(makeCtx());
+
+    expect(result.human).toBe(
+      "Acme / Production · January 2027 UTC\n" +
+        "500 of 500 credits used · 0 left\n" +
+        "Sandboxes 370 · Models 106 · Storage 24",
+    );
+    expect(result.data).toMatchObject({
+      environmentId: PRODUCTION_ID,
+      remaining: "0",
+      overshoot: "0",
+    });
+    expect(mocks.transport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        url: `${AUTHN_BASE_URL}/api/environments/${PRODUCTION_ID}/spend/month`,
+      }),
+    );
+  });
+});
