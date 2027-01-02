@@ -73,6 +73,7 @@ const SIZE_GROUPS = ["linux", "windows"] as const;
 function configurationEnvironmentKey(
   configuration: SandboxPageConfiguration,
 ): string {
+  if (configuration.scope) return configuration.scope.id;
   return configuration.kind === "team" ? configuration.teamId : "personal";
 }
 

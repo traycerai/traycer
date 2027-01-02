@@ -1,4 +1,8 @@
 import {
+  scopedTaskViaHttp,
+  type ScopedTaskExchange,
+} from "@traycer-clients/shared/host-client/scoped-task";
+import {
   PHONE_BASE_COUNT,
   PHONE_BASE_TOTAL_BYTES,
 } from "@traycer/protocol/common/list-check";
@@ -1612,6 +1616,13 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  readonly scopedTask: ScopedTaskExchange = async (bearerToken, call) =>
+    scopedTaskViaHttp(
+      this.serverBaseUrl,
+      { bearerToken, proxyToken: await this.iapProxyToken() },
+      nativeEnvironmentTransport,
+      call,
+    );
   async taskMove(
     bearerToken: string,
     call: TaskMoveCall,

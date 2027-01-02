@@ -1,4 +1,14 @@
 import {
+  TaskEnvironmentContext,
+  type TaskDirectory,
+  type TaskHome,
+} from "@/components/environments/task-environment-context";
+import { scopedTaskCallSchema } from "@traycer-clients/shared/host-client/scoped-task";
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import { spendSummarySchema } from "@traycer/protocol/environment/operation-codecs";
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
+import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
@@ -352,6 +362,7 @@ function renderActionsWithOrigin(
   options: {
     readonly queryClient?: QueryClient;
     readonly originatingChatHostId?: string;
+    readonly homes?: TaskDirectory;
   },
 ) {
   const queryClient =
@@ -365,16 +376,18 @@ function renderActionsWithOrigin(
   return render(
     <RunnerHostProvider runnerHost={requireRunnerHost()}>
       <QueryClientProvider client={queryClient}>
-        <PoolComposerActions
-          epicId={epicId}
-          surfaceKey={epicId === null ? "landing-test" : `task:${epicId}`}
-          chatAccount={null}
-          place={harness.place}
-          watchPlacement={null}
-          originatingChatHostId={options.originatingChatHostId}
-          releaseNamedHostOnConnect={null}
-          afterSandboxReady={null}
-        />
+        <TaskEnvironmentContext value={options.homes ?? null}>
+          <PoolComposerActions
+            epicId={epicId}
+            surfaceKey={epicId === null ? "landing-test" : `task:${epicId}`}
+            chatAccount={null}
+            place={harness.place}
+            watchPlacement={null}
+            originatingChatHostId={options.originatingChatHostId}
+            releaseNamedHostOnConnect={null}
+            afterSandboxReady={null}
+          />
+        </TaskEnvironmentContext>
       </QueryClientProvider>
     </RunnerHostProvider>,
   );
@@ -670,6 +683,178 @@ function pressTeamWithFakeTimers(): void {
     }),
   );
 }
+
+describe("Scoped pool starts", () => {
+  const original = useAuthStore.getState();
+  afterEach(() => {
+    if (harness.authService)
+      Reflect.deleteProperty(harness.authService, "scopedTaskRequest");
+    useAuthStore.setState(original);
+  });
+
+  function setup(taskId: string | null) {
+    if (!harness.authService) throw new Error("Missing host binding");
+    const owner = { kind: "personal", userId: "u1" } as const;
+    const home: TaskHome = {
+      ownerId: owner.userId,
+      generation: directory.authorized[0].generation,
+      everyone: false,
+      id: directory.authorized[0].environmentId,
+      name: "Default",
+      personal: true,
+      owner: "Personal",
+      ownerCount: 2,
+      isDefault: true,
+      role: "Editor",
+      capabilities: ["read", "createWork", "useComputer", "createSandbox"],
+    };
+    const other = {
+      ...home,
+      id: "env_00000000000000000000000002",
+      isDefault: false,
+      name: "Projects",
+    };
+    const joined = [home, other];
+    const page: DirectoryPage = {
+      nextCursor: null,
+      owners: [
+        { ...directory.owners[0], owner, seatId: null, capabilities: [] },
+      ],
+      authorized: joined.map((item, index) => ({
+        ...directory.authorized[0],
+        owner,
+        role: "owner",
+        audience: "personal",
+        environmentId: item.id,
+        isDefault: item.isDefault,
+        name: item.name,
+        capabilities: [...item.capabilities],
+        orderKey: String(index),
+      })),
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: owner.userId,
+        username: "Meera",
+        directory: page,
+        scopedMethods: new Map([
+          ["scoped.host.directory", { major: 1, minor: 0 }],
+        ]),
+      },
+    });
+    const sent = Promise.withResolvers<unknown>();
+    const request = vi.fn((method: string, path: string, payload: unknown) => {
+      const call = scopedTaskCallSchema.parse({ method, path, payload });
+      if (!("sandboxShape" in call.payload)) {
+        sent.resolve(call);
+        return Promise.resolve(null);
+      }
+      const { operation, sandboxShape } = call.payload;
+      return Promise.resolve({
+        operation,
+        selected: operation.target,
+        implied: operation.target,
+        execution: null,
+        hostName: "build-box",
+        location: "us",
+        audience: "personal",
+        readers: "self",
+        readerCount: 1,
+        payerId: owner.userId,
+        payerName: "Meera",
+        quote: {
+          shape: sandboxShape,
+          currency: "credits",
+          pricePerHour: "0.12",
+        },
+        totals: spendSummarySchema.parse(JSON.parse(scopedBytes.billing)).spend,
+        remaining: "3000000",
+        expiresAtMs: Date.now() + 60000,
+        confirmationRef: "ref",
+      });
+    });
+    Object.assign(harness.authService, { scopedTaskRequest: request });
+    renderActionsWithOrigin(taskId, {
+      homes: { joined, byTask: new Map([["task", other]]) },
+    });
+    return { request, sent: sent.promise, home, other };
+  }
+
+  it.each(["task", null])(
+    "confirms the exact sandbox destination for task %s",
+    async (taskId) => {
+      const { request, sent, home, other } = setup(taskId);
+      const expected = taskId ? other : home;
+      await pressStart();
+      await screen.findByText(/0.12 credits per hour/);
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByText("Personal / " + expected.name)).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(1);
+      const [, path, payload] = request.mock.calls[0];
+      const quote = scopedTaskCallSchema.parse({
+        method: "scoped.work.createTarget",
+        path,
+        payload,
+      });
+      if (!("sandboxShape" in quote.payload))
+        throw new Error("Expected a quote");
+      const { operation } = quote.payload;
+      fireEvent.click(dialog.getByRole("button", { name: "Start a sandbox" }));
+      expect(await sent).toMatchObject({
+        path: "/api/environments/" + expected.id + "/sandboxes",
+        payload: {
+          operation,
+          confirmationRef: "ref",
+          payerId: "u1",
+          request: {
+            createdByTaskId: taskId,
+            clientRequestId: operation.operationId,
+            createdByHostId: null,
+            createdByAgentId: null,
+            environmentId: expected.id,
+            accountContext: { type: "PERSONAL" },
+          },
+        },
+      });
+      expect(harness.createSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cannot use the old create route during directory continuation", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: "u1",
+        username: "Meera",
+        directoryIncomplete: true,
+      },
+    });
+    renderActions("task");
+    await pressStart();
+    expect(harness.toastError).toHaveBeenCalled();
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("never substitutes Default for a task missing its committed home", async () => {
+    const { request } = setup("missing");
+    await pressStart();
+    expect(request).not.toHaveBeenCalled();
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+    expect(harness.toastError).toHaveBeenCalled();
+  });
+
+  it("leaves the computer unchanged when a quote is cancelled", async () => {
+    const { request } = setup("task");
+    await pressStart();
+    await screen.findByText(/0.12 credits per hour/);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+    expect(harness.place).not.toHaveBeenCalled();
+  });
+});
 
 describe("PoolComposerActions", () => {
   it.each([true, false])(

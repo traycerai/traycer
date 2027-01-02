@@ -1,3 +1,4 @@
+import { scopedTaskViaHttp, type ScopedTaskExchange } from "../scoped-task";
 import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
@@ -863,6 +864,13 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
+  readonly scopedTask: ScopedTaskExchange = (bearerToken, call) =>
+    scopedTaskViaHttp(
+      this.serverBaseUrl,
+      { bearerToken, proxyToken: null },
+      fetchEnvironmentTransport,
+      call,
+    );
   taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
     return taskMoveViaHttp(
       this.serverBaseUrl,

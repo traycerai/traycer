@@ -1,3 +1,7 @@
+import { use } from "react";
+import { CurrentDraftTarget } from "@/components/environments/draft-destination";
+import { TaskDestination } from "@/components/environments/task-destination";
+import { cn } from "@/lib/utils";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWriteLifetimeCurrent,
@@ -1573,22 +1577,36 @@ function HomeWorkspaceSummaryControl(props: {
       !firstTaskImportPending(state.imports) &&
       firstTaskImports(state.imports).length === 0,
   );
+  const target = use(CurrentDraftTarget);
+  const sandbox = target?.preview.sandbox;
   const reviewWorkspace = useFirstTaskGuideStore(
     (state) => state.reviewWorkspace,
   );
   return (
     <div
-      className="flex w-full max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden"
+      className={cn(
+        "flex w-full max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden",
+        target && "max-md:flex-wrap max-md:gap-y-0.5",
+      )}
       data-testid="home-workspace-summary-control"
     >
+      <TaskDestination disabled={props.disabled} />
       {props.hostSlot === null ? null : (
         <div
           data-testid="host-workspace-selector-host-slot"
-          className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50cqw,50vw)] overflow-hidden"
+          className={cn(
+            "w-fit min-w-0 flex-[0_1_auto] overflow-hidden",
+            !sandbox && "max-w-[min(50cqw,50vw)]",
+          )}
         >
           {props.hostSlot}
         </div>
       )}
+      {sandbox && sandbox.limit !== null && !target.preview.refusal ? (
+        <span className="shrink-0 whitespace-pre-line text-ui-xs text-muted-foreground">
+          {sandbox.used} of {sandbox.limit} credits{"\n"}used this month
+        </span>
+      ) : null}
       {props.foldersHidden ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl

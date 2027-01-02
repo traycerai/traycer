@@ -1,3 +1,9 @@
+import { SandboxPlacementProvider } from "./scoped-sandbox-create";
+import { CLOUD_UNAVAILABLE_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
+import { SettingsPageLoading } from "../settings-page-loading";
+import { environmentLabel } from "@/components/environments/environment-view";
+import { useContext } from "react";
+import { SettingsPickerContext } from "../environments/settings-picker-context";
 import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
@@ -201,17 +207,74 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  */
 export function SandboxesSettingsPanel(): ReactNode {
   const sandboxConfigurations = useSandboxConfigurations();
-  const { configurations, personalEnvironmentId } = sandboxConfigurations;
+  const { configurations } = sandboxConfigurations;
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
-  const configuration = configurationForPick(configurations, pick);
+  const picker = useContext(SettingsPickerContext);
+  const configuration = sandboxConfigurations.scoped
+    ? configurations.find(
+        (item) => item.scope && item.scope.id === picker?.selected.id,
+      )
+    : configurationForPick(configurations, pick);
+  if (!configuration)
+    return (
+      <SettingsPageLoading>{CLOUD_UNAVAILABLE_MESSAGE}</SettingsPageLoading>
+    );
+  return (
+    <ConfigurationPanel
+      key={configurationKeyOf(configuration)}
+      configuration={configuration}
+      sandboxConfigurations={sandboxConfigurations}
+    />
+  );
+}
+
+function ConfigurationPanel({
+  configuration,
+  sandboxConfigurations,
+}: {
+  configuration: SandboxPageConfiguration;
+  sandboxConfigurations: SandboxConfigurations;
+}) {
+  const { personalEnvironmentId } = sandboxConfigurations;
+  const { scope } = configuration;
   const listed = useConfigurationSandboxes(
     configuration,
     sandboxConfigurations,
   );
   const configurationKey = configurationKeyOf(configuration);
   const { tab, selectTab } = useSandboxesTab(configurationKey);
+  const listLabel =
+    configuration.kind === "team"
+      ? `${configuration.teamName}'s sandboxes`
+      : SANDBOXES_TAB_GROUPS.list.label;
+  const setupId =
+    configuration.kind === "team"
+      ? configuration.environmentId
+      : personalEnvironmentId;
+  if (scope && !scope.capabilities.includes("controlSandbox")) {
+    return (
+      <SettingsPanelShell title={SANDBOXES.page.label}>
+        {listed.rows === null ? (
+          <SettingsPageLoading />
+        ) : (
+          <SandboxRowList>
+            {listed.rows.map((row) => (
+              <SandboxRowItem key={row.id}>
+                <span className="col-span-full truncate px-5 py-3">
+                  {row.displayName}
+                </span>
+              </SandboxRowItem>
+            ))}
+          </SandboxRowList>
+        )}
+        {listed.rows?.length === 0 ? (
+          <SandboxesEmpty configuration={configuration} />
+        ) : null}
+      </SettingsPanelShell>
+    );
+  }
   return (
     <SettingsPanelShell
       title={SANDBOXES.page.label}
@@ -223,31 +286,31 @@ export function SandboxesSettingsPanel(): ReactNode {
       bodyClassName="overflow-visible rounded-none border-0 bg-transparent"
     >
       <SandboxesTabs
+        settings={
+          scope === undefined || scope.capabilities.includes("readSettings")
+        }
         // A list's order and held rows, an unsaved script, and a defaults form
         // and its save outcome are one configuration's own.
         key={configurationKey}
         tab={tab}
         onSelectTab={selectTab}
-        listLabel={
-          configuration.kind === "team"
-            ? `${configuration.teamName}'s sandboxes`
-            : SANDBOXES_TAB_GROUPS.list.label
-        }
+        listLabel={scope ? environmentLabel(scope) : listLabel}
         listCount={listed.total}
         list={
-          <SandboxListSection
-            configurationKey={configurationKey}
-            configuration={configuration}
+          <SandboxPlacementProvider
+            home={scope}
             configurations={sandboxConfigurations}
-            listed={listed}
-            tabSelected={tab === "list"}
-          />
+          >
+            <SandboxListSection
+              configurationKey={configurationKey}
+              configuration={configuration}
+              configurations={sandboxConfigurations}
+              listed={listed}
+              tabSelected={tab === "list"}
+            />
+          </SandboxPlacementProvider>
         }
-        setupEnvironmentId={
-          configuration.kind === "team"
-            ? configuration.environmentId
-            : personalEnvironmentId
-        }
+        setupEnvironmentId={scope?.id ?? setupId}
         defaults={<SandboxDefaultsSection configuration={configuration} />}
       />
     </SettingsPanelShell>
@@ -260,6 +323,7 @@ export function SandboxesSettingsPanel(): ReactNode {
  * renders neither again.
  */
 function SandboxesTabs(props: {
+  readonly settings: boolean;
   readonly tab: string;
   readonly onSelectTab: (value: string) => void;
   readonly listLabel: string;
@@ -271,7 +335,8 @@ function SandboxesTabs(props: {
   readonly defaults: ReactNode;
 }): ReactNode {
   const { listCount, setupEnvironmentId } = props;
-  const setup = useSandboxSetupTab(setupEnvironmentId);
+  const setup = useSandboxSetupTab(props.settings ? setupEnvironmentId : null);
+  if (!props.settings) return props.list;
   return (
     <Tabs value={props.tab} onValueChange={props.onSelectTab} className="gap-5">
       <TabsList variant="line" size="wrap" className="w-full">
@@ -394,7 +459,7 @@ function useConfigurationStageShape(configuration: SandboxPageConfiguration): {
   const catalogue = useSandboxCatalogue(true).data ?? null;
   const memoryHostId = useEffectiveHostId();
   const { read } = useConfigurationSandboxDefaults(
-    configurationMemoryKey(configuration),
+    configuration.scope?.id ?? configurationMemoryKey(configuration),
   );
   const defaults =
     read !== null && read.kind === "ready" ? read.value.defaults : null;
@@ -429,7 +494,11 @@ function todayTotalMc(input: {
           .filter((day) => day.environmentId === configuration.environmentId)
           .reduce((sum, day) => sum + day.todayMillicredits, 0)
       : costs.todayByEnvironment
-          .filter((day) => !input.teamEnvironmentIds.has(day.environmentId))
+          .filter((day) =>
+            configuration.scope
+              ? day.environmentId === configuration.scope.id
+              : !input.teamEnvironmentIds.has(day.environmentId),
+          )
           .reduce((sum, day) => sum + day.todayYoursMillicredits, 0);
   }
   const ids = new Set(rowsPaidHere(rows, configuration).map((row) => row.id));
@@ -606,6 +675,12 @@ interface ConfigurationSandboxes {
   readonly total: number | null;
 }
 
+function automationEnvironment(configuration: SandboxPageConfiguration) {
+  return (
+    configuration.scope?.id ??
+    (configuration.kind === "team" ? configuration.environmentId : null)
+  );
+}
 function useConfigurationSandboxes(
   configuration: SandboxPageConfiguration,
   configurations: SandboxConfigurations,
@@ -625,15 +700,17 @@ function useConfigurationSandboxes(
   }, [allRows, configuration, configurations]);
   // The configuration's Automations host before its first shell creates it:
   // listed all the same, released, so it can be opened from here.
-  const environmentId =
-    configuration.kind === "team" ? configuration.environmentId : null;
+  const environmentId = automationEnvironment(configuration);
   const automation = useSandboxAutomation(environmentId);
-  const unstartedAutomations = automationsUnstarted({
-    rows,
-    automation: automation.data ?? null,
-    configuration,
-    environmentId,
-  });
+  const unstartedAutomations =
+    (!configuration.scope ||
+      configuration.scope.capabilities.includes("openAutomations")) &&
+    automationsUnstarted({
+      rows,
+      automation: automation.data ?? null,
+      configuration,
+      environmentId,
+    });
   return {
     list,
     automation,
@@ -923,11 +1000,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               {unstartedShown && listPage.onPage(0) ? (
                 <UnstartedAutomationsRow
                   configuration={configuration}
-                  teamEnvironmentId={
-                    configuration.kind === "team"
-                      ? configuration.environmentId
-                      : null
-                  }
+                  teamEnvironmentId={automationEnvironment(configuration)}
                   tick={selection.tickOf(null)}
                 />
               ) : null}
@@ -1205,6 +1278,9 @@ function SandboxesEmpty(props: {
       surfaceKey,
       {
         kind: "new",
+        ...(configuration.scope
+          ? { environmentId: configuration.scope.id }
+          : {}),
         configuration:
           configuration.kind === "team"
             ? {
@@ -1237,6 +1313,13 @@ function SandboxesEmpty(props: {
         type="button"
         variant="outline"
         size="sm"
+        disabled={
+          !!configuration.scope &&
+          (shape === null ||
+            !configuration.scope.capabilities.includes("createWork") ||
+            !configuration.scope.capabilities.includes("createSandbox") ||
+            !configuration.scope.capabilities.includes("useComputer"))
+        }
         onClick={() => {
           stageNewRow();
           close();

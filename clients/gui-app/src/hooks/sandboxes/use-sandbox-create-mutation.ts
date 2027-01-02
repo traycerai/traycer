@@ -1,3 +1,5 @@
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import { submitQuotedSandbox } from "@/lib/sandboxes/scoped-sandbox";
 import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
@@ -48,6 +50,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * a team, so a refusal can name it (the server names no team).
  */
 export interface SandboxCreateSubmit {
+  readonly preview?: SendPreview;
   readonly request: SandboxCreateRequest;
   readonly teamName: string | null;
 }
@@ -147,7 +150,7 @@ export function useSandboxCreate(
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
-    mutationFn: ({ request, teamName }, write) =>
+    mutationFn: ({ request, teamName, preview }, write) =>
       onWritePress(
         write,
         "sandboxes.create",
@@ -161,7 +164,23 @@ export function useSandboxCreate(
               null,
             );
           }
-          const result = await binding.auth.createSandbox(request);
+          const metadata = useAuthStore.getState().contextMetadata;
+          if (
+            metadata?.directoryIncomplete ||
+            (preview
+              ? preview.expiresAtMs <= Date.now()
+              : !!metadata?.directory)
+          ) {
+            throw new SandboxCreateError(
+              "Couldn't create the sandbox.",
+              null,
+              null,
+              null,
+            );
+          }
+          const result = preview
+            ? await submitQuotedSandbox(binding.auth, preview, request)
+            : await binding.auth.createSandbox(request);
           if (result.kind === "ok") {
             return result.accepted;
           }

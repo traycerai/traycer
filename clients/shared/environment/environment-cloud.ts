@@ -1,3 +1,4 @@
+import { SCOPED_METHODS_RESPONSE_HEADER } from "@traycer/protocol/auth/user-record-negotiation";
 import {
   LIST_READ_HEADER,
   type ListRead,
@@ -119,6 +120,7 @@ export interface EnvironmentTransportRequest {
 
 /** `body` is null when a failure's body was over {@link MAX_FAILURE_BODY_BYTES}. */
 export interface EnvironmentTransportAnswer {
+  readonly scopedMethods?: string;
   readonly status: number;
   readonly text: string | null;
 }
@@ -143,7 +145,9 @@ export const fetchEnvironmentTransport: EnvironmentTransport = async (
     signal: request.signal,
   });
   const success = response.status >= 200 && response.status < 300;
+  const methods = response.headers.get(SCOPED_METHODS_RESPONSE_HEADER);
   return {
+    ...(methods ? { scopedMethods: methods } : {}),
     status: response.status,
     text: success ? await response.text() : await boundedText(response),
   };

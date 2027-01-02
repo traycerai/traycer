@@ -4,8 +4,8 @@ import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-i
  * What marks a Start Page draft as the list's New task, kept on the draft's
  * own row so the marker and its text are stored, restored and moved together:
  * when it opened, the account signed in then and the composer's host then.
- * It names no environment: a new task belongs wherever the computer picked
- * in the composer belongs, read when its row is drawn and when it is sent.
+ * A new marker has no placement. The confirmed destination is stored
+ * separately for this account, window and draft.
  * `kind` and `badgeColor` are fixed: a stored marker keeps both fields,
  * which a build that also started factories reads.
  */
@@ -19,9 +19,8 @@ export interface LandingDraftIntro {
   /** The composer's host when it opened. */
   readonly hostId: string | null;
   /**
-   * What a marker saved by an older build named, never read: carried as it
-   * was stored so the marker is written back unchanged (see the shared
-   * `landingDraftIntroSchema`).
+   * Older builds named the original owner here. Preserve these fields
+   * verbatim when reconciling an unsent draft with its Default.
    */
   readonly environment?: unknown;
   readonly provisional?: unknown;

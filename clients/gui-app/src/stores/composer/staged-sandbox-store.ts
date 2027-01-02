@@ -1,3 +1,5 @@
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import type { EnvironmentBinding } from "@traycer/protocol/environment/multi-environment";
 import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
 import {
   sameCreatePayer,
@@ -68,6 +70,7 @@ import {
 export type StagedSandboxTarget =
   | {
       readonly kind: "new";
+      readonly environmentId?: string;
       readonly configuration: StageConfiguration;
       readonly shape: StageShape;
       readonly name: string;
@@ -183,6 +186,8 @@ export interface StagedChatLaunch {
 }
 
 export interface StagedSandbox extends StagedCreateOrigin {
+  readonly sandboxPreview?: SendPreview;
+  readonly sandboxBinding?: EnvironmentBinding;
   /** Preparation before Send only places the draft and its workspace. */
   readonly draftStart?: boolean;
   /** Account that owns a persisted pending-send stage. */
@@ -464,6 +469,8 @@ interface StagedSandboxStoreState {
         | "ownerId"
         | "createdSandboxId"
         | "createdHostId"
+        | "sandboxPreview"
+        | "sandboxBinding"
         | "startedAt"
         | "step"
         | "stepAt"
@@ -739,6 +746,11 @@ function withStage(
     stageCreates.set(next, creates);
   }
   return { ...bySurface, [surfaceKey]: next };
+}
+
+function createKeyForStart(stage: StagedSandbox, fresh: boolean): string {
+  if (!fresh && stage.clientRequestId !== null) return stage.clientRequestId;
+  return stage.sandboxPreview?.operation.operationId ?? uuidv4();
 }
 
 /** Keep what a create was sent with only as long as the key it describes. */
@@ -1118,10 +1130,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         if (stage === undefined) return null;
         const creates = stageCreates.get(stage);
         if (creates?.move !== undefined) return null;
-        const clientRequestId =
-          fresh || stage.clientRequestId === null
-            ? uuidv4()
-            : stage.clientRequestId;
+        const clientRequestId = createKeyForStart(stage, fresh);
         const resumed = resume && !fresh && stage.startedAt !== null;
         try {
           set((state) => {
@@ -1136,6 +1145,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
                 clientRequestId,
                 createdSandboxId: fresh ? null : current.createdSandboxId,
                 createdHostId: fresh ? null : current.createdHostId,
+                sandboxBinding: undefined,
                 createAttempt: fresh ? null : (current.createAttempt ?? null),
                 rateLimit: fresh ? null : (current.rateLimit ?? null),
                 wakeOperationId: resumed
@@ -1453,7 +1463,11 @@ export function handOverStagedSandbox(input: {
   readonly current: () => boolean;
   readonly patch: Pick<
     StagedSandbox,
-    "clientRequestId" | "ownerId" | "sendTaken" | "openTerminal"
+    | "clientRequestId"
+    | "ownerId"
+    | "sendTaken"
+    | "openTerminal"
+    | "sandboxPreview"
   >;
   /** {@link pressedCreateAccount}, where the press waited before this. */
   readonly pressedAccount?: AccountContext;

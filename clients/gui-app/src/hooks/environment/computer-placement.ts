@@ -35,3 +35,14 @@ export async function listedPlacements(
       (b.mode !== "local" || entry.isDefault),
   );
 }
+
+export async function environmentBindings(
+  cloud: EnvironmentCloud,
+  identity: DirectoryIdentity,
+  id: string,
+) {
+  const placements = await listedPlacements(cloud, identity, id);
+  return placements.filter(
+    (b) => b.registrationGen !== undefined && b.movingAcceptanceId === null,
+  );
+}
