@@ -56,14 +56,14 @@ function previewError(
     case "authorityUnavailable":
       return unavailable();
     case "spendLimit": {
-      const totals = formatSpend(result.totals, "refusal").human;
+      const { human, creditsLine } = formatSpend(result.totals, "refusal");
       const contacts = result.contacts.join(", ");
       return cliError({
-        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        code: CLI_ERROR_CODES.FORBIDDEN,
         message:
           name === null
-            ? totals
-            : `${name} has reached its spending limit for this month.${contacts ? ` ${contacts} can raise it.` : ""}\n${totals}`,
+            ? human
+            : `${name} has reached its spending limit for this month.${contacts ? ` ${contacts} can raise it.` : ""}\n${creditsLine}`,
         details: result,
         exitCode: 1,
       });

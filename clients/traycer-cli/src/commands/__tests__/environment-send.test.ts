@@ -503,17 +503,16 @@ it.each([
     };
   });
   const ctx = makeCtx();
-  const summary =
-    "January 2027 UTC\n0 of 0 credits used · 0 left\nSandboxes 0 · Models 0 · Storage 0";
+  const creditsLine = "0 of 0 credits used · 0 left";
   await expect(
     run({ ...ctx, runtime: { ...ctx.runtime, json } }),
   ).rejects.toMatchObject({
-    code: "E_INVALID_ARGUMENT",
+    code: "E_FORBIDDEN",
     exitCode: 1,
     message:
       suffix === null
-        ? summary
-        : `Production has reached its spending limit for this month.${suffix}\n${summary}`,
+        ? `January 2027 UTC\n${creditsLine}\nSandboxes 0 · Models 0 · Storage 0`
+        : `Production has reached its spending limit for this month.${suffix}\n${creditsLine}`,
     details: { kind: "spendLimit", remaining: "0", contacts },
   });
   expect(mocks.rpc).not.toHaveBeenCalled();

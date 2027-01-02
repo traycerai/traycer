@@ -27,6 +27,7 @@ export function formatSpend(
       : overshoot !== "0"
         ? " · " + credits(overshoot) + " over"
         : " · " + credits(remaining) + " left";
+  const creditsLine = used(totals) + suffix;
   const policy =
     context === "spend"
       ? ` · ${totals.limit === null ? "no limit · " : ""}revision ${totals.spendPolicyRevision}`
@@ -34,6 +35,7 @@ export function formatSpend(
   return {
     remaining,
     overshoot,
+    creditsLine,
     human: [
       totals.countedFromUtc
         ? "Spend since " +
@@ -43,7 +45,7 @@ export function formatSpend(
           ) +
           " (UTC)"
         : month + " UTC",
-      used(totals) + suffix + policy,
+      creditsLine + policy,
       "Sandboxes " +
         credits(totals.sandboxes) +
         " · Models " +
