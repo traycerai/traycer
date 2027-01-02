@@ -87,7 +87,7 @@ import { readStopIntent } from "./stop-intent";
 import {
   adviceForRefusedSend,
   askWithStoredSignIn,
-  readSignInEnvironments,
+  readSignInDefaults,
   sendAs,
   type SignInEnvironment,
 } from "../internal/sign-in-environments";
@@ -908,7 +908,7 @@ function unwordedMintRefusalCliError(): CliError {
  * Only the record's proven absence picks the token path: an unreadable record takes
  * the give, which asks consent, not a token authn would refuse for a known host.
  */
-async function hostIdentityMayExist(
+export async function hostIdentityMayExist(
   environment: Environment,
 ): Promise<boolean> {
   try {
@@ -938,7 +938,7 @@ export async function resolveSignInTeam(
   readonly team: SignInEnvironment;
 }> {
   const selector = teamSlugFromSelector(team);
-  const signedIn = await readSignInEnvironments(notConfirmed);
+  const signedIn = await readSignInDefaults(notConfirmed);
   const teams = signedIn.environments.filter(
     (environment) => environment.ownerKind === "organization",
   );
