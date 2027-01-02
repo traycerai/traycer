@@ -15,7 +15,7 @@ import {
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { CHAT_LOAD_DEADLINE_MS } from "@/components/epic-canvas/renderers/chat-pre-content";
-import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import type { ChatPeerState } from "@/lib/chats/chat-peer-state";
 import type { ChatComposerProps } from "../chat-composer";
 import type { OpeningComposerOwner } from "../opening-chat-composer-context";
 
@@ -50,12 +50,12 @@ vi.mock("../chat-composer", () => ({
 }));
 
 /** What is known of the computer the chat belongs to. */
-const computer = vi.hoisted((): { state: ChatOwnerPoolState } => ({
+const computer = vi.hoisted((): { state: ChatPeerState } => ({
   state: "legacy",
 }));
-vi.mock(import("@/lib/chats/chat-owner-pool-state"), async (original) => ({
+vi.mock(import("@/lib/chats/chat-peer-state"), async (original) => ({
   ...(await original()),
-  useChatOwnerPoolState: () => computer.state,
+  useChatPeer: () => ({ state: computer.state, held: false }),
 }));
 
 const HOST_ID = "host-opening-owner";
@@ -252,18 +252,25 @@ describe("OpeningChatComposerOwner's early box", () => {
     expect(earlyBoxes(container)).toBe(0);
   });
 
-  it("stays over a cloud copy's rows while the chat's computer can still come, and ends once it cannot", () => {
-    computer.state = "connecting";
-    const view = render(<BoxOverCopy fromComputer={false} />);
-    const box = view.container.querySelector('[data-chat-composer="early"]');
-    expect(box).not.toBeNull();
-    expect(copyRowsInert(view.container)).toBe(true);
+  it.each(["offline", "dropped"] as const)(
+    "stays over a cloud copy's rows while the chat's computer can still come, and ends for good once it is %s",
+    (away) => {
+      computer.state = "connecting";
+      const view = render(<BoxOverCopy fromComputer={false} />);
+      expect(earlyBoxes(view.container)).toBe(1);
+      expect(copyRowsInert(view.container)).toBe(true);
 
-    computer.state = "offline";
-    view.rerender(<BoxOverCopy fromComputer={false} />);
-    expect(earlyBoxes(view.container)).toBe(0);
-    expect(copyRowsInert(view.container)).toBe(false);
-  });
+      computer.state = away;
+      view.rerender(<BoxOverCopy fromComputer={false} />);
+      expect(earlyBoxes(view.container)).toBe(0);
+      expect(copyRowsInert(view.container)).toBe(false);
+
+      computer.state = "connecting";
+      view.rerender(<BoxOverCopy fromComputer={false} />);
+      expect(earlyBoxes(view.container)).toBe(0);
+      expect(copyRowsInert(view.container)).toBe(false);
+    },
+  );
 
   it("is the box the computer's own chat takes over after the copy", () => {
     computer.state = "connecting";

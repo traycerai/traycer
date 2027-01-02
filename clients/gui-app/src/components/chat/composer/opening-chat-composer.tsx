@@ -63,7 +63,7 @@ import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer
 import { SurfaceActivityContext } from "@/components/home/composer/surface-activity-context-internal";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { useChatPeer } from "@/lib/chats/chat-peer-state";
 import type { OpeningBinding } from "./opening-chat-composer-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
@@ -235,6 +235,7 @@ export function OpeningChatComposerOwner(props: {
   // rows drawn with no message box among them (an agent's chat).
   const [earlyEnded, setEarlyEnded] = useState(false);
   if (live !== null && !earlyEnded) setEarlyEnded(true);
+  const earlyBox = props.preLive !== null && !earlyEnded;
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const binding = useMemo<OpeningBinding>(
@@ -249,6 +250,7 @@ export function OpeningChatComposerOwner(props: {
     () => ({
       binding,
       acceptsLiveSlot: props.routeMatches,
+      earlyBox,
       dock,
       dockRows,
       clear: (id) =>
@@ -256,7 +258,7 @@ export function OpeningChatComposerOwner(props: {
       update: (next) => setLive((previous) => sameLiveSlot(previous, next)),
       lowerRowsDrawn: () => setEarlyEnded(true),
     }),
-    [binding, dock, dockRows, props.routeMatches],
+    [binding, dock, dockRows, earlyBox, props.routeMatches],
   );
   const inherited = useComposerSlotContexts();
   const liveInert = live !== null && props.liveReadOnly && !props.composing;
@@ -568,8 +570,13 @@ function LowerRowsUnderBox(props: {
 }): ReactNode {
   const { owner, children } = props;
   const { hostId, tile } = owner.binding;
-  const computer = useChatOwnerPoolState(hostId);
-  const comes = computer !== "offline" && computer !== "legacy";
+  const { epicId, chatId } = tile;
+  const { state } = useChatPeer({ hostId, epicId, chatId });
+  const comes =
+    owner.earlyBox &&
+    state !== "offline" &&
+    state !== "dropped" &&
+    state !== "legacy";
   const late = useLoadDeadline(
     comes ? JSON.stringify([hostId, tile]) : null,
     CHAT_LOAD_DEADLINE_MS,

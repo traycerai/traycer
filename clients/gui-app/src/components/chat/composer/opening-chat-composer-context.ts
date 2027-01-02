@@ -12,6 +12,8 @@ export interface OpeningBinding {
 export interface OpeningComposerOwner {
   readonly binding: OpeningBinding;
   readonly acceptsLiveSlot: boolean;
+  /** The box from before the live chat still stands. Once ended, it is gone. */
+  readonly earlyBox: boolean;
   readonly dock: HTMLDivElement | null;
   readonly dockRows: HTMLDivElement | null;
   readonly update: (slot: LiveOpeningComposerSlot) => void;
