@@ -1,3 +1,4 @@
+import { TaskHomeChip } from "@/components/epics/team-task-chip";
 import { type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { Link } from "@tanstack/react-router";
@@ -78,6 +79,14 @@ function HeaderRowCall(): ReactNode {
   const upright = useMobileStripForm() === null;
   const headerHidden = useMobileHeaderCollapsed();
   return upright || headerHidden ? null : <HeaderCallControl place="phone" />;
+}
+
+function MobileHomeChip({ epicId }: { readonly epicId: string }): ReactNode {
+  return (
+    <span className="max-w-[45%] empty:hidden [&>*]:max-w-full [&>*]:truncate">
+      <TaskHomeChip taskId={epicId} teamId={null} />
+    </span>
+  );
 }
 
 function MobileHeaderRow(): ReactNode {
@@ -256,11 +265,16 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
   if (props.frontTab) {
     return (
       <span
-        ref={setFrontTabSlot}
-        className="flex h-full min-w-0 flex-1 items-center"
+        className="flex h-full min-w-0 flex-1 items-center gap-1"
         data-testid="mobile-header-title"
         inert={props.inert}
-      />
+      >
+        <span
+          ref={setFrontTabSlot}
+          className="flex h-full min-w-0 flex-1 items-center"
+        />
+        {epicId ? <MobileHomeChip epicId={epicId} /> : null}
+      </span>
     );
   }
   if (title === null) {
@@ -281,6 +295,7 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
           epicId={epicId}
           title={title}
         />
+        <MobileHomeChip epicId={epicId} />
       </span>
     );
   }

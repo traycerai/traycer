@@ -1,4 +1,16 @@
 import {
+  TaskEnvironmentContext,
+  type TaskDirectory,
+} from "@/components/environments/task-environment-context";
+import {
+  orderSections,
+  TASK_LIST_PERSONAL_ID,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { environmentLabel } from "@/components/environments/environment-view";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import {
+  use,
+  Fragment,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -8,7 +20,12 @@ import {
   useState,
 } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { Pin, SlidersHorizontal } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Pin,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -39,7 +56,13 @@ import {
   LiveAgentsListedContext,
   useBotsUnderTasks,
 } from "@/components/layout/tabs/side-strip/strip-agents-mode";
-import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import {
@@ -510,14 +533,20 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           relevanceAvailable={searching}
           compact
           viewItems={
-            <DropdownMenuCheckboxItem
-              checked={botsUnderTasks}
-              onCheckedChange={(checked) => {
-                writeArrangementField("sideTabView", checked ? "bots" : "tabs");
-              }}
-            >
-              Show bots and threads
-            </DropdownMenuCheckboxItem>
+            <>
+              <DropdownMenuCheckboxItem
+                checked={botsUnderTasks}
+                onCheckedChange={(checked) => {
+                  writeArrangementField(
+                    "sideTabView",
+                    checked ? "bots" : "tabs",
+                  );
+                }}
+              >
+                Show bots and threads
+              </DropdownMenuCheckboxItem>
+              <DrawerGroupOptions />
+            </>
           }
         />
         <FilterButton
@@ -620,6 +649,30 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
   );
 }
 
+function DrawerGroupOptions(): ReactNode {
+  const directory = use(TaskEnvironmentContext);
+  const groupBy = useSideTabStripStore((state) => state.groupBy);
+  const setGroupBy = useSideTabStripStore((state) => state.setGroupBy);
+  if (!directory?.joined.length) return null;
+  return (
+    <>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>Group by</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={groupBy === "environment" ? groupBy : "none"}
+        onValueChange={(value) => {
+          if (value === "none" || value === "environment") setGroupBy(value);
+        }}
+      >
+        <DropdownMenuRadioItem value="none">None</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="environment">
+          Environment
+        </DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup>
+    </>
+  );
+}
+
 interface TaskHistoryBodyProps {
   readonly items: readonly HistoryItem[];
   readonly error: Error | null;
@@ -642,6 +695,89 @@ interface TaskHistoryBodyProps {
   readonly actions: SidebarTaskRowActions;
 }
 
+function DrawerTaskRows(
+  props: TaskHistoryBodyProps & { readonly directory: TaskDirectory | null },
+) {
+  const { directory, openTabs, openTaskId, items } = props;
+  const order = useSideTabStripStore(
+    (state) => state.sectionOrderByGroup.environment,
+  );
+  const folded = useSideTabStripStore((state) => state.foldedSectionKeys);
+  const setFolded = useSideTabStripStore((state) => state.setSectionFolded);
+  function renderItem(item: HistoryItem) {
+    return (
+      <TaskHistoryRow
+        key={item.id}
+        item={item}
+        tab={item.taskType === "epic" ? openTabs.get(item.epicId) : undefined}
+        isOpenTask={item.taskType === "epic" && item.epicId === openTaskId}
+        openTaskRowRef={props.openTaskRowRef}
+        sort={props.sort}
+        narrowed={props.narrowed}
+        now={props.now}
+        onOpen={props.onOpen}
+        actions={props.actions}
+      />
+    );
+  }
+  if (!directory) return items.map(renderItem);
+  const buckets = new Map<string, HistoryItem[]>(
+    directory.joined.map((home) => [home.id, []]),
+  );
+  const sections = directory.joined.map((home) => ({
+    key: home.personal && home.isDefault ? TASK_LIST_PERSONAL_ID : home.id,
+    home,
+    heading: {
+      title: environmentLabel(home),
+      kind: home.personal ? ("personal" as const) : ("team" as const),
+      hostId: null,
+    },
+  }));
+  const collapsed = new Set(folded);
+  const remaining: HistoryItem[] = [];
+  for (const item of items) {
+    const home =
+      item.taskType === "epic" ? directory.byTask.get(item.epicId) : undefined;
+    const bucket = home ? buckets.get(home.id) : undefined;
+    (bucket ?? remaining).push(item);
+  }
+  return (
+    <>
+      {orderSections(sections, order).map(({ home, key, heading }) => {
+        const rows = buckets.get(home.id) ?? [];
+        const closed = collapsed.has(key);
+        const Icon = closed ? ChevronRight : ChevronDown;
+        return (
+          <Fragment key={home.id}>
+            <Button
+              type="button"
+              variant="muted"
+              size="xs"
+              className="w-full justify-start"
+              aria-expanded={!closed}
+              onClick={() => setFolded(key, !closed)}
+            >
+              <Icon />
+              <span className="min-w-0 truncate">{heading.title}</span>
+              <span className="ml-auto">{rows.length}</span>
+            </Button>
+            {closed ? null : rows.map(renderItem)}
+          </Fragment>
+        );
+      })}
+      {remaining.map(renderItem)}
+    </>
+  );
+}
+
+function useDrawerGroups(narrowed: boolean) {
+  const directory = use(TaskEnvironmentContext);
+  const mode = useSideTabStripStore((state) => state.groupBy);
+  if (mode !== "environment" || narrowed || !directory?.joined.length)
+    return null;
+  return directory;
+}
+
 /** The list's rows, or what stands in for them: an error, loading, nothing. */
 function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
   const {
@@ -655,9 +791,8 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
-    openTabs,
-    openTaskId,
   } = props;
+  const grouped = useDrawerGroups(narrowed);
   let body: ReactNode;
   if (error !== null) {
     body = (
@@ -677,20 +812,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
         </Button>
       </div>
     );
-  } else if (isPending) {
-    body = (
-      <div
-        className="flex flex-col gap-1 px-1"
-        data-testid="mobile-nav-task-list-loading"
-        aria-busy="true"
-        aria-label="Loading tasks"
-      >
-        {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-10 w-full rounded-md" />
-        ))}
-      </div>
-    );
-  } else if (cloudPagePending) {
+  } else if (isPending || cloudPagePending) {
     body = (
       <div
         className="flex flex-col gap-1 px-1"
@@ -717,7 +839,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
         Tasks can&apos;t be listed until your sign-in is confirmed
       </p>
     );
-  } else if (items.length === 0) {
+  } else if (items.length === 0 && grouped === null) {
     body = (
       <p className="px-3 py-2 text-ui-sm text-muted-foreground">
         {narrowed ? "No tasks match" : "No tasks yet"}
@@ -726,21 +848,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
   } else {
     body = (
       <>
-        {items.map((item) => (
-          <TaskHistoryRow
-            key={item.id}
-            item={item}
-            tab={
-              item.taskType === "epic" ? openTabs.get(item.epicId) : undefined
-            }
-            isOpenTask={item.taskType === "epic" && item.epicId === openTaskId}
-            openTaskRowRef={props.openTaskRowRef}
-            sort={props.sort}
-            now={props.now}
-            onOpen={props.onOpen}
-            actions={props.actions}
-          />
-        ))}
+        <DrawerTaskRows {...props} directory={grouped} />
         {hasNextPage ? (
           <Button
             type="button"
@@ -775,6 +883,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
  * live agents of a task open in a tab.
  */
 function TaskHistoryRow(props: {
+  readonly narrowed: boolean;
   readonly item: HistoryItem;
   readonly tab: TaskTab | undefined;
   readonly isOpenTask: boolean;
@@ -785,6 +894,11 @@ function TaskHistoryRow(props: {
   readonly actions: SidebarTaskRowActions;
 }): ReactNode {
   const { item, tab, isOpenTask } = props;
+  const directory = use(TaskEnvironmentContext);
+  const home =
+    props.narrowed && item.taskType === "epic"
+      ? directory?.byTask.get(item.epicId)
+      : undefined;
   const menuRef = useRef<SwitcherRowMenuHandle>(null);
   const group = useOpenTaskAgents(tab ?? null, isOpenTask);
   // Marks show on the bot rows alone: the task's row leaves out what they say.
@@ -827,6 +941,11 @@ function TaskHistoryRow(props: {
             ) : null}
           </span>
           <TaskRowName item={item} />
+          {home ? (
+            <span className="max-w-[45%] truncate text-ui-xs text-muted-foreground">
+              {environmentLabel(home)}
+            </span>
+          ) : null}
           {item.taskType === "epic" ? (
             <>
               {says.working ? null : <TaskRowMeter epicId={item.epicId} />}
