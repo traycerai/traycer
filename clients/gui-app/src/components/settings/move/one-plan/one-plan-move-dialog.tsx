@@ -262,6 +262,17 @@ interface ConfirmSlot {
   readonly take: (source: PlanSource) => (() => void) | null;
 }
 
+function useReleasedMove(hostId: string, mode: OnePlanMoveMode) {
+  const version = useHostMethodSchemaVersion(
+    hostId,
+    "environment.move.execute",
+  );
+  return (
+    mode === "legacy" ||
+    (mode === "live" && version?.major === 1 && version.minor === 0)
+  );
+}
+
 function useScopedOpening(
   request: MoveDialogRequest,
   destination: MoveDestination | null,
@@ -278,7 +289,7 @@ function useScopedOpening(
   const [scopedOpening] = useState(hasDirectory);
   const [openedSingle] = useState(single);
   if (
-    mode === "legacy" &&
+    useReleasedMove(request.hostId, mode) &&
     single &&
     openedSingle &&
     request.sourceEnvironmentId === undefined &&

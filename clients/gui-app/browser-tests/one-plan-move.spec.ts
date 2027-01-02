@@ -346,27 +346,33 @@ test("leaving a team lists the installed and custom CLIs the computer stops usin
   }
 });
 
-test("Connect keeps a long computer name inside the dialog on a phone", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto(fixture("one-plan-move") + "?connect=1");
-  const dialog = page.getByRole("dialog");
-  const heading = dialog.getByRole("heading", {
-    name: `Connect ${"W".repeat(32)}`,
+const longName = "W".repeat(32);
+for (const [route, title] of [
+  ["connect", `Connect ${longName}`],
+  ["picker", `Move ${longName} to…`],
+] as const) {
+  test(`${route} keeps a long computer name inside the dialog on a phone`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(fixture("one-plan-move") + `?${route}=1`);
+    const dialog = page.getByRole("dialog");
+    const heading = dialog.getByRole("heading", {
+      name: title,
+    });
+    await expect(heading).toBeVisible();
+    await waitForFiniteAnimations(page);
+    const bounds = await heading.evaluate(async (node) => {
+      await document.fonts.ready;
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      const rect = text.getBoundingClientRect();
+      return { left: rect.left, right: rect.right };
+    });
+    const frame = await boxOf(dialog);
+    expect(bounds.left).toBeGreaterThanOrEqual(frame.x);
+    expect(bounds.right).toBeLessThanOrEqual(
+      Math.min(320, frame.x + frame.width),
+    );
   });
-  await expect(heading).toBeVisible();
-  await waitForFiniteAnimations(page);
-  const bounds = await heading.evaluate(async (node) => {
-    await document.fonts.ready;
-    const text = document.createRange();
-    text.selectNodeContents(node);
-    const rect = text.getBoundingClientRect();
-    return { left: rect.left, right: rect.right };
-  });
-  const frame = await boxOf(dialog);
-  expect(bounds.left).toBeGreaterThanOrEqual(frame.x);
-  expect(bounds.right).toBeLessThanOrEqual(
-    Math.min(320, frame.x + frame.width),
-  );
-});
+}
