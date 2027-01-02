@@ -1,3 +1,4 @@
+import { Badge } from "@/components/ui/badge";
 import {
   useCallback,
   useMemo,
@@ -50,9 +51,9 @@ import type {
 const SEARCH_THRESHOLD = 8;
 const EMPTY_ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [];
 
-interface PickerOption {
+interface PickerOption<T = MoveDestination> {
   readonly id: string;
-  readonly destination: MoveDestination;
+  readonly destination: T;
   readonly title: string;
   readonly subtitle: string;
   readonly icon: "local" | "personal" | "team";
@@ -174,7 +175,6 @@ export function MoveDestinationPicker(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { hostName, from, currentTeamId, onSelect, onClose } = props;
-  const [query, setQuery] = useState("");
   const envList = useEnvironmentListQuery(true);
   const personal = useHostsRunningPersonal(from !== "personal");
   const personalSubtitle =
@@ -267,6 +267,32 @@ export function MoveDestinationPicker(props: {
     serializedMemberCounts,
   ]);
 
+  return (
+    <ComputerDestinations
+      hostName={hostName}
+      options={options}
+      currentId={null}
+      purpose={props.purpose}
+      onSelect={onSelect}
+      onClose={onClose}
+      pending={envList.isPending}
+      retry={envList.isError ? () => void envList.refetch() : null}
+    />
+  );
+}
+
+export function ComputerDestinations<T>(props: {
+  readonly hostName: string;
+  readonly purpose: string | undefined;
+  readonly options: readonly PickerOption<T>[];
+  readonly currentId: string | null;
+  readonly onSelect: (destination: T) => void;
+  readonly onClose: () => void;
+  readonly pending: boolean;
+  readonly retry: (() => void) | null;
+}) {
+  const { options, onSelect, onClose, hostName } = props;
+  const [query, setQuery] = useState("");
   const showSearch = options.length > SEARCH_THRESHOLD;
   const normalized = query.trim().toLowerCase();
   const visible =
@@ -286,7 +312,7 @@ export function MoveDestinationPicker(props: {
             <ArrowRight className="size-4" aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1">
-            <DialogTitle>{`Move ${hostName} to…`}</DialogTitle>
+            <DialogTitle className="wrap-anywhere">{`Move ${hostName} to…`}</DialogTitle>
             <DialogDescription
               className={props.purpose ? "wrap-anywhere" : "sr-only"}
             >
@@ -316,10 +342,10 @@ export function MoveDestinationPicker(props: {
             />
           </div>
         ) : null}
-        {envList.isError ? (
+        {props.retry ? (
           <TeamReadFailed
             message="Couldn't load teams."
-            onRetry={() => void envList.refetch()}
+            onRetry={props.retry}
           />
         ) : null}
         <div className="flex flex-col gap-2">
@@ -331,6 +357,7 @@ export function MoveDestinationPicker(props: {
               size="card-row"
               className="w-full items-center"
               data-testid={`move-destination-${option.id}`}
+              disabled={option.id === props.currentId}
               onClick={() => onSelect(option.destination)}
             >
               <PickerIcon icon={option.icon} />
@@ -342,13 +369,17 @@ export function MoveDestinationPicker(props: {
                   {option.subtitle}
                 </span>
               </span>
-              <ChevronRight
-                className="size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
+              {option.id === props.currentId ? (
+                <Badge variant="outline">Current</Badge>
+              ) : (
+                <ChevronRight
+                  className="size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
             </Button>
           ))}
-          {envList.isPending ? (
+          {props.pending ? (
             <div
               role="status"
               aria-label="Loading teams"
@@ -358,7 +389,7 @@ export function MoveDestinationPicker(props: {
               <Skeleton className="h-14 w-full rounded-xl" />
             </div>
           ) : null}
-          {!envList.isPending && visible.length === 0 ? (
+          {!props.pending && visible.length === 0 ? (
             <p className="py-4 text-center text-ui-sm text-muted-foreground">
               No matching destinations.
             </p>

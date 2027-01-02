@@ -251,6 +251,7 @@ export function AddSecretDialog(props: {
   readonly prefill: SecretPrefill | null;
   readonly client: HostClient<HostRpcRegistry>;
   readonly onOpenChange: (open: boolean) => void;
+  readonly onCreated?: (name: string) => void;
 }): ReactNode {
   const { prefill } = props;
   const initialStep = initialStepOf(props.initialKind, prefill);
@@ -348,6 +349,7 @@ export function AddSecretDialog(props: {
       if (openGeneration.current !== sentFrom) return;
       if (note === null) {
         close(false);
+        props.onCreated?.(form.name);
         return;
       }
       setSaveNote(note);
@@ -367,7 +369,10 @@ export function AddSecretDialog(props: {
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={close}>
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onCreated && create.isPending ? undefined : close}
+    >
       <DialogContent
         layout="banded"
         className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,34rem)] flex-col overflow-hidden sm:max-w-none"

@@ -1,6 +1,7 @@
 import {
   TaskEnvironmentContext,
   type TaskDirectory,
+  type TaskHome,
 } from "@/components/environments/task-environment-context";
 import {
   orderSections,
@@ -371,7 +372,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
   } = history;
   const onScreen = useOnScreen() && props.shown;
   useOnScreenHistoryRefresh({ onScreen, ticks: true, filtersOpen, history });
-  const narrowed = hasActiveHistoryFilters(search);
+  const narrowed = hasActiveHistoryFilters({ ...search, sortExplicit: false });
   // Activity reorders the default list alone: a narrowed or re-sorted one
   // keeps the order the person asked for.
   const activityOrdered = !narrowed && sort === "recent";
@@ -713,14 +714,16 @@ function DrawerTaskRows(
         isOpenTask={item.taskType === "epic" && item.epicId === openTaskId}
         openTaskRowRef={props.openTaskRowRef}
         sort={props.sort}
-        narrowed={props.narrowed}
+        home={
+          props.narrowed && directory ? drawerHome(directory, item) : undefined
+        }
         now={props.now}
         onOpen={props.onOpen}
         actions={props.actions}
       />
     );
   }
-  if (!directory) return items.map(renderItem);
+  if (!directory || props.narrowed) return items.map(renderItem);
   const buckets = new Map<string, HistoryItem[]>(
     directory.joined.map((home) => [home.id, []]),
   );
@@ -736,8 +739,7 @@ function DrawerTaskRows(
   const collapsed = new Set(folded);
   const remaining: HistoryItem[] = [];
   for (const item of items) {
-    const home =
-      item.taskType === "epic" ? directory.byTask.get(item.epicId) : undefined;
+    const home = drawerHome(directory, item);
     const bucket = home ? buckets.get(home.id) : undefined;
     (bucket ?? remaining).push(item);
   }
@@ -770,11 +772,25 @@ function DrawerTaskRows(
   );
 }
 
-function useDrawerGroups(narrowed: boolean) {
+function drawerHome(directory: TaskDirectory, item: HistoryItem) {
+  if (
+    item.taskType !== "epic" ||
+    item.isLocalHome ||
+    item.isPreservedOrphan ||
+    directory.unavailableTaskIds?.has(item.epicId)
+  )
+    return undefined;
+  // Older cloud rows have the owner but no revisioned placement.
+  return (
+    directory.byTask.get(item.epicId) ??
+    directory.joined.find((home) => home.id === item.ownerEnvironmentId)
+  );
+}
+
+function useDrawerGroups() {
   const directory = use(TaskEnvironmentContext);
   const mode = useSideTabStripStore((state) => state.groupBy);
-  if (mode !== "environment" || narrowed || !directory?.joined.length)
-    return null;
+  if (mode !== "environment" || !directory?.joined.length) return null;
   return directory;
 }
 
@@ -792,7 +808,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
     isFetchingNextPage,
     fetchNextPage,
   } = props;
-  const grouped = useDrawerGroups(narrowed);
+  const grouped = useDrawerGroups();
   let body: ReactNode;
   if (error !== null) {
     body = (
@@ -839,7 +855,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
         Tasks can&apos;t be listed until your sign-in is confirmed
       </p>
     );
-  } else if (items.length === 0 && grouped === null) {
+  } else if (items.length === 0 && (grouped === null || narrowed)) {
     body = (
       <p className="px-3 py-2 text-ui-sm text-muted-foreground">
         {narrowed ? "No tasks match" : "No tasks yet"}
@@ -883,7 +899,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
  * live agents of a task open in a tab.
  */
 function TaskHistoryRow(props: {
-  readonly narrowed: boolean;
+  readonly home: TaskHome | undefined;
   readonly item: HistoryItem;
   readonly tab: TaskTab | undefined;
   readonly isOpenTask: boolean;
@@ -894,11 +910,7 @@ function TaskHistoryRow(props: {
   readonly actions: SidebarTaskRowActions;
 }): ReactNode {
   const { item, tab, isOpenTask } = props;
-  const directory = use(TaskEnvironmentContext);
-  const home =
-    props.narrowed && item.taskType === "epic"
-      ? directory?.byTask.get(item.epicId)
-      : undefined;
+  const { home } = props;
   const menuRef = useRef<SwitcherRowMenuHandle>(null);
   const group = useOpenTaskAgents(tab ?? null, isOpenTask);
   // Marks show on the bot rows alone: the task's row leaves out what they say.

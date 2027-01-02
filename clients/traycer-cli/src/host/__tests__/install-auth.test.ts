@@ -1,3 +1,4 @@
+import { readSignInEnvironments } from "../../internal/sign-in-environments";
 import {
   user31Bytes,
   directory,
@@ -1878,6 +1879,63 @@ describe("install auth helpers", () => {
     expect(legacyHost.requests).toEqual([]);
     expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
     expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Production from a later sign-in page without replacing the original team Default", async () => {
+    const owner = { kind: "team", teamId: TEST_TEAM_ID };
+    const original = { ...directory.authorized[0], owner };
+    const production = {
+      ...original,
+      environmentId: "env_00000000000000000000000002",
+      name: "Production",
+      isDefault: false,
+      role: "editor",
+      orderKey: "b",
+      capabilities: ["read", "moveComputerIn"],
+    };
+    const user = signInUser({
+      personalEnvironmentId: null,
+      teams: [
+        {
+          teamId: TEST_TEAM_ID,
+          environmentId: original.environmentId,
+          slug: "acme",
+        },
+      ],
+    });
+    const owners = [{ ...directory.owners[0], owner }];
+    mocks.validateIdentityMock.mockResolvedValue({
+      kind: "valid",
+      scopedMethods: new Map([
+        ["scoped.directory.list", { major: 1, minor: 0 }],
+      ]),
+      user: {
+        ...user,
+        environments: {
+          ...user.environments,
+          directory: { owners, authorized: [original], nextCursor: "more" },
+        },
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        Response.json({
+          owners,
+          authorized: [production],
+          nextCursor: null,
+        }),
+      ),
+    );
+    const selection = await readSignInEnvironments(() => {
+      throw new Error("no sign in");
+    });
+    expect(
+      selection.environments.map((item) => [item.environmentId, item.label]),
+    ).toEqual([
+      [original.environmentId, "acme"],
+      [production.environmentId, "acme / Production"],
+    ]);
   });
 
   it("host use selects the original team Default without paging through a failed restart", async () => {

@@ -18,12 +18,16 @@ import {
 import type { CommandFn, CommandResult } from "../runner/runner";
 
 export type EnvironmentCommand =
+  | { kind: "spend"; environment: string }
+  | { kind: "limit"; environment: string; credits: string; revision: string }
   | { kind: "list" }
   | { kind: "create"; team: string | null; name: string; members: string }
   | { kind: "status"; operationId: string }
   | { kind: "access" | "request"; environment: string }
   | { kind: "approve"; requestId: string; role: string; revision: string }
   | { kind: "requestStatus"; requestId: string }
+  | { kind: "move"; resource: "host"; id: string; from: string; to: string }
+  | { kind: "confirmMove"; resource: "host"; operationId: string }
   | { kind: "hostList"; environment: string };
 
 export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
@@ -36,6 +40,20 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
     if (input.kind === "list") {
       await discover(session);
       return list(session);
+    }
+    if (input.kind === "move" || input.kind === "confirmMove") {
+      const { move, confirmMove } = await import("./environment-move");
+      return input.kind === "move"
+        ? move(session, input)
+        : confirmMove(session, input.operationId);
+    }
+    if (input.kind === "spend" || input.kind === "limit") {
+      const { spend } = await import("./environment-spend");
+      return spend(
+        session,
+        input.environment,
+        input.kind === "limit" ? input : null,
+      );
     }
     if (input.kind !== "hostList") {
       const { people } = await import("./environment-people");
@@ -106,7 +124,10 @@ function list(session: EnvironmentSession): CommandResult {
   };
 }
 
-async function placements(session: EnvironmentSession, row: EnvironmentRow) {
+export async function placements(
+  session: EnvironmentSession,
+  row: EnvironmentRow,
+) {
   if (
     !row.entry ||
     !row.capabilities.includes("read") ||

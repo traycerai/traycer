@@ -1,4 +1,5 @@
 import { use, useLayoutEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
@@ -6,7 +7,10 @@ import {
   scopedIdentity,
   type DirectoryIdentity,
 } from "@/hooks/environment/scoped-authn";
-import { environmentBindings } from "@/hooks/environment/computer-placement";
+import {
+  environmentBindings,
+  onlyPersonalDefault,
+} from "@/hooks/environment/computer-placement";
 import {
   previewRefreshDelay,
   readDraftPreview,
@@ -21,6 +25,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
+  draftChoice,
+  saveDraftChoice,
   readDraftEnvironment,
   reconcileLandingDraftEnvironment,
 } from "@/stores/home/landing-draft-environment";
@@ -80,7 +86,10 @@ function display(
 
 interface Input {
   draftId: string | null;
-  placement: LandingComposerPlacement;
+  placement: {
+    target: Pick<LandingComposerPlacement["target"], "resolvedHostId">;
+    pin: Pick<LandingComposerPlacement["pin"], "setSelection">;
+  };
   staged: StagedSandbox | null;
 }
 
@@ -91,10 +100,7 @@ interface Selection {
   home: string;
   host: string | null;
 }
-function selectedHost(
-  stage: Stage | undefined,
-  placement: LandingComposerPlacement,
-) {
+function selectedHost(stage: Stage | undefined, placement: Input["placement"]) {
   if (!stage) return placement.target.resolvedHostId;
   return stage.kind === "existing" ? stage.hostId : null;
 }
@@ -120,8 +126,12 @@ function preference(
   if (!identity || !draft) return;
   const saved = readDraftEnvironment(identity.userId, draft);
   if (saved) return saved.operation.target.environmentId;
+  const explicit = draftChoice(identity.userId, draft);
+  if (explicit) return explicit;
   const suggestion = suggestions.get(draft);
-  if (suggestion?.account === identity.userId) return suggestion.id;
+  if (suggestion?.account !== identity.userId) return;
+  if (onlyPersonalDefault(identity)) return;
+  return suggestion.id;
 }
 function currentChoice(
   selection: Selection | null,
@@ -144,8 +154,16 @@ function useChoices(input: Input, host: string | null) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const chosen = currentChoice(selection, draftId, identity);
   const choose = (home: string) => {
-    if (identity)
-      setSelection({ draft: draftId, account: identity.userId, home, host });
+    if (!identity) return;
+    if (draftId) {
+      try {
+        saveDraftChoice(identity.userId, draftId, home);
+      } catch {
+        toast.error("Your message couldn't be saved. Try again.");
+        return;
+      }
+    }
+    setSelection({ draft: draftId, account: identity.userId, home, host });
   };
   const stage = staged?.target;
   const preferred = preference(draftId, identity, stage, chosen);
@@ -276,23 +294,36 @@ async function quoteDraft(
   legacy: string | null,
 ) {
   if (!route) throw new Error("Check the task destination.");
-  if (mismatch) {
-    const rows = await environmentBindings(
-      route.auth.environmentCloud(),
-      route.identity,
-      route.entry.environmentId,
-    );
+  const rows = route.sandboxShape
+    ? []
+    : await environmentBindings(
+        route.auth.environmentCloud(),
+        route.identity,
+        route.entry.environmentId,
+      );
+  const candidateHostIds = route.sandboxShape
+    ? null
+    : new Set(rows.map((row) => row.hostId));
+  if (
+    mismatch ||
+    (candidateHostIds && (!route.hostId || !candidateHostIds.has(route.hostId)))
+  ) {
     const candidates = rows.filter((row) => row.kind === "personal");
     return {
       kind: "choices" as const,
+      candidateHostIds,
       option: candidates.length === 1 ? candidates[0] : null,
     };
   }
-  const result = await readDraftPreview(route);
+  const result = await readDraftPreview(route, rows);
   if ("kind" in result)
-    return { kind: "limit" as const, contacts: result.contacts.join(", ") };
+    return {
+      kind: "limit" as const,
+      candidateHostIds,
+      contacts: result.contacts.join(", "),
+    };
   checkOriginal(legacy, route.identity, result);
-  return { kind: "preview" as const, preview: result };
+  return { kind: "preview" as const, candidateHostIds, preview: result };
 }
 function useQuote(
   route: DraftRoute | null,
@@ -317,7 +348,7 @@ function useQuote(
         route?.sandboxShape,
         actual,
       ],
-      enabled: !!route && (!!route.hostId || !!route.sandboxShape),
+      enabled: !!route,
       meta: signInReadMeta(route?.identity.userId ?? null, null),
       gcTime: 0,
       retry: false,
@@ -398,6 +429,7 @@ export function useLiveDraftTarget(input: Input): {
       };
   return {
     target: {
+      candidateHostIds: data ? data.candidateHostIds : new Set<string>(),
       preview: wording,
       missingHome: !home || !route,
       choices,

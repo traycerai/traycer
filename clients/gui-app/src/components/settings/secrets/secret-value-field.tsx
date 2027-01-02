@@ -17,6 +17,7 @@ export function SecretValueField({
   /** Where the form moves focus to the value itself. */
   readonly ref: RefObject<HTMLInputElement | null> | undefined;
   readonly id: string;
+  readonly placeholder?: string;
   readonly className: string;
   readonly draft: SecretValueDraft;
   readonly disabled: boolean;
@@ -42,7 +43,7 @@ export function SecretValueField({
           autoCapitalize="off"
           autoCorrect="off"
           spellCheck={false}
-          placeholder="Paste an API key or token"
+          placeholder={props.placeholder ?? "Paste an API key or token"}
           value={draft.value}
           disabled={props.disabled}
           aria-invalid={props.invalid ? true : undefined}

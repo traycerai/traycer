@@ -389,6 +389,15 @@ interface HomeSurfaceProps {
   readonly disabled: boolean;
 }
 
+function draftHost(
+  hostId: string | null,
+  candidates: ReadonlySet<string> | null | undefined,
+) {
+  return hostId !== null && candidates && !candidates.has(hostId)
+    ? null
+    : hostId;
+}
+
 function HomeSurface(props: HomeSurfaceProps) {
   // Must be the SAME host `ActiveHostWorkspaceControls` resolves for the
   // scope below - the staged slot and the folder rows it stages into have to
@@ -398,7 +407,8 @@ function HomeSurface(props: HomeSurfaceProps) {
   const namedHostId = useLandingDraftNamedHostId(props.draftId);
   const namedHostClient = useHostClientForHostId(namedHostId);
   const pinnedHostId = useComposerSurfaceHostPin().resolvedHostId;
-  const landingHostId = namedHostId ?? pinnedHostId;
+  const onlyHostIds = use(CurrentDraftTarget)?.candidateHostIds ?? null;
+  const landingHostId = namedHostId ?? draftHost(pinnedHostId, onlyHostIds);
   // The same staging surface as its composer.
   const surfaceKey = useLandingDraftSandboxSurfaceKey(
     props.draftId,
@@ -427,7 +437,7 @@ function HomeSurface(props: HomeSurfaceProps) {
       folderless={false}
       hostScope={
         namedHostId === null
-          ? { kind: "active" }
+          ? { kind: "active", onlyHostIds }
           : { kind: "fixed", hostId: namedHostId, hostClient: namedHostClient }
       }
       disabled={props.disabled}
@@ -484,7 +494,7 @@ function useScopedHost(
   const composerPin = useComposerSurfaceHostPin();
   const active = hostScope.kind === "active";
   const activeHostId = active
-    ? composerPin.resolvedHostId
+    ? draftHost(composerPin.resolvedHostId, hostScope.onlyHostIds)
     : hostWorkspaceControlsScopeHostId(hostScope);
   const poolUnavailable = usePoolComputerUnavailable(activeHostId);
   // Only the serving computer is read through the client that follows it.
@@ -499,7 +509,9 @@ function useScopedHost(
     activeHostClient:
       poolUnavailable || activeHostId === null ? null : scopedClient,
     /** Nothing picked: the chip can stand for this machine while it starts. */
-    unpicked: active && composerPin.honoredSelection === null,
+    unpicked:
+      active && !hostScope.onlyHostIds && composerPin.honoredSelection === null,
+    awaitingChoice: active && !!hostScope.onlyHostIds && activeHostId === null,
   };
 }
 
@@ -510,8 +522,13 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  const { composerPin, activeHostId, activeHostClient, unpicked } =
-    useScopedHost(props.hostScope);
+  const {
+    composerPin,
+    activeHostId,
+    activeHostClient,
+    unpicked,
+    awaitingChoice,
+  } = useScopedHost(props.hostScope);
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
@@ -526,20 +543,25 @@ export function ActiveHostWorkspaceControls(
     hostOptions,
     surface: props.stagingKey.surface,
   });
-  const staging = useSandboxStaging({
-    surface: props.sandboxStaging,
-    memoryHostId: activeHostId,
-    hosts: hostOptions.hosts,
-  });
-  const foldersHidden = [props.folderless, sandboxIsStaged(staging)].some(
-    Boolean,
-  );
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
     activeRows.listed,
     activeRows.hosts,
   );
+  const staging = useSandboxStaging({
+    surface: props.sandboxStaging,
+    memoryHostId: activeHostId,
+    hosts:
+      props.hostScope.kind === "active" && props.hostScope.onlyHostIds
+        ? visibleHostOptions
+        : hostOptions.hosts,
+  });
+  const foldersHidden = [
+    props.folderless,
+    awaitingChoice,
+    sandboxIsStaged(staging),
+  ].some(Boolean);
   const homeWorkspaceSource = useHomeWorkspaceSource(
     props.stagingKey,
     props.workspaceSeed,
@@ -576,7 +598,8 @@ export function ActiveHostWorkspaceControls(
   const pickerDisabled = disabled || scope.kind === "fixed";
   const canPickAtDispatch = (hostId: string): boolean => {
     if (pickerDisabled) return false;
-    if (scope.kind === "active") return true;
+    if (scope.kind === "active")
+      return scope.onlyHostIds?.has(hostId) !== false;
     return (
       (scope.onlyHostIds === null || scope.onlyHostIds.has(hostId)) &&
       !scope.refusalByHostId.has(hostId) &&

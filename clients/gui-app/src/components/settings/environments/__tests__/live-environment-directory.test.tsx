@@ -1,6 +1,8 @@
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { SettingsDirectoryRefresh } from "../settings-directory-refresh";
 import {
+  environmentDeleteSchema,
+  environmentRenameSchema,
   environmentCreateDraftSchema,
   statusRequestSchema,
   environmentCreateSchema,
@@ -12,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -22,10 +25,14 @@ import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/ho
 import {
   ACCESS_HOST_ID,
   fakeEnvironmentCloud,
+  type FakeEnvironmentCloudResponder,
 } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { version } from "@/hooks/environment/environment-version";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { toast } from "sonner";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
@@ -355,6 +362,11 @@ function mountedCreate() {
     });
     return Promise.resolve({ kind: "valid" });
   });
+  renderDirectory();
+  return { metadata, service, lost };
+}
+
+function renderDirectory() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0, retryDelay: 40 } },
   });
@@ -377,7 +389,7 @@ function mountedCreate() {
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  return { metadata, service, lost };
+  return client;
 }
 async function openForm() {
   fireEvent.click(screen.getByRole("button", { name: "New environment" }));
@@ -645,5 +657,427 @@ it("updates open Manage and picker choices after another client creates an envir
     setDesktopWindowOnScreen(true);
     vi.useRealTimers();
     client.clear();
+  }
+});
+
+const staging = {
+  ...destination,
+  environmentId: "env_00000000000000000000000004",
+  name: "Staging",
+  orderKey: "b",
+  isDefault: false,
+  capabilities: [
+    "read",
+    "rename",
+    "readHistory",
+    "delete",
+    "moveComputerOut",
+    "moveTaskOut",
+    "changeSettings",
+  ],
+};
+const managed = directoryPageSchema.parse({
+  ...page,
+  owners: [page.owners[0], { ...page.owners[1], total: 2 }],
+  authorized: [
+    { ...original, capabilities: [...original.capabilities, "moveTaskIn"] },
+    {
+      ...destination,
+      capabilities: [
+        ...destination.capabilities,
+        "readHistory",
+        "delete",
+        "moveTaskIn",
+      ],
+    },
+    staging,
+  ],
+});
+const target = version(managed.authorized[2]);
+const ready = {
+  target,
+  revision: "9",
+  state: "ready",
+  isDefault: false,
+  blockers: [],
+  survivingShares: [],
+};
+
+function manage(respond: FakeEnvironmentCloudResponder) {
+  const metadata = {
+    userId: personal.userId,
+    username: "Meera",
+    directory: managed,
+    scopedMethods: new Map([
+      ["scoped.directory.list", { major: 1, minor: 0 }],
+      ["scoped.directory.history", { major: 1, minor: 0 }],
+      ["scoped.environment.rename", { major: 1, minor: 0 }],
+      ["scoped.environment.previewDelete", { major: 1, minor: 0 }],
+      ["scoped.environment.delete", { major: 1, minor: 0 }],
+      ["scoped.operation.status", { major: 1, minor: 0 }],
+    ]),
+  };
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: metadata,
+    shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+  const service = fakeEnvironmentCloud(respond);
+  auth.environmentCloud.mockReturnValue(service.cloud);
+  auth.revalidateCurrentContextAfterInvalidation.mockResolvedValue({
+    kind: "valid",
+  });
+  const client = renderDirectory();
+  const row = within(screen.getByRole("group", { name: staging.name }));
+  return { service, metadata, row, client };
+}
+
+function applied(operationId: string) {
+  return {
+    status: 200,
+    body: {
+      kind: "applied",
+      operationId,
+      receiptId: operationId,
+      effectIds: [staging.environmentId],
+    },
+  };
+}
+
+it("renames the clicked team row once and checks its receipt after a lost reply", async () => {
+  const { service, row, metadata } = manage(({ url, body }) => {
+    if (url.endsWith("/rename")) return { status: 503, body: null };
+    const { operationId } = statusRequestSchema.parse(body);
+    return applied(operationId);
+  });
+  auth.revalidateCurrentContextAfterInvalidation.mockImplementation(() => {
+    useAuthStore.setState({
+      contextMetadata: {
+        ...metadata,
+        directory: directoryPageSchema.parse({
+          ...managed,
+          authorized: managed.authorized.map((entry) =>
+            entry.environmentId === staging.environmentId
+              ? { ...entry, name: "Pre-release" }
+              : entry,
+          ),
+        }),
+      },
+    });
+    return Promise.resolve({ kind: "valid" });
+  });
+  fireEvent.click(row.getByRole("button", { name: "Rename" }));
+  const input = row.getByRole("textbox", { name: "New name" });
+  fireEvent.change(input, { target: { value: "  Pre-release  " } });
+  const save = row.getByRole("button", { name: "Save" });
+  act(() => {
+    save.click();
+    save.click();
+  });
+  await screen.findByRole("group", { name: "Pre-release" });
+  expect(service.requests.map((r) => [r.method, r.url])).toEqual([
+    [
+      "POST",
+      service.cloud.authnBaseUrl +
+        "/api/v3/environments/" +
+        staging.environmentId +
+        "/rename",
+    ],
+    [
+      "POST",
+      service.cloud.authnBaseUrl + "/api/v3/environments/operations/status",
+    ],
+  ]);
+  const change = environmentRenameSchema.parse(service.requests[0].body);
+  expect(change).toMatchObject({
+    target,
+    name: "Pre-release",
+    actor: { seatId: "seat", personId: personal.userId, actingAs: null },
+  });
+  expect(statusRequestSchema.parse(service.requests[1].body)).toEqual({
+    actor: change.actor,
+    operationId: change.operationId,
+    fingerprint: change.fingerprint,
+  });
+});
+
+it("filters History by authorized home and drops its entries on lost rights", async () => {
+  const { service, row, metadata } = manage(({ url }) => {
+    const first = url.endsWith(staging.environmentId + "/activity");
+    const environmentId = first
+      ? staging.environmentId
+      : destination.environmentId;
+    return {
+      status: 200,
+      body: [
+        {
+          eventId: "event",
+          operationId: "change",
+          actorRef: "actor",
+          atMs: Date.UTC(2027, 0, 1, 14, 35),
+          action: first ? "environment.rename" : "setSpendLimit",
+          ...(!first && {
+            title: "Monthly spending limit changed",
+            detail: "50 credits → 20 credits",
+          }),
+          visibleChanges: [{ environmentId, before: "3", after: "4" }],
+        },
+        {
+          eventId: "older",
+          operationId: "earlier-change",
+          actorRef: null,
+          atMs: Date.UTC(2027, 0, 1, 13, 10),
+          action: "setSpendLimit",
+          visibleChanges: [{ environmentId, before: "2", after: "3" }],
+        },
+      ],
+    };
+  });
+  fireEvent.click(row.getByRole("button", { name: "History" }));
+  await screen.findByText("Environment renamed");
+  fireEvent.click(screen.getByRole("button", { name: "Environment" }));
+  expect(screen.queryByRole("option", { name: original.name })).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("option", { name: destination.name }),
+  );
+  await screen.findByText("Monthly spending limit changed");
+  expect(screen.getByText("Environment changed")).toBeTruthy();
+  expect(screen.getByText("1 Jan · 13:10 UTC")).toBeTruthy();
+  expect(
+    screen.getByText("1 Jan · 14:35 UTC · 50 credits → 20 credits"),
+  ).not.toBeNull();
+  expect(screen.queryByText("Environment renamed")).toBeNull();
+  act(() =>
+    useAuthStore.setState({
+      contextMetadata: {
+        ...metadata,
+        directory: directoryPageSchema.parse({
+          ...managed,
+          authorized: [original, destination, staging],
+        }),
+      },
+    }),
+  );
+  expect(screen.queryByText("Monthly spending limit changed")).toBeNull();
+  expect(service.requests.map((r) => r.url)).toEqual(
+    [staging, destination].map(
+      (home) =>
+        service.cloud.authnBaseUrl +
+        "/api/v3/environments/" +
+        home.environmentId +
+        "/activity",
+    ),
+  );
+});
+
+async function options(name: string) {
+  fireEvent.keyDown(screen.getByRole("button", { name: name + " options" }), {
+    key: "ArrowDown",
+  });
+  return within(await screen.findByRole("menu"));
+}
+async function openChecklist() {
+  const menu = await options(staging.name);
+  fireEvent.click(menu.getByRole("menuitem", { name: "Delete" }));
+}
+
+it("protects the original Default by identity even with delete granted", async () => {
+  const { service } = manage(() => ({ status: 503, body: null }));
+  const menu = await options(destination.name);
+  expect(menu.getByText("Acme must keep Engineering.")).not.toBeNull();
+  expect(menu.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+  expect(service.requests).toHaveLength(0);
+});
+
+it("requires a fresh matching checklist and sends its revision exactly once", async () => {
+  let stale = true;
+  const { service } = manage(({ url, body }) => {
+    if (url.endsWith("/checklist"))
+      return {
+        status: 200,
+        body: stale
+          ? { ...ready, target: { ...target, accessRevision: "6" } }
+          : ready,
+      };
+    return applied(environmentDeleteSchema.parse(body).operationId);
+  });
+  await openChecklist();
+  const failed = await screen.findByRole("alert");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  stale = false;
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  const modal = await screen.findByRole("dialog", {
+    name: "Delete Acme / Staging?",
+  });
+  const button = within(modal).getByRole("button", { name: "Delete" });
+  const dismissed = waitForElementToBeRemoved(modal);
+  act(() => {
+    button.click();
+    button.click();
+  });
+  await dismissed;
+  const base =
+    service.cloud.authnBaseUrl +
+    "/api/v3/environments/" +
+    staging.environmentId;
+  expect(service.requests.slice(0, 2)).toMatchObject([
+    { method: "GET", url: base + "/checklist" },
+    { method: "GET", url: base + "/checklist" },
+  ]);
+  const writes = service.requests.filter((r) => r.method === "POST");
+  expect(writes).toMatchObject([{ url: base + "/delete" }]);
+  expect(environmentDeleteSchema.parse(writes[0].body)).toMatchObject({
+    target,
+    checklistRevision: "9",
+  });
+});
+
+it("keeps an occupied environment and opens Move only for the computer the server permits", async () => {
+  const prior = useOnePlanMoveStore.getState();
+  try {
+    const { service } = manage(() => ({
+      status: 200,
+      body: {
+        ...ready,
+        state: "occupied",
+        blockers: [
+          {
+            kind: "computer",
+            dependencyId: "computers",
+            count: 2,
+            actions: [],
+          },
+          {
+            kind: "computer",
+            dependencyId: ACCESS_HOST_ID,
+            count: 1,
+            actions: ["moveComputer"],
+          },
+        ],
+      },
+    }));
+    await openChecklist();
+    const modal = within(await screen.findByRole("dialog"));
+    expect(
+      modal.getByRole("button", { name: "Delete" }).hasAttribute("disabled"),
+    ).toBe(true);
+    const [denied, allowed] = modal.getAllByRole("button", {
+      name: "Move computer",
+    });
+    expect(denied.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(allowed);
+    expect(useOnePlanMoveStore.getState().request).toMatchObject({
+      hostId: ACCESS_HOST_ID,
+      sourceEnvironmentId: staging.environmentId,
+      from: "team",
+      to: null,
+    });
+    expect(service.requests.map((r) => r.method)).toEqual(["GET"]);
+  } finally {
+    useOnePlanMoveStore.setState(prior, true);
+  }
+});
+
+it("recovers an uncertain deletion by receipt even when the checklist is closing", async () => {
+  let closing = false;
+  let available = false;
+  const { service, metadata, client } = manage(({ url, body }) => {
+    if (url.endsWith("/checklist"))
+      return {
+        status: 200,
+        body: closing ? { ...ready, state: "closing" } : ready,
+      };
+    if (url.endsWith("/delete")) closing = true;
+    if (!available) return { status: 503, body: null };
+    return applied(statusRequestSchema.parse(body).operationId);
+  });
+  auth.revalidateCurrentContextAfterInvalidation.mockImplementation(() => {
+    useAuthStore.setState({
+      contextMetadata: { ...metadata, directory: page },
+    });
+    return Promise.resolve({ kind: "valid" });
+  });
+  await openChecklist();
+  const modal = await screen.findByRole("dialog");
+  fireEvent.click(within(modal).getByRole("button", { name: "Delete" }));
+  await screen.findByRole("button", { name: "Try again" });
+  await act(() => client.invalidateQueries());
+  expect(
+    service.requests.filter((r) => r.url.endsWith("/checklist")),
+  ).toHaveLength(2);
+  const retry = screen.getByRole("button", { name: "Try again" });
+  const removed = waitForElementToBeRemoved(
+    screen.getByRole("group", { name: staging.name }),
+  );
+  available = true;
+  fireEvent.click(retry);
+  await removed;
+  const writes = service.requests.filter((r) => r.method === "POST");
+  const { operationId, fingerprint, actor } = environmentDeleteSchema.parse(
+    writes[0].body,
+  );
+  const status = {
+    url: service.cloud.authnBaseUrl + "/api/v3/environments/operations/status",
+    body: { operationId, fingerprint, actor },
+  };
+  expect(writes).toMatchObject([
+    {
+      url:
+        service.cloud.authnBaseUrl +
+        "/api/v3/environments/" +
+        staging.environmentId +
+        "/delete",
+    },
+    status,
+    status,
+  ]);
+});
+
+it("hands Move a whole task with both homes and excludes direct moves from team to Personal", async () => {
+  const previous = useTaskMoveDialogStore.getState();
+  try {
+    const { service } = manage(() => ({
+      status: 200,
+      body: {
+        ...ready,
+        state: "occupied",
+        blockers: [
+          {
+            kind: "task",
+            dependencyId: "task",
+            count: 1,
+            actions: ["moveTask"],
+          },
+          {
+            kind: "sandbox",
+            dependencyId: "sandbox",
+            count: 1,
+            actions: ["deleteSandbox"],
+          },
+        ],
+      },
+    }));
+    await openChecklist();
+    const modal = within(await screen.findByRole("dialog"));
+    expect(
+      modal
+        .getByRole("button", { name: "Delete sandbox" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.keyDown(modal.getByRole("button", { name: "Move tasks" }), {
+      key: "ArrowDown",
+    });
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.queryByRole("menuitem", { name: /Personal/ })).toBeNull();
+    fireEvent.click(menu.getByRole("menuitem", { name: "Acme / Engineering" }));
+    expect(useTaskMoveDialogStore.getState().target).toMatchObject({
+      taskId: "task",
+      sourceEnvironmentId: staging.environmentId,
+      environmentId: destination.environmentId,
+    });
+    expect(service.requests.map((r) => r.method)).toEqual(["GET"]);
+  } finally {
+    useTaskMoveDialogStore.setState(previous, true);
   }
 });

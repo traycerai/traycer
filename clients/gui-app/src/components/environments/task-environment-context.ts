@@ -5,6 +5,7 @@ export type TaskHome = JoinedEnvironment;
 
 export interface TaskDirectory {
   readonly joined: readonly TaskHome[];
+  readonly unavailableTaskIds?: ReadonlySet<string>;
   readonly byTask: ReadonlyMap<string, TaskHome>;
 }
 

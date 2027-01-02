@@ -12,7 +12,9 @@ export function TeamComputerUnattendedSetup(props: {
   readonly environmentId: string;
 }): ReactNode {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const teamHandle = usePickedTeamHandle(props.environmentId);
+  const named = useAuthStore((state) => !!state.contextMetadata?.directory);
+  const legacyHandle = usePickedTeamHandle(props.environmentId);
+  const teamHandle = named ? props.environmentId : legacyHandle;
   const signedIn = useAuthStore((state) => state.status === "signed-in");
   if (!signedIn || userId === null || teamHandle === null) return null;
   return (

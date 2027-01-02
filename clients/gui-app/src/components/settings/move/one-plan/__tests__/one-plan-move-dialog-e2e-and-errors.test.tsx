@@ -106,6 +106,7 @@ import {
   TEST_TEAM_B_ENV_ID,
   TEST_TEAM_B_ID,
   TEST_USER_ID,
+  namedComputerPage,
 } from "./one-plan-move-test-fixtures";
 import { reviewCells } from "./move-review-cells";
 import olderPlan from "./move-plan-before-choices.json";
@@ -3966,80 +3967,165 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     });
   });
 
-  describe("legacy !supportsEffectiveSettingsRead fallback", () => {
-    it("hands off local_to_personal to useMoveSheetStore", async () => {
-      const snapshot = makeEffectiveSnapshot({
-        hostId: TEST_HOST_ID,
-        hostOs: "macos",
-        bindingKind: "local",
-        environmentId: null,
-        teamId: null,
-        detectedPathVersions: {},
-        declarative: {},
-      });
-      mountE2eDialog({
-        initialSnapshot: snapshot,
-        destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
-        storedSourceTeamSnapshot: null,
-        environments: [personalDescriptor(0)],
-        registeredOwner: undefined,
-        manifest: legacyHostManifest(),
-        acceptanceResponder: () => null,
-        executeResponder: null,
-        extraHostHandlers: {},
-      });
-
-      openFor({
-        hostId: TEST_HOST_ID,
-        from: "local",
-        to: { kind: "personal" },
-      });
-
-      await waitFor(() =>
-        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+  describe("released Move routes", () => {
+    function installSingleDefault() {
+      const page = namedComputerPage();
+      act(() =>
+        useAuthStore.setState({
+          contextMetadata: {
+            userId: TEST_USER_ID,
+            username: TEST_USER_ID,
+            directory: {
+              ...page,
+              owners: [{ ...page.owners[0], total: 1 }],
+              authorized: [page.authorized[0]],
+            },
+          },
+        }),
       );
-      expect(useMoveSheetStore.getState().target).toEqual({
-        hostId: TEST_HOST_ID,
-        hostName: TEST_HOST_NAME,
-      });
-    });
+    }
 
-    it("renders StopSharingSession directly on personal_to_local", async () => {
-      const snapshot = makeEffectiveSnapshot({
-        hostId: TEST_HOST_ID,
-        hostOs: "macos",
-        bindingKind: "personal",
-        environmentId: TEST_PERSONAL_ENV_ID,
-        teamId: null,
-        detectedPathVersions: {},
-        declarative: {},
-      });
-      mountE2eDialog({
-        initialSnapshot: snapshot,
-        destSnapshot: null,
-        storedSourceTeamSnapshot: null,
-        environments: [personalDescriptor(1)],
-        registeredOwner: undefined,
-        manifest: legacyHostManifest(),
-        acceptanceResponder: () => null,
-        executeResponder: null,
-        extraHostHandlers: {
-          "environment.move.stopPreview": () => ({
-            managed: [],
-            needsChoice: [],
+    it.each(["local", "personal"] as const)(
+      "executes Move 1.0 from %s when Personal Default is the only environment",
+      async (from) => {
+        const local = from === "local";
+        const harness = mountE2eDialog({
+          initialSnapshot: makeEffectiveSnapshot({
+            hostId: TEST_HOST_ID,
+            hostOs: "macos",
+            teamId: null,
+            detectedPathVersions: {},
+            declarative: { variables: { FIRST_VAR: "one" } },
+            bindingKind: from,
+            environmentId: local ? null : TEST_PERSONAL_ENV_ID,
           }),
-        },
-      });
+          destSnapshot: local ? makeCloudSnapshot({ hostCount: 0 }) : null,
+          storedSourceTeamSnapshot: null,
+          environments: [personalDescriptor(local ? 0 : 1)],
+          registeredOwner: undefined,
+          manifest: {
+            ...fullHostManifest(),
+            "environment.move.execute": { major: 1, minor: 0 },
+          },
+          acceptanceResponder: () => null,
+          executeResponder: (_attempt, request) => ({
+            outcome: "completed",
+            newEnvironmentId: request.targetEnvironmentId,
+            newSharingGeneration: 3,
+            profileResults: [],
+          }),
+          extraHostHandlers: {
+            "environment.move.stopPreview": () => ({
+              managed: [],
+              needsChoice: [],
+              personalProfiles: [],
+            }),
+          },
+        });
+        installSingleDefault();
+        openFor({
+          hostId: TEST_HOST_ID,
+          from,
+          to: local ? { kind: "personal" } : { kind: "local" },
+        });
+        const confirm = await screen.findByTestId("one-plan-move-confirm");
+        await waitFor(() =>
+          expect(confirm.hasAttribute("disabled")).toBe(false),
+        );
+        fireEvent.click(confirm);
+        await waitFor(() =>
+          expect(harness.executeRequests).toMatchObject([
+            {
+              direction: local ? "local_to_personal" : "personal_to_local",
+              acceptanceId: TEST_ACCEPTANCE_ID,
+              targetEnvironmentId: local ? TEST_PERSONAL_ENV_ID : null,
+            },
+          ]),
+        );
+      },
+    );
 
-      openFor({
-        hostId: TEST_HOST_ID,
-        from: "personal",
-        to: { kind: "local" },
-      });
+    it.each([true, false])(
+      "hands off local_to_personal to useMoveSheetStore (directory=%s)",
+      async (single) => {
+        const snapshot = makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "local",
+          environmentId: null,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: {},
+        });
+        mountE2eDialog({
+          initialSnapshot: snapshot,
+          destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+          storedSourceTeamSnapshot: null,
+          environments: [personalDescriptor(0)],
+          registeredOwner: undefined,
+          manifest: legacyHostManifest(),
+          acceptanceResponder: () => null,
+          executeResponder: null,
+          extraHostHandlers: {},
+        });
 
-      expect(await screen.findByTestId("stop-sharing-sheet")).toBeTruthy();
-      expect(screen.queryByTestId("one-plan-move-dialog")).toBeNull();
-    });
+        if (single) installSingleDefault();
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "local",
+          to: { kind: "personal" },
+        });
+
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toBeNull(),
+        );
+        expect(useMoveSheetStore.getState().target).toEqual({
+          hostId: TEST_HOST_ID,
+          hostName: TEST_HOST_NAME,
+        });
+      },
+    );
+
+    it.each([true, false])(
+      "renders StopSharingSession directly on personal_to_local (directory=%s)",
+      async (single) => {
+        const snapshot = makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "personal",
+          environmentId: TEST_PERSONAL_ENV_ID,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: {},
+        });
+        mountE2eDialog({
+          initialSnapshot: snapshot,
+          destSnapshot: null,
+          storedSourceTeamSnapshot: null,
+          environments: [personalDescriptor(1)],
+          registeredOwner: undefined,
+          manifest: legacyHostManifest(),
+          acceptanceResponder: () => null,
+          executeResponder: null,
+          extraHostHandlers: {
+            "environment.move.stopPreview": () => ({
+              managed: [],
+              needsChoice: [],
+            }),
+          },
+        });
+
+        if (single) installSingleDefault();
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "personal",
+          to: { kind: "local" },
+        });
+
+        expect(await screen.findByTestId("stop-sharing-sheet")).toBeTruthy();
+        expect(screen.queryByTestId("one-plan-move-dialog")).toBeNull();
+      },
+    );
 
     it.each([
       {

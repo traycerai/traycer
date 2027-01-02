@@ -1,3 +1,8 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import { taskMoveSchema } from "@traycer/protocol/environment/operation-codecs";
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -40,6 +45,17 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 
 vi.mock("@/lib/settings-navigation", () => navigationMocks);
 
+function mountAddHostDialog() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(<AddHostDialog />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
+
 beforeEach(() => {
   navigationMocks.navigateToSettingsSection.mockClear();
   useAddHostDialogStore.getState().closeDialog();
@@ -78,7 +94,7 @@ describe("<AddHostDialog /> arrival", () => {
     };
     useAddHostDialogStore.getState().openDialog([]);
 
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     expect(screen.getByTestId("add-host-arrived")).not.toBeNull();
     expect(
@@ -101,7 +117,7 @@ describe("<AddHostDialog /> arrival", () => {
     };
     useAddHostDialogStore.getState().openDialog([]);
 
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     expect(
       screen.getByRole("heading", { name: "Host connected" }),
@@ -124,7 +140,7 @@ describe("<AddHostDialog /> arrival", () => {
     scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: true };
     useAddHostDialogStore.getState().openDialog([]);
 
-    const { rerender } = render(<AddHostDialog />);
+    const { rerender } = mountAddHostDialog();
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
     scopeMocks.scope = {
@@ -196,7 +212,7 @@ describe("<AddHostDialog /> arrival", () => {
     scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: true };
     useAddHostDialogStore.getState().openDialog([]);
 
-    const { rerender } = render(<AddHostDialog />);
+    const { rerender } = mountAddHostDialog();
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
     scopeMocks.scope = {
@@ -227,7 +243,7 @@ describe("<AddHostDialog /> arrival", () => {
     };
     useAddHostDialogStore.getState().openDialog([]);
 
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     const card = screen.getByTestId("add-host-arrived");
     const name = within(card).getByLabelText(longName);
@@ -252,7 +268,7 @@ describe("<AddHostDialog /> arrival", () => {
     };
     useAddHostDialogStore.getState().openDialog([]);
 
-    render(<AddHostDialog />);
+    mountAddHostDialog();
     fireEvent.click(screen.getByRole("button", { name: "Set up host" }));
 
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-new");
@@ -277,7 +293,7 @@ describe("<AddHostDialog /> arrival", () => {
     };
     useAddHostDialogStore.getState().openDialog([]);
 
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
   });
@@ -295,7 +311,7 @@ describe("<AddHostDialog /> setup instructions", () => {
   });
 
   it("ends on `host ensure`, not on `login`", () => {
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     // The ORDER is the fact under test, not just presence: install, then
     // sign in, then the command that actually provisions. Presence checks
@@ -308,7 +324,7 @@ describe("<AddHostDialog /> setup instructions", () => {
   });
 
   it("states the CLI package's minimum Node version", () => {
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     const prerequisite = screen.getByText(/Requires Node/).textContent;
     expect(prerequisite).toBe("Requires Node 22.13.0 or newer.");
@@ -316,7 +332,7 @@ describe("<AddHostDialog /> setup instructions", () => {
 
   it("shows one installer command and switches it in place", async () => {
     const user = userEvent.setup();
-    render(<AddHostDialog />);
+    mountAddHostDialog();
     const npmTab = screen.getByRole("tab", { name: "npm" });
     const homebrewTab = screen.getByRole("tab", { name: "Homebrew" });
 
@@ -338,7 +354,7 @@ describe("<AddHostDialog /> setup instructions", () => {
   });
 
   it("no longer prints the curl installer", () => {
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     // Substring, not a word-boundary regex: adjacent nodes concatenate with no
     // separator in `textContent`, and one negative claim per assertion.
@@ -346,8 +362,146 @@ describe("<AddHostDialog /> setup instructions", () => {
   });
 
   it("no longer prints the install.ps1 one-liner", () => {
-    render(<AddHostDialog />);
+    mountAddHostDialog();
 
     expect(screen.queryByText(/install\.ps1/i)).toBeNull();
   });
+});
+
+async function selectHome(name: string) {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Connect to" }), {
+    key: "ArrowDown",
+  });
+  const option = await screen.findByRole("option", { name });
+  fireEvent.focus(option);
+  fireEvent.keyDown(option, { key: "Enter" });
+}
+
+describe("Installing in a named environment", () => {
+  const initial = useAuthStore.getState();
+  afterEach(() => {
+    useAuthStore.setState(initial);
+  });
+  function openInstall(
+    kind: "personal" | "team" | "default",
+    negotiated: boolean,
+    allowed: boolean,
+  ) {
+    scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: false };
+    const { source } = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+    const owner =
+      kind === "team"
+        ? { kind, teamId: "team" }
+        : { kind: "personal" as const, userId: "person" };
+    const page: DirectoryPage = {
+      nextCursor: null,
+      owners: [
+        {
+          owner,
+          directoryRevision: source.directoryRevision,
+          total: kind === "default" ? 1 : 2,
+          seatId: null,
+          capabilities: [],
+        },
+      ],
+      authorized: [
+        {
+          ...source,
+          owner,
+          name: kind === "default" ? "Default" : "Projects",
+          audience: kind === "team" ? "chosen" : "personal",
+          role: "editor",
+          isDefault: kind === "default",
+          orderKey: "1",
+          capabilities: allowed
+            ? ["read", "installComputer", "useComputer"]
+            : ["read", "useComputer"],
+        },
+      ],
+    };
+    const methods = new Map<string, { major: number; minor: number }>();
+    if (kind !== "default" || negotiated)
+      methods.set("scoped.host.directory", { major: 1, minor: 0 });
+    if (negotiated) methods.set("scoped.host.install", { major: 1, minor: 0 });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: "person",
+        username: "Meera",
+        directory: page,
+        scopedMethods: methods,
+      },
+      shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+    });
+    useAddHostDialogStore.getState().openDialog([]);
+    return { id: source.environmentId, ...mountAddHostDialog() };
+  }
+  it.each([true, false])(
+    "keeps Set up host without another question for Personal Default alone (methods=%s)",
+    async (negotiated) => {
+      const { rerender } = openInstall("default", negotiated, true);
+      expect(screen.queryByRole("combobox", { name: "Connect to" })).toBeNull();
+      const host = await hostOption({
+        hostId: "host-new",
+        name: "Office",
+        registered: true,
+        connectable: true,
+      });
+      scopeMocks.scope = {
+        hosts: [host],
+        isLoading: false,
+        listsFailed: false,
+      };
+      rerender(<AddHostDialog />);
+      expect(screen.getByRole("button", { name: "Set up host" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    },
+  );
+
+  it("withholds legacy setup while the directory is still paging", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: "person",
+        username: "Meera",
+        directoryIncomplete: true,
+      },
+    });
+    useAddHostDialogStore.getState().openDialog([]);
+    mountAddHostDialog();
+    expect(screen.queryByTestId("add-host-steps")).toBeNull();
+    expect(
+      screen
+        .getByRole("combobox", { name: "Connect to" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+  it("uses the selected team environment ID in the install command", async () => {
+    const { id } = openInstall("team", true, true);
+    await selectHome("Acme / Projects");
+    expect(screen.getByTestId("add-host-steps").textContent).toContain(
+      `traycer host install --environment '${id}'`,
+    );
+  });
+  it("registers Personal with sign-in even without the team token service", async () => {
+    openInstall("personal", false, true);
+    await selectHome("Personal / Projects");
+    const steps = screen.getByTestId("add-host-steps");
+    expect(steps.textContent).toContain("traycer login");
+    expect(steps.textContent).toContain("traycer host ensure");
+    expect(steps.textContent).not.toContain("--environment");
+  });
+  it.each([
+    [false, true],
+    [true, false],
+  ])(
+    "withholds the command for negotiated=%s and install authority=%s",
+    (negotiated, allowed) => {
+      openInstall("team", negotiated, allowed);
+      expect(screen.getByRole("status").textContent).toBe(
+        "Choose an environment for this computer.",
+      );
+      expect(screen.queryByTestId("add-host-steps")).toBeNull();
+    },
+  );
 });
