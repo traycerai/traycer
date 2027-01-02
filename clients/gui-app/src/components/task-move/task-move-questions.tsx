@@ -121,7 +121,7 @@ export function OfflineQuestion({
     (bot) => bot.root.ownerUserId !== bots[0].root.ownerUserId,
   );
   const other = shared ? false : bots[0].owner === "other";
-  const whom = owner(bots[0]);
+  const whom = other && !bots[0].ownerName ? "their owner" : owner(bots[0]);
   const count = plural(bots.length, "bot", "bots");
   const separate = shared || each || mixed;
   return (
@@ -133,6 +133,7 @@ export function OfflineQuestion({
           name={computer.locations}
           separate={separate}
           team={team}
+          losesAccess={losses.has(bots[0].root.ownerUserId)}
           whom={shared ? "its owner" : whom}
           multiple={computer.split}
           other={other}
@@ -170,10 +171,10 @@ export function OfflineQuestion({
           />
         ))}
         {!expanded && bots.length > 4 && (
-          <li className="px-3.5 py-2">
+          <li className="px-3.5 py-2 text-primary dark:text-info-foreground">
             <Button
               type="button"
-              variant="link"
+              variant="plain-link"
               size="inline"
               className="underline"
               onClick={() => setExpanded(true)}
@@ -193,6 +194,7 @@ function GroupChoices({
   name,
   team,
   whom,
+  losesAccess,
   multiple,
   other,
   onChoices,
@@ -202,11 +204,17 @@ function GroupChoices({
   readonly name: string;
   readonly team: string;
   readonly whom: string;
+  readonly losesAccess: boolean;
   readonly multiple: boolean;
   readonly other: boolean;
   readonly onChoices: PickAnswer;
 }): ReactNode {
   const id = useId();
+  let privacy = `They become private: ${team} can’t see them`;
+  if (other)
+    privacy = losesAccess
+      ? `They become private to ${whom}`
+      : `They become private: only ${whom} can see them`;
   const loss = multiple
     ? `Newer messages on ${name} are lost for good`
     : "Newer messages are lost for good";
@@ -257,11 +265,7 @@ function GroupChoices({
             </span>
             <span className="col-start-2 space-y-1 text-[0.8125rem] leading-4.5 text-muted-foreground">
               <span className="block">They stay on {name} with everything</span>
-              <span className="block">
-                {other
-                  ? `They become private to ${whom}`
-                  : `They become private: ${team} can’t see them`}
-              </span>
+              <span className="block">{privacy}</span>
             </span>
           </label>
         </RadioGroup>

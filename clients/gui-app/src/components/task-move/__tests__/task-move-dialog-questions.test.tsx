@@ -362,6 +362,37 @@ describe("task move questions", () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    ["Priya", INPUTS.names],
+    ["their owner", new Map<string, string>()],
+  ] as const)(
+    "only promises access to %s while they can open the task",
+    async (owner, names) => {
+      const preview = INPUTS.preview;
+      if (!preview) throw new Error("Expected preview");
+      const inputs = {
+        ...INPUTS,
+        names,
+        chats: [{ ...INPUTS.chats[2], ownerUserId: "user-priya" }],
+      };
+      harness.inputs = inputs;
+      mount();
+      await screen.findByText(/won’t be able to open it/);
+      expect(screen.getByText(`They become private to ${owner}`)).toBeTruthy();
+      expect(screen.queryByText(/only .* can see them/)).toBeNull();
+      harness.inputs = { ...inputs, preview: { ...preview, losesAccess: [] } };
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.previews(),
+        }),
+      );
+      await screen.findByText(
+        `They become private: only ${owner} can see them`,
+      );
+      expect(screen.queryByText(/won’t be able to open it/)).toBeNull();
+    },
+  );
+
   it("names each owner on a shared computer and warns about access without promising it", async () => {
     const [first, second] = INPUTS.chats;
     harness.inputs = {
