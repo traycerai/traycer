@@ -1,3 +1,4 @@
+import { taskCreateSchema } from "@traycer/protocol/environment/operation-codecs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -15,6 +16,7 @@ import { withCliScopedFileLock } from "./cli-lock";
  * so two runs are two different requests to it, and its key cache is
  * per-process and lasts ten minutes. Local records outlive a host restart.
  * Completed results and ordinary task intents expire after 24 hours.
+ * Unsettled environment-targeted intents keep their original operation.
  * Sandbox purchases and their unsettled task intents remain for recovery.
  * An unsettled sandbox task keeps the accepted host and purchase plan so
  * the caller can identify and reuse that sandbox after checking the Task.
@@ -62,6 +64,20 @@ const taskCreateKeyCommon = z.object({
   taskId: z.string().min(1),
   agentId: z.string().min(1),
   fingerprint: z.string().min(1),
+  environmentReceipt: z
+    .strictObject({
+      create: taskCreateSchema,
+      expiresAtMs: z.int().nonnegative(),
+      opening: z.strictObject({
+        messageId: z.uuid(),
+        clientActionId: z.uuid(),
+        createdAt: z.int().nonnegative(),
+        digest: z.string().min(1),
+      }),
+      payerName: z.string().min(1),
+      readerCount: z.int().nonnegative(),
+    })
+    .optional(),
   fingerprintVersion: z.literal(TASK_CREATE_FINGERPRINT_VERSION).optional(),
   writtenAt: z.number(),
 });
@@ -131,7 +147,7 @@ export function taskCreateKeyRecordPath(
 export async function withTaskCreateKeyLock<T>(
   recordPath: string,
   waitMs: number,
-  implicitKey: boolean,
+  implicitKey: boolean | "environment",
   fn: () => Promise<T>,
 ): Promise<T> {
   await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
@@ -147,9 +163,12 @@ export async function withTaskCreateKeyLock<T>(
   if (outcome.kind === "busy") {
     throw cliError({
       code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-      message: implicitKey
-        ? "traycer: the same sandbox command is still running. This run created nothing. Wait for the first command's result."
-        : "traycer: another run with this --idempotency-key is still creating its Task. This run created nothing; run it again to read that run's result.",
+      message:
+        implicitKey === "environment"
+          ? "traycer: the same command is still running. This run created nothing. Wait for the first command's result."
+          : implicitKey
+            ? "traycer: the same sandbox command is still running. This run created nothing. Wait for the first command's result."
+            : "traycer: another run with this --idempotency-key is still creating its Task. This run created nothing; run it again to read that run's result.",
       details: null,
       exitCode: 75, // EX_TEMPFAIL - caller may retry
     });
@@ -181,7 +200,8 @@ export async function readTaskCreateKey(
   if (
     (record.data.state === "done" ||
       (record.data.state === "intent" &&
-        record.data.sandboxPurchase === undefined)) &&
+        record.data.sandboxPurchase === undefined &&
+        record.data.environmentReceipt === undefined)) &&
     now - record.data.writtenAt > TASK_CREATE_KEY_TTL_MS
   ) {
     return { kind: "expired" };
