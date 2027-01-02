@@ -21,7 +21,10 @@ import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { configurationForHome } from "./configuration-for-home";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
-import { SettingsPickerContext } from "./settings-picker-context";
+import {
+  SettingsDirectoryContext,
+  type SettingsDirectory,
+} from "./settings-picker-context";
 import { EnvironmentDirectory } from "./environment-directory";
 import type { SettingsPickerProps } from "./environment-picker";
 
@@ -76,7 +79,7 @@ async function readCounts({
 
 function useDirectoryFacts(
   identity: DirectoryIdentity,
-  picker: SettingsPickerProps,
+  picker: SettingsDirectory,
 ) {
   const source = useEnvironmentCloud();
   const scope = [
@@ -119,7 +122,7 @@ interface LocalComputer {
   readonly localLabel: string;
 }
 
-function computerHome(host: HostOwnership | null, picker: SettingsPickerProps) {
+function computerHome(host: HostOwnership | null, picker: SettingsDirectory) {
   if (!host) return undefined;
   const { owner } = host;
   const group = picker.groups.find(
@@ -134,7 +137,7 @@ function computerHome(host: HostOwnership | null, picker: SettingsPickerProps) {
 function useThisComputer(
   computer: LocalComputer | null,
   identity: DirectoryIdentity,
-  picker: SettingsPickerProps,
+  picker: SettingsDirectory,
 ) {
   const cloud = useEnvironmentCloud();
   const ownership = useHostOwnership(computer?.hostId ?? null, !!computer);
@@ -205,7 +208,7 @@ function NamedDirectory({
 }: {
   controls: DirectoryControls;
   identity: DirectoryIdentity;
-  picker: SettingsPickerProps;
+  picker: SettingsDirectory;
   computer: LocalComputer | null;
 }) {
   const counts = useDirectoryFacts(identity, picker);
@@ -247,7 +250,7 @@ function NamedDirectory({
         }
         location={here?.location ?? null}
         groups={groups}
-        selectedId={picker.selected.id}
+        selectedId={picker.selected?.id ?? null}
         onSelect={(id) => {
           const home = picker.groups
             .flatMap((group) => group.choices)
@@ -268,7 +271,7 @@ export function LiveEnvironmentDirectory({
   computer: LocalComputer | null;
 }) {
   const metadata = useAuthStore((state) => state.contextMetadata);
-  const picker = use(SettingsPickerContext);
+  const picker = use(SettingsDirectoryContext);
   const identity = scopedIdentity(metadata);
   if (!picker || !identity) return null;
   return (

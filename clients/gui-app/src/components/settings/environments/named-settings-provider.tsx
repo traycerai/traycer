@@ -17,7 +17,11 @@ import {
   type DirectoryIdentity,
 } from "@/hooks/environment/scoped-authn";
 import { authorizedHomes } from "@/components/environments/authorized-homes";
-import { SettingsPickerContext } from "./settings-picker-context";
+import {
+  SettingsPickerContext,
+  SettingsDirectoryContext,
+  type SettingsDirectory,
+} from "./settings-picker-context";
 import type { SettingsPickerProps } from "./environment-picker";
 
 function supportsDirectory(identity: DirectoryIdentity) {
@@ -38,9 +42,9 @@ function matchesPick(home: JoinedEnvironment, pick: EnvironmentPick) {
   return home.isDefault;
 }
 
-function useNamedPicker(
+function useNamedDirectory(
   identity: DirectoryIdentity | null,
-): SettingsPickerProps | null {
+): SettingsDirectory | null {
   const teams = useAuthStore((state) => state.shareableTeams);
   const homes = useMemo(
     () =>
@@ -55,9 +59,9 @@ function useNamedPicker(
     (state) => state.clearAfterSwitch,
   );
   if (!identity || !supportsDirectory(identity)) return null;
-  const selected = homes.find((home) => matchesPick(home, pick));
-  if (!selected) return null;
-  const currentId = selected.id;
+  const selected = homes.find((home) => matchesPick(home, pick)) ?? null;
+  if (!selected && pick.kind !== "unresolved") return null;
+  const currentId = selected?.id;
   const groups: SettingsPickerProps["groups"] =
     identity.directory.owners.flatMap(({ owner, directoryRevision }) => {
       const personal = owner.kind === "personal";
@@ -87,11 +91,14 @@ export function NamedSettingsProvider({ children }: { children: ReactNode }) {
     state.status === "signed-in" ? state.contextMetadata : null,
   );
   const identity = useMemo(() => scopedIdentity(metadata), [metadata]);
-  const picker = useNamedPicker(identity);
+  const directory = useNamedDirectory(identity);
+  const picker = directory?.selected
+    ? { ...directory, selected: directory.selected }
+    : null;
   // A continuation arriving must not remount a settings form mid-edit.
   return (
-    <SettingsPickerContext key={metadata?.userId} value={picker}>
-      {children}
-    </SettingsPickerContext>
+    <SettingsDirectoryContext key={metadata?.userId} value={directory}>
+      <SettingsPickerContext value={picker}>{children}</SettingsPickerContext>
+    </SettingsDirectoryContext>
   );
 }

@@ -1,7 +1,7 @@
 import { EnvironmentListRow } from "./environment-list-row";
 import { environmentLabel } from "@/components/environments/environment-view";
 import { configurationForHome } from "./configuration-for-home";
-import { SettingsPickerContext } from "./settings-picker-context";
+import { SettingsDirectoryContext } from "./settings-picker-context";
 import { LiveEnvironmentDirectory } from "./live-environment-directory";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
@@ -235,7 +235,7 @@ function useEnvironmentsFleetData(input: {
 }): EnvironmentsFleetData {
   const { globalScope, status, personal, rawEnvironments } = input;
   const personalRunningHosts = useListedHosts(personal);
-  const picker = use(SettingsPickerContext);
+  const picker = use(SettingsDirectoryContext);
   const homes = useMemo(
     () => picker?.groups.flatMap((group) => group.choices),
     [picker],
@@ -535,7 +535,7 @@ function useEnvironmentsPageLifecycle(): void {
 
 export function EnvironmentsPage(): ReactNode {
   useEnvironmentsPageLifecycle();
-  const named = use(SettingsPickerContext);
+  const named = use(SettingsDirectoryContext);
   useRereadEnvironmentListOnFocus(true);
 
   const isMobile = useIsMobileViewport();
@@ -1832,7 +1832,7 @@ function CloudEnvironmentDetailView(props: {
     env.kind === "team"
       ? props.teams.find((entry) => entry.environmentId === env.environmentId)
       : undefined;
-  const picker = use(SettingsPickerContext);
+  const picker = use(SettingsDirectoryContext);
   const selectedHome = picker?.groups
     .flatMap((group) => group.choices)
     .find(
