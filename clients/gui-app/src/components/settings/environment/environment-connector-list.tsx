@@ -1,5 +1,10 @@
+import { supports } from "./scoped-items";
+import { canAddHere, singleEnvironment } from "./scoped-connector-intent";
+import { ConnectorScope, ScopedInstallation } from "./scoped-connector-context";
+import { Connector, AvailableConnector } from "./scoped-connectors";
 import {
   Fragment,
+  use,
   useEffect,
   useEffectEvent,
   useState,
@@ -176,6 +181,152 @@ const NEEDS_THE_PERSON = 0;
 const NEEDS_A_LOGIN = 1;
 const SETTLED = 2;
 
+function canConnectHere({
+  ctx,
+  inventory,
+  row,
+}: React.ComponentProps<typeof AvailableConnector>) {
+  if (
+    !ctx.writable ||
+    !supports(ctx, "scoped.connector.changeScope") ||
+    !ctx.home.capabilities.includes("shareInto") ||
+    !canAddHere(inventory, row, ctx.home.id)
+  )
+    return false;
+  return (
+    !singleEnvironment(inventory, row.provider) &&
+    (row.scope === "includingFuture" ||
+      ctx.homes.some(
+        (home) =>
+          home.id === row.originEnvironmentId &&
+          home.capabilities.includes("shareFrom"),
+      ))
+  );
+}
+
+function standaloneEntry(
+  props: React.ComponentProps<typeof AvailableConnector>,
+  id: string,
+  usage: ConnectorUsageRead,
+): Entry {
+  const { provider, name, installationId, accountLabel } = props.row;
+  const available = props.row.available === true;
+  return {
+    name,
+    connector: provider,
+    key: "installation:" + installationId,
+    category: null,
+    words: [name, provider, accountLabel ?? ""],
+    connect: null,
+    tile: null,
+    row: {
+      rank: SETTLED,
+      connected: available,
+      attempt: null,
+      awaitsAdmin: false,
+      onLit: null,
+      content: available ? (
+        <Connector key={id} {...props} heading usage={usage} />
+      ) : (
+        <AvailableConnector key={id} {...props} />
+      ),
+    },
+  };
+}
+
+function installationMatch(
+  { ctx, inventory, row }: React.ComponentProps<typeof AvailableConnector>,
+  listings: readonly ConnectorListing[],
+) {
+  const { installationId, provider } = row;
+  const listing = listings.find(
+    (item) =>
+      item.server?.serverId === installationId ||
+      item.service?.actionSnapshot.install?.installKey === installationId ||
+      item.service?.tools?.serverId === installationId,
+  );
+  // A provider can represent multiple accounts. Only join one exact
+  // installation, so that editing a custom server keeps its own target.
+  const match =
+    listing !== undefined ||
+    (provider !== "custom" &&
+      row.originEnvironmentId === ctx.home.id &&
+      inventory.installations.filter((item) => item.provider === provider)
+        .length === 1);
+  return { listing, match };
+}
+
+function findLocalEntry(
+  entries: readonly Entry[],
+  provider: string,
+  match: boolean,
+  listing: ConnectorListing | undefined,
+) {
+  const key = listing?.key ?? provider;
+  const index = entries.findIndex((entry) => entry.key === key);
+  const existing = index < 0 ? undefined : entries[index];
+  const current = existing?.row;
+  return {
+    index,
+    existing,
+    current,
+    replace: listing !== undefined || (!current && match),
+  };
+}
+
+function scopedEntries(
+  local: Entry[],
+  scope: React.ContextType<typeof ConnectorScope>,
+  listings: readonly ConnectorListing[],
+  page: ConnectorListPage,
+): Entry[] {
+  if (!scope) return local;
+  const { ctx, inventory } = scope;
+  const entries = [...local];
+  for (const row of inventory.installations) {
+    const { installationId, provider, accountLabel, name } = row;
+    const usage = provider === "github" ? page.githubUsage : page.usage;
+    const props = { ctx, inventory, row };
+    const { listing, match } = installationMatch(props, listings);
+    const { index, existing, current, replace } = findLocalEntry(
+      entries,
+      provider,
+      match,
+      listing,
+    );
+    const available = row.available === true;
+    const id = JSON.stringify([
+      installationId,
+      row.installationGeneration,
+      row.scopeGeneration,
+    ]);
+    if (match && existing && current && available) {
+      entries[index] = {
+        ...existing,
+        words: [...existing.words, name, accountLabel ?? ""],
+        row: {
+          ...current,
+          content: (
+            <>
+              <ScopedInstallation value>{current.content}</ScopedInstallation>
+              <Connector key={id} {...props} heading={false} usage={usage} />
+            </>
+          ),
+        },
+      };
+      continue;
+    }
+    if (!available && !canConnectHere(props)) {
+      if (listing && current) entries.splice(index, 1);
+      continue;
+    }
+    const entry = standaloneEntry(props, id, usage);
+    if (existing && replace) entries[index] = entry;
+    else entries.push(entry);
+  }
+  return entries;
+}
+
 export function EnvironmentConnectorList(props: {
   readonly page: ConnectorListPage;
   readonly services: ConnectorServicesResult;
@@ -218,7 +369,8 @@ export function EnvironmentConnectorList(props: {
     props.onSearch,
   );
   const github = useGithubUnderWay(props.github, page, returns);
-  const entries = [
+  const scope = use(ConnectorScope);
+  const local = [
     githubEntry(props.github, page, github.attempt),
     ...props.listings.flatMap((listing) =>
       discord.kind !== "ordinary" && listing.key === DISCORD
@@ -234,6 +386,7 @@ export function EnvironmentConnectorList(props: {
     telegramEntry(telegram, page, () => props.onSearch("")),
     webhookEntry(webhook.bots, page, webhookPicker),
   ].filter((entry) => entry !== null);
+  const entries = scopedEntries(local, scope, props.listings, page);
   const touched = useTouchedConnectors(entries);
   const { open, onOpen, category, onCategory, yours, toAdd } = useListParts(
     entries,

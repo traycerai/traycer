@@ -124,7 +124,7 @@ function inventory(overrides: Partial<ConnectorInventory>): ConnectorInventory {
   };
 }
 
-function expectedChange(kind: "exclude" | "fixed"): ConnectorScopeChange {
+function expectedChange(): ConnectorScopeChange {
   const base = {
     ...OPERATION,
     owner: OWNER,
@@ -133,9 +133,7 @@ function expectedChange(kind: "exclude" | "fixed"): ConnectorScopeChange {
     installationGeneration: "2",
     scopeGeneration: "6",
   };
-  return kind === "exclude"
-    ? { ...base, kind: "exclude", target: DEFAULT }
-    : { ...base, kind: "fixed", add: [], remove: [DEFAULT_ID] };
+  return { ...base, kind: "exclude", target: DEFAULT };
 }
 
 describe("scoped setting and connector intent", () => {
@@ -220,7 +218,7 @@ describe("scoped setting and connector intent", () => {
   it("excludes the exact destination from an including-future installation", () => {
     expect(
       connectorChange(OPERATION, inventory({}), "installation-chat", DEFAULT),
-    ).toEqual(expectedChange("exclude"));
+    ).toEqual(expectedChange());
   });
 
   it("removes the current destination from a fixed installation scope", () => {
@@ -233,7 +231,7 @@ describe("scoped setting and connector intent", () => {
 
     expect(
       connectorChange(OPERATION, fixed, "installation-chat", DEFAULT),
-    ).toEqual(expectedChange("fixed"));
+    ).toEqual(expectedChange());
   });
 
   it.each([

@@ -1,3 +1,4 @@
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   useCallback,
   useEffect,
@@ -92,6 +93,7 @@ export type ConnectorFormTarget =
   | { readonly kind: "service"; readonly catalogueId: string };
 
 export interface CustomConnectorFormSetup {
+  readonly setupCloud?: EnvironmentCloud;
   readonly open: () => CustomConnectorForm;
   /** False while what it edits is read. The form is opened again once it is. */
   readonly ready: boolean;
@@ -547,7 +549,7 @@ export function useCustomConnectorForm(
   };
 
   const submit = (anyway: boolean): void => {
-    pressOn(anyway, pressNow(null));
+    pressOn(anyway, pressNow(setup.setupCloud ?? null));
   };
   const pressOn = (anyway: boolean, pressed: PressedCloudSave): void => {
     if (fence === "pending" || signInBlocked(latest.current, !personal)) return;
@@ -577,7 +579,10 @@ export function useCustomConnectorForm(
   const askAboutAddress = useEffectEvent((url: string) => {
     addressInput.set({ url });
     return checkAddress
-      .mutateAsync({ environmentId, pressed: pressNow(null) })
+      .mutateAsync({
+        environmentId,
+        pressed: pressNow(setup.setupCloud ?? null),
+      })
       .catch(() => null);
   });
   const onAddressAnswer = useEffectEvent(
