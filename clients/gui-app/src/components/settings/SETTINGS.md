@@ -1209,7 +1209,7 @@ thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
-Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
+Sandboxes (`sandboxes`) has four tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
@@ -1232,6 +1232,20 @@ script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
 when idle for** and **Destroy when asleep for** rows with **Save defaults**;
 viewers see the same rows read-only. Viewers see the named editors and admins,
 with loading, failure and retry states, plus **Members**.
+
+**Network** says which hosts the configuration's sandboxes may connect to
+(`panels/sandbox-network-section.tsx`), and is read only while its tab is shown.
+**Hosts not on the list** is **Allow connections** or **Refuse connections**, over
+the **Allowed hosts**, one per line. Editors change both with **Save rules**;
+viewers read them under who can. Refusing with an empty list asks first. The app
+does not know what a line may be: the service names the wrong ones, which the
+form shows under the list, and the text stays. Rules that could not be read are
+never drawn as an empty form: the tab says so, with **Retry**. The service takes
+the last write, so a save reads the rules again first
+(`hooks/sandboxes/use-network-rules.ts`). Where somebody changed them since the
+person began, nothing is sent: what was typed stays, the form says that saving
+replaces that change, and **Use the newer rules** drops what was typed. Only
+**Hosts › Overview** knows whether a running sandbox has taken the rules.
 
 On **Setup**, **Setup script** is one box of a fixed height with a tab per
 system. Its header says what became of the script's image and holds **History**

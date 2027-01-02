@@ -396,12 +396,15 @@ describe("settings search", () => {
     },
   );
 
-  it("lands Sandboxes' setup and defaults words on their own tabs", () => {
+  it("lands Sandboxes' setup, defaults and network words on their own tabs", () => {
     expect(landingFor("setup script", DESKTOP)).toBe(
       "sandboxes#sandboxes-tab-setup",
     );
     expect(landingFor("sandbox defaults", DESKTOP)).toBe(
       "sandboxes#sandboxes-tab-defaults",
+    );
+    expect(landingFor("network rules", DESKTOP)).toBe(
+      "sandboxes#sandboxes-tab-network",
     );
   });
 

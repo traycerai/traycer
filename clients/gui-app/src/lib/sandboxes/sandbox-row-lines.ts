@@ -94,6 +94,13 @@ export type SandboxPageConfiguration =
       readonly paysForOwn?: true;
     };
 
+/** The key a configuration's environment is listed under: `personal` or the team id. */
+export function configurationEnvironmentKey(
+  configuration: SandboxPageConfiguration,
+): string {
+  return configuration.kind === "team" ? configuration.teamId : "personal";
+}
+
 /** What the page keeps a configuration's own view under. */
 export function configurationKeyOf(
   configuration: SandboxPageConfiguration,

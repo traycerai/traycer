@@ -57,7 +57,7 @@ export function sandboxSettingsRowAnchor(sandboxId: string): string {
   return `sandbox-row-${sandboxId}`;
 }
 
-export type SandboxesTab = "list" | "setup" | "defaults";
+export type SandboxesTab = "list" | "setup" | "defaults" | "network";
 
 /** Where the person left one configuration's page. */
 interface SandboxesPageView {

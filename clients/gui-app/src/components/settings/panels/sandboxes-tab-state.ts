@@ -11,13 +11,19 @@ import {
   type SettingsRevealRequest,
 } from "@/stores/settings/settings-search-store";
 
-const SANDBOXES_TABS: readonly SandboxesTab[] = ["list", "setup", "defaults"];
+const SANDBOXES_TABS: readonly SandboxesTab[] = [
+  "list",
+  "setup",
+  "defaults",
+  "network",
+];
 
 /** The search entry each tab's trigger carries. */
 export const SANDBOXES_TAB_GROUPS = {
   list: SANDBOXES.definitions.listTab,
   setup: SANDBOXES.definitions.setupTab,
   defaults: SANDBOXES.definitions.defaultsTab,
+  network: SANDBOXES.definitions.networkTab,
 } as const;
 
 /** The tab a link into the page lands on; `null` for the page itself. */

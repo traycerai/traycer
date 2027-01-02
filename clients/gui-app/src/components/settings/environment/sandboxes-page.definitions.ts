@@ -62,4 +62,21 @@ export const SANDBOXES = defineSettingsSection("sandboxes", {
       "destroy after",
     ],
   },
+  networkTab: {
+    kind: "group",
+    search: { anchor: "sandboxes-tab-network" },
+    label: "Network",
+    description: "Which hosts sandboxes can connect to.",
+    breadcrumb: "Sandboxes",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "network rules",
+      "allowed hosts",
+      "allowlist",
+      "egress",
+      "firewall",
+      "internet access",
+      "domain",
+    ],
+  },
 });

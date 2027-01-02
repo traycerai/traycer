@@ -189,14 +189,15 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SandboxDefaultsSection } from "@/components/settings/panels/sandbox-defaults-section";
+import { SandboxNetworkSection } from "@/components/settings/panels/sandbox-network-section";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 /**
- * Settings › Sandboxes for one configuration, in three tabs: every sandbox on
+ * Settings › Sandboxes for one configuration, in four tabs: every sandbox on
  * its settings, whoever started it, with its cost; what a new one is set up
- * with; and its defaults. It manages and never creates: a sandbox starts from
+ * with; its defaults; and where its sandboxes may connect. It manages and never creates: a sandbox starts from
  * a task's host picker, and the empty list's `New task` goes there.
  */
 export function SandboxesSettingsPanel(): ReactNode {
@@ -223,8 +224,8 @@ export function SandboxesSettingsPanel(): ReactNode {
       bodyClassName="overflow-visible rounded-none border-0 bg-transparent"
     >
       <SandboxesTabs
-        // A list's order and held rows, an unsaved script, and a defaults form
-        // and its save outcome are one configuration's own.
+        // A list's order and held rows, an unsaved script or network rule, and
+        // a defaults form and its save outcome are one configuration's own.
         key={configurationKey}
         tab={tab}
         onSelectTab={selectTab}
@@ -249,6 +250,12 @@ export function SandboxesSettingsPanel(): ReactNode {
             : personalEnvironmentId
         }
         defaults={<SandboxDefaultsSection configuration={configuration} />}
+        network={
+          <SandboxNetworkSection
+            configuration={configuration}
+            shown={tab === "network"}
+          />
+        }
       />
     </SettingsPanelShell>
   );
@@ -256,8 +263,8 @@ export function SandboxesSettingsPanel(): ReactNode {
 
 /**
  * The page's tabs for one configuration, with what is typed into Setup held
- * above them. The page draws the list and the defaults, so typing a script
- * renders neither again.
+ * above them. The page draws the other tabs, so typing a script renders none
+ * of them again.
  */
 function SandboxesTabs(props: {
   readonly tab: string;
@@ -269,6 +276,7 @@ function SandboxesTabs(props: {
   /** `null` while the configuration's environment is unread. */
   readonly setupEnvironmentId: string | null;
   readonly defaults: ReactNode;
+  readonly network: ReactNode;
 }): ReactNode {
   const { listCount, setupEnvironmentId } = props;
   const setup = useSandboxSetupTab(setupEnvironmentId);
@@ -306,6 +314,12 @@ function SandboxesTabs(props: {
         >
           {SANDBOXES_TAB_GROUPS.defaults.label}
         </TabsTrigger>
+        <TabsTrigger
+          value="network"
+          data-settings-anchor={SANDBOXES_TAB_GROUPS.network.anchor}
+        >
+          {SANDBOXES_TAB_GROUPS.network.label}
+        </TabsTrigger>
       </TabsList>
       {/* Every tab is mounted while hidden, so a row's result and an unsaved
           edit survive a look at another tab. Radix leaves a force-mounted
@@ -336,6 +350,13 @@ function SandboxesTabs(props: {
         className="data-[state=inactive]:hidden"
       >
         {props.defaults}
+      </TabsContent>
+      <TabsContent
+        value="network"
+        forceMount
+        className="data-[state=inactive]:hidden"
+      >
+        {props.network}
       </TabsContent>
     </Tabs>
   );

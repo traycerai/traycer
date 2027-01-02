@@ -1080,6 +1080,32 @@ describe("<SandboxesSettingsPanel />", () => {
     );
   });
 
+  it("keeps what is typed in Network through a look at another tab", async () => {
+    hostPage().cloudResponses.set(
+      `GET /api/v3/environments/${PERSONAL_ENV}/egress-policy`,
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          policy: { mode: "warn", allow: [] },
+          policyRevision: 1,
+        }),
+      }),
+    );
+    renderPanel([]);
+    openTab(/^Network$/);
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "Allowed hosts" }),
+      { target: { value: "typed.example.com" } },
+    );
+
+    openTab("Defaults");
+    openTab(/^Network$/);
+
+    expect(
+      screen.getByRole("textbox", { name: "Allowed hosts" }),
+    ).toHaveProperty("value", "typed.example.com");
+  });
+
   describe("the defaults card", () => {
     const TEAM = {
       kind: "team",
