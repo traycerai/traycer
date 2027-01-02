@@ -127,15 +127,13 @@ function directShare(permission: PermissionDto | null) {
   );
 }
 
-function unstampedTeamGrant(
-  check: TaskCheck,
-  permission: PermissionDto | null,
-) {
+function unstampedGrant(check: TaskCheck, permission: PermissionDto | null) {
   return (
     !check.confirmed &&
     !knownTaskHome(check.taskId, check.userId) &&
-    permission?.accessType === "organization" &&
-    !!permission.organizationId
+    (directShare(permission) ||
+      (permission?.accessType === "organization" &&
+        !!permission.organizationId))
   );
 }
 
@@ -149,10 +147,10 @@ function readable(check: TaskCheck, answer: GetTaskContextsResponse) {
     !grantedRole(task.task.epic.permission?.role ?? null)
   )
     return null;
-  // Before backfill, the pool can confirm a team grant without a placement.
+  // Before backfill, the pool can confirm a grant without a placement.
   // Never downgrade a previously scoped task to the legacy redirect path.
   if (!placement) {
-    return unstampedTeamGrant(check, task.task.epic.permission)
+    return unstampedGrant(check, task.task.epic.permission)
       ? { id: null, title: task.task.epic.light.title }
       : null;
   }

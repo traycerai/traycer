@@ -453,7 +453,7 @@ describe("the notice when a computer closes a task", () => {
     };
   }
   const found = (): Promise<TaskContextResult> => Promise.resolve(FOUND);
-  it("routes an unstamped team task through the pool after a computer refusal", async () => {
+  function enableScopedTaskLookup() {
     recordNegotiatedHostManifest(poolEntry.hostId, {
       "epic.getTaskContexts": { major: 1, minor: 8 },
     });
@@ -465,6 +465,35 @@ describe("the notice when a computer closes a task", () => {
         directory: { owners: [], authorized: [], nextCursor: null },
       },
     });
+  }
+
+  it("restores an unstamped Personal task on its own computer after a team computer refuses it", async () => {
+    enableScopedTaskLookup();
+    const epic = taskLight(EPIC_ID, null).epic;
+    if (!epic) throw new Error("Expected a task fixture");
+    const task = await coldOpen("restored tab", "ready", () =>
+      Promise.resolve<TaskContextResult>({
+        status: "found",
+        task: {
+          epic: {
+            ...epic,
+            permission: {
+              accessType: "direct",
+              role: "owner",
+              userId: VIEWER.id,
+              grantedBy: VIEWER.id,
+              grantedAt: 0,
+            },
+          },
+        },
+      }),
+    );
+    await task.opensPersonal();
+    expect(useScopedTaskLoss.getState().entries.has(EPIC_ID)).toBe(false);
+  });
+
+  it("routes an unstamped team task through the pool after a computer refusal", async () => {
+    enableScopedTaskLookup();
     const task = await coldOpen("restored tab", "missing", () =>
       Promise.resolve({
         status: "found",
