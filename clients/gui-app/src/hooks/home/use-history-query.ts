@@ -37,7 +37,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import {
+  directlyGrantedTask,
+  type HistoryListedTask,
+} from "@/lib/history-composition/history-row-peer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import {
@@ -411,7 +414,11 @@ export function useHistoryQuery(
       if (!organizationFiltersActive && !unavailable?.size) return reconciled;
       return reconciled.filter(
         (item) =>
-          (item.isLocalHome === true || !unavailable?.has(item.epicId)) &&
+          (item.isLocalHome === true ||
+            !unavailable?.has(item.epicId) ||
+            (item.permissionAccessType === "direct" &&
+              item.permissionUserId === currentUserId &&
+              currentUserId !== null)) &&
           (!organizationFiltersActive ||
             (item.isLocalHome !== true && item.isPreservedOrphan !== true)),
       );
@@ -449,6 +456,7 @@ export function useHistoryQuery(
         if (environmentFilterActive && !ownerAnswered.has(taskId)) return [];
         if (
           unavailable?.has(taskId) &&
+          !directlyGrantedTask(task, currentUserId) &&
           !taskContexts.localHomedTaskIds.has(taskId)
         )
           return [];
