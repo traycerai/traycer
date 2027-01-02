@@ -222,14 +222,15 @@ export type WorkContextRequest = {
   chatId: string;
   hostId: string;
 };
+export type TaskActor = { kind: "task"; taskId: string; hostId: string };
 export type WorkContext = {
   home: TaskHome;
-  actor: EnvironmentActor;
+  actor: EnvironmentActor | TaskActor;
   target: EnvironmentVersion;
   binding: EnvironmentBinding;
 };
 export type WorkStart = {
-  operation: TargetedOperation;
+  operation: Omit<TargetedOperation, "actor"> & { actor: WorkContext["actor"] };
   workId: string;
   workerIncarnation: string;
   binding: EnvironmentBinding;
