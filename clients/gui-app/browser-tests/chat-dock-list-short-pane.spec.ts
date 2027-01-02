@@ -153,6 +153,52 @@ test("Workers stays in the short pane and scrolls inside its list", async ({
   await expectPaneHasRoom(page, '[data-worker-list="working"]', true);
 });
 
+test("the last worker and its Stop are reachable below Stop all in a short pane", async ({
+  page,
+}) => {
+  const query = new URLSearchParams({
+    chat: "bot",
+    view: "detailed",
+    preset: "compact",
+    working: "agents",
+    agents: "3",
+    chips: "none",
+    pane: "340",
+    paneHeight: "270",
+    root: "20",
+  });
+  await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
+  await page.waitForFunction(() => window.__lowerDock?.ready === true);
+  await page.getByTestId("courier-workers-chip").click();
+  const list = page.locator('[data-worker-list="working"]');
+  const last = list.getByTestId("courier-worker-row").last();
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+
+  // A clipped row still has a box, and the sticky header can cover it.
+  // Check the original scroll position before Playwright can scroll for us.
+  for (const name of ["Filler agent 3", "Stop"]) {
+    const button = last.getByRole("button", { name, exact: true });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const hit = await button.evaluate((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return element.contains(
+        document.elementFromPoint(x + width / 2, y + height / 2),
+      );
+    });
+    expect(hit, name).toBe(true);
+    await button.hover();
+    await expect
+      .poll(() =>
+        button.evaluate((element) =>
+          element.checkVisibility({ opacityProperty: true }),
+        ),
+      )
+      .toBe(true);
+  }
+});
+
 test("Files changed stays in the short pane with the attached list open", async ({
   page,
 }) => {

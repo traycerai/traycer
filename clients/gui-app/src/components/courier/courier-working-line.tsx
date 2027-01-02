@@ -30,7 +30,6 @@ import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
   CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
   useChatDockListFit,
-  WORKER_LIST_CLEARANCE,
 } from "@/components/chat/chat-dock-overlay-list";
 import {
   ChatDockLineSegment,
@@ -1226,7 +1225,9 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
         // scrollbars take no room.
         "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
         CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
-        list === "working" && props.surface === "dock" && WORKER_LIST_CLEARANCE,
+        list === "working" &&
+          props.surface === "dock" &&
+          "dock-worker-clearance",
         list === "working"
           ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]"
           : "grid-cols-[auto_minmax(0,1fr)_auto]",
