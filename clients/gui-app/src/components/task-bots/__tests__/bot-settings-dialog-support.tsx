@@ -226,6 +226,7 @@ export interface Scenario {
 }
 
 export interface Mounted {
+  readonly queryClient: QueryClient;
   readonly connectors: Server;
   readonly setFocused: (focused: boolean) => void;
   /** The connector server's requests, where the scenario answers `inUseRead`. */
@@ -499,6 +500,7 @@ export function mountScenario(scenario: Scenario): Mounted {
     }
   });
   return {
+    queryClient,
     connectors,
     setFocused: (focused) => rerender(pane(focused)),
     connectorRequests,

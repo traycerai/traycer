@@ -20,6 +20,8 @@ import {
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { releaseOpenEpicSession } from "@/lib/registries/epic-session-registry";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { epicMutationKeys } from "@/lib/query-keys";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 
 const name = "Moss Friend";
@@ -85,8 +87,13 @@ async function saveName(first: "stream" | "list", alongside: React.ReactNode) {
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: " Moss Friend " },
   });
-  expect(read).not.toHaveBeenCalled();
+  const readsBeforeSave = read.mock.calls.length;
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  // Keep this press's own mutation even if switching accounts closes the dialog.
+  const save = mounted.queryClient.getMutationCache().find({
+    mutationKey: epicMutationKeys.saveBotSettings(),
+  });
+  if (!save) throw new Error("Save did not start");
   if (first === "stream") {
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
     expect(read).toHaveBeenCalledWith({
@@ -95,14 +102,21 @@ async function saveName(first: "stream" | "list", alongside: React.ReactNode) {
       knownRevision: null,
       select: { kind: "ids", ids: [BOT_ID] },
     });
-    expect(mounted.renames).toEqual([]);
   }
-  return { ...mounted, answer, read };
+  const renamesBeforeAnswer = mounted.renames.slice();
+  const checkSave = async (failedFields: readonly string[]) => {
+    await waitFor(() => expect(save.state.status).toBe("success"));
+    expect(save.state.data).toEqual(failedFields);
+    expect(readsBeforeSave).toBe(0);
+    if (first === "stream") expect(renamesBeforeAnswer).toEqual([]);
+  };
+  return { ...mounted, answer, read, checkSave };
 }
 
 it("sends immediately when the list won the race", async () => {
-  const { read, renames } = await saveName("list", null);
-  await waitFor(() => expect(renames).toEqual([name]));
+  const { read, renames, checkSave } = await saveName("list", null);
+  await checkSave([]);
+  expect(renames).toEqual([name]);
   expect(read).not.toHaveBeenCalled();
 });
 
@@ -111,14 +125,18 @@ it.each([false, true])(
   async (automatic) => {
     setPhoneLayoutOnly(automatic);
     onTestFinished(() => setPhoneLayoutOnly(false));
-    const { store, answer, read, renames } = await saveName("stream", null);
+    const { store, answer, read, renames, checkSave } = await saveName(
+      "stream",
+      null,
+    );
     const cancel = screen.getByRole("button", { name: "Cancel" });
     expect(cancel.hasAttribute("disabled")).toBe(true);
     fireEvent.click(cancel);
     if (automatic)
       act(() => push(store, { ...bot, revision: 2, title: "Automatic title" }));
     act(() => answer.resolve(rowsAnswer({ chats: [bot] })));
-    await waitFor(() => expect(renames).toEqual([name]));
+    await checkSave([]);
+    expect(renames).toEqual([name]);
     expect(read).toHaveBeenCalledTimes(1);
     expect(store.getState().chatRecords.byId[BOT_ID]).toMatchObject({
       title: automatic ? "Automatic title" : "",
@@ -139,7 +157,10 @@ it.each([
   "epoch changed",
   "session released",
 ])("does not send a rename after %s", async (reason) => {
-  const { store, answer, read, renames } = await saveName("stream", null);
+  const { store, answer, read, renames, checkSave } = await saveName(
+    "stream",
+    null,
+  );
   act(() => {
     if (reason === "read failed")
       return answer.reject(new Error("Read failed"));
@@ -169,17 +190,34 @@ it.each([
       }),
     );
   });
+  await checkSave(["Name"]);
   expect(await screen.findByText(warning)).toBeTruthy();
   expect(renames).toEqual([]);
   expect(read).toHaveBeenCalledTimes(1);
 });
 
+it("refuses the old press if the viewer context changes and returns", async () => {
+  const { answer, renames, checkSave } = await saveName("stream", null);
+  // A full profile switch also clears the record refs. Keep the same copy
+  // here so the viewer check has to reject the answer on its own.
+  const { contextMetadata } = useAuthStore.getState();
+  act(() => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "another-viewer", username: "Another" },
+    });
+    useAuthStore.setState({ contextMetadata });
+    answer.resolve(rowsAnswer({ chats: [bot] }));
+  });
+  await checkSave(["Name"]);
+  expect(renames).toEqual([]);
+});
+
 it("drops the waiting rename when changing accounts closes the editor", async () => {
-  const { answer, renames, writesSettled } = await saveName("stream", null);
+  const { answer, renames, checkSave } = await saveName("stream", null);
   signIn("another-viewer");
   signIn(OWNER_ID);
   act(() => answer.resolve(rowsAnswer({ chats: [bot] })));
-  await writesSettled();
+  await checkSave(["Name"]);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(renames).toEqual([]);
 });
@@ -203,7 +241,7 @@ it("never sends the old press over a newer tab rename", async () => {
     );
     return null;
   }
-  const { answer, renames, read, store, writesSettled } = await saveName(
+  const { answer, renames, read, store, checkSave } = await saveName(
     "stream",
     <OtherPane />,
   );
@@ -212,9 +250,9 @@ it("never sends the old press over a newer tab rename", async () => {
     store.getState().applyChatRecords([bot], null);
     commit();
   });
-  await waitFor(() => expect(renames).toEqual(["Later name"]));
+  await waitFor(() => expect(renames).toContain("Later name"));
   act(() => answer.resolve(rowsAnswer({ chats: [bot] })));
-  await writesSettled();
+  await checkSave(["Name"]);
   expect(read).toHaveBeenCalledTimes(1);
   expect(renames).toEqual(["Later name"]);
 });
