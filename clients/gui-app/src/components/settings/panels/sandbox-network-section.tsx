@@ -1,5 +1,5 @@
 import type { UseMutationResult } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import type {
   NetworkRules,
   NetworkRulesRead,
@@ -25,6 +25,7 @@ import {
   NETWORK_RULES_SAVE_FAILED,
   useNetworkRulesQuery,
   useNetworkRulesSave,
+  useNetworkRulesSaving,
   type NetworkRulesSave,
   type NetworkRulesSaveAnswer,
 } from "@/hooks/sandboxes/use-network-rules";
@@ -35,6 +36,15 @@ import {
   configurationEnvironmentKey,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  draftOverRead,
+  keepNetworkRulesDraft,
+  sameNetworkRules,
+  typedRulesOf,
+  useNetworkRulesDraft,
+  type NetworkRulesDraft,
+  type TypedNetworkRules,
+} from "@/stores/sandboxes/network-rules-draft-store";
 
 const MODES: readonly {
   readonly mode: NetworkRules["mode"];
@@ -46,31 +56,6 @@ const MODES: readonly {
 ];
 
 const READ_FAILED = "Couldn't read these rules.";
-
-/** What is typed, as it stands: a line being written keeps its spaces. */
-interface TypedRules {
-  readonly mode: NetworkRules["mode"];
-  readonly text: string;
-}
-
-interface Draft extends TypedRules {
-  /** The rules on screen when the person began to change them. */
-  readonly base: NetworkRulesRead;
-}
-
-function rulesOf({ mode, text }: TypedRules): NetworkRules {
-  return {
-    mode,
-    allow: text
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0),
-  };
-}
-
-function sameRules(a: NetworkRules, b: NetworkRules): boolean {
-  return a.mode === b.mode && a.allow.join("\n") === b.allow.join("\n");
-}
 
 /** `Acme's`, or `your Personal`: whose sandboxes and secrets a sentence is about. */
 function ownerOf(configuration: SandboxPageConfiguration): string {
@@ -120,6 +105,7 @@ export function SandboxNetworkSection(props: {
         <EnvironmentNetworkRules
           key={JSON.stringify([environment.environmentId, viewer, lifetime])}
           environmentId={environment.environmentId}
+          viewerId={viewer}
           mayChange={mayChangeConfiguration(environment.role)}
           owner={owner}
           shown={shown}
@@ -142,21 +128,30 @@ function UnreadRules(props: {
 
 function EnvironmentNetworkRules(props: {
   readonly environmentId: string;
+  readonly viewerId: string;
   readonly mayChange: boolean;
   readonly owner: string;
   readonly shown: boolean;
 }): ReactNode {
-  const { environmentId, shown } = props;
+  const { environmentId, viewerId, shown } = props;
   const query = useNetworkRulesQuery(environmentId, shown);
   const read = useBoundedRead({
     isPending: shown && query.isPending,
     isError: query.isError,
     refetch: query.refetch,
   });
-  // Above what may edit: a role that can't be read for a moment hides the
-  // form, and what was typed comes back with it.
-  const [draft, setDraft] = useState<Draft | null>(null);
-  if (query.data === undefined) {
+  const current = query.data;
+  const held = useNetworkRulesDraft({ viewerId, environmentId });
+  const draft =
+    held === null || current === undefined
+      ? held
+      : draftOverRead(held, current);
+  // Kept as it is over this read, so that a later one is compared with it.
+  useEffect(() => {
+    if (draft !== held)
+      keepNetworkRulesDraft({ viewerId, environmentId }, draft);
+  }, [draft, held, viewerId, environmentId]);
+  if (current === undefined) {
     return (
       <UnreadRules pending={read.pending || !shown} onRetry={read.retry} />
     );
@@ -172,10 +167,12 @@ function EnvironmentNetworkRules(props: {
       {props.mayChange ? (
         <NetworkRulesForm
           environmentId={environmentId}
-          current={query.data}
+          current={current}
           draft={draft}
           owner={props.owner}
-          onDraft={setDraft}
+          onDraft={(next) =>
+            keepNetworkRulesDraft({ viewerId, environmentId }, next)
+          }
         />
       ) : (
         <>
@@ -184,7 +181,7 @@ function EnvironmentNetworkRules(props: {
             what="these rules"
             testId="sandboxes-network-editors"
           />
-          <NetworkRulesSummary rules={query.data.policy} owner={props.owner} />
+          <NetworkRulesSummary rules={current.policy} owner={props.owner} />
         </>
       )}
     </>
@@ -235,20 +232,20 @@ function NetworkRulesSummary(props: {
 }
 
 /** What the form shows, given what was typed and the rules as last read. */
-function formOf(draft: Draft | null, current: NetworkRulesRead) {
+function formOf(draft: NetworkRulesDraft | null, current: NetworkRulesRead) {
   const typed =
     draft !== null &&
     // Typing that came to nothing gives way to rules changed meanwhile.
     (draft.base.policyRevision === current.policyRevision ||
-      !sameRules(rulesOf(draft), draft.base.policy))
+      !sameNetworkRules(typedRulesOf(draft), draft.base.policy))
       ? draft
       : null;
-  const fields: TypedRules = typed ?? {
+  const fields: TypedNetworkRules = typed ?? {
     mode: current.policy.mode,
     text: current.policy.allow.join("\n"),
   };
-  const rules = rulesOf(fields);
-  const edited = !sameRules(rules, current.policy);
+  const rules = typedRulesOf(fields);
+  const edited = !sameNetworkRules(rules, current.policy);
   return {
     fields,
     rules,
@@ -272,36 +269,69 @@ function failedSaveLine(error: Error): string | null {
   return reportedSaveFailure(error, NETWORK_RULES_SAVE_FAILED)?.message ?? null;
 }
 
+type LastSave = Pick<
+  UseMutationResult<NetworkRulesSaveAnswer, Error, NetworkRulesSave>,
+  "data" | "error" | "isPending" | "variables"
+>;
+
+interface LandedLine {
+  readonly text: string;
+  readonly warning: boolean;
+}
+
+/** The revision the last save made, or may have made; `null` if it made none. */
+function revisionMade(
+  { data, error }: LastSave,
+  current: NetworkRulesRead,
+): number | null {
+  if (data?.outcome === "saved") return data.read.policyRevision;
+  return error !== null && mayHaveLanded(error) ? current.policyRevision : null;
+}
+
+/** What to say once the last save is over and `current` is on screen. */
+function landedLine(
+  save: LastSave,
+  sent: NetworkRulesSave,
+  current: NetworkRulesRead,
+): LandedLine | null {
+  // Also for a save whose answer was lost, once a read shows that it landed.
+  if (sameNetworkRules(sent.rules, current.policy))
+    return (revisionMade(save, current) ?? 0) > sent.seenRevision + 1
+      ? {
+          text: "Saved, but this replaced a change made just before yours.",
+          warning: true,
+        }
+      : { text: "Saved", warning: false };
+  return save.data?.outcome === "saved"
+    ? {
+        text: "Your rules were saved, then changed again. These are the newer rules.",
+        warning: true,
+      }
+    : null;
+}
+
 /** What the last save left to say about `rules`, as they are on screen. */
 function saveResult(
-  save: Pick<
-    UseMutationResult<NetworkRulesSaveAnswer, Error, NetworkRulesSave>,
-    "data" | "error" | "isPending" | "variables"
-  >,
+  save: LastSave,
   rules: NetworkRules,
-  edited: boolean,
+  current: NetworkRulesRead,
 ): {
   readonly wrongLines: readonly string[];
-  readonly saved: boolean;
+  readonly landed: LandedLine | null;
   readonly failure: string | null;
 } {
   const { data, error, isPending, variables } = save;
   const invalid = data?.outcome === "invalid" ? data.entries : [];
   // A line that was put right, or taken out, is no longer named.
   const wrongLines = invalid.filter((line) => rules.allow.includes(line));
-  if (
-    isPending ||
-    variables === undefined ||
-    !sameRules(variables.rules, rules)
-  )
-    return { wrongLines, saved: false, failure: null };
-  // Also for a save whose answer was lost, once a read shows that it landed.
-  if (!edited) return { wrongLines, saved: true, failure: null };
-  if (error !== null)
-    return { wrongLines, saved: false, failure: failedSaveLine(error) };
+  const nothing = { wrongLines, landed: null, failure: null };
+  if (isPending || variables === undefined) return nothing;
+  if (sameNetworkRules(rules, current.policy))
+    return { ...nothing, landed: landedLine(save, variables, current) };
+  if (!sameNetworkRules(variables.rules, rules)) return nothing;
+  if (error !== null) return { ...nothing, failure: failedSaveLine(error) };
   return {
-    wrongLines,
-    saved: false,
+    ...nothing,
     failure:
       data?.outcome === "invalid" && wrongLines.length === 0
         ? "Couldn't save these rules: there are too many hosts, or one is too long."
@@ -312,27 +342,25 @@ function saveResult(
 function NetworkRulesForm(props: {
   readonly environmentId: string;
   readonly current: NetworkRulesRead;
-  readonly draft: Draft | null;
+  readonly draft: NetworkRulesDraft | null;
   readonly owner: string;
-  readonly onDraft: (draft: Draft | null) => void;
+  readonly onDraft: (draft: NetworkRulesDraft | null) => void;
 }): ReactNode {
-  const { current, onDraft, owner } = props;
-  const save = useNetworkRulesSave();
+  const { current, environmentId, onDraft, owner } = props;
+  const save = useNetworkRulesSave(environmentId);
+  const saving = useNetworkRulesSaving(environmentId);
   const [confirming, setConfirming] = useState<NetworkRulesSave | null>(null);
   const { fields, rules, edited, base, changedMeanwhile } = formOf(
     props.draft,
     current,
   );
-  const saving = save.isPending;
-  const { wrongLines, saved, failure } = saveResult(save, rules, edited);
-  const change = (next: TypedRules): void => onDraft({ ...next, base });
+  const { wrongLines, landed, failure } = saveResult(save, rules, current);
+  const change = (next: TypedNetworkRules): void =>
+    onDraft({ ...next, base, sent: props.draft?.sent ?? null });
   const send = (request: NetworkRulesSave): void => {
     setConfirming(null);
-    save.mutate(request, {
-      onSuccess: (answer) => {
-        if (answer.outcome === "saved") onDraft(null);
-      },
-    });
+    onDraft({ ...fields, base, sent: request.rules });
+    save.mutate(request);
   };
   return (
     <>
@@ -342,11 +370,7 @@ function NetworkRulesForm(props: {
         onSubmit={(event) => {
           event.preventDefault();
           if (!edited || saving) return;
-          const request = {
-            environmentId: props.environmentId,
-            rules,
-            seenRevision: current.policyRevision,
-          };
+          const request = { rules, seenRevision: current.policyRevision };
           if (rules.mode === "enforce" && rules.allow.length === 0)
             setConfirming(request);
           else send(request);
@@ -374,7 +398,17 @@ function NetworkRulesForm(props: {
                   that change.
                 </p>
               ) : null}
-              {saved ? <p className="text-muted-foreground">Saved</p> : null}
+              {landed === null ? null : (
+                <p
+                  className={
+                    landed.warning
+                      ? "text-warning-foreground"
+                      : "text-muted-foreground"
+                  }
+                >
+                  {landed.text}
+                </p>
+              )}
             </div>
             {changedMeanwhile ? (
               <Button

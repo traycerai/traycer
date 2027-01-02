@@ -1247,7 +1247,13 @@ never drawn as an empty form: the tab says so, with **Retry**. The service takes
 the last write, so a save reads the rules again first
 (`hooks/sandboxes/use-network-rules.ts`). Where somebody changed them since the
 person began, nothing is sent: what was typed stays, the form says that saving
-replaces that change, and **Use the newer rules** drops what was typed. Only
+replaces that change, and **Use the newer rules** drops what was typed. An
+answer that comes after newer rules were read never puts the older ones back:
+the form shows the newer ones and says that the save was changed again. A change
+that lands between that read and the write is replaced unseen, which the saved
+revision gives away and the form says. What is typed is kept in memory by person
+and environment (`stores/sandboxes/network-rules-draft-store.ts`), also while
+Settings is closed, until it is saved, dropped or the person signs out. Only
 **Hosts › Overview** knows whether a running sandbox has taken the rules.
 
 A picked team whose environment id is unread is never shown as Personal

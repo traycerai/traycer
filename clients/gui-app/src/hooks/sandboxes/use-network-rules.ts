@@ -1,5 +1,6 @@
 import {
   queryOptions,
+  replaceEqualDeep,
   useQuery,
   useQueryClient,
   type UseMutationResult,
@@ -21,15 +22,38 @@ import {
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { useCloudReadAllowed } from "@/hooks/environment/use-gitlab-projects";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   environmentMutationKeys,
   environmentQueryKeys,
 } from "@/lib/query-keys";
+import { keepNetworkRulesDraft } from "@/stores/sandboxes/network-rules-draft-store";
 
 export const NETWORK_RULES_SAVE_FAILED =
   "Couldn't save these rules. Try again.";
+
+function revisionOf(read: unknown): number | null {
+  return typeof read === "object" &&
+    read !== null &&
+    "policyRevision" in read &&
+    typeof read.policyRevision === "number"
+    ? read.policyRevision
+    : null;
+}
+
+/**
+ * The cache entry's `structuralSharing`: the newest rules stay, whichever read
+ * or save answers last.
+ */
+function keepNewerRules(held: unknown, answer: unknown): unknown {
+  const heldRevision = revisionOf(held);
+  const revision = revisionOf(answer);
+  return heldRevision !== null && revision !== null && revision < heldRevision
+    ? held
+    : replaceEqualDeep(held, answer);
+}
 
 /** Where an environment's sandboxes may connect, read while `shown`. */
 export function useNetworkRulesQuery(
@@ -47,6 +71,7 @@ export function useNetworkRulesQuery(
       meta: signInReadMeta(viewerId, null),
       retry: false,
       refetchOnWindowFocus: true,
+      structuralSharing: keepNewerRules,
       enabled: shown && source !== null && allowed,
       queryFn: ({ signal }) => {
         if (source === null)
@@ -58,7 +83,6 @@ export function useNetworkRulesQuery(
 }
 
 export interface NetworkRulesSave {
-  readonly environmentId: string;
   readonly rules: NetworkRules;
   /** The revision of the rules on screen when the person pressed Save. */
   readonly seenRevision: number;
@@ -86,16 +110,24 @@ async function readBeforeWrite(
   }
 }
 
+/** Whether a save is under way, also one sent before its page was left. */
+export function useNetworkRulesSaving(environmentId: string): boolean {
+  return (
+    useIsMutatingOf({
+      mutationKey: environmentMutationKeys.networkRulesPut(environmentId),
+    }) > 0
+  );
+}
+
 /**
  * Saves the rules over the ones the person saw. The service takes the last
  * write, so the rules are read again just before it: a change made meanwhile
- * comes back as `changed`, for the person to see first.
+ * comes back as `changed`, for the person to see first. Rules that are saved
+ * are no longer a draft.
  */
-export function useNetworkRulesSave(): UseMutationResult<
-  NetworkRulesSaveAnswer,
-  Error,
-  NetworkRulesSave
-> {
+export function useNetworkRulesSave(
+  environmentId: string,
+): UseMutationResult<NetworkRulesSaveAnswer, Error, NetworkRulesSave> {
   const queries = useQueryClient();
   const press = useCloudSavePress();
   const viewerId = useCloudChatViewerId();
@@ -105,8 +137,8 @@ export function useNetworkRulesSave(): UseMutationResult<
     NetworkRulesSave,
     PressedCloudSave
   >(() => press(null), {
-    mutationKey: environmentMutationKeys.networkRulesPut(),
-    mutationFn: ({ environmentId, rules, seenRevision }, pressed) =>
+    mutationKey: environmentMutationKeys.networkRulesPut(environmentId),
+    mutationFn: ({ rules, seenRevision }, pressed) =>
       onPressedSignIn(
         pressed,
         "environment.networkRules.put",
@@ -123,18 +155,17 @@ export function useNetworkRulesSave(): UseMutationResult<
           return writeNetworkRules(cloud, environmentId, rules);
         },
       ),
-    onSuccess: async (answer, { environmentId }) => {
+    onSuccess: (answer) => {
       if (answer.outcome === "invalid") return;
-      const queryKey = environmentQueryKeys.networkRules(
-        environmentId,
-        viewerId,
+      queries.setQueryData(
+        environmentQueryKeys.networkRules(environmentId, viewerId),
+        answer.read,
       );
-      // A read sent before the save would put the old rules back.
-      await queries.cancelQueries({ queryKey });
-      queries.setQueryData(queryKey, answer.read);
+      if (answer.outcome === "saved")
+        keepNetworkRulesDraft({ viewerId, environmentId }, null);
     },
     // A save whose answer was lost may still have landed.
-    onError: (_error, { environmentId }) => {
+    onError: () => {
       void queries.invalidateQueries({
         queryKey: environmentQueryKeys.networkRules(environmentId, viewerId),
       });

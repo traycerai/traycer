@@ -31,7 +31,8 @@ export const environmentMutationKeys = {
     ["environment.configuration.policy.put"] as const,
   configurationA2aScreeningPolicyPut: () =>
     ["environment.configuration.a2aScreeningPolicy.put"] as const,
-  networkRulesPut: () => ["environment.networkRules.put"] as const,
+  networkRulesPut: (environmentId: string) =>
+    ["environment.networkRules.put", environmentId] as const,
   membersInvite: () => ["environment.members.invite"] as const,
   membersSetRole: () => ["environment.members.setRole"] as const,
   membersRemove: () => ["environment.members.remove"] as const,

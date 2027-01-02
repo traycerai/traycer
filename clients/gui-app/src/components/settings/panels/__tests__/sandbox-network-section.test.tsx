@@ -24,16 +24,23 @@ import {
   TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { SandboxNetworkSection } from "@/components/settings/panels/sandbox-network-section";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
-const RULES_PATH = "/api/v3/environments/env-a/egress-policy";
+const rulesPath = (environmentId: string): string =>
+  `/api/v3/environments/${environmentId}/egress-policy`;
 const REFUSE_QUESTION = "Refuse connections to every host?";
 const CHANGED_MEANWHILE =
   "These rules changed while you were editing. Saving replaces that change.";
 const READ_FAILED = "Couldn't read these rules.";
 const READ_AGAIN_FAILED =
   "Couldn't read these rules again. They may have changed.";
+const REPLACED_ANOTHER =
+  "Saved, but this replaced a change made just before yours.";
+const CHANGED_AGAIN =
+  "Your rules were saved, then changed again. These are the newer rules.";
 const UNCONFIRMED = "Couldn't confirm that these rules were saved. Try again.";
 
 type Role = "owner" | "admin" | "editor" | "viewer";
@@ -60,6 +67,11 @@ class RulesServer {
   /** The write's answer is lost, after the rules were taken or without. */
   lost: "saved" | "unsaved" | null = null;
   held: Promise<void> = Promise.resolve();
+  /** Holds the answers to writes the service has already taken. */
+  answersHeld: Promise<void> = Promise.resolve();
+  readsHeld: Promise<void> = Promise.resolve();
+  /** Somebody else's rules, saved as the next write reaches the service. */
+  meanwhile: NetworkRules | null = null;
   readonly reads: string[] = [];
   readonly writes: NetworkRules[] = [];
 
@@ -74,19 +86,33 @@ class RulesServer {
     return () => held.resolve();
   }
 
+  holdAnswers(): () => void {
+    const held = Promise.withResolvers<void>();
+    this.answersHeld = held.promise;
+    return () => held.resolve();
+  }
+
+  holdReads(): () => void {
+    const held = Promise.withResolvers<void>();
+    this.readsHeld = held.promise;
+    return () => held.resolve();
+  }
+
   private answer() {
     return json(200, { policy: this.rules, policyRevision: this.revision });
   }
 
-  install(harness: TeamPageHarness): void {
-    harness.cloudResponses.set(`GET ${RULES_PATH}`, (request) => {
+  install(harness: TeamPageHarness, environmentId: string): void {
+    const path = rulesPath(environmentId);
+    harness.cloudResponses.set(`GET ${path}`, async (request) => {
       this.reads.push(new URL(request.url).search);
+      await this.readsHeld;
       if (this.readStatus !== 200)
         return json(this.readStatus, { code: "server_error" });
       if (this.readBody !== null) return json(200, this.readBody);
       return this.answer();
     });
-    harness.cloudResponses.set(`PUT ${RULES_PATH}`, async (request) => {
+    harness.cloudResponses.set(`PUT ${path}`, async (request) => {
       const rules = sentRules.parse(request.body);
       this.writes.push(rules);
       await this.held;
@@ -97,9 +123,13 @@ class RulesServer {
       );
       if (entries.length > 0 || this.tooLong)
         return json(400, { code: "egress_policy_invalid", entries });
+      if (this.meanwhile !== null) this.changedByAnother(this.meanwhile);
       if (this.lost !== "unsaved") this.changedByAnother(rules);
       if (this.lost !== null) throw new Error("The transport did not answer.");
-      return this.answer();
+      // The answer carries the rules as they were taken, however late it is.
+      const answer = this.answer();
+      await this.answersHeld;
+      return answer;
     });
   }
 }
@@ -159,6 +189,8 @@ interface Mounted {
   readonly harness: TeamPageHarness;
   readonly server: RulesServer;
   readonly show: (shown: boolean) => void;
+  /** Takes the section off the screen; the sign-in and the reads stay. */
+  readonly leave: () => void;
 }
 
 function mount(args: {
@@ -172,7 +204,7 @@ function mount(args: {
     "environment.list": () => ({ environments: [args.row] }),
     "environment.members": () => MEMBERS,
   });
-  args.server.install(harness);
+  args.server.install(harness, "env-a");
   const section = (shown: boolean) => (
     <SandboxNetworkSection configuration={args.configuration} shown={shown} />
   );
@@ -181,6 +213,7 @@ function mount(args: {
     harness,
     server: args.server,
     show: (shown) => view.rerender(section(shown)),
+    leave: () => view.rerender(null),
   };
 }
 
@@ -210,6 +243,14 @@ const saveButton = (): HTMLElement =>
 
 function typeHosts(text: string): void {
   fireEvent.change(hosts(), { target: { value: text } });
+}
+
+/** The section, taken off the screen and put back. */
+async function comeBack(mounted: Mounted): Promise<void> {
+  mounted.leave();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  mounted.show(true);
+  await screen.findByRole("textbox", { name: "Allowed hosts" });
 }
 
 /** The window is looked at again, which reads the rules in the background. */
@@ -609,5 +650,297 @@ describe("<SandboxNetworkSection />", () => {
     expect(await screen.findByText("Saved")).toBeTruthy();
     expect(server.writes).toHaveLength(1);
     expect(server.reads).toHaveLength(readsSent);
+  });
+
+  it("keeps newer rules when a save's answer arrives late", async () => {
+    const server = new RulesServer();
+    const release = server.holdAnswers();
+    await openForm(server);
+    typeHosts("mine.example.com");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(server.revision).toBe(4));
+    server.changedByAnother({ mode: "warn", allow: ["theirs.example.com"] });
+    lookAgain();
+    expect(await screen.findByText(CHANGED_MEANWHILE)).toBeTruthy();
+
+    release();
+
+    expect(await screen.findByText(CHANGED_AGAIN)).toBeTruthy();
+    expect(hosts()).toHaveProperty("value", "theirs.example.com");
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(saveButton()).toHaveProperty("disabled", true);
+  });
+
+  it("says a save replaced a change that landed just before it", async () => {
+    const server = new RulesServer();
+    server.meanwhile = { mode: "warn", allow: ["theirs.example.com"] };
+    await openForm(server);
+    typeHosts("mine.example.com");
+
+    fireEvent.click(saveButton());
+
+    expect(await screen.findByText(REPLACED_ANOTHER)).toBeTruthy();
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(hosts()).toHaveProperty("value", "mine.example.com");
+  });
+
+  it("keeps a line deleted after a lost save that a read confirmed", async () => {
+    const server = new RulesServer();
+    server.lost = "saved";
+    await openForm(server);
+    typeHosts("api.example.com\nmine.example.com");
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    server.lost = null;
+
+    typeHosts("api.example.com\nmine.example.com\nmore.example.com");
+    expect(screen.queryByText(CHANGED_MEANWHILE)).toBeNull();
+    expect(saveButton()).toHaveProperty("disabled", false);
+
+    typeHosts("api.example.com");
+
+    expect(hosts()).toHaveProperty("value", "api.example.com");
+    expect(screen.queryByText(CHANGED_MEANWHILE)).toBeNull();
+    expect(saveButton()).toHaveProperty("disabled", false);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(server.writes).toHaveLength(2));
+    expect(server.writes[1]).toEqual(INITIAL);
+    expect(await screen.findByText("Saved")).toBeTruthy();
+  });
+
+  it("keeps a line typed before the read that confirms a lost save", async () => {
+    const server = new RulesServer();
+    server.lost = "saved";
+    const releaseWrite = server.holdWrites();
+    const mounted = await openForm(server);
+    typeHosts("mine.example.com");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(server.writes).toHaveLength(1));
+    const releaseRead = server.holdReads();
+    const readsBefore = server.reads.length;
+    releaseWrite();
+    await waitFor(() =>
+      expect(server.reads.length).toBeGreaterThan(readsBefore),
+    );
+    typeHosts("mine.example.com\nmore.example.com");
+
+    releaseRead();
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+    typeHosts("mine.example.com\nlast.example.com");
+
+    expect(hosts()).toHaveProperty(
+      "value",
+      "mine.example.com\nlast.example.com",
+    );
+    expect(screen.queryByText(CHANGED_MEANWHILE)).toBeNull();
+    expect(saveButton()).toHaveProperty("disabled", false);
+  });
+
+  it("keeps typed rules when the section is left and shown again, until they are saved", async () => {
+    const mounted = await openForm(new RulesServer());
+    fireEvent.click(choice("Refuse connections"));
+    typeHosts("typed.example.com");
+
+    await comeBack(mounted);
+
+    expect(hosts()).toHaveProperty("value", "typed.example.com");
+    expect(choice("Refuse connections").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    mounted.server.changedByAnother(INITIAL);
+    await comeBack(mounted);
+
+    await waitFor(() =>
+      expect(hosts()).toHaveProperty("value", "api.example.com"),
+    );
+    expect(saveButton()).toHaveProperty("disabled", true);
+  });
+
+  it("drops typed rules once the newer ones are asked for", async () => {
+    const mounted = await openForm(new RulesServer());
+    typeHosts("mine.example.com");
+    mounted.server.changedByAnother({
+      mode: "warn",
+      allow: ["theirs.example.com"],
+    });
+    fireEvent.click(saveButton());
+    await screen.findByText(CHANGED_MEANWHILE);
+    await comeBack(mounted);
+    expect(hosts()).toHaveProperty("value", "mine.example.com");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the newer rules" }),
+    );
+    await comeBack(mounted);
+
+    expect(hosts()).toHaveProperty("value", "theirs.example.com");
+    expect(screen.queryByText(CHANGED_MEANWHILE)).toBeNull();
+  });
+
+  it.each([
+    {
+      change: "signing out and in again",
+      away: {
+        status: "signed-out" as const,
+        contextMetadata: {
+          userId: TEAM_TEST_VIEWER,
+          username: TEAM_TEST_VIEWER,
+        },
+      },
+    },
+    {
+      change: "another person signing in",
+      away: {
+        status: "signed-in" as const,
+        contextMetadata: { userId: "someone-else", username: "someone-else" },
+      },
+    },
+  ])("drops typed rules on $change", async ({ away }) => {
+    const mounted = await openForm(new RulesServer());
+    typeHosts("typed.example.com");
+    await comeBack(mounted);
+    expect(hosts()).toHaveProperty("value", "typed.example.com");
+    mounted.leave();
+    const { status, contextMetadata } = useAuthStore.getState();
+
+    act(() => useAuthStore.setState(away));
+    act(() => useAuthStore.setState({ status, contextMetadata }));
+    mounted.show(true);
+
+    await waitFor(() =>
+      expect(hosts()).toHaveProperty("value", "api.example.com"),
+    );
+    expect(saveButton()).toHaveProperty("disabled", true);
+  });
+
+  it("does not show one environment's typed rules for another", async () => {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      "environment.list": () => ({
+        environments: [
+          teamRow("editor"),
+          {
+            ...teamRow("editor"),
+            environmentId: "env-b",
+            ownerId: "team-b",
+            roomId: "room-b",
+            label: "Globex",
+          },
+        ],
+      }),
+      "environment.members": () => MEMBERS,
+    });
+    new RulesServer().install(harness, "env-a");
+    new RulesServer().install(harness, "env-b");
+    const section = (configuration: SandboxPageConfiguration) => (
+      <SandboxNetworkSection configuration={configuration} shown />
+    );
+    const view = render(section(TEAM), { wrapper: harness.Wrapper });
+    await screen.findByRole("textbox", { name: "Allowed hosts" });
+    typeHosts("typed.example.com");
+
+    view.rerender(
+      section({
+        kind: "team",
+        teamId: "team-b",
+        teamName: "Globex",
+        environmentId: "env-b",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(hosts()).toHaveProperty("value", "api.example.com"),
+    );
+    view.rerender(section(TEAM));
+    await waitFor(() =>
+      expect(hosts()).toHaveProperty("value", "typed.example.com"),
+    );
+  });
+
+  it("keeps typed rules while the environments are read again for new teams", async () => {
+    let rows = [teamRow("editor")];
+    let listHeld: Promise<void> = Promise.resolve();
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      "environment.list": async () => {
+        await listHeld;
+        return { environments: rows };
+      },
+      "environment.members": () => MEMBERS,
+    });
+    new RulesServer().install(harness, "env-a");
+    render(
+      <ConfigurationSourceBoundary
+        target={{ kind: "team", environmentId: "env-a" }}
+        section={null}
+      >
+        <SandboxNetworkSection configuration={TEAM} shown />
+      </ConfigurationSourceBoundary>,
+      { wrapper: harness.Wrapper },
+    );
+    await screen.findByRole("textbox", { name: "Allowed hosts" });
+    typeHosts("typed.example.com");
+
+    const held = Promise.withResolvers<void>();
+    listHeld = held.promise;
+    rows = [
+      teamRow("editor"),
+      {
+        ...teamRow("editor"),
+        environmentId: "env-b",
+        ownerId: "team-b",
+        roomId: "room-b",
+        label: "Globex",
+      },
+    ];
+    act(() =>
+      useAuthStore.setState(({ shareableTeams }) => ({
+        shareableTeams: [
+          ...shareableTeams,
+          ...shareableTeams.map((team) => ({
+            ...team,
+            teamId: "team-b",
+            slug: "Globex",
+          })),
+        ],
+      })),
+    );
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+
+    held.resolve();
+
+    expect(
+      await screen.findByRole("textbox", { name: "Allowed hosts" }),
+    ).toHaveProperty("value", "typed.example.com");
+  });
+
+  it("keeps Save off when the section comes back while its save is under way", async () => {
+    const server = new RulesServer();
+    const release = server.holdWrites();
+    const mounted = await openForm(server);
+    typeHosts("mine.example.com");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(server.writes).toHaveLength(1));
+
+    await comeBack(mounted);
+
+    expect(hosts()).toHaveProperty("value", "mine.example.com");
+    expect(saveButton()).toHaveProperty("disabled", true);
+
+    release();
+
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isMutating()).toBe(0),
+    );
+    server.changedByAnother({ mode: "warn", allow: ["later.example.com"] });
+    await comeBack(mounted);
+    await waitFor(() =>
+      expect(hosts()).toHaveProperty("value", "later.example.com"),
+    );
+    expect(screen.queryByText(CHANGED_MEANWHILE)).toBeNull();
+    expect(saveButton()).toHaveProperty("disabled", true);
   });
 });
