@@ -1,4 +1,7 @@
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBotKey,
+  ConnectorBindingDetails,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 /** Which choices an options read lists: one provider install's scope kind. */
@@ -85,6 +88,22 @@ const telegramBotsPrefix = ["bot-connector-settings", "telegram-bots"] as const;
  * answer that lands after the session moved stays under the old key.
  */
 export const botConnectorQueryKeys = {
+  overlaps: (
+    scope: BotConnectorReadScope,
+    binding: ConnectorBindingDetails,
+    version: string,
+    environmentId: string,
+  ) =>
+    [
+      "bot-connector-settings",
+      "overlaps",
+      ...scopeParts(scope),
+      ...botParts(binding),
+      version,
+      environmentId,
+      binding.id,
+      binding.updatedAt,
+    ] as const,
   bindingsPrefix,
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
