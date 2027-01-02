@@ -24,10 +24,14 @@ const mocks = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
-// The tab's host client is the boundary, as in the version-tile suites: the
-// card's version list is read by the app's own hooks and queries.
+/** The chat's computer while it is suspended: nothing answers there. */
+const SUSPENDED_HOST_ID = "host-suspended";
+
+// The host client is the boundary, as in the version-tile suites: the card's
+// version list is read by the app's own hooks and queries.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => mocks.client,
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === HOST_ID ? mocks.client : null,
 }));
 
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
@@ -49,7 +53,8 @@ afterEach(() => {
 const CAPTURED = savedVersion(3, "c".repeat(64), 10, 3);
 const LIVE = savedVersion(4, "d".repeat(64), 10, 4);
 
-function renderCard(): void {
+/** The chat is bound to `tabHostId`, and `HOST_ID` serves its pages. */
+function renderCard(tabHostId: string): void {
   const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Task");
   render(
     <EpicSessionContext.Provider value={harness.handle()}>
@@ -57,9 +62,13 @@ function renderCard(): void {
         <TooltipProvider>
           <ChatFindForceTileInstanceIdContext value="chat-tile">
             <EpicViewTabContext.Provider value={tabId}>
-              <TabHostContext.Provider value={HOST_ID}>
+              <TabHostContext.Provider value={tabHostId}>
                 <ChatAttachmentScopeContext.Provider
-                  value={scopeWithClient(mocks.client)}
+                  value={{
+                    ...scopeWithClient(mocks.client),
+                    hostId: tabHostId,
+                    servingHostId: HOST_ID,
+                  }}
                 >
                   <ArtifactRow
                     toolCallId="tool-call-1"
@@ -103,12 +112,29 @@ it("moves a chat card on an older version from v3 to v3 of 4 by itself", async (
     }),
   });
   harness.setHtmlPage(LIVE);
-  renderCard();
+  renderCard(HOST_ID);
   await passTime(100);
   expect(versionButtonName()).toBe("HTML version history: v3");
 
   landed = true;
   await passTime(60_000);
+
+  expect(versionButtonName()).toBe("HTML version history: v3 of 4");
+});
+
+it("numbers a chat card by the peer that serves its page while the chat's computer is suspended", async () => {
+  harness.startHost({
+    listFiles: () => NO_VERSIONS,
+    htmlPages: () => ({
+      versions: [LIVE, CAPTURED],
+      nextCursor: null,
+      currentVersionNumber: 4,
+    }),
+  });
+  harness.setHtmlPage(LIVE);
+  renderCard(SUSPENDED_HOST_ID);
+
+  await passTime(100);
 
   expect(versionButtonName()).toBe("HTML version history: v3 of 4");
 });

@@ -12,6 +12,7 @@ import {
   type HtmlArtifactVersionState,
   type LiveHtmlBundle,
 } from "@/hooks/epic/use-epic-html-artifact-version";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
@@ -43,6 +44,8 @@ export type ArtifactRowState =
 export interface CardInput {
   readonly stamp: ToolCallArtifactStamp;
   readonly epicId: string;
+  /** The peer that serves the chat's pages, and so their version history. */
+  readonly servingHostId: string;
   /** The turn's capture, kept by what it serves. */
   readonly stampedManifest: ArtifactManifest | null;
   /** The card's host found one of the capture's own files gone. */
@@ -84,7 +87,7 @@ export function useCardInput(
   stamp: ToolCallArtifactStamp,
   scope: ChatAttachmentScopeValue,
 ): CardInput {
-  const { epicId } = scope;
+  const { epicId, servingHostId } = scope;
   const { client, hostId } = useLastHost(scope);
   const stampedManifest = useStableManifest(stamp.manifest);
   const [missing, setMissing] = useState<MissingCapture | null>(null);
@@ -111,6 +114,7 @@ export function useCardInput(
   return {
     stamp,
     epicId,
+    servingHostId,
     stampedManifest,
     // Another computer may have the file.
     captureMissing:
@@ -208,10 +212,13 @@ function useCaptureReadSpan(
 /** The version a card shows. The page and its controls both read this answer. */
 export function useCardVersion(input: CardInput, ask: CardAsk): CardVersion {
   const phone = useIsMobileViewport();
+  const client = useHostClientForHostId(input.servingHostId);
   // A phone's card has no picker, so it asks for no history.
   const version = useHtmlArtifactVersion({
     epicId: input.epicId,
     artifactId: input.stamp.artifactId,
+    client,
+    hostId: input.servingHostId,
     html: ask.html && !phone,
     live: ask.live,
     pinned: ask.pinned,

@@ -252,7 +252,7 @@ describe("<HtmlArtifactVersionPicker />", () => {
     expect(textOf(selected[0])).not.toMatch(/Latest/);
   });
 
-  it("calls a legacy pin without a known number a saved version, never just a date", async () => {
+  it("calls a legacy pin without a known number an older version, never just a date", async () => {
     // A pin saved before numbers existed, matching nothing in the history page.
     const legacy: HtmlArtifactVersionSelection = {
       manifest: {
@@ -275,7 +275,7 @@ describe("<HtmlArtifactVersionPicker />", () => {
     });
 
     const button = screen.getByRole("button", { name: /HTML version history/ });
-    expect(textOf(button)).toContain("Saved version");
+    expect(textOf(button)).toContain("Older version");
     expect(textOf(button)).not.toMatch(TIME_OF_DAY);
 
     await user.click(button);
@@ -286,7 +286,7 @@ describe("<HtmlArtifactVersionPicker />", () => {
         .some(
           (row) =>
             row.getAttribute("aria-checked") === "true" &&
-            /Saved version/.test(textOf(row)),
+            /Older version/.test(textOf(row)),
         ),
     ).toBe(true);
   });
