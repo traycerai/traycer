@@ -6094,6 +6094,34 @@ export class AuthService
     return answer;
   }
 
+  // Publishing the first page alone would unmount the open picker on every
+  // refresh. Finish a replacement before projecting it. Initial sign-in
+  // still publishes immediately and loads the remaining pages in the background.
+  private async validateLiveIdentity(
+    token: string,
+  ): Promise<ValidationOutcome> {
+    const result = await this.validateToken(token);
+    const current = useAuthStore.getState().contextMetadata;
+    if (
+      result.kind !== "valid" ||
+      !result.user.environments.directory?.nextCursor ||
+      !current?.directory ||
+      current.userId !== result.user.user.id ||
+      current.actingEnvironmentId !== result.user.actingAs?.environmentId ||
+      this.currentBearer !== token
+    )
+      return result;
+
+    const complete = await followSignInDirectory(
+      this.runnerHost.authnBaseUrl,
+      token,
+      result,
+      this.disposal.signal,
+    );
+    this.methodsByIdentity.set(complete.user, complete.scopedMethods);
+    return complete;
+  }
+
   private async revalidateCurrentContextOnce(
     expected: OpenFrameBearerSource,
   ): Promise<LiveRevalidationOutcome | null> {
@@ -6142,7 +6170,7 @@ export class AuthService
     const credentialGeneration = this.getCredentialGeneration();
     // Access-only: validate the live bearer without spending. A stale bearer
     // comes back `rejected`, and the spend routes through the locked `rotate`.
-    const outcome = await this.validateToken(currentToken);
+    const outcome = await this.validateLiveIdentity(currentToken);
     if (!this.isIdentityCurrent(generation)) {
       return null;
     }

@@ -1,3 +1,5 @@
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
+import { SettingsDirectoryRefresh } from "../settings-directory-refresh";
 import {
   environmentCreateDraftSchema,
   statusRequestSchema,
@@ -79,6 +81,7 @@ const auth = {
         environmentId: null,
       },
     }),
+  fetchAuthenticatedUser: vi.fn<() => Promise<null>>(),
   environmentCloud: vi.fn<() => EnvironmentCloud>(),
   revalidateCurrentContextAfterInvalidation:
     vi.fn<() => Promise<{ kind: string }>>(),
@@ -100,6 +103,7 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState(initialPick, true);
   auth.environmentCloud.mockReset();
   auth.revalidateCurrentContextAfterInvalidation.mockReset();
+  auth.fetchAuthenticatedUser.mockReset();
 });
 
 it("keeps an unbound computer in Personal during Move and clears its label when placement no longer matches", async () => {
@@ -546,3 +550,96 @@ it.each([false, true])(
     ).toHaveLength(1);
   },
 );
+
+function PickerNames() {
+  const picker = use(SettingsPickerContext);
+  return (
+    <output>
+      {picker?.groups
+        .flatMap((group) => group.choices.map((row) => row.name))
+        .join(", ")}
+    </output>
+  );
+}
+
+it("updates open Manage and picker choices after another client creates an environment", async () => {
+  vi.useFakeTimers();
+  const metadata = {
+    userId: personal.userId,
+    username: "Meera",
+    directory: page,
+    scopedMethods: new Map([["scoped.directory.list", { major: 1, minor: 0 }]]),
+  };
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: metadata,
+    shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+  const sibling = {
+    ...original,
+    isDefault: false,
+    name: "Side project",
+    environmentId: "env_00000000000000000000000003",
+  };
+  const next = directoryPageSchema.parse({
+    ...page,
+    authorized: [...page.authorized, sibling],
+    owners: page.owners.map((row) =>
+      row.owner.kind === "personal" ? { ...row, total: 2 } : row,
+    ),
+  });
+  auth.fetchAuthenticatedUser
+    .mockResolvedValueOnce(null)
+    .mockImplementationOnce(() => {
+      useAuthStore.setState({
+        contextMetadata: { ...metadata, directory: next },
+      });
+      return Promise.resolve(null);
+    })
+    .mockResolvedValue(null);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  try {
+    const view = render(
+      <QueryClientProvider client={client}>
+        <SettingsDirectoryRefresh />
+        <TooltipProvider>
+          <NamedSettingsProvider>
+            <PickerNames />
+            <LiveEnvironmentDirectory
+              controls={{
+                query: "",
+                preview: vi.fn(),
+                localRow: null,
+                remainingLocal: () => null,
+              }}
+              computer={null}
+            />
+          </NamedSettingsProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("group", { name: sibling.name })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByRole("group", { name: sibling.name })).not.toBeNull();
+    expect(screen.getByRole("status").textContent).toContain(sibling.name);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(3);
+    act(() => setDesktopWindowOnScreen(false));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(3);
+    act(() => setDesktopWindowOnScreen(true));
+    expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(4);
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(4);
+  } finally {
+    setDesktopWindowOnScreen(true);
+    vi.useRealTimers();
+    client.clear();
+  }
+});
