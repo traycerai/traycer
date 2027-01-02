@@ -11447,6 +11447,13 @@ async function installStepUpBridge() {
         bridge.authSession.beginSet(),
       );
     },
+    signOut: (): void =>
+      bridge.authSession.set({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        credentialVersion: 0,
+      }),
     invokeFrom: async (
       windowId: number,
       channel: string,
@@ -11566,6 +11573,30 @@ describe("desktop step-up credential between windows and against a page", () => 
       "Bearer ada-bearer",
       `Bearer ${HELD}`,
     ]);
+  });
+
+  it("drops a confirm that waits for its code when the person signs out", async () => {
+    const page = await signedIn();
+    await page.confirmFrom(1, SESSIONS);
+
+    page.signOut();
+    await page.signIn("ada", "ada-bearer-2");
+    page.sent.length = 0;
+
+    await expect(page.codeFrom(1)).resolves.toEqual({ kind: "invalid" });
+    await page.signOutFrom(1);
+    expect(page.sent.map((request) => request.authorization)).toEqual([
+      "Bearer ada-bearer",
+    ]);
+  });
+
+  it("keeps a confirm that waits for its code when the sign-in is renewed", async () => {
+    const page = await signedIn();
+    await page.confirmFrom(1, SESSIONS);
+
+    await page.signIn("ada", "ada-bearer-2");
+
+    await expect(page.codeFrom(1)).resolves.toMatchObject({ kind: "ok" });
   });
 
   it("lets no window spend another's email confirm on anything else", async () => {
