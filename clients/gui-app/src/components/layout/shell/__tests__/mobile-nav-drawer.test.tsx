@@ -1,10 +1,4 @@
 import "../../../../../__tests__/test-browser-apis";
-import {
-  TaskEnvironmentContext,
-  type TaskDirectory,
-} from "@/components/environments/task-environment-context";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { groupTaskFixture } from "@/components/layout/tabs/side-strip/__tests__/group-task-fixture";
 import { useRef, useSyncExternalStore } from "react";
 
 import type { HistoryItem } from "@/components/home/data/home-page.data";
@@ -714,10 +708,7 @@ const queryClient = new QueryClient({
  * it is a lazily-featured motion element, and without the feature bundle in
  * context it renders with no drag and no transform.
  */
-function renderDrawerWithFeedMode(
-  feedMode: "local" | "cloud",
-  homes: TaskDirectory | null,
-): HTMLElement {
+function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
   const { container } = render(
     <QueryClientProvider client={queryClient}>
       <OrganizationContext value={testState.organizationContext}>
@@ -726,9 +717,7 @@ function renderDrawerWithFeedMode(
             <LazyMotion features={domMax}>
               <TestRouterProvider>
                 <TooltipProvider>
-                  <TaskEnvironmentContext value={homes}>
-                    <MobileNavDrawer />
-                  </TaskEnvironmentContext>
+                  <MobileNavDrawer />
                 </TooltipProvider>
                 <SignOutConfirmDialog />
               </TestRouterProvider>
@@ -742,11 +731,11 @@ function renderDrawerWithFeedMode(
 }
 
 function renderDrawer(): HTMLElement {
-  return renderDrawerWithFeedMode("local", null);
+  return renderDrawerWithFeedMode("local");
 }
 
 function renderCloudDrawer(): HTMLElement {
-  return renderDrawerWithFeedMode("cloud", null);
+  return renderDrawerWithFeedMode("cloud");
 }
 
 function drawerWithVisibleTileReporter(props: {
@@ -1019,43 +1008,6 @@ describe("MobileNavDrawer", () => {
       // It does not open a plain draft of its own.
       expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();
       expect(useMobileNavStore.getState().open).toBe(false);
-    });
-
-    it("starts in the selected empty group and closes the drawer without unfolding it", async () => {
-      const {
-        joined: [home, production],
-      } = groupTaskFixture();
-      const state = useSideTabStripStore.getState();
-      try {
-        useSideTabStripStore.setState({
-          groupBy: "environment",
-          foldedSectionKeys: [],
-        });
-        renderDrawerWithFeedMode("local", {
-          joined: [{ ...home, capabilities: ["read"] }, production],
-          byTask: new Map(),
-        });
-        const fold = await screen.findByRole("button", { name: /Production/ });
-        fireEvent.click(fold);
-        const parent = fold.parentElement;
-        if (!parent) throw new Error("Missing group header");
-        expect(
-          screen.getAllByRole("button", { name: "New task" }),
-        ).toHaveLength(2);
-        fireEvent.click(
-          within(parent).getByRole("button", { name: "New task" }),
-        );
-        expect(rowSpies.startNewTask).toHaveBeenCalledWith({
-          replace: false,
-          group: production,
-        });
-        expect(useMobileNavStore.getState().open).toBe(false);
-        expect(useSideTabStripStore.getState().foldedSectionKeys).toContain(
-          production.id,
-        );
-      } finally {
-        await act(() => useSideTabStripStore.setState(state));
-      }
     });
 
     it("closes from the button that stands where the menu button does", async () => {

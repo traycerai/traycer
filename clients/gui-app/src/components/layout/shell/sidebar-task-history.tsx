@@ -1,4 +1,3 @@
-import { GroupNewTaskButton } from "@/components/task-bots/group-new-task-button";
 import {
   TaskEnvironmentContext,
   type TaskDirectory,
@@ -480,7 +479,6 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
 
   const body = (
     <TaskHistoryBody
-      onNavigate={onNavigate}
       items={items}
       error={error}
       isPending={isPending}
@@ -693,7 +691,6 @@ interface TaskHistoryBodyProps {
   readonly openTaskRowRef: RefObject<HTMLButtonElement | null>;
   readonly sort: HistorySortOption;
   readonly now: number;
-  readonly onNavigate: () => void;
   readonly onOpen: (item: HistoryItem) => void;
   readonly actions: SidebarTaskRowActions;
 }
@@ -752,21 +749,18 @@ function DrawerTaskRows(
         const Icon = closed ? ChevronRight : ChevronDown;
         return (
           <Fragment key={home.id}>
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                variant="muted"
-                size="xs"
-                className="min-w-0 flex-1 justify-start"
-                aria-expanded={!closed}
-                onClick={() => setFolded(key, !closed)}
-              >
-                <Icon />
-                <span className="min-w-0 truncate">{heading.title}</span>
-                <span className="ml-auto">{rows.length}</span>
-              </Button>
-              <GroupNewTaskButton home={home} onNavigate={props.onNavigate} />
-            </div>
+            <Button
+              type="button"
+              variant="muted"
+              size="xs"
+              className="w-full justify-start"
+              aria-expanded={!closed}
+              onClick={() => setFolded(key, !closed)}
+            >
+              <Icon />
+              <span className="min-w-0 truncate">{heading.title}</span>
+              <span className="ml-auto">{rows.length}</span>
+            </Button>
             {closed ? null : rows.map(renderItem)}
           </Fragment>
         );

@@ -1,5 +1,3 @@
-import type { TaskHome } from "@/components/environments/task-environment-context";
-import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { UseNavigateResult } from "@tanstack/react-router";
@@ -55,7 +53,6 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
  */
 interface NewTaskTarget {
   readonly navigate: UseNavigateResult<string>;
-  readonly openGroup?: (group: TaskHome, replace: boolean) => void;
   readonly suggest?: (draftId: string, taskId: string) => void;
 }
 
@@ -95,7 +92,6 @@ export function __resetNewTaskActionsForTesting(): void {
 
 /** `replace`: the new task takes the place of the entry being left. */
 export interface NewTaskOptions {
-  readonly group?: TaskHome;
   readonly text?: string;
   readonly replace: boolean;
 }
@@ -112,11 +108,6 @@ export function startNewTask(options: NewTaskOptions): void {
       accountId: accountUserId(useAuthStore.getState()),
       options,
     };
-    return;
-  }
-  if (options.group) {
-    if (!deferDraftUntilBound(() => startNewTask(options)))
-      target.openGroup?.(options.group, options.replace);
     return;
   }
   if (options.text !== undefined) {
