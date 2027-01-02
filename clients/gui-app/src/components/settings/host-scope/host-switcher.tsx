@@ -1,3 +1,4 @@
+import { macSetupChipLabel } from "@/lib/sandboxes/mac-setup-task";
 import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -372,6 +373,7 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
         <PickerPopover open={open} onOpenChange={setOpen}>
           <HostSwitcherTrigger
             intent={props.intent}
+            hosts={hosts}
             selected={selected}
             disabled={props.disabled}
             surfaceKind={props.surface}
@@ -856,8 +858,30 @@ function useHostSwitcherTriggerTooltip(
   };
 }
 
+function composerMacLabel(
+  selected: HostScopeOption | null,
+  hosts: readonly HostScopeOption[],
+  composer: HostSwitcherComposerMode | null,
+): string | null {
+  if (composer === null) return null;
+  const target =
+    composer.stagedLabel === null
+      ? selected
+      : hosts.find((host) => host.hostId === composer.stagedHostId);
+  const mac = target?.sandbox?.summary;
+  if (
+    mac?.os !== "macos" ||
+    mac.booking?.status !== "active" ||
+    mac.frozen ||
+    mac.failureCode !== null ||
+    (mac.state !== "awake" && mac.state !== "stopped")
+  )
+    return null;
+  return macSetupChipLabel(mac);
+}
 function HostSwitcherTrigger(props: {
   readonly intent: HostPickIntent;
+  readonly hosts: readonly HostScopeOption[];
   readonly selected: HostScopeOption | null;
   readonly disabled: boolean;
   readonly surfaceKind: HostSwitcherSurface;
@@ -865,7 +889,16 @@ function HostSwitcherTrigger(props: {
   readonly composer: HostSwitcherComposerMode | null;
 }): ReactNode {
   const { selected } = props;
-  const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
+  const label = composerMacLabel(selected, props.hosts, props.composer);
+  const text =
+    label === null
+      ? hostSwitcherTriggerText(props.intent, selected, props.composer)
+      : {
+          label,
+          ariaLabel: hostSwitcherLabel(props.intent, label, null),
+          status: null,
+          frozenWord: null,
+        };
   const triggerStatus = text.status;
   const nameRef = useRef<HTMLSpanElement>(null);
   const tooltip = useHostSwitcherTriggerTooltip(text.label, nameRef);

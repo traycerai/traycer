@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
 import type { PlatformSetupSettings } from "@/components/sandbox-setup/sandbox-setup-platforms";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -7,6 +6,11 @@ import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 export type SandboxSetupHistoryPart = "changes" | "script" | "builds";
+
+interface HistorySource {
+  readonly os: SandboxSetupOs;
+  readonly versionId: string;
+}
 
 export interface SandboxSetupHistoryView {
   readonly open: boolean;
@@ -23,10 +27,10 @@ export interface SandboxSetupHistoryView {
    * version it saved, or null where nothing was sent.
    */
   readonly goBack: (
-    build: SandboxSetupBuild,
+    source: HistorySource,
     send: () => Promise<string | null>,
   ) => void;
-  /** The build a press went back to, until the version it saved is listed. */
+  /** The version a press went back to, until the version it saved is listed. */
   readonly goingBackTo: string | null;
 }
 
@@ -38,7 +42,7 @@ export interface SandboxSetupReadTimes {
 
 /** The version going back to `from` saved, until History lists it. */
 interface SavedAgain {
-  readonly from: SandboxSetupBuild;
+  readonly from: HistorySource;
   readonly versionId: string;
   readonly settledAt: number;
 }
@@ -80,7 +84,7 @@ function useBuildLink() {
 function useGoingBack(
   platforms: readonly PlatformSetupSettings[],
   settingsReadAt: SandboxSetupReadTimes["settings"],
-  onListed: (from: SandboxSetupBuild, versionId: string) => void,
+  onListed: (from: HistorySource, versionId: string) => void,
 ) {
   const slot = useWriteSlot<string>();
   const [savedAgain, setSavedAgain] = useState<SavedAgain | null>(null);
@@ -95,10 +99,10 @@ function useGoingBack(
     if (listed) onListed(from, versionId);
   }
   return {
-    buildId: slot.holder ?? savedAgain?.from.buildId ?? null,
+    versionId: slot.holder ?? savedAgain?.from.versionId ?? null,
     /** False while an earlier press is still out. */
-    start: (from: SandboxSetupBuild, send: () => Promise<string | null>) => {
-      const release = slot.take(from.buildId);
+    start: (from: HistorySource, send: () => Promise<string | null>) => {
+      const release = slot.take(from.versionId);
       if (release === null) return false;
       void send()
         .then((versionId) => {
@@ -167,9 +171,9 @@ export function useSandboxSetupHistoryView(
       setPart(next);
     },
     dropLink,
-    goBack: (build, send) => {
-      if (goingBack.start(build, send)) pick(build.versionId);
+    goBack: (source, send) => {
+      if (goingBack.start(source, send)) pick(source.versionId);
     },
-    goingBackTo: goingBack.buildId,
+    goingBackTo: goingBack.versionId,
   };
 }

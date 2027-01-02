@@ -116,6 +116,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/lib/relative-time", () => ({
   useSampledNow: () => 1_791_100_000_000,
+  useSampledNowWhen: () => 1_791_100_000_000,
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, isError: false }),

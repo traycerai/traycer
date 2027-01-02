@@ -30,19 +30,26 @@ import type {
   SandboxSetupOs,
   SandboxSetupTarget,
 } from "./sandbox-setup-account";
-import { SandboxSetupError } from "./sandbox-setup-cards";
+import {
+  SandboxSetupError,
+  SandboxSetupReadFailed,
+} from "./sandbox-setup-cards";
 import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupRepositories } from "./sandbox-setup-repositories";
 import { SandboxSetupRows } from "./sandbox-setup-rows";
-import { SandboxSetupScriptBox } from "./sandbox-setup-script-box";
+import {
+  SandboxSetupScriptBox,
+  type MacSetupTask,
+} from "./sandbox-setup-script-box";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
 } from "./sandbox-setup-version-card";
 
 interface SetupSettingsProps {
+  readonly macTask?: MacSetupTask | null;
   readonly environmentId: string;
   readonly setup: SandboxSetupTab;
   readonly onNewTask: Readonly<
@@ -72,10 +79,26 @@ export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
           request={reviewRequest}
         />
       )}
-      {props.setup.platforms.length === 0 ? null : (
+      {props.setup.platforms.length === 0 ? (
+        <UnansweredSetup setup={props.setup} />
+      ) : (
         <SetupSettingsBody {...props} reviewRequest={reviewRequest} />
       )}
     </>
+  );
+}
+
+function UnansweredSetup({ setup }: { readonly setup: SandboxSetupTab }) {
+  const { reads } = setup;
+  if (!reads.macLoading && !reads.failedSystems.includes("macos")) return null;
+  return (
+    <div className="flex min-h-56 items-center justify-center p-6">
+      {reads.macLoading ? (
+        <SandboxSetupWorking />
+      ) : (
+        <SandboxSetupReadFailed onRetry={reads.readAgain} />
+      )}
+    </div>
   );
 }
 
@@ -199,6 +222,7 @@ function SetupSettingsBody(
         }}
         fix={fix}
         onOpenLog={setOpenLogBuildId}
+        macTask={props.macTask ?? null}
         onNewTask={props.onNewTask}
       />
       <SandboxSetupRepositories

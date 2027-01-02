@@ -2,12 +2,20 @@ import { ChevronLeft } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { useQueryClient } from "@tanstack/react-query";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { restoreMacSetupScript } from "./sandbox-setup-account";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import type { SandboxSetupHistoryView } from "@/hooks/sandbox-setup/use-sandbox-setup-history-view";
-import { useSandboxSetupVersion } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import {
+  useSandboxSetupIdentity,
+  useSandboxSetupVersion,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTabReads } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import {
   formatRelativeTimestamp,
@@ -20,7 +28,10 @@ import {
   sandboxSetupScriptFile,
   sandboxSetupScriptLanguages,
 } from "./sandbox-setup-card-model";
-import { SandboxSetupReadFailed } from "./sandbox-setup-cards";
+import {
+  SandboxSetupError,
+  SandboxSetupReadFailed,
+} from "./sandbox-setup-cards";
 import { SandboxSetupFixButton } from "./sandbox-setup-fix-button";
 import {
   buildReasonWords,
@@ -110,9 +121,11 @@ export function SandboxSetupHistory(props: HistoryProps) {
             ))}
           </section>
         ))}
-        <p className="px-3 pt-2 pb-1 text-ui-xs text-muted-foreground @2xl/setup:hidden">
-          You pay once, when an image is built. Keeping images is free.
-        </p>
+        {platform.target.os === "macos" ? null : (
+          <p className="px-3 pt-2 pb-1 text-ui-xs text-muted-foreground @2xl/setup:hidden">
+            You pay once, when an image is built. Keeping images is free.
+          </p>
+        )}
       </div>
       <div
         className={cn(
@@ -189,7 +202,9 @@ function VersionRow(props: {
 }
 
 function InUseTag(props: { readonly version: SetupHistoryVersion }) {
-  return props.version.inUse ? <Tag tone="success">In use</Tag> : null;
+  return props.version.inUse ? (
+    <Tag tone="success">{props.version.mac ? "Current" : "In use"}</Tag>
+  ) : null;
 }
 
 function Tag(props: {
@@ -231,7 +246,8 @@ function ShownVersion(
 ) {
   const { platform, version, view, now, useBuild } = props;
   const { goBackTo, fixable, builds } = version;
-  const going = goBackTo !== null && goBackTo.buildId === view.goingBackTo;
+  const going = version.versionId === view.goingBackTo;
+  const part = version.mac && view.part === "builds" ? "changes" : view.part;
   const title =
     version.at === null
       ? historyClock(null)
@@ -245,7 +261,14 @@ function ShownVersion(
         <div className="me-auto min-w-0">
           <h3 className="text-ui font-semibold">{title}</h3>
           <p className="text-ui-xs text-muted-foreground">
-            {versionAbout(version)}
+            {version.mac ? (
+              <MacVersionAbout
+                version={version}
+                canEdit={platform.settings.canEdit}
+              />
+            ) : (
+              versionAbout(version)
+            )}
           </p>
         </div>
         <InUseTag version={version} />
@@ -253,6 +276,16 @@ function ShownVersion(
         {fixable === null ? null : (
           <SandboxSetupFixButton build={fixable} fix={props.fix} />
         )}
+        {version.mac &&
+        !version.inUse &&
+        platform.settings.canEdit &&
+        platform.settings.approved !== null ? (
+          <RestoreMacVersion
+            platform={platform}
+            view={view}
+            versionId={version.versionId}
+          />
+        ) : null}
         {goBackTo === null ? null : (
           <Button
             type="button"
@@ -270,7 +303,7 @@ function ShownVersion(
         )}
       </div>
       <Tabs
-        value={view.part}
+        value={part}
         onValueChange={(next) => {
           if (next === "changes" || next === "script" || next === "builds")
             view.setPart(next);
@@ -280,28 +313,109 @@ function ShownVersion(
         <TabsList size="sm" aria-label="Version" className="mx-4 mb-2.5">
           <TabsTrigger value="changes">Changes</TabsTrigger>
           <TabsTrigger value="script">Script</TabsTrigger>
-          <TabsTrigger value="builds">
-            Builds
-            {builds === null ? null : (
-              <span className="text-muted-foreground">{builds.length}</span>
-            )}
-          </TabsTrigger>
+          {version.mac ? null : (
+            <TabsTrigger value="builds">
+              Builds
+              {builds === null ? null : (
+                <span className="text-muted-foreground">{builds.length}</span>
+              )}
+            </TabsTrigger>
+          )}
         </TabsList>
-        <TabsContent value={view.part} className="flex min-h-0 flex-col">
+        <TabsContent value={part} className="flex min-h-0 flex-col">
           <div className="min-h-0 flex-1 overflow-auto border-t border-foreground/10">
-            {view.part === "builds" ? (
+            {part === "builds" ? (
               <VersionBuilds {...props} />
             ) : (
               <VersionScript
                 platform={platform}
                 versionId={version.versionId}
-                part={view.part}
+                part={part}
               />
             )}
           </div>
         </TabsContent>
       </Tabs>
     </section>
+  );
+}
+
+function MacVersionAbout({
+  version,
+  canEdit,
+}: {
+  readonly version: SetupHistoryVersion;
+  readonly canEdit: boolean;
+}) {
+  const saved =
+    version.savedBy === null ? null : `Saved by ${version.savedBy}.`;
+  if (!canEdit) return saved;
+  const effect = version.inUse
+    ? "New macOS sandboxes run this version."
+    : "If you use this version, new macOS sandboxes will run it.";
+  return saved === null ? effect : `${saved} ${effect}`;
+}
+
+function RestoreMacVersion({
+  platform,
+  view,
+  versionId,
+}: {
+  readonly platform: PlatformSetupSettings;
+  readonly view: SandboxSetupHistoryView;
+  readonly versionId: string;
+}) {
+  const { auth, userId } = useSandboxSetupIdentity();
+  const { environmentId } = platform.target;
+  const { approved, setup, canEdit } = platform.settings;
+  const mayWrite = useLiveFlag(canEdit);
+  const client = useQueryClient();
+  const restore = usePressCapturedMutation(
+    () => {
+      if (auth === null || !mayWrite())
+        throw new Error("Could not save setup.");
+      return auth.environmentCloud();
+    },
+    {
+      mutationKey: sandboxSetupQueryKeys.action(environmentId, "go-back-mac"),
+      mutationFn: async (baseVersionId: string, cloud) => {
+        if (!mayWrite() || !cloud.onOriginSignIn())
+          throw new Error("Could not save setup.");
+        const saved = await restoreMacSetupScript(cloud, {
+          environmentId,
+          versionId,
+          baseVersionId,
+          turnOnCount: setup.turnOnCount,
+        });
+        return saved.versionId;
+      },
+      onSettled: () =>
+        client.invalidateQueries({
+          queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+        }),
+    },
+  );
+  const busy = view.goingBackTo !== null;
+  return (
+    <>
+      {restore.isError ? <SandboxSetupError operation="save" /> : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-disabled={busy}
+        aria-busy={view.goingBackTo === versionId}
+        onClick={() => {
+          if (busy || !mayWrite() || approved === null) return;
+          view.goBack({ os: "macos", versionId }, () =>
+            restore.mutateAsync(approved.versionId),
+          );
+        }}
+      >
+        Use this version
+        {view.goingBackTo === versionId ? <SandboxSetupWorking /> : null}
+      </Button>
+    </>
   );
 }
 

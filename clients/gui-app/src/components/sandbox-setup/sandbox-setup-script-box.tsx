@@ -36,6 +36,8 @@ import {
   type SandboxSetupUseBuild,
 } from "./sandbox-setup-history";
 import {
+  historyClock,
+  historyDay,
   setupHistoryVersions,
   type SetupHistoryVersion,
 } from "./sandbox-setup-history-versions";
@@ -62,7 +64,16 @@ export interface SandboxSetupRebuild {
   readonly failed: boolean;
 }
 
+export interface MacSetupTask {
+  readonly target:
+    | { readonly kind: "sandbox"; readonly name: string }
+    | { readonly kind: "reuse" }
+    | { readonly kind: "book" };
+  readonly open: () => void;
+}
+
 interface ScriptBoxProps {
+  readonly macTask: MacSetupTask | null;
   readonly setup: SandboxSetupTab;
   readonly now: number;
   readonly rebuild: SandboxSetupRebuild;
@@ -76,7 +87,7 @@ interface ScriptBoxProps {
 
 /** One system's part of the box. */
 interface ShownSystem {
-  readonly os: SandboxSetupBuild["os"];
+  readonly os: SandboxSetupOs;
   /** Undefined where its settings failed to load. */
   readonly shown: PlatformSetupSettings | undefined;
   readonly versions: readonly SetupHistoryVersion[];
@@ -90,8 +101,9 @@ export function SandboxSetupScriptBox(props: ScriptBoxProps) {
   const { setup, rebuild, useBuild, fix } = props;
   const { platforms, reads } = setup;
   const { userId } = useSandboxSetupIdentity();
-  const systems = (["linux", "windows"] as const).filter(
+  const systems = (["linux", "windows", "macos"] as const).filter(
     (os) =>
+      (os === "macos" && reads.macLoading) ||
       reads.failedSystems.includes(os) ||
       platforms.some(({ target }) => target.os === os),
   );
@@ -122,17 +134,26 @@ export function SandboxSetupScriptBox(props: ScriptBoxProps) {
           <BoxBody {...props} os={os} shown={shown} versions={versions} />
         </TabsContent>
       </ScriptOsTabs>
-      {rebuild.failed || useBuild.failed ? (
+      {shown !== undefined && reads.failedSystems.includes("macos") ? (
+        <SandboxSetupReadFailed onRetry={reads.readAgain} />
+      ) : null}
+      {os !== "macos" && (rebuild.failed || useBuild.failed) ? (
         <SandboxSetupError operation="save" />
       ) : null}
-      {fix.failedBuildId === null ? null : (
+      {os === "macos" || fix.failedBuildId === null ? null : (
         <SandboxSetupError operation="load" />
       )}
     </section>
   );
 }
 
-/** What follows the system tabs: the image and the ways on from it. */
+function taskForSystem(props: ScriptBoxProps & ShownSystem) {
+  return props.os === "macos"
+    ? (props.macTask?.open ?? null)
+    : props.onNewTask[props.os];
+}
+
+/** The system's status, history and script menu. */
 function BoxActions(props: ScriptBoxProps & ShownSystem) {
   const { shown } = props;
   const { history } = props.setup;
@@ -165,11 +186,14 @@ function BoxActions(props: ScriptBoxProps & ShownSystem) {
           {history.open ? "Back to script" : "History"}
         </Button>
       ) : null}
-      {editable && !history.open ? (
+      {editable &&
+      !history.open &&
+      (props.os !== "macos" || props.macTask !== null) ? (
         <ScriptMenu
           platform={shown}
           rebuild={props.rebuild}
-          onNewTask={props.onNewTask[props.os]}
+          macTask={props.macTask}
+          onNewTask={taskForSystem(props)}
         />
       ) : null}
     </>
@@ -184,7 +208,11 @@ function BoxBody(props: ScriptBoxProps & ShownSystem) {
   if (shown === undefined)
     return (
       <div className="flex min-h-56 items-center justify-center p-6">
-        <SandboxSetupReadFailed onRetry={reads.readAgain} />
+        {os === "macos" && reads.macLoading ? (
+          <SandboxSetupWorking />
+        ) : (
+          <SandboxSetupReadFailed onRetry={reads.readAgain} />
+        )}
       </div>
     );
   const stale =
@@ -216,7 +244,8 @@ function BoxBody(props: ScriptBoxProps & ShownSystem) {
         platform={shown}
         edit={setup.edits[os]}
         locked={setup.repositories.pendingKey !== null}
-        onNewTask={props.onNewTask[os]}
+        macTask={props.macTask}
+        onNewTask={taskForSystem(props)}
       />
       <ScriptFooter
         platform={shown}
@@ -265,11 +294,30 @@ function BoxFooter(props: { readonly children: ReactNode }) {
   );
 }
 
+function MacStatus(props: {
+  readonly platform: PlatformSetupSettings;
+  readonly now: number;
+}) {
+  const { now } = props;
+  const { approved } = props.platform.settings;
+  const savedAt = approved === null ? null : Date.parse(approved.approvedAt);
+  const day = historyDay(savedAt, now);
+  const when = day === "Today" || day === "Yesterday" ? day.toLowerCase() : day;
+  return (
+    <span className="order-last flex min-h-8 min-w-0 basis-full items-center px-3 text-ui-sm text-muted-foreground @min-[40rem]/setup:order-none @min-[40rem]/setup:basis-auto">
+      {savedAt === null
+        ? "Not set up"
+        : `Saved ${when}, ${historyClock(savedAt)}`}
+    </span>
+  );
+}
+
 function ImageStatus(props: {
   readonly platform: PlatformSetupSettings;
   readonly now: number;
 }) {
   const { now } = props;
+  if (props.platform.target.os === "macos") return <MacStatus {...props} />;
   const status = setupImageStatus(props.platform);
   if (status === null) return null;
   let tone: "success" | "destructive" | "quiet" | null = null;
@@ -320,9 +368,23 @@ function ImageStatus(props: {
   );
 }
 
+function macTaskDetail(task: MacSetupTask, menu: boolean): string {
+  const { target } = task;
+  if (target.kind === "book")
+    return menu
+      ? "Shows the price before you book a Mac"
+      : "You see the price before you book a Mac.";
+  const action =
+    target.kind === "reuse"
+      ? "Uses your booked Mac at no extra charge"
+      : `Opens a new task on ${target.name}`;
+  return menu ? action : action + ".";
+}
+
 function ScriptMenu(props: {
   readonly platform: PlatformSetupSettings;
   readonly rebuild: SandboxSetupRebuild;
+  readonly macTask: MacSetupTask | null;
   readonly onNewTask: (() => void) | null;
 }) {
   const { platform, rebuild, onNewTask } = props;
@@ -347,22 +409,28 @@ function ScriptMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-auto">
-        <DropdownMenuItem
-          disabled={rebuild.pendingOs !== null}
-          onSelect={() => rebuild.start(platform)}
-        >
-          <RefreshCw aria-hidden />
-          <MenuItemText
-            label="Rebuild image"
-            detail="Runs the script again. You pay once for the build"
-          />
-        </DropdownMenuItem>
+        {os === "macos" ? null : (
+          <DropdownMenuItem
+            disabled={rebuild.pendingOs !== null}
+            onSelect={() => rebuild.start(platform)}
+          >
+            <RefreshCw aria-hidden />
+            <MenuItemText
+              label="Rebuild image"
+              detail="Runs the script again. You pay once for the build"
+            />
+          </DropdownMenuItem>
+        )}
         {onNewTask === null ? null : (
           <DropdownMenuItem onSelect={onNewTask}>
             <Bot aria-hidden />
             <MenuItemText
               label="Set up with an agent"
-              detail="An agent updates the script in a new task"
+              detail={
+                os === "macos" && props.macTask !== null
+                  ? macTaskDetail(props.macTask, true)
+                  : "An agent updates the script in a new task"
+              }
             />
           </DropdownMenuItem>
         )}
@@ -388,6 +456,7 @@ function PlatformScript(props: {
   readonly edit: SandboxSetupScriptEdit;
   /** A repository change is moving the approved version an edit begins from. */
   readonly locked: boolean;
+  readonly macTask: MacSetupTask | null;
   readonly onNewTask: (() => void) | null;
 }) {
   const { platform, edit, onNewTask } = props;
@@ -399,9 +468,21 @@ function PlatformScript(props: {
         message={`${platformName(os)} sandboxes start blank until an agent sets them up.`}
       >
         {canEdit && onNewTask !== null ? (
-          <Button type="button" variant="outline" size="sm" onClick={onNewTask}>
-            Set up with an agent
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onNewTask}
+            >
+              Set up with an agent
+            </Button>
+            {os === "macos" && props.macTask !== null ? (
+              <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+                {macTaskDetail(props.macTask, false)}
+              </p>
+            ) : null}
+          </>
         ) : null}
       </SandboxSetupBoxNotice>
     );
@@ -460,6 +541,19 @@ function ScriptFooter(props: ScriptFooterProps) {
   );
 }
 
+function showMacSaveNote(
+  { platform, edit, stale }: ScriptFooterProps,
+  needsSecrets: boolean | undefined,
+) {
+  return (
+    platform.target.os === "macos" &&
+    !edit.stale &&
+    !edit.saveFailed &&
+    stale === null &&
+    needsSecrets !== undefined
+  );
+}
+
 function EditFooter(
   props: ScriptFooterProps & {
     readonly versionId: string;
@@ -479,13 +573,39 @@ function EditFooter(
       : undefined;
   return (
     <BoxFooter>
+      {showMacSaveNote(props, needsSecrets) ? (
+        <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
+          Saving is free. Setup time counts toward your booking.
+        </p>
+      ) : null}
       {edit.stale ? <SandboxSetupVersionBadge pill="changed" /> : null}
-      {edit.saveFailed ? <SandboxSetupError operation="save" /> : null}
+      {edit.saveFailed &&
+      !(props.platform.target.os === "macos" && edit.stale) ? (
+        <SandboxSetupError operation="save" />
+      ) : null}
       {version.isFetched && needsSecrets === undefined ? (
         <SandboxSetupReadFailed onRetry={() => version.refetch()} />
       ) : null}
       {props.stale}
       {props.failure}
+      {props.platform.target.os === "macos" &&
+      props.stale !== null &&
+      !edit.stale ? null : (
+        <EditActions edit={edit} needsSecrets={needsSecrets} />
+      )}
+    </BoxFooter>
+  );
+}
+
+function EditActions({
+  edit,
+  needsSecrets,
+}: {
+  readonly edit: SandboxSetupScriptEdit;
+  readonly needsSecrets: boolean | undefined;
+}) {
+  return (
+    <>
       {edit.stale ? (
         <Button type="button" variant="outline" size="sm" onClick={edit.reload}>
           Discard and reload
@@ -509,7 +629,7 @@ function EditFooter(
         Save
         {edit.saving ? <SandboxSetupWorking /> : null}
       </Button>
-    </BoxFooter>
+    </>
   );
 }
 

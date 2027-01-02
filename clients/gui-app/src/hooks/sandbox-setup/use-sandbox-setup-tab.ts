@@ -62,6 +62,7 @@ export interface SandboxSetupTabReads {
   readonly staleSince: Readonly<Record<SandboxSetupOs, number | null>>;
   /** The systems whose settings failed to load, with no answer to show. */
   readonly failedSystems: readonly SandboxSetupOs[];
+  readonly macLoading: boolean;
   /** The builds failed to load, with no list to show. */
   readonly buildsFailed: boolean;
   /** Reads what failed again; resolves once it has answered or failed. */
@@ -74,9 +75,7 @@ export interface SandboxSetupTab {
   readonly selectedOs: SandboxSetupOs;
   readonly selectOs: (os: SandboxSetupOs) => void;
   readonly history: SandboxSetupHistoryView;
-  readonly edits: Readonly<
-    Record<Exclude<SandboxSetupOs, "macos">, SandboxSetupScriptEdit>
-  >;
+  readonly edits: Readonly<Record<SandboxSetupOs, SandboxSetupScriptEdit>>;
   /** Some platform's script has text that is not saved. */
   readonly unsaved: boolean;
   readonly repositories: SandboxSetupRepositoriesEdit;
@@ -115,6 +114,7 @@ export function useSandboxSetupTab(
   const [selectedOs, setSelectedOs] = useState<SandboxSetupOs>("linux");
   const linuxEdit = useScriptEdit(environmentId, "linux", linux);
   const windowsEdit = useScriptEdit(environmentId, "windows", windows);
+  const macEdit = useScriptEdit(environmentId, "macos", macos);
   const platforms =
     environmentId === null
       ? []
@@ -155,7 +155,9 @@ export function useSandboxSetupTab(
   const buildsStale = useStaleSince(buildsRead, on);
   const macStale = useStaleSince(macRead, isSandboxSetupOn(macos));
   const readAgain = useReadSandboxSetupAgain(environmentId);
-  const unsaved = linuxEdit.draft !== null || windowsEdit.draft !== null;
+  const unsaved = [linuxEdit, windowsEdit, macEdit].some(
+    (edit) => edit.draft !== null,
+  );
   const unread =
     linux === undefined || windows === undefined || macos === undefined;
   // A repository write checks every approved base, including an image setup
@@ -188,14 +190,24 @@ export function useSandboxSetupTab(
         windows: oldest(windowsStale, buildsStale),
         macos: macStale,
       },
-      // Until an answer says setup is on, a failure may be a person's without
-      // it.
-      failedSystems: on
-        ? [
-            ...(neverLoaded(linuxRead) ? (["linux"] as const) : []),
-            ...(neverLoaded(windowsRead) ? (["windows"] as const) : []),
-          ]
-        : [],
+      macLoading:
+        macRead.isFetching && macos === undefined && !neverLoaded(macRead),
+      failedSystems: [
+        // A first failure while completely offline gives no evidence of
+        // setup support. Either settings response is enough, even with images off.
+        ...(neverLoaded(macRead) &&
+        (linuxRead.data?.setup !== undefined ||
+          windowsRead.data?.setup !== undefined)
+          ? (["macos"] as const)
+          : []),
+        // Only the two image reads depend on the setup switch.
+        ...(on
+          ? [
+              ...(neverLoaded(linuxRead) ? (["linux"] as const) : []),
+              ...(neverLoaded(windowsRead) ? (["windows"] as const) : []),
+            ]
+          : []),
+      ],
       buildsFailed: neverLoaded(buildsRead),
       readAgain,
     },
@@ -208,6 +220,7 @@ export function useSandboxSetupTab(
     edits: {
       linux: typedInto(linuxEdit, history.dropLink),
       windows: typedInto(windowsEdit, history.dropLink),
+      macos: typedInto(macEdit, history.dropLink),
     },
     unsaved,
     repositories,

@@ -282,6 +282,13 @@ describe("sandbox setup Settings boundary", () => {
     const waiting = await screen.findByRole("region", {
       name: "Waiting for you",
     });
+    const mac = await screen.findByRole("tab", {
+      name: "macOS",
+      selected: true,
+    });
+    expect(
+      waiting.compareDocumentPosition(mac) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     fireEvent.click(
       await within(waiting).findByRole("button", { name: "Review" }),
     );

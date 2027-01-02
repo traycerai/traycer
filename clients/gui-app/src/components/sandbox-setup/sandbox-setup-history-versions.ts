@@ -22,6 +22,7 @@ export interface SetupHistoryVersion {
   readonly savedBy: string | null;
   /** Newest first, or null while the builds are unread. */
   readonly builds: readonly SandboxSetupBuild[] | null;
+  readonly mac: boolean;
   readonly inUse: boolean;
   readonly building: boolean;
   /** Its newest build failed. */
@@ -74,11 +75,14 @@ function historyVersion(
   const { versionId } = version;
   const builds =
     platform.builds?.filter((build) => build.versionId === versionId) ?? null;
-  const inUse = settings.running?.versionId === versionId;
+  const mac = platform.target.os === "macos";
+  const inUse =
+    (mac ? settings.approved : settings.running)?.versionId === versionId;
   const built = builds?.find(({ state }) => state === "built") ?? null;
   return {
     ...version,
     builds,
+    mac,
     inUse,
     ...newestBuildStanding(platform, versionId, builds ?? []),
     goBackTo: settings.canEdit && !inUse ? built : null,

@@ -227,6 +227,7 @@ const mocks = vi.hoisted(() => ({
   }[],
   /** `false` while the list query has not answered. */
   listed: true,
+  bookings: undefined as SandboxListResponse["bookings"],
   /** The list read answered with an error. */
   listFailed: false,
   /** The signed-in user read; `null` runs the real read. */
@@ -331,7 +332,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       return mocks.binding === null
         ? {
             ...query,
-            data: mocks.listed ? { sandboxes: mocks.sandboxes } : undefined,
+            data: mocks.listed
+              ? { sandboxes: mocks.sandboxes, bookings: mocks.bookings }
+              : undefined,
+            isSuccess: mocks.listed && !mocks.listFailed,
             isError: mocks.listFailed,
             isFetching: false,
             refetch: vi.fn(),
@@ -369,7 +373,10 @@ vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: mocks.catalogue }),
+  useSandboxCatalogue: () => ({
+    data: mocks.catalogue ?? undefined,
+    isSuccess: mocks.catalogue !== null,
+  }),
 }));
 vi.mock(
   "@/hooks/sandbox-setup/use-sandbox-setup-reads",
@@ -630,7 +637,11 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
-import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
+import {
+  useSandboxesPageStore,
+  dismissMacSetupSheet,
+  sandboxSettingsRowAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 
 const SETTINGS_REF: TabRef = { kind: "settings", id: "settings" };
@@ -1009,6 +1020,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sandboxes = [];
     mocks.settingsItems = [];
     mocks.listed = true;
+    mocks.bookings = undefined;
     mocks.listFailed = false;
     host.sandboxUsage = null;
     mocks.authUser = null;
@@ -2818,6 +2830,62 @@ describe("<SandboxesSettingsPanel />", () => {
       shape: { os: "linux", cpus: 2, memoryMb: 4096, region: "us-east" },
     });
     useStagedSandboxStore.setState({ bySurface: {} });
+  });
+
+  it("passes an unpaid macOS sheet request from blank team Setup and returns to the same tab on cancel", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "me" },
+    });
+    mocks.configurations = [
+      { kind: "personal" },
+      {
+        kind: "team",
+        teamId: "team-acme",
+        teamName: "Acme",
+        environmentId: TEAM_ENV,
+      },
+    ];
+    mocks.catalogue = { ...CATALOGUE, termOffers: [] };
+    mocks.bookings = [];
+    mocks.setupDataByOs.set("macos", {
+      settings: { ...setupSettings, setup: { enabled: true, turnOnCount: 0 } },
+      builds: [],
+    });
+    host.environments = [
+      descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+    ];
+    await withSettingsTabSelected();
+    act(() =>
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: TEAM_ENV }),
+    );
+    renderPanel([]);
+    openTab("Setup");
+    const draft = useLandingDraftStore.getState().activeDraftId;
+    const button = await screen.findByRole("button", {
+      name: "Set up with an agent",
+    });
+    expect(
+      screen.getByText("You see the price before you book a Mac."),
+    ).toBeTruthy();
+    fireEvent.click(button);
+    const request = useSandboxesPageStore.getState().macSetupSheet;
+    expect(request).toEqual({
+      os: "macos",
+      payer: { kind: "team", id: "team-acme" },
+      environmentId: TEAM_ENV,
+      message: "Set up this environment.",
+      choice: { kind: "book" },
+    });
+    if (!request) throw new Error("Expected the sheet");
+    act(() => dismissMacSetupSheet(request));
+    expect(
+      screen.getByRole("tab", { name: "macOS", selected: true }),
+    ).toBeTruthy();
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(draft);
+    expect(mocks.close).not.toHaveBeenCalled();
   });
 
   it("opens an ordinary staged draft from Settings without setup origin", async () => {
@@ -4910,6 +4978,7 @@ describe("<SandboxesSettingsPanel />", () => {
         expect(settingsReads).toEqual([
           { environmentId: PERSONAL_ENV, os: "linux" },
           { environmentId: PERSONAL_ENV, os: "windows" },
+          { environmentId: PERSONAL_ENV, os: "macos" },
         ]);
       });
       expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
