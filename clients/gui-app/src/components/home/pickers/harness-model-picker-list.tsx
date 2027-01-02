@@ -1,3 +1,4 @@
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   Virtuoso,
   type FlatIndexLocationWithAlign,
@@ -85,6 +86,7 @@ export function HarnessModelPickerList(
     onRetryModels,
   } = props;
 
+  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const stateRow = ModelRowsState({
     catalogLoading,
     catalogError,
@@ -118,6 +120,20 @@ export function HarnessModelPickerList(
     );
   }
 
+  // Late size reports can leave the initial scroll at its estimate.
+  // A model takes 2.25rem (leading-5, py-1.5 and the outer py-0.5).
+  // Headings add 0.75rem of padding and an overline or a taller Hidden badge.
+  const heightEstimates = rows.map((row, index) => {
+    const previous = index > 0 ? rows.at(index - 1) : null;
+    if (providerGroupHeader(row, previous ?? null) === null) {
+      return 2.25 * uiFontSize;
+    }
+    const hidden =
+      row.providerGroupId !== null &&
+      hiddenModelProviders.has(row.providerGroupId);
+    return (2.25 + (hidden ? 1.75 : 1.625)) * uiFontSize;
+  });
+
   return (
     <Virtuoso<undefined>
       key={listKey}
@@ -127,7 +143,7 @@ export function HarnessModelPickerList(
       aria-label={modelListboxLabel(hasQuery)}
       className="h-full overscroll-contain"
       computeItemKey={(index) => rows.at(index)?.id ?? index}
-      defaultItemHeight={44}
+      heightEstimates={heightEstimates}
       increaseViewportBy={120}
       initialItemCount={Math.min(rows.length, 12)}
       // A centering request hides the list until scrolling settles, even at the top.

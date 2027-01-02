@@ -144,27 +144,82 @@ for (const count of [4, 100]) {
   });
 }
 
-for (const [count, index] of [
-  [12, 7],
-  [100, 84],
+// Virtuoso reveals the list when the initial scroll can no longer be
+// corrected. Hold just the row reports until then, however long the frames take.
+function holdRowMeasurements(): () => number {
+  const pending: Array<() => void> = [];
+  let holding = true;
+  const Native = window.ResizeObserver;
+  window.ResizeObserver = class extends Native {
+    constructor(callback: ResizeObserverCallback) {
+      super((entries, observer) => {
+        const rows = entries.some(
+          ({ target }) =>
+            target instanceof HTMLElement &&
+            target.dataset.testid === "virtuoso-item-list" &&
+            target.children.length > 1,
+        );
+        if (holding && rows) pending.push(() => callback(entries, observer));
+        else callback(entries, observer);
+      });
+    }
+  };
+  return () => {
+    holding = false;
+    for (const deliver of pending) deliver();
+    return pending.length;
+  };
+}
+
+for (const [count, index, scenario] of [
+  [12, 7, "normal"],
+  [100, 84, "normal"],
+  [12, 7, "late"],
+  [100, 84, "late"],
+  [100, 84, "grouped"],
 ] as const) {
-  test(`an overflowing list of ${String(count)} models opens centered on the selected row`, async ({
+  const delay = scenario === "normal" ? "" : " with late measurements";
+  const headings = scenario === "grouped" ? " and provider headings" : "";
+  test(`an overflowing list of ${String(count)} models opens centered on the selected row${delay}${headings}`, async ({
     page,
   }) => {
+    const groups = scenario === "grouped" ? "&grouped" : "";
     await page.goto(
-      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=${String(index)}`,
+      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=${String(index)}${groups}`,
     );
+    // At 95% zoom the smaller viewport can hide a bad heading estimate.
+    // Measure this case at full size from the first frame.
+    if (scenario === "grouped") {
+      await page.addStyleTag({
+        content:
+          '[data-slot="popover-content"] { animation: none !important; }',
+      });
+    }
+    const held =
+      scenario === "normal"
+        ? null
+        : await page.evaluateHandle(holdRowMeasurements);
     await page.getByRole("button", { name: /Test Model/ }).click();
     const selected = page.getByRole("option", { selected: true });
     await expect(selected).toBeVisible();
-    const distance = await selected.evaluate((row) => {
+    if (held)
+      expect(await held.evaluate((release) => release())).toBeGreaterThan(0);
+    const distance = await selected.evaluate((option, grouped) => {
+      // Virtuoso centers the whole row, including the provider heading.
+      const row = grouped ? option.closest("[data-index]") : option;
+      if (!row) throw new Error("Expected a model row");
       const list = row.closest('[role="listbox"]');
       if (!list) throw new Error("Expected a model list");
       const box = list.getBoundingClientRect();
       const item = row.getBoundingClientRect();
       return Math.abs(item.top + item.height / 2 - box.top - box.height / 2);
-    });
+    }, scenario === "grouped");
     expect(distance).toBeLessThan(10);
+    if (scenario === "grouped") {
+      await expect(
+        page.getByText("Provider 28", { exact: true }),
+      ).toBeVisible();
+    }
   });
 }
 
