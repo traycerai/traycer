@@ -12,6 +12,7 @@ import type {
   DockRowHotspot,
 } from "@/components/chat/chat-lower-dock";
 import { useChatQueueChip } from "@/components/chat/use-chat-queue-chip";
+import { useOpenQueueOnSend } from "@/components/chat/use-open-queue-on-send";
 import { dockMemberFolded } from "@/components/chat/chat-dock-fold";
 import type {
   ChatDockCompactChipModel,
@@ -169,8 +170,8 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   );
   // Which pill this CHAT has open, remembered outside the React tree: a
   // same-pane chat switch is a full remount, and losing the open panel to one
-  // is not what "I opened Files changed in this conversation" means. Nothing
-  // ever opens on its own - a chat with no entry has no panel attached.
+  // is not what "I opened Files changed in this conversation" means. Only
+  // the Message queue opens by itself (`useOpenQueueOnSend`).
   const chatKey = chatDockKey(input.epicId, input.chatId);
   const storedOpenSection = useChatDockOpenSection(chatKey);
   const toggleOpenSection = useChatDockOpenStore(
@@ -235,6 +236,12 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hotspotRef: queueHotspot.ref,
   });
   const queueChip = queueFolded ? queueChipModel : null;
+  useOpenQueueOnSend({
+    epicId: input.epicId,
+    chatId: input.chatId,
+    items: input.queue.items,
+    folded: queueFolded,
+  });
   // The chat's workers at work, in a turn or in the background: the number a
   // bot's Workers segment shows too, and the one `ActiveAgentsPanel`'s header
   // says. The chat itself is not one of its workers.
