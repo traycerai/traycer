@@ -54,6 +54,7 @@ import {
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
 import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
+import { FIRST_HAND_OVER_DELAY_MS } from "@/lib/voice/call";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
 import {
@@ -1135,9 +1136,11 @@ export async function dial(target: CallTarget): Promise<void> {
   await settle();
 }
 
+/** Dials, and waits until the voice can be handed a text. */
 export async function dialLive(target: CallTarget): Promise<void> {
   await dial(target);
   expect(useVoiceSessionStore.getState().phase).toBe("live");
+  await advance(FIRST_HAND_OVER_DELAY_MS);
 }
 
 /** {@link dialLive}, on a session that expires `ms` from now. */
@@ -1145,7 +1148,7 @@ export async function dialLiveExpiringIn(
   target: CallTarget,
   ms: number,
 ): Promise<void> {
-  nextSessionExpiresIn(ms);
+  nextSessionExpiresIn(FIRST_HAND_OVER_DELAY_MS + ms);
   await dialLive(target);
 }
 
@@ -1287,7 +1290,7 @@ function callReaches(
 
 /**
  * The engine's session closes with time left, so the call moves to a new one.
- * Resolves once that one is live, or once the call is over.
+ * Resolves once that one can be handed a text, or once the call is over.
  */
 export async function renew(): Promise<void> {
   const generation = useVoiceSessionStore.getState().engineGeneration;
@@ -1300,6 +1303,7 @@ export async function renew(): Promise<void> {
     events().onClosed("vendor");
     await settled;
   });
+  await advance(FIRST_HAND_OVER_DELAY_MS);
 }
 
 export function phase(): string {
