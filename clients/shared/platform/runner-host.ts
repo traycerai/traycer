@@ -58,6 +58,10 @@ import type {
   RetainedStepUpVerifyFetchResult,
 } from "../auth/devices-sessions-fetcher";
 import type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "../auth/update-user-email";
+import type {
   LinkLoginStatusFetchResult,
   MintLinkLoginCodeFetchResult,
   RespondLinkLoginFetchResult,
@@ -438,6 +442,16 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     familyId: string,
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
+
+  /**
+   * Changes the account's email. Takes the normal session bearer and attaches
+   * the retained step-up credential on request, as `revokeUserSession` does.
+   */
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult>;
 
   /**
    * Revokes all other sessions and broadcasts host/session invalidation. This

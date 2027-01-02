@@ -190,6 +190,10 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "@traycer-clients/shared/auth/update-user-email";
 import {
   linkLoginStatusViaHttp,
   mintLinkLoginCodeViaHttp,
@@ -486,6 +490,11 @@ export interface DesktopPreloadBridge {
     familyId: string,
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
   claimWhatsNew(
     bearerToken: string,
@@ -1469,6 +1478,18 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.revokeUserSession(
       bearerToken,
       familyId,
+      useStepUpCredential,
+    );
+  }
+
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult> {
+    return this.bridge.updateUserEmail(
+      bearerToken,
+      change,
       useStepUpCredential,
     );
   }

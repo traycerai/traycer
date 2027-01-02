@@ -181,6 +181,11 @@ import {
   type StepUpChallengeFetchResult,
 } from "../../auth/devices-sessions-fetcher";
 import {
+  updateUserEmailViaHttp,
+  type UpdateUserEmailFetchResult,
+  type UserEmailChange,
+} from "../../auth/update-user-email";
+import {
   linkLoginStatusViaHttp,
   mintLinkLoginCodeViaHttp,
   respondLinkLoginViaHttp,
@@ -587,6 +592,25 @@ export class MockRunnerHost implements IRunnerHost {
     // step-up-required verdict on a retained credential means the server just
     // rejected it, so holding it would make the next revoke re-send a
     // credential known to be dead and re-prompt in a loop.
+    if (result.kind === "step-up-required" && useStepUpCredential) {
+      this.retainedStepUpCredential = null;
+    }
+    return result;
+  }
+
+  async updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult> {
+    const stepUpToken = useStepUpCredential
+      ? this.activeRetainedStepUpToken()
+      : null;
+    const result = await updateUserEmailViaHttp(
+      this.authnBaseUrl,
+      stepUpToken ?? bearerToken,
+      change,
+    );
     if (result.kind === "step-up-required" && useStepUpCredential) {
       this.retainedStepUpCredential = null;
     }

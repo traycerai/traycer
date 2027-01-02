@@ -79,6 +79,7 @@ import {
   toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { updateUserEmailViaHttp } from "@traycer-clients/shared/auth/update-user-email";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
 import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
@@ -138,6 +139,7 @@ import {
   assertNullableString,
   assertString,
   parseMintHostCredentialRequest,
+  parseUserEmailChange,
   parseRequiredId,
   parseSandboxAutomationEnvironmentId,
   parseSandboxAutomationOpenTarget,
@@ -1725,6 +1727,32 @@ export function registerAuthIpc(
         bridge.options.authnBaseUrl,
         stepUpToken ?? bearerToken,
         familyId,
+      );
+      if (result.kind === "step-up-required" && useStepUpCredential) {
+        retainedStepUpCredential = null;
+      }
+      return result;
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.updateUserEmail,
+    async (
+      _event,
+      bearerToken: unknown,
+      change: unknown,
+      useStepUpCredential: unknown,
+    ) => {
+      assertString(bearerToken, "updateUserEmail.bearerToken");
+      assertBoolean(useStepUpCredential, "updateUserEmail.useStepUpCredential");
+      const parsed = parseUserEmailChange(change);
+      const stepUpToken = useStepUpCredential
+        ? activeRetainedStepUpToken(Date.now())
+        : null;
+      const result = await updateUserEmailViaHttp(
+        bridge.options.authnBaseUrl,
+        stepUpToken ?? bearerToken,
+        parsed,
       );
       if (result.kind === "step-up-required" && useStepUpCredential) {
         retainedStepUpCredential = null;

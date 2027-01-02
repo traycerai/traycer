@@ -107,6 +107,10 @@ export type {
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+export type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "@traycer-clients/shared/auth/update-user-email";
 export type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
 export type {
   UpdateHostVersionPolicyFetchResult,

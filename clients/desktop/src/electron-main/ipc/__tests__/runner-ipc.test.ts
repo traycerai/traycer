@@ -1032,6 +1032,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.replaceEnvironmentApiKey,
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
+          RunnerHostInvoke.updateUserEmail,
           RunnerHostInvoke.revokeAllSessions,
           RunnerHostInvoke.claimWhatsNew,
           RunnerHostInvoke.mintHostCredential,
@@ -6296,6 +6297,292 @@ exit 1
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
+  });
+
+  describe("a retained step-up credential and the other handlers", () => {
+    const CHANGE = { email: "ada@example.com", code: "123456" };
+
+    /**
+     * A bridge with a verified session for `user-jwt` that holds a step-up
+     * credential. `bearers` lists the bearers sent since, by `fetch` or to a
+     * mocked control-plane call, and `answer` is what the next fetches get.
+     */
+    async function installHoldingStepUp() {
+      const network = { answer: (): Response => jsonResponse(200, {}) };
+      const fetchMock = vi.fn<typeof fetch>((input) =>
+        Promise.resolve(
+          input.toString().endsWith("/api/v3/user/step-up/verify")
+            ? jsonResponse(200, {
+                access_token: "step-up-secret",
+                token_type: "Bearer",
+                expires_in: 900,
+              })
+            : network.answer(),
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const mod = await import("../register-runner-ipc");
+      const bridge = new mod.RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+      bridge.install();
+      bridge.authSession.setVerified(
+        {
+          status: "signed-in",
+          token: "user-jwt",
+          profile: {
+            userId: "account-step-up",
+            userName: "Ada",
+            email: "ada@example.com",
+          },
+          credentialVersion: 0,
+        },
+        bridge.authSession.beginSet(),
+      );
+      const invoke = async (
+        channel: string,
+        ...args: unknown[]
+      ): Promise<unknown> => {
+        const handler = ipcMainState.handlers.get(channel);
+        if (handler === undefined)
+          throw new Error(`${channel} handler missing`);
+        return handler(bareEvent(), ...args);
+      };
+      await expect(
+        invoke(RunnerHostInvoke.verifyStepUpChallenge, "user-jwt", "123456"),
+      ).resolves.toMatchObject({ kind: "ok" });
+      fetchMock.mockClear();
+      const bearers = (): Array<string | null> => [
+        ...fetchMock.mock.calls.map(
+          ([, init]) =>
+            new Headers(init?.headers)
+              .get("Authorization")
+              ?.replace("Bearer ", "") ?? null,
+        ),
+        ...[
+          listSandboxesViaHttpMock,
+          fetchSandboxCostsViaHttpMock,
+          fetchSandboxCostViaHttpMock,
+          fetchSandboxViaHttpMock,
+          fetchSandboxCatalogueViaHttpMock,
+          fetchTraycerModelsViaHttpMock,
+          createSandboxViaHttpMock,
+          destroySandboxViaHttpMock,
+          patchSandboxViaHttpMock,
+          keepSandboxViaHttpMock,
+          runSandboxVerbViaHttpMock,
+          cancelSandboxWakeViaHttpMock,
+          getSandboxAutomationViaHttpMock,
+          openSandboxAutomationViaHttpMock,
+          fetchSandboxGrantsViaHttpMock,
+          fetchTeamEnvironmentViaHttpMock,
+        ].flatMap((mock: Mock) => mock.mock.calls.map((call) => call[1])),
+      ];
+      return { bridge, invoke, fetchMock, network, bearers };
+    }
+
+    it.each([
+      { useStepUpCredential: true, bearer: "step-up-secret" },
+      { useStepUpCredential: false, bearer: "user-jwt" },
+    ])(
+      "changes the email with $bearer when asked for the credential: $useStepUpCredential",
+      async ({ useStepUpCredential, bearer }) => {
+        const { bridge, invoke, bearers } = await installHoldingStepUp();
+
+        await invoke(
+          RunnerHostInvoke.updateUserEmail,
+          "user-jwt",
+          CHANGE,
+          useStepUpCredential,
+        );
+
+        expect(bearers()).toEqual([bearer]);
+        bridge.dispose();
+      },
+    );
+
+    it("drops a credential the server answers step_up_required to", async () => {
+      const { bridge, invoke, network, bearers } = await installHoldingStepUp();
+      network.answer = () => jsonResponse(401, { reason: "step_up_required" });
+
+      await invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", CHANGE, true);
+      await invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", CHANGE, true);
+
+      expect(bearers()).toEqual(["step-up-secret", "user-jwt"]);
+      bridge.dispose();
+    });
+
+    it.each([
+      { label: "without a code", change: { email: "ada@example.com" } },
+      { label: "that is null", change: null },
+    ])(
+      "refuses an email change $label before any request",
+      async ({ change }) => {
+        const { bridge, invoke, fetchMock } = await installHoldingStepUp();
+
+        await expect(
+          invoke(RunnerHostInvoke.updateUserEmail, "user-jwt", change, true),
+        ).resolves.toMatchObject(INVOKE_FAILURE);
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        bridge.dispose();
+      },
+    );
+
+    const approval = { os: "linux", turnOnCount: 1, approvalNumber: 1 };
+    const policy = { updatePolicy: "manual" };
+    // Every other handler that takes the caller's bearer first, with its other
+    // arguments.
+    const calls: ReadonlyArray<readonly [string, readonly unknown[]]> = [
+      [RunnerHostInvoke.validateAuthTokenIdentity, ["validation-1"]],
+      [RunnerHostInvoke.listRegisteredHosts, [undefined]],
+      [RunnerHostInvoke.updateHostVersionPolicy, ["host-1", policy]],
+      [RunnerHostInvoke.deregisterHostFromAccount, ["host-1"]],
+      [RunnerHostInvoke.releaseTeamComputer, ["host-1", "env-1"]],
+      [RunnerHostInvoke.listTeamComputers, ["env-1"]],
+      [RunnerHostInvoke.mintTeamComputerInstallToken, ["env-1"]],
+      [RunnerHostInvoke.readHostOwnership, ["host-1"]],
+      [RunnerHostInvoke.listUserSessions, []],
+      [RunnerHostInvoke.revokeUserSession, ["family-1", false]],
+      [RunnerHostInvoke.updateUserEmail, [CHANGE, false]],
+      [RunnerHostInvoke.claimWhatsNew, ["2.0"]],
+      [
+        RunnerHostInvoke.mintHostCredential,
+        [{ hostId: "host-1", hostLabel: "Mac", platform: null }],
+      ],
+      [RunnerHostInvoke.requestStepUpChallenge, []],
+      [RunnerHostInvoke.verifyStepUpChallenge, ["123456"]],
+      [RunnerHostInvoke.listSandboxSetupBuilds, ["env-1"]],
+      [RunnerHostInvoke.readSandboxSetupBuildLog, ["env-1", "build-1", null]],
+      [RunnerHostInvoke.rebuildSandboxSetup, ["env-1", approval]],
+      [RunnerHostInvoke.cancelSandboxSetupBuild, ["env-1", approval]],
+      [RunnerHostInvoke.useSandboxSetupBuild, ["env-1", "build-1", 1]],
+      [RunnerHostInvoke.listSandboxes, ["sandbox-page:user-action"]],
+      [RunnerHostInvoke.listEnvironments, []],
+      [RunnerHostInvoke.saveAutoPolicy, ["{}"]],
+      [
+        RunnerHostInvoke.attachTaskEnvironment,
+        [{ taskId: "task-1", environmentId: "env-1" }],
+      ],
+      [
+        RunnerHostInvoke.botConnectorSettings,
+        [
+          {
+            op: "bindings.list",
+            bot: {
+              taskId: "task-1",
+              botOwnerKey: "owner-1",
+              botChatId: "chat-1",
+            },
+          },
+        ],
+      ],
+      [RunnerHostInvoke.taskMove, [{ op: "get", body: { taskId: "task-1" } }]],
+      [RunnerHostInvoke.skillsRequest, ["list", {}]],
+      [RunnerHostInvoke.a2aReviewRequest, ["list", {}]],
+      [RunnerHostInvoke.getSandboxCosts, [null]],
+      [RunnerHostInvoke.getSandboxCost, ["sbx_1", null]],
+      [RunnerHostInvoke.getSandbox, ["sbx_1"]],
+      [RunnerHostInvoke.getSandboxCatalogue, []],
+      [RunnerHostInvoke.getTraycerModels, []],
+      [RunnerHostInvoke.getVoiceAvailability, []],
+      [
+        RunnerHostInvoke.mintVoiceSession,
+        [{ offerSdp: "v=0", input: "hello" }],
+      ],
+      [
+        RunnerHostInvoke.answerVoiceCard,
+        [
+          "voice-1",
+          {
+            card: {
+              kind: "approval",
+              title: null,
+              fields: [],
+              summary: null,
+              candidate: null,
+            },
+            said: "yes",
+          },
+        ],
+      ],
+      [RunnerHostInvoke.endVoiceSession, ["voice-1"]],
+      [
+        RunnerHostInvoke.createSandbox,
+        [
+          {
+            os: "linux",
+            cpus: 2,
+            memoryMb: 4096,
+            diskMb: null,
+            region: null,
+            displayName: "build-box",
+            idleMinutes: null,
+            burst: false,
+            createdByHostId: null,
+            createdByAgentId: null,
+            environmentId: null,
+            destroyAfterRestingMinutes: null,
+            createdByTaskId: null,
+            clientRequestId: null,
+          },
+        ],
+      ],
+      [RunnerHostInvoke.destroySandbox, ["sbx_1", true]],
+      [
+        RunnerHostInvoke.patchSandbox,
+        [
+          "sbx_1",
+          {
+            displayName: null,
+            idleMinutes: null,
+            destroyAfterRestingMinutes: null,
+          },
+        ],
+      ],
+      [RunnerHostInvoke.updateSandboxVersionPolicy, ["sbx_1", policy]],
+      [RunnerHostInvoke.keepSandbox, ["sbx_1"]],
+      [RunnerHostInvoke.runSandboxVerb, ["sbx_1", "resume", null, 60_000]],
+      [
+        RunnerHostInvoke.cancelSandboxWake,
+        ["sbx_1", "6f1c2b4e-8a3d-4c55-9b7e-2d1f0a9c8e71"],
+      ],
+      [RunnerHostInvoke.getSandboxAutomation, [null]],
+      [RunnerHostInvoke.openSandboxAutomation, [null]],
+      [RunnerHostInvoke.getSandboxGrants, ["env-1", "host-1"]],
+      [RunnerHostInvoke.getTeamEnvironment, ["team-1"]],
+      [
+        RunnerHostInvoke.replaceEnvironmentApiKey,
+        [
+          {
+            environmentId: "env-1",
+            profileId: "profile-1",
+            harnessId: "claude",
+            key: "test-key",
+          },
+        ],
+      ],
+      [RunnerHostInvoke.getEnvironmentProviders, ["env-1"]],
+    ];
+
+    it.each(calls)(
+      "sends %s with the caller's bearer",
+      async (channel, args) => {
+        const { bridge, invoke, bearers } = await installHoldingStepUp();
+
+        await invoke(channel, "user-jwt", ...args);
+
+        expect(new Set(bearers())).toEqual(new Set(["user-jwt"]));
+        bridge.dispose();
+      },
+    );
   });
 
   it("awaits a terminal quit decision and defaults malformed payloads to userCancelled", async () => {

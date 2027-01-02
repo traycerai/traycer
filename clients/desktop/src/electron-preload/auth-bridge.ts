@@ -43,6 +43,8 @@ import type {
   WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
@@ -176,6 +178,11 @@ export interface AuthBridgeSurface {
     familyId: string,
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
   claimWhatsNew(
     bearerToken: string,
@@ -398,6 +405,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         familyId,
         useStepUpCredential,
       ) as Promise<RevokeUserSessionFetchResult>,
+
+    updateUserEmail: (bearerToken, change, useStepUpCredential) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.updateUserEmail,
+        bearerToken,
+        change,
+        useStepUpCredential,
+      ) as Promise<UpdateUserEmailFetchResult>,
 
     revokeAllSessions: (bearerToken) =>
       invokeRunnerHost(
