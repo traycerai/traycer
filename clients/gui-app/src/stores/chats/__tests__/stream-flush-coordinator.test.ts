@@ -807,4 +807,40 @@ describe("stream flush coordinator", () => {
     fake.fireFrame();
     expect(store.flushCount()).toBe(3);
   });
+
+  it("does not hold a chat opened after the last one closed to that one's rest", () => {
+    const fake = createFakeTimers();
+    const coordinator = createStreamFlushCoordinator(fake.timers);
+    const closed = registerFakeStore(coordinator);
+    closed.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(900);
+    closed.unregister();
+    const opened = registerFakeStore(coordinator);
+    opened.bufferDelta();
+    fake.fireFrame();
+    opened.bufferDelta();
+
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+
+    expect(fake.frameCount()).toBe(1);
+  });
+
+  it("does not hold a new chat to a drawing that ends after the last one closed", () => {
+    const fake = createFakeTimers();
+    const coordinator = createStreamFlushCoordinator(fake.timers);
+    const closed = registerFakeStore(coordinator);
+    closed.bufferDelta();
+    fake.fireFrame();
+    closed.unregister();
+    const opened = registerFakeStore(coordinator);
+    fake.drawFor(900);
+    opened.bufferDelta();
+    fake.fireFrame();
+    opened.bufferDelta();
+
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+
+    expect(fake.frameCount()).toBe(1);
+  });
 });
