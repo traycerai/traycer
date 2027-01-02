@@ -95,7 +95,7 @@ export async function spend(
     };
   }
   const totals = await read();
-  const { remaining, overshoot, human } = formatSpend(totals);
+  const { remaining, overshoot, human } = formatSpend(totals, "spend");
   return {
     data: { environmentId, totals, remaining, overshoot },
     human: label + " · " + human,

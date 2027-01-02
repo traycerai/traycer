@@ -56,7 +56,7 @@ function previewError(
     case "authorityUnavailable":
       return unavailable();
     case "spendLimit": {
-      const totals = formatSpend(result.totals).human;
+      const totals = formatSpend(result.totals, "refusal").human;
       return cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
         message:

@@ -1754,6 +1754,21 @@ describe("environment spend and limit", () => {
     );
     expect(result.data).toMatchObject({ remaining: "0", overshoot: "1" });
   });
+  it("shows the revision needed to set the first limit", async () => {
+    const uncapped = { ...totals, limit: null };
+    respondWith(uncapped);
+    const result = await buildEnvironmentCommand({
+      kind: "spend",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toContain("500 credits used · no limit · revision 12");
+    expect(result.data).toEqual({
+      environmentId: PRODUCTION_ID,
+      totals: uncapped,
+      remaining: null,
+      overshoot: "0",
+    });
+  });
   it("prints the UTC spend totals from the environment spend command", async () => {
     respondWith(totals);
 
@@ -1764,7 +1779,7 @@ describe("environment spend and limit", () => {
 
     expect(result.human).toBe(
       "Acme / Production · January 2027 UTC\n" +
-        "500 of 500 credits used · 0 left\n" +
+        "500 of 500 credits used · 0 left · revision 12\n" +
         "Sandboxes 370 · Models 106 · Storage 24",
     );
     expect(result.data).toMatchObject({
