@@ -961,6 +961,83 @@ export function createChatRecordTable(
    * ordering rules are untouched and the union happens at publish.
    */
   const pendingCreations = new Map<string, RetainedChatCreation>();
+  // A successful local create states the registry home even if a stream
+  // row beats the receipt. Keep that fact separate from the held row: its
+  // null still requests a complete list and admits an explicit document home.
+  const registryCreations = new Map<
+    string,
+    {
+      readonly viewer: string;
+      readonly chatId: string;
+      readonly hostId: string;
+      owner: string | null;
+    }
+  >();
+
+  // A team host files its own row under the environment. Bind that
+  // owner once. A newly minted chat has epoch zero until moved.
+  function isCreatedCopy(
+    row: ChatProjection,
+    hostId: string,
+    owner: string | null,
+  ): boolean {
+    if (
+      !row.ownedByViewer ||
+      row.pendingMove ||
+      row.docResident !== null ||
+      row.hostId !== hostId ||
+      row.userId === null ||
+      (owner !== null && owner !== row.userId)
+    )
+      return false;
+    const held = table.retainedRow(
+      chatRefKey({
+        ownerUserId: row.userId,
+        originHostId: hostId,
+        chatId: row.id,
+      }),
+    );
+    return held?.origin === "own" && held.ownerEpoch === 0;
+  }
+
+  function projectCreationHomes(
+    records: ChatsSlice,
+    viewer: string | null,
+  ): ChatsSlice {
+    if (registryCreations.size === 0) return records;
+    let byId: Record<string, ChatProjection> | undefined;
+    for (const [key, creation] of registryCreations) {
+      const { chatId, hostId, owner } = creation;
+      const row = Object.hasOwn(records.byId, chatId)
+        ? records.byId[chatId]
+        : undefined;
+      // Cloud publication can retire the stand-in before the host
+      // speaks. Conversely a late receipt keeps a shadowed stand-in
+      // through an omitting list. Neither event retracts the creation.
+      if (
+        viewer === creation.viewer &&
+        row === undefined &&
+        (owner === null ||
+          pendingCreations.has(
+            chatRefKey({ ownerUserId: viewer, originHostId: hostId, chatId }),
+          ))
+      )
+        continue;
+      if (
+        viewer !== creation.viewer ||
+        !row ||
+        !isCreatedCopy(row, hostId, owner)
+      ) {
+        registryCreations.delete(key);
+        continue;
+      }
+      creation.owner = row.userId;
+      byId ??= { ...records.byId };
+      byId[chatId] = { ...row, docResident: false };
+    }
+    return byId === undefined ? records : { ...records, byId };
+  }
+
   const provisional = createProvisionalRecordRows<
     ChatProjection,
     string | null
@@ -1201,6 +1278,9 @@ export function createChatRecordTable(
    */
   const dropPendingCreationsForChat = (chatId: string): boolean => {
     let dropped = false;
+    for (const [key, creation] of registryCreations) {
+      if (creation.chatId === chatId) dropped = registryCreations.delete(key);
+    }
     for (const [key, retained] of pendingCreations) {
       if (retained.pending.chatId !== chatId) continue;
       pendingCreations.delete(key);
@@ -1305,14 +1385,17 @@ export function createChatRecordTable(
        * its pending stand-in.
        */
       buildSlice: (visibleRows, currentUserId) => {
-        const records = chatRecordsSlice(
-          latestCopies(visibleRows).map((row) =>
-            pendingExternalConfirmation.has(chatRefKey(row))
-              ? { ...row, external: undefined }
-              : row,
+        const records = projectCreationHomes(
+          chatRecordsSlice(
+            latestCopies(visibleRows).map((row) =>
+              pendingExternalConfirmation.has(chatRefKey(row))
+                ? { ...row, external: undefined }
+                : row,
+            ),
+            currentUserId,
+            answeredForViewer,
           ),
           currentUserId,
-          answeredForViewer,
         );
         const withPending = unionPendingChatCreations(
           records,
@@ -1370,6 +1453,7 @@ export function createChatRecordTable(
   function observeViewer(): void {
     const viewer = getCurrentUserId();
     if (viewer === publishedForViewer) return;
+    registryCreations.clear();
     pendingExternalConfirmation.clear();
     table.mapRetainedRows((row) =>
       row.revision === NO_CHAT_CONTENT_REVISION
@@ -1551,23 +1635,22 @@ export function createChatRecordTable(
     };
   }
 
-  /** Holds `retained` unless a gate refuses it or its key is already held. */
-  function retainCreation(retained: RetainedChatCreation): boolean {
-    const { pending, ownerUserId } = retained;
-    // A chat this session has already seen retracted cannot be created back
-    // into view - the same absorbing rule the record paths apply.
-    if (
-      isRetractedOnHost(
+  function canRegisterCreation(pending: PendingChatCreation): boolean {
+    // A delayed receipt cannot revive a deleted or retracted copy.
+    return (
+      !isRetractedOnHost(
         table.retractionsInForce(),
         pending.chatId,
         pending.hostId,
-      )
-    )
-      return false;
-    if (
-      confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
-    )
-      return false;
+      ) &&
+      !confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
+    );
+  }
+
+  /** Holds a stand-in unless its key is already held. */
+  function retainCreation(retained: RetainedChatCreation): boolean {
+    const { pending, ownerUserId } = retained;
+    if (pending.draftReceiptOnly || !canRegisterCreation(pending)) return false;
     // NOT gated on whether a served row for this chat is already held. It can
     // be - the owning host pushes its record the moment it commits, so a
     // delta can beat the create's own answer - and retaining anyway is
@@ -1741,6 +1824,9 @@ export function createChatRecordTable(
         hostChatKey(mutation.originHostId, mutation.chatId),
       );
       confirmedDeletedChatIds.add(mutation.chatId);
+      registryCreations.delete(
+        hostChatKey(mutation.originHostId, mutation.chatId),
+      );
       // By `(chatId, host)` rather than by `key`: the removal is filed under the
       // row's owner, and a stand-in for an environment-owned chat is filed
       // under the viewer who created it (see `expirePendingCreationForRecord`).
@@ -1759,6 +1845,7 @@ export function createChatRecordTable(
         table.applyTogether(() => {
           for (const row of ended) {
             const key = chatRefKey(row);
+            registryCreations.delete(hostChatKey(row.originHostId, row.chatId));
             pendingExternalConfirmation.delete(key);
             table.removeRow(key);
           }
@@ -1801,6 +1888,9 @@ export function createChatRecordTable(
             // ends only the copy on the host it left.
             () => {
               pendingExternalConfirmation.delete(key);
+              registryCreations.delete(
+                hostChatKey(delta.originHostId, delta.chatId),
+              );
               const droppedProvisional =
                 delta.reason === "moved"
                   ? dropProvisionalOnHost(delta.chatId, delta.originHostId)
@@ -1885,7 +1975,10 @@ export function createChatRecordTable(
       // authorized as user A under user B - visible to B, and unretirable by
       // A's real record when it arrives under its actual owner.
       if (pending.ownerUserId === null) return null;
-      if (
+      observeViewer();
+      if (pending.draftReceiptOnly) {
+        if (!canRegisterCreation(pending)) return null;
+      } else if (
         !retainCreation({
           pending,
           ownerUserId: pending.ownerUserId,
@@ -1893,6 +1986,15 @@ export function createChatRecordTable(
         })
       ) {
         return null;
+      }
+      if (pending.confirmedHere && pending.ownerUserId === getCurrentUserId()) {
+        const { hostId, chatId } = pending;
+        registryCreations.set(hostChatKey(hostId, chatId), {
+          viewer: pending.ownerUserId,
+          hostId,
+          chatId,
+          owner: null,
+        });
       }
       return published(table.republish());
     },

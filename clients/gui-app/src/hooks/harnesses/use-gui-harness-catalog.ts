@@ -77,7 +77,7 @@ import {
 // it; every other surface is `"cached-only"` and warms exactly the harness it
 // is about via its own targeted query on the shared cache slot.
 //
-// Models therefore refresh in exactly three places:
+// Models therefore refresh in exactly four places:
 //   - intent edges, each refreshing ONLY its one harness's slot and only
 //     when `harnessCatalogEntryNeedsRefresh` says it is due - never loaded,
 //     errored, empty, or older than `HARNESS_CATALOG_REFRESH_AFTER_MS`: the
@@ -94,7 +94,12 @@ import {
 //     `invalidateQueries` beats `staleTime: Infinity` and re-fetches every
 //     ACTIVE query (on a non-default host that is the picker's own targeted
 //     queries; a cached-only entry re-pulls when next browsed, since
-//     invalidation survives `staleTime: Infinity` at that enabled-mount edge).
+//     invalidation survives `staleTime: Infinity` at that enabled-mount edge);
+//   - the composer's read that names what Claude's `default` runs. It states
+//     what the next run uses, which a settings file can change at any time, so
+//     it passes `rereadsWhenDue` and is read again when its chat, folder,
+//     account or computer comes back after `HARNESS_CATALOG_REFRESH_AFTER_MS`.
+//     It asks for one harness, whose list keeps no server running.
 //
 // Matching that refresh threshold to the host's 15-min idle timeout is what
 // keeps the two clocks from fighting: a picker opened inside the window reuses
@@ -469,6 +474,8 @@ export function useGuiHarnessModelsQueryForClient(
   activity: QueryActivityOptions & {
     readonly profileId: string | null;
     readonly line?: OpencodeLine | null;
+    /** Only for the name of Claude's `default`; cache-only without it. */
+    readonly rereadsWhenDue?: boolean;
   },
 ): SingleHostQueryResult<ListGuiAgentModelsResponse> {
   const chatLine = useChatOpencodeLine();
@@ -499,8 +506,11 @@ export function useGuiHarnessModelsQueryForClient(
       // Cache-only (see the module header). This observer's `enabled` tracks
       // surface activity, so a finite staleTime would refetch - and respawn a
       // reaped server - every time the user merely switched back to a composer
-      // with an aged cache.
-      staleTime: Infinity,
+      // with an aged cache. Claude keeps no such server, so the read that names
+      // its `default` may (`rereadsWhenDue`).
+      staleTime: activity.rereadsWhenDue
+        ? HARNESS_CATALOG_REFRESH_AFTER_MS
+        : Infinity,
       // Going inactive (for example while the host is temporarily unavailable)
       // must only detach the observer, not discard the last verified catalog.
       // A successful later listModels response replaces this cache entry and

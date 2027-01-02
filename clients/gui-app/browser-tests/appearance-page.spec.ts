@@ -550,20 +550,24 @@ test.describe("in the dialog", () => {
     await expect(row).toBeInViewport({ ratio: 1 });
   });
 
-  test("a list item's second line is softer than its name and legible, picked and pointed at, in every theme", async () => {
-    const page = dialog();
-    await setWindow(page, 1200, 864, 15);
-    const item = (name: string): Locator =>
-      page
-        .getByRole("tablist", { name: "Look sections" })
-        .getByRole("tab", { name, exact: true });
-    await openSection(page, "typography");
-    const picked = item("Text and size");
-    const pointedAt = item("Icon colors");
-    await pointedAt.hover();
-    const level = new Set<string>();
-    for (const mode of ["dark", "light"] as const) {
+  // Nothing legible is softer than a name already near the limit.
+  for (const { mode, level: expectedLevel } of [
+    { mode: "dark", level: [] },
+    { mode: "light", level: ["everforest"] },
+  ] as const) {
+    test(`a list item's second line is softer than its name and legible, picked and pointed at, in every ${mode} theme`, async () => {
+      const page = dialog();
+      await setWindow(page, 1200, 864, 15);
+      const item = (name: string): Locator =>
+        page
+          .getByRole("tablist", { name: "Look sections" })
+          .getByRole("tab", { name, exact: true });
+      await openSection(page, "typography");
+      const picked = item("Text and size");
+      const pointedAt = item("Icon colors");
+      await pointedAt.hover();
       await setMode(page, mode);
+      const level = new Set<string>();
       for (const { id } of THEME_PRESETS) {
         await page.evaluate(`(async () => {
           const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
@@ -578,15 +582,12 @@ test.describe("in the dialog", () => {
           expect
             .soft(contrast, `${name}, ${id}, ${mode}`)
             .toBeGreaterThanOrEqual(4.5);
-          if (contrast >= (await lineContrast(row, name))) {
-            level.add(`${id}, ${mode}`);
-          }
+          if (contrast >= (await lineContrast(row, name))) level.add(id);
         }
       }
-    }
-    // Its name is near the limit already, so nothing legible is softer.
-    expect([...level]).toEqual(["everforest, light"]);
-  });
+      expect([...level]).toEqual(expectedLevel);
+    });
+  }
 });
 
 test.describe("on a phone", () => {

@@ -105,6 +105,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     >
       <SidebarArtwork />
       <SettingsSearch
+        environmentPick={environmentPick}
         connectorEntries={connectorEntries}
         canReviewMessages={canReviewMessages}
         query={query}

@@ -1,3 +1,4 @@
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import { toast } from "sonner";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
@@ -4574,74 +4575,76 @@ function ComputerLandingComposer(
         notices={notices}
       >
         <SurfaceActivityProvider active={!startPage.waiting}>
-          <ComposerBody
-            draftId={draftId}
-            pickerStore={pickerStore}
-            editorRef={editorRef}
-            toolbarStore={toolbarStore}
-            chatEditorIsActive={startPage.composerActive}
-            // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
-            editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
-            initialContent={initialContent}
-            initialSelection={initialSelection}
-            canSubmit={enabled}
-            isSubmitting={isSubmitting}
-            editorReadOnly={false}
-            attachmentPending={attachmentPending}
-            workspaceDisabledHint={sendHint}
-            placeholder={null}
-            turnStarting={false}
-            settingsLocked={false}
-            header={
-              <NewTaskIdeas
-                boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
-                editorBusy={mutationsDisabled}
-                onPick={pickIdea}
-              />
-            }
-            toolbarLayout={isMobile ? "collapsed" : "full"}
-            expansion={composerExpansion}
-            topBanner={
-              <LandingTopBanner
-                waiting={startPage.waiting}
-                line={stagedSend.line}
-                notices={notices}
-              />
-            }
-            draftsControl={
-              <ComposerDraftsControl
-                scope={{ surface: "landing", activeDraftId: draftId }}
-                hostId={resolvedHostId}
-                pickerStore={pickerStore}
-                editorRef={editorRef}
-                // The active editing surface owns Cmd+S in either mode.
-                active={startPage.composerActive}
-              />
-            }
-            attachmentsStrip={
-              <LandingComposerAttachmentStrip
-                content={runtimeState.content}
-                onRemoveImage={handleRemoveImage}
-                onReplaceContent={replaceContent}
-                locked={mutationsDisabled}
-                hostId={resolvedHostId}
-              />
-            }
-            workspaceControls={props.workspaceControls(mutationsDisabled)}
-            dictationControl={dictationControl}
-            dictationPreparing={dictationPreparing}
-            paste={paste}
-            hasPastedImageBytes={hasLandingImageBytes}
-            ingestPastedComposerImages={ingestPastedComposerImages}
-            onEditorReady={handleEditorReady}
-            // A staged sandbox can take the send before its host exists.
-            hostId={resolvedHostId}
-            terminalLoginSurface={terminalLoginSurface}
-            onSubmit={pressSend}
-            onDocumentChange={handleDocumentChange}
-            onAuthoredDocumentChange={handleAuthoredDocumentChange}
-            onSelectionChange={handleSelectionChange}
-          />
+          <RunFolderContext value={runWorkingDirectory}>
+            <ComposerBody
+              draftId={draftId}
+              pickerStore={pickerStore}
+              editorRef={editorRef}
+              toolbarStore={toolbarStore}
+              chatEditorIsActive={startPage.composerActive}
+              // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
+              editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
+              initialContent={initialContent}
+              initialSelection={initialSelection}
+              canSubmit={enabled}
+              isSubmitting={isSubmitting}
+              editorReadOnly={false}
+              attachmentPending={attachmentPending}
+              workspaceDisabledHint={sendHint}
+              placeholder={null}
+              turnStarting={false}
+              settingsLocked={false}
+              header={
+                <NewTaskIdeas
+                  boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
+                  editorBusy={mutationsDisabled}
+                  onPick={pickIdea}
+                />
+              }
+              toolbarLayout={isMobile ? "collapsed" : "full"}
+              expansion={composerExpansion}
+              topBanner={
+                <LandingTopBanner
+                  waiting={startPage.waiting}
+                  line={stagedSend.line}
+                  notices={notices}
+                />
+              }
+              draftsControl={
+                <ComposerDraftsControl
+                  scope={{ surface: "landing", activeDraftId: draftId }}
+                  hostId={resolvedHostId}
+                  pickerStore={pickerStore}
+                  editorRef={editorRef}
+                  // The active editing surface owns Cmd+S in either mode.
+                  active={startPage.composerActive}
+                />
+              }
+              attachmentsStrip={
+                <LandingComposerAttachmentStrip
+                  content={runtimeState.content}
+                  onRemoveImage={handleRemoveImage}
+                  onReplaceContent={replaceContent}
+                  locked={mutationsDisabled}
+                  hostId={resolvedHostId}
+                />
+              }
+              workspaceControls={props.workspaceControls(mutationsDisabled)}
+              dictationControl={dictationControl}
+              dictationPreparing={dictationPreparing}
+              paste={paste}
+              hasPastedImageBytes={hasLandingImageBytes}
+              ingestPastedComposerImages={ingestPastedComposerImages}
+              onEditorReady={handleEditorReady}
+              // A staged sandbox can take the send before its host exists.
+              hostId={resolvedHostId}
+              terminalLoginSurface={terminalLoginSurface}
+              onSubmit={pressSend}
+              onDocumentChange={handleDocumentChange}
+              onAuthoredDocumentChange={handleAuthoredDocumentChange}
+              onSelectionChange={handleSelectionChange}
+            />
+          </RunFolderContext>
         </SurfaceActivityProvider>
         {sandboxChoice}
       </LandingComposerPlace>

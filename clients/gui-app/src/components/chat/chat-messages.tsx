@@ -10932,7 +10932,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
           foldTurnId={visible ? props.foldTurnId : null}
-          aboveDock={props.canSwitchView !== undefined}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }
