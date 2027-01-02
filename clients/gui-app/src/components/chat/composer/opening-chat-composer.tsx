@@ -535,18 +535,35 @@ export function ChatLowerDock(props: {
     );
   }
   return (
-    <div
-      ref={onElement}
-      // Reserve the transcript's scrollbar gutter in both dock layouts so
-      // the message box shares its column. Overflow enables the gutter. The
-      // group is where the dock's pill reads the box's focus from: the one
-      // element holding both, live or restored.
-      className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
-      data-chat-lower-surfaces-overlay=""
-    >
-      <OpeningComposerContext value={null}>{children}</OpeningComposerContext>
-    </div>
+    <OwnLowerRows owner={matchesOpeningTile(owner, tile) ? owner : null}>
+      <div
+        ref={onElement}
+        // Reserve the transcript's scrollbar gutter in both dock layouts so
+        // the message box shares its column. Overflow enables the gutter. The
+        // group is where the dock's pill reads the box's focus from: the one
+        // element holding both, live or restored.
+        className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
+        data-chat-lower-surfaces-overlay=""
+      >
+        <OpeningComposerContext value={null}>{children}</OpeningComposerContext>
+      </div>
+    </OwnLowerRows>
   );
+}
+
+/**
+ * Lower rows the live chat draws in a dock of its own: a cloud copy of a chat
+ * whose computer is away does. They stand where the early box does.
+ */
+function OwnLowerRows(props: {
+  readonly owner: OpeningComposerOwner | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { owner, children } = props;
+  useLayoutEffect(() => {
+    owner?.lowerRowsDrawn();
+  }, [owner]);
+  return children;
 }
 
 function OpeningLowerRows(props: {

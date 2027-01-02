@@ -8,6 +8,7 @@ import { ComposerStartupTileContext } from "../composer-startup-text-context";
 import { OpeningComposerContext } from "../opening-chat-composer-context";
 import {
   ChatComposerInSlot,
+  ChatLowerDock,
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
 } from "../opening-chat-composer";
@@ -196,6 +197,35 @@ describe("OpeningChatComposerOwner's early box", () => {
       ownerNow().lowerRowsDrawn();
     });
 
+    expect(earlyBoxes(container)).toBe(0);
+  });
+
+  it("ends for good when the live chat draws a dock of its own, as a cloud copy does", () => {
+    const { container } = render(
+      <TabHostContext value="host-of-the-copy">
+        <OpeningChatComposerOwner
+          returning
+          tile={TILE}
+          topJoin={null}
+          hostId={HOST_ID}
+          preLive={PRE_LIVE}
+          routeMatches
+          presented
+          liveReadOnly={false}
+          composing={false}
+        >
+          <ChatLowerDock
+            tile={TILE}
+            onElement={() => undefined}
+            useOpeningDock={false}
+          >
+            <LiveBox />
+          </ChatLowerDock>
+        </OpeningChatComposerOwner>
+      </TabHostContext>,
+    );
+
+    expect(liveBoxes(container)).toBe(1);
     expect(earlyBoxes(container)).toBe(0);
   });
 

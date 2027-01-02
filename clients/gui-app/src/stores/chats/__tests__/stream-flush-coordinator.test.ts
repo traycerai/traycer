@@ -769,4 +769,20 @@ describe("stream flush coordinator", () => {
 
     expect(fake.frameCount()).toBe(1);
   });
+
+  it("rests no longer than after a slow piece once the page has slept", () => {
+    const fake = createFakeTimers();
+    const store = registerFakeStore(createStreamFlushCoordinator(fake.timers));
+    store.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(600_000);
+    store.bufferDelta();
+    fake.advance(FRAME_TIMEOUT_FALLBACK_MS);
+    fake.advance(FRAME_TIMEOUT_FALLBACK_MS);
+    expect(store.flushCount()).toBe(2);
+    store.bufferDelta();
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+    fake.fireFrame();
+    expect(store.flushCount()).toBe(3);
+  });
 });

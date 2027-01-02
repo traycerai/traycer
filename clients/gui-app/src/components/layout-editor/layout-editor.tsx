@@ -108,10 +108,15 @@ export function LayoutEditor(props: LayoutEditorProps): ReactNode {
     if (!live || column === null || inspector === null) return;
     return installEditFirewall({
       column,
+      // Installed anew once the panel is there, which takes the focus then.
       focusTarget: () =>
-        inspector.querySelector<HTMLElement>("[data-layout-inspector-shell]"),
+        loaded
+          ? inspector.querySelector<HTMLElement>(
+              "[data-layout-inspector-shell]",
+            )
+          : null,
     });
-  }, [live, column, inspector]);
+  }, [live, loaded, column, inspector]);
 
   // Undo and Redo live on the editor, not on whatever has focus: every gesture
   // in a session is one step on the same stack (L-18). Deliberately not

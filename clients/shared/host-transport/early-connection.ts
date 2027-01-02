@@ -21,15 +21,18 @@ import type { TimerHandle } from "./timer-handle";
 
 /** The app's own limit for either request. */
 const REQUEST_TIMEOUT_MS = 10_000;
-/** Only as good as a request the app could have sent itself a moment ago. */
+/** The list: only as good as one the app could have asked for a moment ago. */
 const ANSWER_KEPT_MS = 5_000;
-/** A relay leg nobody took. A slow computer still loads the app in this time. */
+/**
+ * A relay leg nobody took, and the grant that opened it. A slow computer still
+ * loads the app in this time.
+ */
 const LEG_KEPT_MS = 20_000;
 
 interface EarlyAnswer {
   readonly bearer: string;
   readonly askedAt: number;
-  /** `null` when the request did not complete: the app then sends its own. */
+  /** `null` when the request failed: the app then sends its own. */
   readonly response: Promise<Response | null>;
 }
 
@@ -55,35 +58,45 @@ export function startEarlyConnection(input: {
     const answer = {
       bearer,
       askedAt: Date.now(),
-      response: response.catch(() => null),
+      response: response.then(
+        (given) => (given.ok ? given : null),
+        () => null,
+      ),
     };
     answers.set(url, answer);
     return answer;
   };
-  const abort = new AbortController();
-  setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
-  const { signal } = abort;
   const list = hostsApiUrl(authnBaseUrl);
   ask(
     list,
-    fetch(list, { headers, signal, cache: "no-store", redirect: "manual" }),
+    fetch(list, {
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      cache: "no-store",
+      redirect: "manual",
+    }),
   );
   if (hostId === null) return;
   const address = hostRouteUrl(authnBaseUrl, hostId, "attach-grant");
+  // Ended with the answer: a late abort would spoil the kept one.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
   const granted = input.send(address, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
     body: ATTACH_GRANT_BODY,
-    signal,
+    signal: abort.signal,
     redirect: "manual",
   });
   // Handed over only with its leg: a grant alone would be used for a second.
   ask(
     address,
-    granted.then(async (response) => {
-      await openLeg(response, input.relayAttachUrl);
-      return response;
-    }),
+    granted
+      .then(async (response) => {
+        await openLeg(response, input.relayAttachUrl);
+        return response;
+      })
+      .finally(() => clearTimeout(timer)),
   );
 }
 
@@ -109,7 +122,7 @@ export function earlyHostList(
   url: string,
   bearer: string,
 ): Promise<Response | null> | null {
-  const answer = answerFor(url, bearer);
+  const answer = answerFor(url, bearer, ANSWER_KEPT_MS);
   return answer === null
     ? null
     : answer.response.then((response) => response?.clone() ?? null);
@@ -121,7 +134,7 @@ export function takeEarlyGrant(
   bearer: string,
 ): Promise<Response | null> | null {
   const asked = answers.get(url);
-  const answer = answerFor(url, bearer);
+  const answer = answerFor(url, bearer, LEG_KEPT_MS);
   answers.delete(url);
   if (answer === null) {
     // The app opens a leg of its own: this one would stand beside it.
@@ -139,11 +152,15 @@ function dropLeg(): void {
   leg = null;
 }
 
-function answerFor(url: string, bearer: string): EarlyAnswer | null {
+function answerFor(
+  url: string,
+  bearer: string,
+  keptMs: number,
+): EarlyAnswer | null {
   const answer = answers.get(url);
   return answer !== undefined &&
     answer.bearer === bearer &&
-    Date.now() - answer.askedAt < ANSWER_KEPT_MS
+    Date.now() - answer.askedAt < keptMs
     ? answer
     : null;
 }
