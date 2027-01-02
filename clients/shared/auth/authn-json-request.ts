@@ -1,3 +1,4 @@
+import { authnFetch } from "./authn-fetch";
 import { composeRequestAbort, untilAborted } from "./request-abort";
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -26,9 +27,11 @@ export async function requestAuthnJson(args: {
   const { authnBaseUrl, body } = args;
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const abort = composeRequestAbort(args.signal, REQUEST_TIMEOUT_MS);
+  // The website's own browser proof, which authn may ask of anything but a read.
+  const send = args.method === "POST" ? authnFetch : fetch;
   try {
     const response = await untilAborted(
-      fetch(new URL(args.path, base).toString(), {
+      send(new URL(args.path, base).toString(), {
         method: args.method,
         headers: {
           Authorization: `Bearer ${args.bearerToken}`,
