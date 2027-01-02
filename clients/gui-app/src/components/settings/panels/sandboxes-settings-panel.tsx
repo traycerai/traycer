@@ -752,7 +752,7 @@ function SandboxSpendSummary({
   showSummary: boolean;
   children: ReactNode;
 }) {
-  const spend = useSpendScope();
+  const spend = useSpendScope()?.detail?.selected;
   const spendId =
     configuration.kind === "team"
       ? configuration.environmentId
@@ -760,9 +760,9 @@ function SandboxSpendSummary({
   return (
     <>
       {showSummary ? children : null}
-      {spend && spend.selected.id === spendId ? (
+      {spend && spend.id === spendId ? (
         <p className="text-ui-sm text-muted-foreground">
-          For all {spend.selected.name} costs and the monthly limit,{" "}
+          For all {spend.name} costs and the monthly limit,{" "}
           <Button
             variant="link"
             size="inline"

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { CLOUD_UNAVAILABLE_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import { environmentLabel } from "@/components/environments/environment-view";
@@ -15,12 +15,17 @@ import { EnvironmentSpend, EnvironmentSpendTotals } from "./environment-spend";
 import { canReadAll, readSpend } from "./environment-spend-service";
 import { useSpendScope, type SpendScope } from "./use-spend-scope";
 
-function SpendDetails({ scope }: { scope: SpendScope }) {
+function SpendDetails({
+  scope,
+  all,
+  controls,
+}: {
+  scope: SpendScope;
+  all: boolean;
+  controls: ReactNode;
+}) {
   const source = useEnvironmentCloud();
-  const [showAll, setShowAll] = useState(false);
   const { identity } = scope;
-  const totals = canReadAll(scope);
-  const all = totals && showAll;
   const queryFn = () => readSpend(openCloud(source), scope, all);
   const read = useQuery(
     queryOptions({
@@ -28,8 +33,14 @@ function SpendDetails({ scope }: { scope: SpendScope }) {
         generation: currentViewerGeneration(),
         acting: identity.actingEnvironmentId,
         owner: scope.owner,
-        selected: scope.selected.id,
+        selected: scope.selected?.id,
         homes: scope.group.choices,
+        outside: all
+          ? scope.group.outside?.map((row) => [
+              row.environmentId,
+              row.capabilities,
+            ])
+          : undefined,
         policy: scope.policy,
         all,
       }),
@@ -41,13 +52,14 @@ function SpendDetails({ scope }: { scope: SpendScope }) {
   );
   if (read.isError)
     return (
-      <div role="alert" className="flex items-center justify-between gap-2">
-        {CLOUD_UNAVAILABLE_MESSAGE}
-        {all ? (
-          <Button variant="outline" size="sm" onClick={() => setShowAll(false)}>
-            {environmentLabel(scope.selected)}
-          </Button>
-        ) : null}
+      <div
+        role="alert"
+        className="flex min-w-0 flex-wrap items-center gap-2 p-4"
+      >
+        <span className="min-w-0 wrap-anywhere">
+          {CLOUD_UNAVAILABLE_MESSAGE}
+        </span>
+        {controls}
         <Button variant="outline" size="sm" onClick={() => void read.refetch()}>
           Try again
         </Button>
@@ -59,32 +71,92 @@ function SpendDetails({ scope }: { scope: SpendScope }) {
       <EnvironmentSpendTotals
         scope={scope}
         rows={read.data}
-        onBack={() => setShowAll(false)}
+        controls={controls}
       />
     );
   return (
-    <EnvironmentSpend
+    <EnvironmentSpend scope={scope} spend={read.data[0]} controls={controls} />
+  );
+}
+
+function SpendLink({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className="min-w-0 max-w-full"
+      onClick={onClick}
+    >
+      <span className="truncate">{label}</span>
+    </Button>
+  );
+}
+
+function ownerKey(scope: SpendScope) {
+  return JSON.stringify([scope.owner.owner, scope.owner.seatId]);
+}
+
+function SpendPages({
+  detail,
+  outside,
+}: {
+  detail: SpendScope | null;
+  outside: readonly SpendScope[];
+}) {
+  const [target, setTarget] = useState<string | null>(null);
+  const totals = [
+    ...(detail && canReadAll(detail) ? [detail] : []),
+    ...outside,
+  ];
+  const chosen = totals.find((item) => ownerKey(item) === target);
+  const scope = chosen ?? detail ?? outside[0];
+  const all = Boolean(chosen || !detail);
+  const controls = (
+    <>
+      {all && detail?.selected ? (
+        <SpendLink
+          label={environmentLabel(detail.selected)}
+          onClick={() => setTarget(null)}
+        />
+      ) : null}
+      {totals.map((item) =>
+        all && scope === item ? null : (
+          <SpendLink
+            key={ownerKey(item)}
+            label={`All ${item.group.name} environments`}
+            onClick={() => setTarget(ownerKey(item))}
+          />
+        ),
+      )}
+    </>
+  );
+  return (
+    <SpendDetails
+      key={JSON.stringify([scope.owner.owner, scope.owner.seatId, all])}
       scope={scope}
-      spend={read.data[0]}
-      onTotals={totals ? () => setShowAll(true) : null}
+      all={all}
+      controls={controls}
     />
   );
 }
 
 export function LiveEnvironmentSpend() {
-  const scope = useSpendScope();
-  if (!scope) return <p role="alert">{CLOUD_UNAVAILABLE_MESSAGE}</p>;
+  const access = useSpendScope();
+  if (!access) return <p role="alert">{CLOUD_UNAVAILABLE_MESSAGE}</p>;
+  const { detail, outside } = access;
+  const { identity } = detail ?? outside[0];
   return (
-    <SpendDetails
+    <SpendPages
       key={JSON.stringify([
         currentViewerGeneration(),
-        scope.identity.userId,
-        scope.identity.actingEnvironmentId,
-        scope.owner.seatId,
-        scope.selected.id,
-        scope.selected.generation,
+        identity.userId,
+        identity.actingEnvironmentId,
+        detail?.owner.seatId,
+        detail?.selected?.id,
+        detail?.selected?.generation,
       ])}
-      scope={scope}
+      detail={detail}
+      outside={outside}
     />
   );
 }

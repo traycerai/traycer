@@ -9,7 +9,11 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
-import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import {
+  directoryPageSchema,
+  type DirectoryPage,
+} from "@traycer/protocol/environment/directory";
 import { discoveryActionSchema } from "@traycer/protocol/environment/operation-codecs";
 import { NamedSettingsProvider } from "@/components/settings/environments/named-settings-provider";
 import {
@@ -89,6 +93,30 @@ function openSpend(
   capabilities: string[],
   answer: FakeEnvironmentCloudResponder,
 ) {
+  return mountSpend(
+    methods,
+    directoryPageSchema.parse({
+      ...directory,
+      owners: [admin],
+      authorized: [{ ...entry, capabilities }],
+    }),
+    { kind: "team", environmentId },
+    answer,
+  );
+}
+
+const admin = {
+  ...directory.owners[0],
+  total: 1,
+  capabilities: ["manageBilling"],
+};
+
+function mountSpend(
+  methods: string[],
+  page: DirectoryPage,
+  pick: EnvironmentPick,
+  answer: FakeEnvironmentCloudResponder,
+) {
   const service = fakeEnvironmentCloud(answer);
   auth.environmentCloud.mockReturnValue(service.cloud);
   useAuthStore.setState({
@@ -96,13 +124,7 @@ function openSpend(
     contextMetadata: {
       userId: "person",
       username: "Meera",
-      directory: directoryPageSchema.parse({
-        ...directory,
-        owners: [
-          { ...directory.owners[0], total: 1, capabilities: ["manageBilling"] },
-        ],
-        authorized: [{ ...entry, capabilities }],
-      }),
+      directory: page,
       scopedMethods: new Map(
         ["scoped.directory.list", ...methods].map((method) => [
           method,
@@ -112,9 +134,7 @@ function openSpend(
     },
     shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
   });
-  useSettingsEnvironmentPickStore.setState({
-    pick: { kind: "team", environmentId },
-  });
+  useSettingsEnvironmentPickStore.setState({ pick });
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false } },
   });
@@ -255,6 +275,183 @@ it.each([
   },
 );
 
+const discoveryUrl =
+  "https://authn.test/api/v3/teams/team/environments/discovery";
+const billingMethods = [usage, policy, "scoped.directory.discovery"];
+const outsideDefault = {
+  environmentId,
+  name: "Infrastructure",
+  ownRequest: "eligible",
+  ownRequestId: null,
+  capabilities: ["discover", "readSpendSummary", "setSpendLimit"],
+};
+
+it("uses the team seat to read and edit an outside-only Default before any home is selected", async () => {
+  let saved = false;
+  const requests = mountSpend(
+    billingMethods,
+    directoryPageSchema.parse({
+      ...directory,
+      authorized: [],
+      owners: [admin],
+    }),
+    { kind: "unresolved" },
+    (request) => {
+      if (request.url === discoveryUrl)
+        return { status: 200, body: [outsideDefault] };
+      if (request.url === path + "/limit") {
+        const { operationId } = discoveryActionSchema.parse(request.body);
+        saved = true;
+        return {
+          status: 200,
+          body: {
+            kind: "applied",
+            operationId,
+            receiptId: "receipt",
+            effectIds: [environmentId],
+          },
+        };
+      }
+      if (request.url !== path) throw new Error(request.url);
+      return {
+        status: 200,
+        body: {
+          ...outsideDefault,
+          peopleCount: 1,
+          spend: saved
+            ? { ...totals, limit: "0", spendPolicyRevision: "5" }
+            : totals,
+        },
+      };
+    },
+  );
+  await screen.findByText("Acme / All environments");
+  expect(screen.getByText("1 person")).toBeTruthy();
+  expect(screen.getByText("412.000001")).toBeTruthy();
+  const input = screen.getByLabelText<HTMLInputElement>(
+    "Infrastructure monthly limit",
+  );
+  fireEvent.change(input, { target: { value: "0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(input.readOnly).toBe(false));
+  expect(input.value).toBe("0");
+  expect(requests.filter((r) => r.method === "POST")).toMatchObject([
+    {
+      url: path + "/limit",
+      body: {
+        actor: { personId: "person", seatId: "seat", actingAs: null },
+        environmentId,
+        kind: "setSpendLimit",
+        limit: "0",
+        spendPolicyRevision: "4",
+      },
+    },
+  ]);
+  expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+    kind: "unresolved",
+  });
+});
+
+it.each([true, false])(
+  "offers outside-only team totals from Personal only with billing authority (admin=%s)",
+  async (billing) => {
+    const personal = { kind: "personal", userId: "person" };
+    const personalId = "env_00000000000000000000000003";
+    const requests = mountSpend(
+      billingMethods,
+      directoryPageSchema.parse({
+        ...directory,
+        owners: [
+          { ...admin, owner: personal, seatId: null },
+          { ...admin, capabilities: billing ? admin.capabilities : [] },
+        ],
+        authorized: [
+          {
+            ...entry,
+            owner: personal,
+            environmentId: personalId,
+            capabilities: edit,
+            role: "owner",
+          },
+        ],
+      }),
+      { kind: "personal" },
+      (request) => {
+        if (request.url === discoveryUrl)
+          return { status: 200, body: [outsideDefault] };
+        if (request.url === path)
+          return {
+            status: 200,
+            body: { ...outsideDefault, peopleCount: 4, spend: totals },
+          };
+        return {
+          status: 200,
+          body: {
+            ...view,
+            target: {
+              ...view.target,
+              owner: personal,
+              environmentId: personalId,
+            },
+          },
+        };
+      },
+    );
+    await screen.findByText("Monthly spend limit");
+    const action = { name: "All Acme environments" };
+    if (!billing) {
+      expect(screen.queryByRole("button", action)).toBeNull();
+      expect(requests.some((r) => r.url === path)).toBe(false);
+      return;
+    }
+    fireEvent.click(screen.getByRole("button", action));
+    await screen.findByText("4 people");
+    expect(screen.getByText("Not a member")).toBeTruthy();
+    expect(screen.queryByLabelText("Monthly spend limit")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Personal" }));
+    await screen.findByText("Monthly spend limit");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  },
+);
+
+it("keeps the long return label accessible and wraps Try again when totals fail", async () => {
+  const name = "North America Production and Infrastructure";
+  let reads = 0;
+  mountSpend(
+    billingMethods,
+    directoryPageSchema.parse({
+      ...directory,
+      owners: [admin],
+      authorized: [{ ...entry, name, isDefault: false, capabilities: edit }],
+    }),
+    { kind: "team", environmentId },
+    (request) => {
+      if (request.url === discoveryUrl) return { status: 200, body: [] };
+      reads += 1;
+      if (reads === 2) return { status: 503, body: {} };
+      return { status: 200, body: view };
+    },
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "All Acme environments" }),
+  );
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  const back = { name: "Acme / " + name };
+  expect(screen.getByRole("alert").classList.contains("flex-wrap")).toBe(true);
+  expect(
+    screen.getByRole("button", back).classList.contains("max-w-full"),
+  ).toBe(true);
+  fireEvent.click(retry);
+  await screen.findByText("This month in credits");
+  const button = screen.getByRole("button", back);
+  expect(button.parentElement?.tagName).toBe("HEADER");
+  expect(screen.getByText(back.name).classList.contains("truncate")).toBe(true);
+  fireEvent.click(button);
+  await screen.findByText("Monthly spend limit");
+});
+
 it.each(["discovery", "summary", "neither"])(
   "shows the outside summary when %s withholds the limit right",
   async (withheld) => {
@@ -269,47 +466,39 @@ it.each(["discovery", "summary", "neither"])(
       capabilities: withheld === "discovery" ? rights : allowed,
     };
     const summaryUrl = `https://authn.test/api/environments/${outside.environmentId}/spend`;
-    const requests = openSpend(
-      [usage, policy, "scoped.directory.discovery"],
-      edit,
-      (request) => {
-        if (
-          request.url ===
-          "https://authn.test/api/v3/teams/team/environments/discovery"
-        )
-          return { status: 200, body: [outside] };
-        if (request.url === summaryUrl + "/limit") {
-          const { operationId } = discoveryActionSchema.parse(request.body);
-          saved = true;
-          return {
-            status: 200,
-            body: {
-              kind: "applied",
-              operationId,
-              receiptId: "receipt",
-              effectIds: [outside.environmentId],
+    const requests = openSpend(billingMethods, edit, (request) => {
+      if (request.url === discoveryUrl) return { status: 200, body: [outside] };
+      if (request.url === summaryUrl + "/limit") {
+        const { operationId } = discoveryActionSchema.parse(request.body);
+        saved = true;
+        return {
+          status: 200,
+          body: {
+            kind: "applied",
+            operationId,
+            receiptId: "receipt",
+            effectIds: [outside.environmentId],
+          },
+        };
+      }
+      if (request.url === summaryUrl)
+        return {
+          status: 200,
+          body: {
+            ...outside,
+            capabilities: withheld === "summary" ? rights : allowed,
+            peopleCount: 3,
+            spend: {
+              ...totals,
+              limit: saved ? "200000000" : null,
+              spendPolicyRevision: saved ? "6" : "5",
+              total: "112000001",
+              sandboxes: "0",
             },
-          };
-        }
-        if (request.url === summaryUrl)
-          return {
-            status: 200,
-            body: {
-              ...outside,
-              capabilities: withheld === "summary" ? rights : allowed,
-              peopleCount: 3,
-              spend: {
-                ...totals,
-                limit: saved ? "200000000" : null,
-                spendPolicyRevision: saved ? "6" : "5",
-                total: "112000001",
-                sandboxes: "0",
-              },
-            },
-          };
-        return { status: 200, body: view };
-      },
-    );
+          },
+        };
+      return { status: 200, body: view };
+    });
     fireEvent.click(
       await screen.findByRole("button", { name: "All Acme environments" }),
     );

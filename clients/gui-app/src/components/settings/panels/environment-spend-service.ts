@@ -14,7 +14,10 @@ import {
   spendSummarySchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import { spendViewSchema } from "@traycer/protocol/environment/settings-codecs";
-import type { EnvironmentName } from "@/components/environments/environment-view";
+import type {
+  EnvironmentName,
+  JoinedEnvironment,
+} from "@/components/environments/environment-view";
 import { negotiated, scopedAuthn } from "@/hooks/environment/scoped-authn";
 import type { SpendScope } from "./use-spend-scope";
 
@@ -23,7 +26,7 @@ export type LimitChange = Extract<DiscoveryAction, { kind: "setSpendLimit" }>;
 export interface SpendProjection {
   home: EnvironmentName;
   totals: MonthlyTotals;
-  member: boolean;
+  peopleCount: number | null;
   canSetLimit: boolean;
   asleep: boolean;
 }
@@ -47,7 +50,7 @@ export function canReadAll(scope: SpendScope) {
 async function readJoined(
   cloud: EnvironmentCloud,
   scope: SpendScope,
-  home: SpendScope["selected"],
+  home: JoinedEnvironment,
 ): Promise<SpendProjection> {
   if (
     !home.capabilities.includes("readSpendSummary") ||
@@ -70,7 +73,7 @@ async function readJoined(
   return {
     home,
     totals: view.totals,
-    member: true,
+    peopleCount: null,
     canSetLimit:
       scope.policy &&
       home.capabilities.includes("setSpendLimit") &&
@@ -119,7 +122,7 @@ async function readOutside(
           ownerCount: null,
           isDefault: false,
         },
-        member: false,
+        peopleCount: summary.peopleCount,
         totals: summary.spend,
         asleep: false,
         canSetLimit:
@@ -141,11 +144,12 @@ export async function readSpend(
   const excluded = new Set(outside.map((row) => row.home.id));
   const homes = all
     ? scope.group.choices.filter((home) => !excluded.has(home.id))
-    : [scope.selected];
+    : [scope.selected ?? unavailable()];
   const joined = await Promise.all(
     homes.map((home) => readJoined(cloud, scope, home)),
   );
   const rows = [...joined, ...outside];
+  if (!rows.length) unavailable();
   for (const { totals } of rows) {
     if (
       !Number.isFinite(new Date(totals.resetAtMs).getTime()) ||

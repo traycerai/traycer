@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Bell } from "lucide-react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { environmentLabel } from "@/components/environments/environment-view";
@@ -7,7 +8,6 @@ import { credits, spendProgress } from "./spend-credits";
 import type { SpendScope } from "./use-spend-scope";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 
 const monthDay = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -55,11 +55,11 @@ function SpendThreshold({
 export function EnvironmentSpend({
   spend,
   scope,
-  onTotals,
+  controls,
 }: {
   readonly spend: SpendProjection;
   readonly scope: SpendScope;
-  readonly onTotals: (() => void) | null;
+  readonly controls: ReactNode;
 }) {
   const { home, totals } = spend;
   const { sandboxes, models, storage, limit, total, countedFromUtc } = totals;
@@ -70,13 +70,7 @@ export function EnvironmentSpend({
       description={environmentLabel(home)}
       bodyClassName="border-none bg-transparent"
       descriptionIncludesScope
-      headerAction={
-        onTotals ? (
-          <Button size="sm" variant="outline" onClick={onTotals}>
-            All {home.owner} environments
-          </Button>
-        ) : undefined
-      }
+      headerControls={controls}
     >
       <div className="grid gap-5 text-ui-sm">
         <section className="grid gap-3 rounded-xl border border-border/60 bg-card/40 p-4">
@@ -164,22 +158,18 @@ export function EnvironmentSpend({
 export function EnvironmentSpendTotals({
   scope,
   rows,
-  onBack,
+  controls,
 }: {
   readonly scope: SpendScope;
   readonly rows: readonly SpendProjection[];
-  readonly onBack: () => void;
+  readonly controls: ReactNode;
 }) {
   return (
     <SettingsPanelShell
       title="Spend"
       description={`${scope.group.name} / All environments`}
       descriptionIncludesScope
-      headerAction={
-        <Button size="sm" variant="outline" onClick={onBack}>
-          {environmentLabel(scope.selected)}
-        </Button>
-      }
+      headerControls={controls}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-ui-sm">
         This month in credits
@@ -212,10 +202,17 @@ export function EnvironmentSpendTotals({
                   {period(row.totals.countedFromUtc)}
                 </span>
               ) : null}
-              {row.member ? null : (
-                <span className="text-ui-xs text-muted-foreground">
-                  Not a member
-                </span>
+              {row.peopleCount === null ? null : (
+                <>
+                  <span className="text-ui-xs text-muted-foreground">
+                    {row.peopleCount === 1
+                      ? "1 person"
+                      : row.peopleCount + " people"}
+                  </span>
+                  <span className="text-ui-xs text-muted-foreground">
+                    Not a member
+                  </span>
+                </>
               )}
             </div>
             <strong className="font-medium">{credits(row.totals.total)}</strong>
