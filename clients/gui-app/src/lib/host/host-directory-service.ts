@@ -26,6 +26,7 @@ import {
   type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
   type DirectoryRead,
+  type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -68,25 +69,10 @@ const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 /** What one listing commit asks of the fleet; see `fleetStepFor`. */
 type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
-type DirectoryResult = RemoteHostFetchOutcome & {
-  readonly onCommit?: () => void;
-};
-
-function hasListing(outcome: RemoteHostFetchOutcome) {
-  return outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
-}
-
-export type DirectoryFetcher = (
-  era: AuthEra,
-  read: DirectoryRead | void,
-  independent: true | void,
-) => Promise<DirectoryResult>;
-
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
   /** `null` uses the shared empty listing stub. Tests can inject rows. */
-  readonly remoteFetcher: DirectoryFetcher | null;
-  readonly idleHostsReadVersion?: () => number | null;
+  readonly remoteFetcher: RemoteHostFetcher | null;
   /**
    * Share the registry timer with Settings. An omitted callback silently
    * stops its liveness updates, so require explicit `null` from shells and
@@ -137,8 +123,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * snapshot keeps it out of pickers, sweeps, counts and default selection.
    */
   private readonly poolEntry: PoolHostDirectoryEntry | null;
-  private readonly remoteFetcher: DirectoryFetcher;
-  private readonly idleHostsReadVersion: () => number | null;
+  private readonly remoteFetcher: RemoteHostFetcher;
   private readonly onRegistryPollTick:
     | ((reason: "timer" | "ring" | "focus") => void)
     | null;
@@ -302,16 +287,15 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** Whether the directory last observed the document hidden. */
   private observedHidden = false;
   /**
-   * Each mark, owned read and confirmation begun while hidden takes the
-   * next number for {@link catchUpAfterHidden}.
+   * One ordered clock for {@link catchUpAfterHidden}. Each mark, each read's
+   * start and each confirmation begun while hidden takes the next number.
    */
   private order = 0;
-  /** Probes count as listing starts for destroy answers, but cannot satisfy
-   * a follow-up owed by a joined read. Keep them off the shared clock. */
-  #listingStart = 0;
   /**
-   * Each destroy answer records the latest listing start. Only a listing
-   * started later can retire that answer when it commits.
+   * Sandbox states a verb's answer wrote onto a cached row, by host, with the
+   * {@link order} reading when it was noted. A refresh started at or before
+   * that reading cannot replace the note; the first one started after it
+   * answers for the host and retires it.
    */
   private readonly answeredSandboxNotes = new Map<
     string,
@@ -349,7 +333,6 @@ export class HostDirectoryService implements IHostDirectoryService {
       ? loadPersistedLocalHostId()
       : null;
     this.onRegistryPollTick = options.onRegistryPollTick;
-    this.idleHostsReadVersion = options.idleHostsReadVersion ?? (() => 0);
     this.remoteFetcher =
       options.remoteFetcher === null ? fetchRemoteHosts : options.remoteFetcher;
     this.localHostIdSeeder =
@@ -657,6 +640,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     const startedAt = this.order;
     const request = this.performRefresh(
       era,
+      startedAt,
       trigger ?? "registry-directory:mutation",
     ).finally(() => {
       // A retired read (one a rotation abandoned, or an identity change
@@ -767,7 +751,6 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.markedEra = { identity, credentialGeneration };
-    this.afterProbe = false;
     this.order += 1;
     this.latestMark = this.order;
   }
@@ -804,52 +787,6 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   isRefreshing(): boolean {
     return this.refreshInFlight !== null;
-  }
-
-  private probing = false;
-  private afterProbe = false;
-
-  hasCurrentListing(userId: string): boolean {
-    return (
-      this.started &&
-      this.hasObservedRemoteListing &&
-      !this.rowsAreRemembered &&
-      this.lastCommitIdentity === userId &&
-      this.authContextId() === userId &&
-      this.lastCommitCredentialGeneration === this.credentialGeneration()
-    );
-  }
-
-  /** Never lend a speculative answer to an arrival, push or manual refresh. */
-  refreshIf(
-    accept: (entries: readonly HostDirectoryEntry[]) => boolean,
-  ): boolean {
-    if (this.probing || this.isRefreshing() || !this.started) return false;
-    const era = {
-      identity: this.authContextId(),
-      credentialGeneration: this.credentialGeneration(),
-    };
-    const version = this.idleHostsReadVersion();
-    if (version === null) return false;
-    this.probing = true;
-    const order = this.order;
-    const acceptsProbe = (outcome: RemoteHostFetchOutcome) =>
-      this.started &&
-      this.isCurrentEra(era) &&
-      order === this.order &&
-      version === this.idleHostsReadVersion() &&
-      hasListing(outcome) &&
-      accept(outcome.entries);
-    void this.performRefresh(era, "registry-directory:timer", acceptsProbe)
-      .catch((error: unknown) =>
-        appLogger.warn("[host-directory] probe failed", {
-          error: describeLogError(error),
-        }),
-      )
-      .finally(() => {
-        this.probing = false;
-      });
-    return true;
   }
 
   onRefreshStateChange(listener: (refreshing: boolean) => void): Disposable {
@@ -1270,16 +1207,13 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private async performRefresh(
     era: AuthEra,
+    startedAt: number,
     read: DirectoryRead,
-    accept: ((outcome: RemoteHostFetchOutcome) => boolean) | void,
   ): Promise<readonly HostDirectoryEntry[]> {
-    this.#listingStart += 1;
-    const startedAt = this.#listingStart;
     // Pass the era down to the fetcher. Commit checks cannot detect a valid
     // answer fetched with the wrong account's credential.
     const listingRead = beginListingRead(read);
-    const outcome = await this.fetchRemoteOutcome(era, read, !!accept);
-    if (accept && !accept(outcome)) return this.snapshot();
+    const outcome = await this.fetchRemoteOutcome(era, read);
     if (this.discardsOutcome(era, outcome)) {
       listActivity.count(
         typeof read === "object" ? "registry-directory:ring" : read,
@@ -1298,20 +1232,19 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.cancelFailedReadRetry();
     this.failedReads = 0;
     this.rowsAreRemembered = false;
-    this.afterProbe = !!accept;
     this.recordCommit(era, outcome.kind === "signed-out");
     // Captured BEFORE the overwrite: this is the only place that holds both
     // sides of a membership transition.
     const previousRemoteIds = new Set(
       this.remoteEntries.map((entry) => entry.hostId),
     );
-    const listed = hasListing(outcome);
+    const listed =
+      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
     this.remoteEntries = this.keepAnsweredSandboxNotes(
       listed ? [...outcome.entries] : [],
       era.identity,
       startedAt,
     );
-    outcome.onCommit?.();
     this.listedDialable = listingRead.finish(
       this.listedDialable,
       this.remoteEntries,
@@ -1631,26 +1564,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   private async fetchRemoteOutcome(
     era: AuthEra,
     read: DirectoryRead,
-    independent: boolean,
-  ): Promise<DirectoryResult> {
+  ): Promise<RemoteHostFetchOutcome> {
     try {
-      if (independent) return await this.remoteFetcher(era, read, true);
-      if (!this.afterProbe || typeof read !== "object")
-        return await this.remoteFetcher(era, read);
-
-      // Another window's arrival can predate the probe, even after cancellation.
-      // The probe itself claimed any older unmarked verification read.
-      const receipt = {
-        stale: false,
-        joined() {
-          this.stale = true;
-        },
-      };
-      const first = await this.remoteFetcher(era, receipt);
-      if (!receipt.stale) return first;
-      if (!this.started || !this.isCurrentEra(era))
-        return { kind: "not-asked" };
-      return await this.remoteFetcher(era, "registry-directory:timer", true);
+      return await this.remoteFetcher(era, read);
     } catch (error) {
       appLogger.warn("[host-directory] remote fetcher threw", {
         error: describeLogError(error),
@@ -1747,7 +1663,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.answeredSandboxNotes.set(hostId, {
       state,
       identity: this.lastCommitIdentity,
-      order: this.#listingStart,
+      order: this.order,
     });
     const next = rewriteAnsweredSandboxEntries(
       this.remoteEntries,

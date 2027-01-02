@@ -26,7 +26,6 @@ export function useSendInterest(input: {
     if (!current()) return;
     const hold = waitingSends(directory).hold(directory, {
       userId,
-      sendId,
       hostId,
       current,
     });

@@ -4637,22 +4637,6 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
-  // Query keys can serialize the service. A read must not change its own key.
-  #hostsReadVersion = 0;
-
-  /** A later push could join an older Settings read until its slot clears. */
-  idleHostsReadVersion(): number | null {
-    const pending = this.registeredHostsInFlight;
-    const era = this.currentAuthEra();
-    if (
-      pending &&
-      pending.era.identity === era.identity &&
-      pending.era.credentialGeneration === era.credentialGeneration
-    )
-      return null;
-    return this.#hostsReadVersion;
-  }
-
   /**
    * Fetches the signed-in user's host registry + live status via the runner
    * host (`GET /api/v3/hosts`, run in Electron main for CORS). Mirrors
@@ -4686,7 +4670,6 @@ export class AuthService
   async fetchRegisteredHosts(
     era: AuthEra,
     trigger: DirectoryRead | void,
-    independent: true | void,
   ): Promise<RegisteredHostList | null> {
     // Check at the credential read. A commit check alone cannot prevent
     // sending a request under another account.
@@ -4718,13 +4701,6 @@ export class AuthService
     if (bearer === null) {
       return null;
     }
-    // A speculative read must neither join nor occupy the shared slot.
-    if (independent)
-      return this.performFetchRegisteredHosts(
-        bearer,
-        era,
-        "registry-directory:timer",
-      );
     // Two independent callers reach this endpoint: the globally-mounted
     // `HostDirectoryService` poll and the Settings liveness query, plus their
     // event triggers (focus refetch, picker open, context change). They are
@@ -4767,7 +4743,6 @@ export class AuthService
       );
       return inFlight.request;
     }
-    this.#hostsReadVersion++;
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,

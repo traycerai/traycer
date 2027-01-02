@@ -1,6 +1,5 @@
 import {
   SURFACE,
-  SEND_ID,
   SANDBOX_HOST,
   SANDBOX_ID,
   SEEDED,
@@ -120,21 +119,4 @@ it("drops dial demand while the window is hidden", async () => {
   expect(wanted()).toBe(false);
   act(() => setDesktopWindowOnScreen(true));
   expect(wanted()).toBe(true);
-});
-
-it("identifies which waiting Send wants the computer", async () => {
-  const { result } = renderHook(useHostBinding);
-  const directory = result.current?.directory;
-  if (!directory) throw new Error("missing directory");
-  const held = vi.spyOn(waitingSends(directory), "hold");
-  onTestFinished(() => held.mockRestore());
-  await mountWaitingSend();
-  expect(held).toHaveBeenCalledWith(
-    directory,
-    expect.objectContaining({
-      sendId: SEND_ID,
-      hostId: SANDBOX_HOST,
-      userId: "user-1",
-    }),
-  );
 });

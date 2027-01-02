@@ -29,7 +29,6 @@ type SettingsCheck = {
 export type RecordSettingsCheck = (verdict: SettingsCheck["verdict"]) => void;
 
 export interface StartTiming {
-  waitingUsableFromSendMs?: number | null;
   settingsChecks: SettingsCheck[];
   awakeWokenBy?: RowTrigger;
   awakeRowSource?: SandboxSingleRowAnswer["kind"];
@@ -44,10 +43,7 @@ export class NewSandboxStart {
   private readyAt: number | undefined;
   private checkedDirectory = false;
   private lastGate: DialGate | "none" = "none";
-  readonly timing: StartTiming = {
-    settingsChecks: [],
-    waitingUsableFromSendMs: null,
-  };
+  readonly timing: StartTiming = { settingsChecks: [] };
   private readonly now: () => number;
 
   constructor(now: () => number, createdAt: number) {

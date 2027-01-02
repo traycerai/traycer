@@ -7,7 +7,6 @@ import {
 export type SendObservation = "blocked" | "unknown" | "eligible" | "arriving";
 
 interface Interest {
-  readonly sendId?: string;
   readonly userId: string;
   readonly hostId: string;
   readonly current: () => boolean;
@@ -21,21 +20,6 @@ class WaitingSends {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
-  }
-
-  wants(sendId: string, userId: string, hostId: string): boolean {
-    if (!isDocumentVisible()) return false;
-    for (const [send, observation] of this.sends) {
-      if (
-        send.sendId === sendId &&
-        send.userId === userId &&
-        send.hostId === hostId &&
-        (observation === "eligible" || observation === "arriving") &&
-        send.current()
-      )
-        return true;
-    }
-    return false;
   }
 
   addWanted(
