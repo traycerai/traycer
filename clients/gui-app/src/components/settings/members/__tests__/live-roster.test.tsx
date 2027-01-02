@@ -663,7 +663,7 @@ it("reloads a refused role preview with the proposed seat and role on the new re
   );
   auth.revalidateCurrentContextAfterInvalidation.mockImplementationOnce(revise);
   await chooseRole("Role for Ravi", "Viewer");
-  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   const review = await screen.findByRole("dialog", { name: "Ravi" });
   expect(within(review).getByText("Viewer")).toBeTruthy();
   const posts = requests
@@ -698,7 +698,9 @@ it("keeps a stale removal open and requires confirmation of the reloaded preview
     name: "Remove Ravi from Engineering",
   });
   fireEvent.click(within(dialog).getByRole("button", remove));
-  const retry = await within(dialog).findByRole("button", { name: "Retry" });
+  const retry = await within(dialog).findByRole("button", {
+    name: "Try again",
+  });
   expect(
     within(dialog).getByRole("button", remove).hasAttribute("disabled"),
   ).toBe(true);
@@ -800,7 +802,7 @@ it("preserves the invite draft and shows seat cost to an Admin in Production onl
   fireEvent.click(screen.getByRole("checkbox", { name: "Lab" }));
   await chooseRole("Role for Production", "Viewer");
   fireEvent.click(screen.getByTestId("members-invite-submit"));
-  const retry = await screen.findByRole("button", { name: "Retry" });
+  const retry = await screen.findByRole("button", { name: "Try again" });
   expect(screen.queryByText("Done")).toBeNull();
   fireEvent.click(retry);
   await screen.findByText("Only Lab Editors can add people.");

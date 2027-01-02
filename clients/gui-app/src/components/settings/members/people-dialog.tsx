@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SETTINGS_REFUSED_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
-import { CANCEL_LABEL, RETRY_LABEL } from "./copy";
+import { CANCEL_LABEL } from "./copy";
 
 export function PeopleFailure({ retry }: { retry: (() => void) | null }) {
   return (
@@ -21,7 +21,7 @@ export function PeopleFailure({ retry }: { retry: (() => void) | null }) {
       {SETTINGS_REFUSED_MESSAGE}
       {retry ? (
         <Button size="sm" variant="outline" onClick={retry}>
-          {RETRY_LABEL}
+          Try again
         </Button>
       ) : null}
     </div>
