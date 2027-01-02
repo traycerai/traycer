@@ -4,10 +4,12 @@ import {
   sandboxBookingPollSchema,
   sandboxBookingPollResponseSchema,
   sandboxBookingReadSchema,
+  sandboxBookingReceiptSchema,
   sandboxBookingRecoverySchema,
   sandboxBookingRequestSchema,
   sandboxBookingResponseSchema,
   sandboxBookingSchema,
+  sandboxMacCostSchema,
   sandboxTermOfferSchema,
 } from "@traycer/protocol/host/sandbox-booking";
 import {
@@ -238,6 +240,187 @@ describe("booking reads", () => {
     expect(sandboxBookingReadSchema.parse(one)).toStrictEqual(one);
     expect(sandboxBookingListSchema.safeParse({}).success).toBe(false);
     expect(sandboxBookingReadSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe("booking receipt", () => {
+  const { booking } = BOOKED_MAC_ROW;
+  const receipt = {
+    bookingId: booking.bookingId,
+    coverage: "complete",
+    sandboxLabel: "Build Mac",
+  };
+  const term = {
+    termId: "term-1",
+    ordinal: 1,
+    model: booking.model,
+    region: booking.region,
+    termDays: booking.termDays,
+    wallet: { kind: "team", teamName: "Build team" },
+    paidFromMs: null,
+    paidUntilMs: null,
+    returnReason: null,
+  };
+
+  it.each([
+    { status: "pending", termStatus: { state: "pending" } },
+    { status: "failed", termStatus: { state: "refused", reason: "balance" } },
+  ])(
+    "reads a $termStatus.state term without charge fields",
+    ({ status, termStatus }) => {
+      const unpaid = { ...term, ...termStatus };
+      const answer = { ...receipt, status, terms: [unpaid] };
+
+      expect(sandboxBookingReceiptSchema.parse(answer)).toStrictEqual(answer);
+      expect(
+        sandboxBookingReceiptSchema.safeParse({
+          ...answer,
+          terms: [{ ...unpaid, capturedMc: 0 }],
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it("uses unknown for a future refusal reason", () => {
+    const refused = { ...term, state: "refused" };
+    expect(
+      sandboxBookingReceiptSchema.parse({
+        ...receipt,
+        status: "failed",
+        terms: [{ ...refused, reason: "future_refusal" }],
+      }),
+    ).toStrictEqual({
+      ...receipt,
+      status: "failed",
+      terms: [{ ...refused, reason: "unknown" }],
+    });
+  });
+
+  const restored = {
+    kind: "restored",
+    amountMc: 25,
+    receiptId: "restore-1",
+    paidAtMs: booking.paidUntil,
+    destination: "original",
+    expiry: { kind: "at", atMs: booking.paidUntil + 86_400_000 },
+  };
+  const granted = {
+    ...restored,
+    kind: "granted",
+    amountMc: 15,
+    receiptId: "grant-1",
+    destination: "free_plan",
+    expiry: { kind: "none" },
+  };
+  const voided = {
+    kind: "void",
+    amountMc: 10,
+    voidedAtMs: booking.paidUntil,
+    reason: "promo_expired_or_revoked",
+  };
+  const outstanding = { kind: "outstanding", amountMc: 50 };
+  const source = {
+    source: "bonus",
+    capturedMc: booking.amountMc,
+    effects: [restored, granted, voided, outstanding],
+  };
+  const captured = {
+    ...term,
+    state: "captured",
+    paidFromMs: BOOKED_MAC_ROW.createdAt,
+    paidUntilMs: booking.paidUntil,
+    returnReason: "mac_loss",
+    capturedAtMs: BOOKED_MAC_ROW.createdAt,
+    capturedMc: booking.amountMc,
+    returns: {
+      targetMc: 100,
+      restoredMc: 25,
+      grantedMc: 15,
+      voidedMc: 10,
+      outstandingMc: 50,
+      pending: true,
+    },
+    sources: [source],
+  };
+  const capturedReceipt = { ...receipt, status: "ended", terms: [captured] };
+
+  it("keeps captured source and return details and requires the return balance to add up", () => {
+    expect(sandboxBookingReceiptSchema.parse(capturedReceipt)).toStrictEqual(
+      capturedReceipt,
+    );
+    expect(
+      sandboxBookingReceiptSchema.safeParse({
+        ...capturedReceipt,
+        terms: [
+          { ...captured, returns: { ...captured.returns, outstandingMc: 49 } },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each(["future_reason", "payer_deleted"])(
+    "uses unknown for unrecognized source evidence, including void reason %s",
+    (reason) => {
+      const effects = [
+        { ...restored, destination: "future_destination" },
+        granted,
+        { ...voided, reason },
+        outstanding,
+      ];
+      const answer = {
+        ...capturedReceipt,
+        terms: [
+          {
+            ...captured,
+            returnReason: "future_return",
+            sources: [{ ...source, source: "future_source", effects }],
+          },
+        ],
+      };
+
+      expect(sandboxBookingReceiptSchema.parse(answer)).toStrictEqual({
+        ...capturedReceipt,
+        terms: [
+          {
+            ...captured,
+            returnReason: "unknown",
+            sources: [
+              {
+                ...source,
+                source: "unknown",
+                effects: [
+                  { ...restored, destination: "unknown" },
+                  granted,
+                  { ...voided, reason: "unknown" },
+                  outstanding,
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    },
+  );
+});
+
+describe("Mac cost read", () => {
+  const { booking } = BOOKED_MAC_ROW;
+  const bounds = {
+    paidUntilMs: booking.paidUntil,
+    workCutoffAtMs: booking.workCutoffAt,
+  };
+
+  it.each([
+    { state: "covered", ...bounds },
+    { state: "ending", ...bounds },
+    { state: "uncertain" },
+    {
+      state: "kept",
+      diskHourlyMc: 0,
+      keptUntilMs: booking.paidUntil + 86_400_000,
+    },
+  ])("reads the $state state", (cost) => {
+    expect(sandboxMacCostSchema.parse(cost)).toStrictEqual(cost);
   });
 });
 

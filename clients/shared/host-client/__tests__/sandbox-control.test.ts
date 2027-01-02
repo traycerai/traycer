@@ -31,6 +31,7 @@ import {
   exchangeSandboxList,
   fetchSandboxBookingsViaHttp,
   fetchSandboxBookingOffersViaHttp,
+  fetchSandboxBookingReceiptViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxCostsViaHttp,
@@ -1664,12 +1665,14 @@ describe("fetchSandboxCostsViaHttp", () => {
     awakeBurnMillicreditsPerHour: 120,
   };
 
-  it("reads today's net and the booking return beside the gross", async () => {
-    stubFetch(async () => jsonResponse(200, RETURN_DAY_COST));
+  it("negotiates version 2 and reads today's net and booking return beside the gross", async () => {
+    const fetchMock = stubFetch(async () => jsonResponse(200, RETURN_DAY_COST));
 
     expect(
       await fetchSandboxCostsViaHttp(BASE, BEARER, null, null),
     ).toStrictEqual({ kind: "ok", costs: RETURN_DAY_COST });
+    const [, init] = fetchMock.mock.calls[0];
+    expect(new Headers(init?.headers).get("x-traycer-sandbox-cost")).toBe("2");
   });
 
   it("refuses a malformed version 2 answer rather than reading it as the old one", async () => {
@@ -4359,6 +4362,52 @@ describe("the macOS opt-in", () => {
     expect(
       await fetchSandboxViaHttp(BASE, BEARER, null, SANDBOX_MAC_ROW_WIRE.id),
     ).toMatchObject({ kind: "ok", sandbox: { os: "macos" } });
+  });
+});
+
+describe("fetchSandboxBookingReceiptViaHttp", () => {
+  const receipt = {
+    bookingId: BOOKED_MAC_ROW.booking.bookingId,
+    coverage: "partial",
+    sandboxLabel: "Build Mac",
+    status: "active",
+    terms: [],
+  };
+
+  it("reads the scoped receipt using the Mac reader capability", async () => {
+    const fetchMock = stubFetch(async () => jsonResponse(200, receipt));
+
+    expect(
+      await fetchSandboxBookingReceiptViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "env_personal",
+        receipt.bookingId,
+      ),
+    ).toStrictEqual({ kind: "ok", ...receipt });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe(
+      `${BASE}/api/sandboxes/bookings/${receipt.bookingId}/receipt?environmentId=env_personal`,
+    );
+    expect(init?.method).toBe("GET");
+    expect(new Headers(init?.headers).get(SANDBOX_MACOS_HEADER)).toBe(
+      SANDBOX_MACOS_HEADER_VALUE,
+    );
+  });
+
+  it("rejects a receipt for a different booking ID", async () => {
+    stubFetch(async () => jsonResponse(200, receipt));
+
+    expect(
+      await fetchSandboxBookingReceiptViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "env_personal",
+        "booking-other",
+      ),
+    ).toMatchObject({ kind: "network-error" });
   });
 });
 

@@ -496,8 +496,20 @@ export const hostSandboxUsageSummaryRequestSchemaV20 = lazySchema(() =>
     })
     .strict(),
 );
+export const hostSandboxUsageSummaryRequestSchemaV30 = lazySchema(() =>
+  hostSandboxUsageSummaryRequestSchemaV20
+    .extend({
+      bookingPage: z
+        .strictObject({
+          limit: z.int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
+          cursor: sandboxUsageCursorSchema.nullable(),
+        })
+        .optional(),
+    })
+    .refine((r) => !r.bookingPage || r.sandboxId === null),
+);
 export type HostSandboxUsageSummaryRequest = z.infer<
-  typeof hostSandboxUsageSummaryRequestSchemaV20
+  typeof hostSandboxUsageSummaryRequestSchemaV30
 >;
 
 /**
@@ -543,8 +555,25 @@ export const hostSandboxUsageSummaryResponseSchemaV22 = lazySchema(() =>
     bookings: z.array(sandboxBookingUsageSchema).optional(),
   }),
 );
+// Older peers can supply 2.2 lines without the page metadata. A missing
+// group means the source did not answer, even when the row page is empty.
+export const hostSandboxUsageSummaryResponseSchemaV30 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchemaV22
+    .extend({
+      bookingCoverage: z
+        .enum(["complete", "partial", "unavailable"])
+        .optional(),
+      nextBookingCursor: sandboxUsageCursorSchema.nullable().optional(),
+    })
+    .refine(
+      (r) =>
+        (r.bookingCoverage === undefined) ===
+          (r.nextBookingCursor === undefined) &&
+        (r.bookingCoverage !== "complete" || r.bookings !== undefined),
+    ),
+);
 export type HostSandboxUsageSummaryResponse = z.infer<
-  typeof hostSandboxUsageSummaryResponseSchemaV22
+  typeof hostSandboxUsageSummaryResponseSchemaV30
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>

@@ -13,6 +13,8 @@ import {
   hostSandboxUsageSummaryResponseSchemaV20,
   hostSandboxUsageSummaryResponseSchemaV21,
   hostSandboxUsageSummaryResponseSchemaV22,
+  hostSandboxUsageSummaryResponseSchemaV30,
+  hostSandboxUsageSummaryRequestSchemaV30,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
@@ -443,6 +445,70 @@ export const hostSandboxUsageSummaryDowngradeV22ToV10 = defineDowngradePath<
   downgradeRequest: hostSandboxUsageSummaryDowngradeV21ToV10.downgradeRequest,
   downgradeResponse: ({ bookings: _bookings, ...response }) =>
     hostSandboxUsageSummaryDowngradeV21ToV10.downgradeResponse(response),
+});
+
+export const hostSandboxUsageSummaryV30 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 3, minor: 0 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchemaV30,
+  responseSchema: hostSandboxUsageSummaryResponseSchemaV30,
+});
+
+export const hostSandboxUsageSummaryUpgradeV22ToV30 = defineUpgradePath<
+  typeof hostSandboxUsageSummaryV22,
+  typeof hostSandboxUsageSummaryV30
+>({
+  from: hostSandboxUsageSummaryV22.schemaVersion,
+  to: hostSandboxUsageSummaryV30.schemaVersion,
+  upgradeRequest: (r) => r,
+  upgradeResponse: (r) => r,
+});
+
+// Dropping an independent cursor could repeat page one forever.
+export const hostSandboxUsageSummaryDowngradeV30ToV22 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV30,
+  typeof hostSandboxUsageSummaryV22
+>({
+  from: hostSandboxUsageSummaryV30.schemaVersion,
+  to: hostSandboxUsageSummaryV22.schemaVersion,
+  downgradeRequest: ({ bookingPage, ...request }) =>
+    bookingPage
+      ? {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message:
+              "Independent booking pages require host.usage.sandboxSummary@3.0",
+          },
+        }
+      : { ok: true, value: request },
+  downgradeResponse: ({
+    bookingCoverage: _coverage,
+    nextBookingCursor,
+    ...response
+  }) => {
+    if (nextBookingCursor) delete response.bookings;
+    return { ok: true, value: response };
+  },
+});
+
+export const hostSandboxUsageSummaryDowngradeV30ToV10 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV30,
+  typeof hostSandboxUsageSummaryV10
+>({
+  from: hostSandboxUsageSummaryV30.schemaVersion,
+  to: hostSandboxUsageSummaryV10.schemaVersion,
+  downgradeRequest: (r) => {
+    const result = hostSandboxUsageSummaryDowngradeV30ToV22.downgradeRequest(r);
+    return result.ok
+      ? hostSandboxUsageSummaryDowngradeV22ToV10.downgradeRequest(result.value)
+      : result;
+  },
+  downgradeResponse: ({
+    bookingCoverage: _coverage,
+    nextBookingCursor: _cursor,
+    ...response
+  }) => hostSandboxUsageSummaryDowngradeV22ToV10.downgradeResponse(response),
 });
 
 export const hostSandboxResourcesV10 = defineRpcContract({

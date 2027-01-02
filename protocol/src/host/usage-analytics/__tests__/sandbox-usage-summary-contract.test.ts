@@ -296,6 +296,130 @@ describe("host.usage.sandboxSummary@2.2", () => {
   });
 });
 
+describe("host.usage.sandboxSummary@3.0", () => {
+  const current = entry[3];
+  const { contract: contractV3 } = current.versions[0];
+  const rowPage = {
+    ...request,
+    page: { limit: 100, cursor: "row-cursor", sortBy: "charge" },
+  } as const;
+  const bookingPage = { limit: 1, cursor: "b".repeat(256) };
+
+  it("registers separate and combined pages at 3.0", () => {
+    expect(current.latestMinor).toBe(0);
+    expect(contractV3.schemaVersion).toEqual({ major: 3, minor: 0 });
+
+    for (const valid of [
+      rowPage,
+      { ...rowPage, page: null, bookingPage },
+      { ...rowPage, bookingPage },
+      { ...rowPage, page: null, sandboxId: "sandbox-1" },
+    ]) {
+      expect(contractV3.requestSchema.parse(valid)).toStrictEqual(valid);
+    }
+  });
+
+  it.each([
+    { bookingPage: { ...bookingPage, limit: 0 } },
+    { bookingPage: { ...bookingPage, limit: 101 } },
+    { bookingPage: { ...bookingPage, cursor: "b".repeat(257) } },
+    { page: { ...rowPage.page, limit: 101 }, bookingPage },
+    { page: null, sandboxId: "sandbox-1", bookingPage },
+  ])("rejects invalid paging parameters %o", (change) => {
+    expect(
+      contractV3.requestSchema.safeParse({ ...rowPage, ...change }).success,
+    ).toBe(false);
+  });
+
+  it.each([1, 2] as const)(
+    "refuses to downgrade a booking page to major %s",
+    (major) => {
+      const downgrade = current.downgradePathsFromLatest[major];
+      const paged = contractV3.requestSchema.parse({ ...rowPage, bookingPage });
+
+      expect(downgrade.downgradeRequest(paged)).toMatchObject({
+        ok: false,
+        error: { code: "DOWNGRADE_UNSUPPORTED" },
+      });
+    },
+  );
+
+  it("reads a booking-only page with totals and a separate continuation", () => {
+    const response = {
+      ...BOOKING_USAGE,
+      sortedBy: null,
+      bookingCoverage: "complete",
+      nextBookingCursor: "booking-cursor",
+    };
+    expect(contractV3.responseSchema.parse(response)).toStrictEqual(response);
+  });
+
+  it("upgrades an older answer without inferring booking coverage or a cursor", () => {
+    const old =
+      entry[2].versions[2].contract.responseSchema.parse(BOOKING_USAGE);
+    const upgraded =
+      current.versions[0].upgradeFromPreviousVersion.upgradeResponse(old);
+
+    expect(contractV3.responseSchema.parse(upgraded)).toStrictEqual(
+      BOOKING_USAGE,
+    );
+  });
+
+  it.each([
+    ["zero net", BOOKING_USAGE],
+    [
+      "a return-only day",
+      {
+        ...BOOKING_USAGE,
+        window: { fromAtMs: 1_800_057_600_000, toAtMs: 1_800_144_000_000 },
+        bookings: RETURN_DAY_COST.bookings,
+        totals: {
+          ...BOOKING_USAGE.totals,
+          settledAmountMc: -31_983,
+          days: [{ date: "2027-01-16", settledAmountMc: -31_983 }],
+        },
+      },
+    ],
+  ])(
+    "downgrades %s with signed totals and the supported booking fields",
+    (_case, response) => {
+      const extended = contractV3.responseSchema.parse({
+        ...response,
+        bookingCoverage: "complete",
+        nextBookingCursor: null,
+      });
+
+      const toV2 =
+        current.downgradePathsFromLatest[2].downgradeResponse(extended);
+      expect(toV2).toStrictEqual({ ok: true, value: response });
+      if (!toV2.ok) throw new Error("expected a 2.2 answer");
+
+      const { bookings: _bookings, ...legacy } = response;
+      for (const minor of [0, 1] as const) {
+        expect(
+          entry[2].versions[minor].contract.responseSchema.parse(toV2.value),
+        ).toStrictEqual(legacy);
+      }
+
+      expect(
+        current.downgradePathsFromLatest[1].downgradeResponse(extended),
+      ).toStrictEqual({
+        ok: true,
+        value: {
+          window: response.window,
+          coverage: response.coverage,
+          totals: {
+            settledAmountMc: response.totals.settledAmountMc,
+            sandboxCount: response.totals.sandboxCount,
+          },
+          nextCursor: response.nextCursor,
+          sandboxes: [],
+        },
+      });
+    },
+  );
+});
+
 describe("the account cost read with bookings", () => {
   it("keeps today's gross beside the net and the return that made them differ", () => {
     expect(userSandboxCostSchemaV2.parse(RETURN_DAY_COST)).toMatchObject(
