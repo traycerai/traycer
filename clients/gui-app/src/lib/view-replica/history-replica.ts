@@ -127,10 +127,11 @@ function visibleReplica(
   if (!page?.tasks.some((row) => row.taskHome)) return page;
   const directory =
     metadata?.userId === accountId ? metadata.directory : undefined;
+  // The offline session snapshot has no directory. Only a fresh directory
+  // for the replica's account can establish that a home is missing.
+  if (!directory || !accountId) return page;
   const joined = new Set(
-    directory && accountId
-      ? authorizedHomes(directory, teams, accountId).map((home) => home.id)
-      : [],
+    authorizedHomes(directory, teams, accountId).map((home) => home.id),
   );
   const tasks = page.tasks.filter(
     (row) =>

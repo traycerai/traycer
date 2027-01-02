@@ -269,16 +269,8 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
     });
   }
 
-  it("withholds a restored task from a lost environment while the same team's live list waits", async () => {
-    useAuthStore.setState({
-      contextMetadata: {
-        userId: USER_ID,
-        username: "test-user",
-        directory: directoryPageSchema.parse(directory),
-      },
-      shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
-    });
-    const cached = [
+  function stampedRows() {
+    return [
       directory.authorized[0].environmentId,
       "env_00000000000000000000000002",
     ].map((homeEnvironmentId, index) => ({
@@ -289,7 +281,37 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
         homeRevision: "1",
       },
     }));
-    const { result, draws } = await renderWarmCached(cached, true);
+  }
+
+  it("keeps stamped tasks offline until the signed-in directory resolves", async () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: USER_ID, username: "test-user" },
+      shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
+    });
+    const { result } = await renderWarmCached(stampedRows(), true);
+    await waitFor(() => expect(idsOf(result.current)).toEqual(CACHED_IDS));
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: {
+          userId: USER_ID,
+          username: "test-user",
+          directory: directoryPageSchema.parse(directory),
+        },
+      });
+    });
+    expect(idsOf(result.current)).toEqual([CACHED_IDS[0]]);
+  });
+
+  it("withholds a restored task from a lost environment while the same team's live list waits", async () => {
+    useAuthStore.setState({
+      contextMetadata: {
+        userId: USER_ID,
+        username: "test-user",
+        directory: directoryPageSchema.parse(directory),
+      },
+      shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
+    });
+    const { result, draws } = await renderWarmCached(stampedRows(), true);
     await waitFor(() => expect(idsOf(result.current)).toEqual([CACHED_IDS[0]]));
     expect(draws.flatMap(idsOf)).not.toContain(CACHED_IDS[1]);
     expect(result.current.query.status).toBe("pending");
