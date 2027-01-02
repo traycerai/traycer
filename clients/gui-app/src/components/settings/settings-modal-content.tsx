@@ -45,6 +45,7 @@ import { CreditsSettingsPanel } from "@/components/settings/panels/credits-setti
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
+import { AskedConnectorsAccountOr } from "@/components/settings/environment/asked-connectors-account";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
@@ -243,18 +244,26 @@ export function SettingsPanelForSection(props: {
   const pendingConnectorsRequest = useConnectorsPageStore(
     (state) => section === "mcp-servers" && state.requested !== null,
   );
+  const page = (
+    // Outside the frame: a Local pick's offer page reads no configuration.
+    <LocalMovePageOr section={section}>
+      <PersonalPageFrame section={section}>
+        <Panel />
+      </PersonalPageFrame>
+    </LocalMovePageOr>
+  );
   return (
     <SettingsSectionContext value={section}>
       <SettingsRetiredHostTabContext value={retiredHostTab}>
         <EnvironmentPickUpkeep />
         {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
         {pendingConnectorsRequest ? <ApplyConnectorsPageRequest /> : null}
-        {/* Outside the frame: a Local pick's offer page reads no configuration. */}
-        <LocalMovePageOr section={section}>
-          <PersonalPageFrame section={section}>
-            <Panel />
-          </PersonalPageFrame>
-        </LocalMovePageOr>
+        {/* Outside both: the picker may still be on another account. */}
+        {section === "mcp-servers" ? (
+          <AskedConnectorsAccountOr>{page}</AskedConnectorsAccountOr>
+        ) : (
+          page
+        )}
       </SettingsRetiredHostTabContext>
     </SettingsSectionContext>
   );

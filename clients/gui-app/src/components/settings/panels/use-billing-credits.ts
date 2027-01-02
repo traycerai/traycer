@@ -1,14 +1,13 @@
-import { useLayoutEffect } from "react";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import {
-  useRereadEnvironmentList,
-  type TeamKey,
-} from "@/components/settings/environment/use-listed-team";
+  unshownTeamLine,
+  useAskedAccount,
+} from "@/components/settings/environment/use-asked-account";
+import { useRereadEnvironmentList } from "@/components/settings/environment/use-listed-team";
 import {
   isOutsideTeam,
-  useNamedTeam,
   type NamedTeam,
 } from "@/components/settings/environment/use-named-team";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
@@ -20,18 +19,9 @@ import {
   unreadTeamCredit,
   type UnreadTeamCredit,
 } from "@/lib/auth/traycer-subscription-content";
-import {
-  environmentPickValue,
-  PERSONAL_PICK,
-  type EnvironmentPick,
-} from "@/lib/settings-environment-pages";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import type { AccountContext } from "@/stores/auth/account-context-store";
-import {
-  useEnvironmentPick,
-  useSettingsEnvironmentPickStore,
-} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
-import type { CreditsDestination } from "@/stores/tabs/system-overlay-types";
 
 /** What Settings ▸ Billing can say of the account it shows. */
 export type BillingView =
@@ -69,15 +59,11 @@ export interface BillingAccount {
  * with the account it was asked for. No other account ever stands in for it.
  */
 export function useBillingCredits() {
-  const pick = useEnvironmentPick();
-  const asked = useAskedAccount();
-  const team = useNamedTeam(teamKeyOf(asked, pick), asked?.act ?? null);
-  const row = team?.listed.row ?? null;
-  const target = asked === null ? pick : pickOf(asked.payer, row);
-  useFollowAsked(asked, target, pick);
-  const picked = target !== null && samePick(target, pick);
+  const { asked, pick, team, picked } = useAskedAccount(
+    useSettingsScopeStore((state) => state.credits),
+  );
 
-  const payer = asked?.payer ?? payerOf(pick, row);
+  const payer = asked?.payer ?? payerOf(pick, team?.listed.row ?? null);
   const credits = usePayerCredits(payer, asked?.visit ?? null);
   const view = billingView({
     payer,
@@ -98,7 +84,10 @@ export function useBillingCredits() {
     /** Known before the credits are, and whatever becomes of them. */
     account: picked ? billingAccount(payer, team) : null,
     /** What the page says in place of an amount it can't show. */
-    problem: problemLine(view, team, asked !== null),
+    problem:
+      team === null
+        ? CREDITS_PAGE.readFailed
+        : unshownTeamLine(team, asked !== null, CREDITS_PAGE.teamReadFailed),
     /** A computer in no environment, whose work the person's account pays for. */
     localHostName:
       asked === null && pick.kind === "local" ? pick.hostName : null,
@@ -137,56 +126,6 @@ function unreadCredit(
     : null;
 }
 
-/** The account the page was opened for, until the person's next act. */
-function useAskedAccount(): CreditsDestination | null {
-  const acts = useSettingsEnvironmentPickStore((state) => state.acts);
-  const destination = useSettingsScopeStore((state) => state.credits);
-  return destination?.act === acts ? destination : null;
-}
-
-/** The team the page is about, or `null` when it is about no team. */
-function teamKeyOf(
-  asked: CreditsDestination | null,
-  pick: EnvironmentPick,
-): TeamKey | null {
-  if (asked !== null)
-    return asked.payer.type === "TEAM"
-      ? { teamId: asked.payer.teamId, environmentId: null }
-      : null;
-  return pick.kind === "team"
-    ? { teamId: null, environmentId: pick.environmentId }
-    : null;
-}
-
-/** Moves the picker to the asked account, once the list holds it. */
-function useFollowAsked(
-  asked: CreditsDestination | null,
-  target: EnvironmentPick | null,
-  pick: EnvironmentPick,
-): void {
-  const act = asked?.act ?? null;
-  const waiting = target !== null && !samePick(target, pick) ? target : null;
-  // Before paint, so the picker and the page change accounts together.
-  useLayoutEffect(() => {
-    if (act === null || waiting === null) return;
-    useSettingsEnvironmentPickStore.getState().followPick(act, waiting);
-  }, [act, waiting]);
-}
-
-function samePick(left: EnvironmentPick, right: EnvironmentPick): boolean {
-  return environmentPickValue(left) === environmentPickValue(right);
-}
-
-function pickOf(
-  payer: AccountContext,
-  row: SettingsEnvironment | null,
-): EnvironmentPick | null {
-  if (payer.type === "PERSONAL") return PERSONAL_PICK;
-  return row === null
-    ? null
-    : { kind: "team", environmentId: row.environmentId };
-}
-
 function payerOf(
   pick: EnvironmentPick,
   row: SettingsEnvironment | null,
@@ -214,19 +153,4 @@ function billingView(input: {
   if (!input.picked) return { kind: "loading" };
   if (figure === null || unread === "share") return { kind: "failed" };
   return { kind: "ready", figure, sharedUnread: unread === "account" };
-}
-
-function problemLine(
-  view: BillingView,
-  team: NamedTeam | null,
-  requested: boolean,
-): string {
-  if (team === null) return CREDITS_PAGE.readFailed;
-  if (view.kind === "no-access" && team.name !== null)
-    return CREDITS_PAGE.leftTeam(team.name);
-  // The picker may still name another team, which "this team" would read as.
-  const name = team.name ?? (requested ? "the requested team" : "this team");
-  return view.kind === "no-access"
-    ? CREDITS_PAGE.noAccess(name)
-    : CREDITS_PAGE.teamReadFailed(name);
 }

@@ -103,14 +103,17 @@ import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-set
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import {
+  connectorsDestination,
   creditsDestination,
   useSettingsScopeStore,
 } from "@/stores/settings/settings-scope-store";
 import {
-  BILLING_ACCOUNT_PARAM,
+  ACCOUNT_PARAM,
   BILLING_PATH,
-  billingAddressAccount,
-} from "@/lib/settings/billing-address";
+  CONNECTORS_PATH,
+  GITHUB_ROW_HASH,
+  addressAccount,
+} from "@/lib/settings/account-address";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -165,6 +168,8 @@ export interface TabNavigationLocation {
   readonly pathname: string;
   readonly state: unknown;
   readonly search: Readonly<Record<string, unknown>> | undefined;
+  /** Without its `#`. Only a page's address that asks for a row reads it. */
+  readonly hash?: string;
 }
 
 export type TabNavigationOptions = Pick<
@@ -2075,7 +2080,7 @@ export class TabNavigationController {
     historyStep: boolean,
     navigate: NavigateFn,
   ): void {
-    const location = this.takeBillingAccount(arrival, navigate);
+    const location = this.takeAskedAccount(arrival, navigate);
     if (location.pathname === "/draft/new") {
       this.resolveDraftEntry(location, navigate);
       return;
@@ -2110,30 +2115,42 @@ export class TabNavigationController {
   }
 
   /**
-   * Takes the account out of a Billing address and asks the page for it, so a
-   * reload, a step back or a remembered tab does not ask again over a pick the
-   * person has made since. Returns the location without it. A value that names
-   * no account leaves the address too and asks for nothing.
+   * Takes the account out of a Billing or Connectors address, and GitHub's row
+   * out of a Connectors one, and asks the page for them, so a reload, a step
+   * back or a remembered tab does not ask again over a pick the person has made
+   * since. Returns the location without them. A value that names no account
+   * leaves the address too and asks for nothing. Any other `#` part stays.
    */
-  private takeBillingAccount(
+  private takeAskedAccount(
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): TabNavigationLocation {
-    const { pathname, search: asked, state } = location;
-    if (pathname !== BILLING_PATH || asked === undefined) return location;
-    if (!(BILLING_ACCOUNT_PARAM in asked)) return location;
-    const { [BILLING_ACCOUNT_PARAM]: value, ...search } = asked;
-    const payer = billingAddressAccount(value);
-    if (payer !== null)
+    const { pathname, state } = location;
+    if (pathname !== BILLING_PATH && pathname !== CONNECTORS_PATH)
+      return location;
+    const asked = location.search ?? {};
+    const github =
+      pathname === CONNECTORS_PATH && location.hash === GITHUB_ROW_HASH;
+    if (!(ACCOUNT_PARAM in asked) && !github) return location;
+    const { [ACCOUNT_PARAM]: value, ...search } = asked;
+    const payer = addressAccount(value);
+    if (pathname === CONNECTORS_PATH) {
+      if (payer !== null || github)
+        useSettingsScopeStore.setState({
+          connectors: connectorsDestination(payer, github ? "github" : null),
+        });
+    } else if (payer !== null)
       useSettingsScopeStore.setState({
         credits: creditsDestination(payer, null),
       });
+    const hash = github ? "" : (location.hash ?? "");
     this.rewriteEntry(navigate, {
-      to: BILLING_PATH,
+      to: pathname,
       search,
+      hash,
       state: isRecord(state) ? state : {},
     });
-    return { ...location, search };
+    return { ...location, search, hash };
   }
 
   /**
@@ -2173,7 +2190,7 @@ export class TabNavigationController {
    */
   private rewriteEntry(
     navigate: NavigateFn,
-    entry: Pick<NavigateOptions, "to" | "search" | "state">,
+    entry: Pick<NavigateOptions, "to" | "search" | "hash" | "state">,
   ): void {
     this.rewritingEntry = true;
     try {

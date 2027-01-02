@@ -20,9 +20,23 @@ export interface ScopedProviderLocation {
   readonly environmentTab: ProviderTabKey | null;
 }
 
+/** What an address opened Settings ▸ Connectors on. */
+export interface ConnectorsDestination {
+  /** The person's act of opening it. Any later one drops what is left of it. */
+  readonly act: number;
+  /** The account the page picks, or `null` to stay on the one picked. */
+  readonly account: {
+    readonly payer: AccountContext;
+    readonly act: number;
+  } | null;
+  /** The service whose row the page goes to, until it has gone there. */
+  readonly catalogueId: string | null;
+}
+
 /** Navigation is independent of the host selection. */
 interface SettingsScopeState {
   readonly credits: CreditsDestination | null;
+  readonly connectors: ConnectorsDestination | null;
   readonly location: {
     readonly key: string;
     readonly provider: ScopedProviderLocation;
@@ -39,6 +53,7 @@ interface SettingsScopeState {
 
 export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   credits: null,
+  connectors: null,
   location: null,
   handoffPending: false,
   opens: { providers: 0, shell: 0 },
@@ -52,7 +67,12 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   endHandoff: () => set({ handoffPending: false }),
   reset: () => {
     useSettingsHostScopeStore.getState().editEnvironment();
-    set({ credits: null, location: null, handoffPending: false });
+    set({
+      credits: null,
+      connectors: null,
+      location: null,
+      handoffPending: false,
+    });
   },
 }));
 
@@ -64,16 +84,39 @@ export function creditsDestination(
   payer: AccountContext,
   visit: CreditsVisit | null,
 ): CreditsDestination {
+  return { payer, act: startPageFollow(), visit };
+}
+
+/** Counts the person's act of opening Settings ▸ Connectors by an address. */
+export function connectorsDestination(
+  payer: AccountContext | null,
+  catalogueId: string | null,
+): ConnectorsDestination {
+  const act = startPageFollow();
+  return { act, account: payer === null ? null : { payer, act }, catalogueId };
+}
+
+/** The service whose row the open page was asked for. Answers it once. */
+export function takeAskedConnector(): string | null {
+  const { connectors } = useSettingsScopeStore.getState();
+  if (connectors === null || connectors.catalogueId === null) return null;
+  useSettingsScopeStore.setState({
+    connectors: { ...connectors, catalogueId: null },
+  });
+  return connectors.act === useSettingsEnvironmentPickStore.getState().acts
+    ? connectors.catalogueId
+    : null;
+}
+
+function startPageFollow(): number {
   useSettingsHostScopeStore.getState().editEnvironment();
-  return {
-    payer,
-    act: useSettingsEnvironmentPickStore.getState().startFollow(),
-    visit,
-  };
+  return useSettingsEnvironmentPickStore.getState().startFollow();
 }
 
 // Signing out removes the shell before its visit hook can observe the change.
-clearOnAccountChange(() => useSettingsScopeStore.setState({ credits: null }));
+clearOnAccountChange(() =>
+  useSettingsScopeStore.setState({ credits: null, connectors: null }),
+);
 
 /** Only the window knows when a visit ends. A retained pane can outlive
  * a phone route, and an evicted pane can die before its desktop tab. */

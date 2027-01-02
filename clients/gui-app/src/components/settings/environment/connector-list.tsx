@@ -23,6 +23,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useConfigurationCanChangeNames } from "@/hooks/environment/team/can-change-names";
 import { cn } from "@/lib/utils";
 import { nearestScrollingAncestor } from "@/components/settings/use-settings-anchor-reveal";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
+import {
+  takeAskedConnector,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useIsTeamViewer } from "./configuration-source";
 import type { ListPart } from "./connector-list-parts";
 import { customConnectorSeed } from "./connector-search";
@@ -141,6 +147,22 @@ function ConnectorAnnouncements(props: {
   );
 }
 
+/** Goes to the row the page's address asked for, once the list is read. */
+function useGoToAskedConnector(settled: boolean): void {
+  const waits = useSettingsScopeStore(
+    (state) =>
+      state.connectors !== null && state.connectors.catalogueId !== null,
+  );
+  useEffect(() => {
+    if (!settled || !waits) return;
+    const asked = takeAskedConnector();
+    if (asked === null) return;
+    useSettingsSearchStore
+      .getState()
+      .requestReveal("mcp-servers", connectorAnchor(asked));
+  }, [settled, waits]);
+}
+
 export function ConnectorList(props: {
   /** False while a write or a list read is still on its way. */
   readonly settled: boolean;
@@ -156,6 +178,7 @@ export function ConnectorList(props: {
 }): ReactNode {
   const section = useRef<HTMLElement>(null);
   useConnectorFocus(section);
+  useGoToAskedConnector(props.settled);
   return (
     <>
       <section

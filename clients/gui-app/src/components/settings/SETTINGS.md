@@ -1148,7 +1148,9 @@ Account; the rest is the app itself.
   shows no amount and no billing link, never Personal's. `openBillingPage`
   opens it for a named account; `/settings/credits?account=personal` or
   `?account=<team id>` does so from outside. The address is taken once
-  (`takeBillingAccount`) and loses the parameter; any later pick wins.
+  (`takeAskedAccount`) and loses the parameter; any later pick wins, and leaving
+  the page drops what is left of the ask. Connectors takes the same parameter
+  through the same code (`useAskedAccount`).
   A team's amount and link show only while the environment list holds the team
   and the picker is on it (`useListedTeam`, which the picker reads too). Until
   then the page waits, or says what is wrong with the team it was asked for. A
@@ -1490,6 +1492,13 @@ People with read-only access can inspect the setting and its example. Hover
 over, focus or tap the information mark to read the example. Escape closes
 the example first, then the menu. Settings search finds Connectors for
 “funny”, “jokes” and “bot messages”.
+
+`/settings/mcp-servers?account=personal` or `?account=<team id>` opens the page
+on that account and moves the picker there, as for Billing. Until the picker is
+on it, `AskedConnectorsAccountOr` waits or names what is wrong with Retry, over
+the Local offer and the frame: never another account's connectors. `#github`
+goes to GitHub's row once the list is read, with or without an account. Any other
+`#` part stays in the address and does nothing.
 
 **Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
