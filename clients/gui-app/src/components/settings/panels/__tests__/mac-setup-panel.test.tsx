@@ -80,6 +80,19 @@ it("reads the failed Mac's log on its own host from the live Sandboxes list", as
   ).toEqual([hostId]);
   expect(calls.some((c) => c.method === "environment.setup.log")).toBe(false);
   const row = within(rowOf(0));
+  expect(
+    row.getByTestId("sandboxes-row-dot").classList.contains("bg-warning"),
+  ).toBe(true);
+  expect(row.queryByText("Setup")).toBeNull();
+  fireEvent.click(row.getByRole("button", { name: "box-0" }));
+  await advanceUntil(
+    () => row.queryByTestId("sandboxes-row-quick-look") !== null,
+  );
+  const facts = within(row.getByTestId("sandboxes-row-quick-look"));
+  expect(facts.getByText("Setup").tagName).toBe("DT");
+  expect(facts.getByText(/The setup saved .* failed here at/).tagName).toBe(
+    "DD",
+  );
   expect(row.queryByText("Ask the bot to fix")).toBeNull();
   fireEvent.click(row.getByRole("button", { name: "Log" }));
   await advanceUntil(() => screen.queryByText("only this run") !== null);

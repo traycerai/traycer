@@ -14,6 +14,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import type { SetupAttempt } from "@traycer/protocol/host/environment-schemas";
 import { MacSetupRow } from "../mac-setup-row";
 import { SandboxRowLayout } from "../sandbox-row-layout";
+import { SandboxRowQuickLook } from "../sandbox-row-quick-look";
 import { SandboxRowMenu } from "../sandbox-row-menu";
 import { openRowMenu } from "./sandbox-row-menu-fixture";
 import { useState } from "react";
@@ -135,6 +136,15 @@ function Row() {
           />
         }
       />
+      <SandboxRowQuickLook
+        id="quick"
+        sandboxId="sandbox"
+        hostId={hostId}
+        need={null}
+        fix={null}
+        focusRow={vi.fn()}
+        sessions={{ kind: "unknown" }}
+      />
     </MacSetupRow>
   );
 }
@@ -178,14 +188,16 @@ describe("the Mac's setup on a running sandbox", () => {
     expect(screen.getByText("Awake · Setup failed")).toBeTruthy();
     expect(screen.getByText("Paid")).toBeTruthy();
     const menu = await openRowMenu("nightly");
-    expect(menu.textContent).toContain(
+    expect(menu.textContent).not.toContain("Setup");
+    const facts = screen.getByTestId("sandboxes-row-quick-look");
+    expect(facts.textContent).toContain(
       "The setup saved today, 11:20 failed here at 11:24.",
     );
-    expect(menu.textContent).not.toContain("still has");
+    expect(facts.textContent).not.toContain("still has");
     expect(menu.textContent).toContain("Open terminal");
     expect(state.request).not.toHaveBeenCalled();
   });
-  it("tracks start, timeout and success, dropping stale or unknown attempts", async () => {
+  it("tracks start, timeout and success, dropping stale or unknown attempts", () => {
     state.attempts = [
       {
         ...run,
@@ -196,6 +208,11 @@ describe("the Mac's setup on a running sandbox", () => {
     ];
     const view = mount();
     expect(screen.getByText("Awake · Setting up · 2:10")).toBeTruthy();
+    expect(
+      screen
+        .getByTestId("sandboxes-row-dot")
+        .classList.contains("border-warning"),
+    ).toBe(true);
     state.attempts.push({ ...run, result: "timed_out" });
     view.rerender(<Row />);
     expect(screen.getByText("Log")).toBeTruthy();
@@ -209,9 +226,9 @@ describe("the Mac's setup on a running sandbox", () => {
       expect(screen.queryByText("Log")).toBeNull();
       expect(screen.getByText("Awake")).toBeTruthy();
     }
-    expect((await openRowMenu("nightly")).textContent).toContain(
-      "Has the setup saved today, 11:20.",
-    );
+    expect(
+      screen.getByTestId("sandboxes-row-quick-look").textContent,
+    ).toContain("Has the setup saved today, 11:20.");
   });
   it("lets a viewer read just this Mac's log without offering a fix", async () => {
     state.editor = false;
@@ -238,6 +255,44 @@ describe("the Mac's setup on a running sandbox", () => {
     expect(screen.getByText("Awake · Setup failed")).toBeTruthy();
     expect(screen.queryByText("Ask the bot to fix")).toBeNull();
   });
+  it.each([
+    {
+      result: "failed",
+      exitStatus: 17,
+      text: "Script exited with status 17\n",
+    },
+    { result: "timed_out", exitStatus: null, text: "Setup timed out.\n" },
+    { result: "failed", exitStatus: null, text: "Setup failed.\n" },
+  ] as const)(
+    "attaches the silent run's log to the unsent draft ($text)",
+    async ({ result, exitStatus, text }) => {
+      mountTestSelectionAuthority({
+        hosts: [{ hostId, kind: "sandbox", teamOwned: false, route: "relay" }],
+        readyComputers: [hostId],
+      });
+      state.attempts = [{ ...run, result, exitStatus }];
+      state.request.mockResolvedValue({ text, before: null });
+      mount();
+      fireEvent.click(screen.getByText("Log"));
+      expect(await screen.findByText(text.trim())).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      fireEvent.click(screen.getByText("Ask the bot to fix"));
+      await waitFor(() => expect(state.navigate).toHaveBeenCalledOnce());
+      const [draft] = useLandingDraftStore.getState().drafts;
+      expect(draft.namedHostId).toBe(hostId);
+      expect(JSON.stringify(draft.content)).toContain(
+        "Setup log · today, 11:24",
+      );
+      const [upload] = state.put.mock.calls[0];
+      expect(upload.target).toEqual({ hostId, client });
+      const payload = Buffer.from(
+        upload.request.bytesBase64,
+        "base64",
+      ).toString("utf8");
+      expect(payload).toContain(run.attemptId);
+      expect(payload.split("\n\n").at(-1)).toBe(text);
+    },
+  );
   it("pins an unsent draft with only the last 64 KiB including the header on this host", async () => {
     mountTestSelectionAuthority({
       hosts: [{ hostId, kind: "sandbox", teamOwned: false, route: "relay" }],

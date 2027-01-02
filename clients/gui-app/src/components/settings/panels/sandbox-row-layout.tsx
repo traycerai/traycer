@@ -134,7 +134,7 @@ export function SandboxRowLayout(props: {
             )}
           </div>
         )}
-        <SandboxRowDot dot={status.dot} />
+        <RowDot dot={status.dot} />
       </div>
       <div className="contents @min-[36rem]/sandboxes:-col-start-5 @min-[36rem]/sandboxes:row-start-1 @min-[36rem]/sandboxes:block @min-[36rem]/sandboxes:min-w-0">
         <p
@@ -229,6 +229,14 @@ function RowPurpose(props: SandboxRowPurpose): ReactNode {
       )}
     </p>
   );
+}
+
+function RowDot({ dot }: Pick<SandboxRowStatus, "dot">) {
+  const mac = useMacRowSetup();
+  if (dot === "awake" && mac?.status) {
+    return <SandboxRowDot dot={mac.failed ? "warning" : "moving"} />;
+  }
+  return <SandboxRowDot dot={dot} />;
 }
 
 function RowStatus({ status }: { readonly status: SandboxRowStatus }) {
