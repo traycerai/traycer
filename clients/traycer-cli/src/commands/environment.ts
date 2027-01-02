@@ -6,6 +6,7 @@ import {
 import { hostListResponseSchema } from "@traycer/protocol/host/host-status";
 import {
   denied,
+  labelForRole,
   discover,
   openDirectory,
   request,
@@ -16,13 +17,19 @@ import {
 } from "../internal/environment-directory";
 import type { CommandFn, CommandResult } from "../runner/runner";
 
-type EnvironmentCommand =
+export type EnvironmentCommand =
   | { kind: "list" }
+  | { kind: "create"; team: string | null; name: string; members: string }
+  | { kind: "status"; operationId: string }
   | { kind: "hostList"; environment: string };
 
 export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
   return async () => {
     const session = await openDirectory();
+    if (input.kind === "create" || input.kind === "status") {
+      const { creationCommand } = await import("./environment-create");
+      return creationCommand(session, input);
+    }
     if (input.kind === "list") {
       await discover(session);
       return list(session);
@@ -31,10 +38,6 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
       await discover(session);
     return listHosts(session, resolveEnvironment(session, input.environment));
   };
-}
-
-function labelForRole(role: string): string {
-  return role.charAt(0).toUpperCase() + role.slice(1);
 }
 
 function list(session: EnvironmentSession): CommandResult {

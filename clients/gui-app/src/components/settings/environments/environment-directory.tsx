@@ -4,6 +4,7 @@ import { EnvironmentListRow } from "./environment-list-row";
 
 interface DirectoryGroup {
   readonly ownerId: string;
+  readonly createAction: ReactNode;
   readonly name: string;
   readonly personal: boolean;
   readonly rows: readonly {
@@ -30,9 +31,12 @@ export function EnvironmentDirectory(props: {
       ) : null}
       {props.groups.map((group) => (
         <div className="flex min-w-0 flex-col gap-1 py-2" key={group.ownerId}>
-          <h3 className="min-w-0 px-2 pb-1 text-ui-sm font-semibold wrap-anywhere">
-            {group.name}
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-1">
+            <h3 className="min-w-0 text-ui-sm font-semibold wrap-anywhere">
+              {group.name}
+            </h3>
+            {group.createAction}
+          </div>
           {group.rows.map((row) => {
             const selected = row.id === props.selectedId;
             const defaultTitle = group.personal

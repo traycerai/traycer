@@ -48,6 +48,7 @@ export interface EnvironmentSession {
   cloud: EnvironmentCloud;
   methods: ReadonlyMap<string, SchemaVersion>;
   personId: string;
+  actingAs: string | null;
   owners: readonly OwnerRow[];
   teams: ReadonlyMap<string, string>;
   rows: EnvironmentRow[];
@@ -71,7 +72,7 @@ export function denied(): CliError {
   });
 }
 
-function missing(): CliError {
+export function missing(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.NOT_FOUND,
     message: "Not found.",
@@ -93,19 +94,37 @@ function unsupported(method: string): CliError {
   });
 }
 
-export async function request<T>(
+type DirectoryMethod =
+  | "scoped.host.directory"
+  | "scoped.directory.discovery"
+  | "scoped.environment.previewCreate"
+  | "scoped.environment.create"
+  | "scoped.operation.status";
+
+export function requireMethod(
   session: EnvironmentSession,
-  method: "scoped.host.directory" | "scoped.directory.discovery",
-  path: string,
-  schema: z.ZodType<T>,
-): Promise<T> {
+  method: DirectoryMethod,
+): void {
   if (dispatchScoped(method, session.methods, "", () => true as const) !== true)
     throw unsupported(method);
-  const answer = await sendSettings(session.cloud, "GET", path, null).catch(
-    () => {
-      throw unavailable();
-    },
-  );
+}
+
+export async function request<T>(
+  session: EnvironmentSession,
+  method: DirectoryMethod,
+  target: string | { path: string; body: unknown },
+  schema: z.ZodType<T>,
+): Promise<T> {
+  requireMethod(session, method);
+  if (typeof target !== "string" && !session.cloud.onOriginSignIn())
+    throw storedCredentialRejectedCliError();
+  const sent =
+    typeof target === "string"
+      ? sendSettings(session.cloud, "GET", target, null)
+      : sendSettings(session.cloud, "POST", target.path, target.body);
+  const answer = await sent.catch(() => {
+    throw unavailable();
+  });
   if (!session.cloud.onOriginSignIn() || answer.status === 401)
     throw storedCredentialRejectedCliError();
   if (answer.status >= 200 && answer.status < 300) {
@@ -114,7 +133,23 @@ export async function request<T>(
   }
   if (answer.status === 403) throw denied();
   if (answer.status === 404) throw missing();
+  if (
+    typeof target !== "string" &&
+    (answer.status === 409 || answer.status === 400)
+  )
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: "Review the changes and try again.",
+      details: {
+        kind: answer.status === 409 ? "stalePreview" : "invalidArgument",
+      },
+      exitCode: 1,
+    });
   throw unavailable();
+}
+
+export function labelForRole(role: string): string {
+  return role.charAt(0).toUpperCase() + role.slice(1);
 }
 
 function ownerLabel(session: EnvironmentSession, owner: Owner): string {
@@ -188,6 +223,7 @@ export async function openDirectory(): Promise<EnvironmentSession> {
     cloud,
     methods: identity.scopedMethods ?? new Map(),
     personId: viewer.personId,
+    actingAs: viewer.actingAs,
     teams: new Map(
       user.teamSubscriptions.map(({ team }) => [team.id, team.slug]),
     ),
