@@ -1,3 +1,7 @@
+import { use } from "react";
+import { ConfigurationSourceContext } from "../configuration-source";
+import { ConnectorScope } from "../scoped-connector-context";
+import { itemVisit, useItemContext } from "../scoped-items";
 import {
   EnvironmentCloudError,
   SETTINGS_REFUSED_MESSAGE,
@@ -34,27 +38,35 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (original) => ({
   useEnvironmentCloud: vi.fn(),
 }));
 
+const revalidate = vi.hoisted(() => vi.fn<() => Promise<void>>());
+vi.mock("@/lib/host", async (original) => ({
+  ...(await original<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({
+    auth: { revalidateEnvironmentDirectory: revalidate },
+  }),
+}));
+
 const previousAuth = useAuthStore.getState();
 afterEach(() => {
   cleanup();
+  revalidate.mockReset();
   useAuthStore.setState(previousAuth, true);
 });
 
-function show(
-  state:
-    | "viewer"
-    | "localEditor"
-    | "shared"
-    | "excluded"
-    | "locked"
-    | "broadLocked"
-    | "fixed"
-    | "lost"
-    | "refused",
-  usage: ConnectorUsageRead,
-) {
+type RowState =
+  | "viewer"
+  | "localEditor"
+  | "shared"
+  | "excluded"
+  | "locked"
+  | "broadLocked"
+  | "fixed"
+  | "lost"
+  | "refused";
+
+function setup(state: RowState) {
   let first = true;
-  const { ctx, requests } = scopedSession(
+  const { ctx, requests, cloud } = scopedSession(
     state === "viewer"
       ? ["read", "readSettings"]
       : [
@@ -69,11 +81,13 @@ function show(
           "disconnectHere",
         ],
     [
+      "scoped.connector.inventory",
       "scoped.connector.changeScope",
       "scoped.connector.retire",
       "scoped.operation.status",
     ],
     (request) => {
+      if (request.method === "GET") return inventory;
       if (state === "refused")
         throw new EnvironmentCloudError("invalid", SETTINGS_REFUSED_MESSAGE);
       if (state === "lost" && first) {
@@ -146,6 +160,11 @@ function show(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  return { ctx, requests, client, inventory, cloud };
+}
+
+function show(state: RowState, usage: ConnectorUsageRead) {
+  const { ctx, requests, client, inventory } = setup(state);
   const props = { ctx, inventory, row: inventory.installations[0] };
   render(
     <QueryClientProvider client={client}>
@@ -320,6 +339,106 @@ it("checks a lost write and replays the same operation, fingerprint and scope", 
   expect(requests[2].body).toEqual(requests[0].body);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+function ViewerInventory() {
+  const scope = use(ConnectorScope);
+  if (!scope) throw new Error("missing inventory");
+  const { ctx, inventory } = scope;
+  return (
+    <Connector
+      ctx={ctx}
+      inventory={inventory}
+      row={inventory.installations[0]}
+      heading
+      usage={undefined}
+    />
+  );
+}
+
+function ViewerPage() {
+  const ctx = useItemContext();
+  if (!ctx || ctx === "blocked") throw new Error("missing directory");
+  return (
+    <ScopedConnectors key={itemVisit(ctx)} ctx={ctx}>
+      <ViewerInventory />
+    </ScopedConnectors>
+  );
+}
+
+it.each(["newer directory", "refusal"] as const)(
+  "loads the Viewer list with current rights after a %s",
+  async (first) => {
+    const { ctx, inventory, cloud, client } = setup("viewer");
+    const directoryRevision =
+      first === "refusal" ? ctx.target.directoryRevision : "5";
+    const transport = cloud.transport;
+    const read = vi.spyOn(cloud, "transport").mockImplementation((request) => {
+      if (
+        first === "refusal" &&
+        useAuthStore.getState().contextMetadata === ctx.identity
+      )
+        return Promise.resolve({ status: 403, text: null });
+      return transport(request);
+    });
+    inventory.directoryRevision = directoryRevision;
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team", slug: "acme", avatarUrl: null }],
+    });
+    revalidate.mockImplementation(() => {
+      const { directory } = ctx.identity;
+      useAuthStore.setState({
+        contextMetadata: {
+          ...ctx.identity,
+          directory: {
+            ...directory,
+            authorized: directory.authorized.map((row) => ({
+              ...row,
+              directoryRevision,
+            })),
+            owners: directory.owners.map((row) => ({
+              ...row,
+              directoryRevision,
+            })),
+          },
+        },
+      });
+      return Promise.resolve();
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <ConfigurationSourceContext
+          value={{
+            kind: "pool",
+            configuration: "team",
+            environmentId: HOME_ID,
+            roomId: null,
+            providerHandle: null,
+            effectiveRole: "viewer",
+            transportReadOnly: true,
+          }}
+        >
+          <ViewerPage />
+        </ConfigurationSourceContext>
+      </QueryClientProvider>,
+    );
+    if (first === "refusal") {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(screen.queryByText("Slack")).toBeNull();
+      fireEvent.click(retry);
+    }
+    await screen.findByText("Slack");
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.map(([request]) => request.method)).toEqual([
+      "GET",
+      "GET",
+    ]);
+    expect(
+      screen.queryByRole("button", {
+        name: /Remove here|Disconnect everywhere|Who gets it/,
+      }),
+    ).toBeNull();
+  },
+);
 
 it("withholds the page after a wrong-environment inventory and retries the selected team's filtered read", async () => {
   let mismatched = true;
