@@ -11,6 +11,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   PERSONAL_ID,
+  TEAM_ACCOUNT,
   TEAM_ID,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -157,8 +158,8 @@ describe("account sandbox usage scope", () => {
       "host.usage.sandboxSummary",
     ]);
     fixture.initialSandboxReply = destroyedSandboxReport(750);
-    const user = userEvent.setup();
-    const { sandboxRequests, messenger, setSandboxReply } = renderPanel(null);
+    const { sandboxRequests, messenger, setSandboxReply, setAccount } =
+      renderPanel(null);
     await openPane("Sandboxes");
     await findChargesTotal("$0.75");
     expect(sandboxRequests.at(-1)).toMatchObject({
@@ -168,10 +169,7 @@ describe("account sandbox usage scope", () => {
     });
     fixture.initialSandboxReply = null;
     setSandboxReply(() => destroyedSandboxReport(1250));
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
-    );
+    act(() => setAccount(TEAM_ACCOUNT));
     await waitFor(() =>
       expect(sandboxRequests.at(-1)).toMatchObject({
         owner: { kind: "environment", environmentId: TEAM_ID },
@@ -558,7 +556,8 @@ describe("account sandbox usage scope", () => {
       fatalDetails: null,
     });
     const user = userEvent.setup();
-    const { sandboxRequests, setSandboxReply } = await renderSandboxes();
+    const { sandboxRequests, setSandboxReply, setAccount } =
+      await renderSandboxes();
     await screen.findByText("Sandbox usage unavailable.");
     const retry = await screen.findByRole("button", {
       name: "Retry sandbox usage",
@@ -576,10 +575,7 @@ describe("account sandbox usage scope", () => {
     await user.click(retry);
     await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
     expect(retry.getAttribute("aria-busy")).toBe("true");
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
-    );
+    act(() => setAccount(TEAM_ACCOUNT));
     await waitFor(() =>
       expect(sandboxRequests.at(-1)).toMatchObject({
         owner: { kind: "environment", environmentId: TEAM_ID },
@@ -695,17 +691,15 @@ describe("account sandbox usage scope", () => {
 
   it("reads the selected payer and window", async () => {
     const user = userEvent.setup();
-    const { sandboxRequests, queryClient } = await renderSandboxes();
+    const { sandboxRequests, queryClient, setAccount } =
+      await renderSandboxes();
     await findChargesTotal("$1.25");
     expect(sandboxRequests.at(-1)).toMatchObject({
       epicId: null,
       owner: { kind: "environment", environmentId: PERSONAL_ID },
       windowDays: 30,
     });
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
-    );
+    act(() => setAccount(TEAM_ACCOUNT));
     await user.click(screen.getByTestId("usage-window-7"));
     await waitFor(() =>
       expect(sandboxRequests.at(-1)).toMatchObject({
@@ -719,16 +713,12 @@ describe("account sandbox usage scope", () => {
   });
 
   it("keeps the signed-in team's all-computer sandbox summary loading until typed refusal settles", async () => {
-    const user = userEvent.setup();
-    const { sandboxRequests, queryClient, setSandboxReply } =
+    const { sandboxRequests, queryClient, setSandboxReply, setAccount } =
       await renderSandboxes();
     await findChargesTotal("$1.25");
     const heldSummary = Promise.withResolvers<SandboxResponse>();
     setSandboxReply(() => heldSummary.promise);
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
-    );
+    act(() => setAccount(TEAM_ACCOUNT));
     await waitFor(() =>
       expect(sandboxRequests.at(-1)).toMatchObject({
         epicId: null,

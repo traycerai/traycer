@@ -2,6 +2,7 @@ import { useSettingsEnvironmentDefaultHost } from "@/components/settings/setting
 import { useMemo } from "react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
+  defaultPickHostId,
   environmentPickerModel,
   isEnvironmentComputer,
   teamOwnsHost,
@@ -45,10 +46,7 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     scope,
     scope.activeHostId,
   );
-  const windowHost = scope.hosts.find((host) => host.hostId === pageHostId);
-  // A listed sandbox has no own-settings row; an unlisted host is still unknown.
-  const windowHostId =
-    windowHost !== undefined && windowHost.sandbox !== null ? null : pageHostId;
+  const windowHostId = defaultPickHostId(scope.hosts, pageHostId);
   // Re-derived every render; the model and the default it publishes change
   // only when the list's state or members do.
   const running = useStableValue(

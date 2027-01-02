@@ -646,6 +646,23 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     ).toContain("Team · 1 member · Admin");
   });
 
+  it("says Unavailable for a picked team the list answered without, and spins while it is still reading", () => {
+    setPickDirectly({ kind: "team", environmentId: "env-gone" });
+    harnessState.environmentsRetry = "cached";
+    const view = renderWithProviders(<SidebarAndPage />);
+    const trigger = screen.getByTestId("environment-picker-trigger");
+    expect(trigger.textContent).not.toContain("Unavailable");
+
+    harnessState.environmentsRetry = null;
+    view.rerender(<SidebarAndPage />);
+
+    expect(trigger.textContent).toContain("Unavailable");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-gone",
+    });
+  });
+
   it("omits duplicated host counts from sidebar switcher and uses end-truncation across switcher and Environments UI", () => {
     const longTeamName =
       "Very Long Engineering Team Name That Truncates At The End";

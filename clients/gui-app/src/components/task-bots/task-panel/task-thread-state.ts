@@ -1,4 +1,5 @@
 import { compareNewestStarted } from "@/components/task-bots/chat-rows";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import type { ThreadReadState } from "@/stores/task-bots/thread-read-store";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
@@ -65,8 +66,13 @@ const NEEDS_YOU_ASK: Readonly<Record<NeedsYouReason, string>> = {
   turned_down: "request turned down",
 };
 
-export function needsYouAsk(reason: NeedsYouReason): string {
-  return NEEDS_YOU_ASK[reason];
+export function needsYouAsk(
+  reason: NeedsYouReason,
+  offer: BuyingOffer,
+): string {
+  return reason === "credits" && offer !== "link"
+    ? "out of credits"
+    : NEEDS_YOU_ASK[reason];
 }
 
 /** An activity's word, and when it was, where it says when. */
@@ -110,11 +116,14 @@ export function botActivityParts(
 export function botStateParts(
   state: TaskChatState,
   bot: TaskChatRow,
-  readState: ReadState,
+  reader: { readonly readState: ReadState; readonly offer: BuyingOffer },
   now: number,
 ): { readonly word: string; readonly detail: string | null } {
   if (state.kind === "needs-you") {
-    return { word: "Needs you", detail: NEEDS_YOU_ASK[state.reason] };
+    return {
+      word: "Needs you",
+      detail: needsYouAsk(state.reason, reader.offer),
+    };
   }
   if (state.kind === "working") {
     if (state.agents === 0) return { word: "Working", detail: null };
@@ -123,7 +132,7 @@ export function botStateParts(
   // The classic failure carries no time of its own.
   if (state.kind === "failed") return { word: "Failed", detail: null };
   return {
-    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    word: botReplied(reader.readState, bot) ? "Replied" : "Idle",
     detail: panelTimeLabel(bot.updatedAt, now),
   };
 }

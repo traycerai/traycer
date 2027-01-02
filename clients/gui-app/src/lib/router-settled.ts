@@ -15,6 +15,9 @@ const queues = new WeakMap<SettlingRouter, SettleQueue>();
 // The startup route can arrive after the renderer has already switched accounts.
 export const routersWithRetiredIdentity = new WeakSet<SettlingRouter>();
 export const routersWithoutAuthAdmission = new WeakSet<SettlingRouter>();
+// Whoever opens a window on Settings came for that: this page load shows
+// neither the first-run setup nor the What's new tour in front of it.
+export const routersOpenedOnSettings = new WeakSet<SettlingRouter>();
 
 function queueFor(router: SettlingRouter): SettleQueue {
   const existing = queues.get(router);

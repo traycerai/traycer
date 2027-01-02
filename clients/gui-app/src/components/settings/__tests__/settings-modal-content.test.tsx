@@ -1,3 +1,5 @@
+import { useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -111,6 +113,14 @@ import {
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 
+// Usage and Sandboxes look up the account their address asked for.
+function WithQueries(props: { readonly children: ReactNode }): ReactNode {
+  const [client] = useState(() => new QueryClient());
+  return (
+    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+  );
+}
+
 describe("<SettingsModalContent />", () => {
   afterEach(() => {
     cleanup();
@@ -123,7 +133,7 @@ describe("<SettingsModalContent />", () => {
   // A page result scrolls the pane the SURFACE owns, so every section has one
   // whatever its panel renders.
   it("wraps the panel in the pane a page result scrolls to the top", () => {
-    render(<SettingsModalContent section="usage" />);
+    render(<SettingsModalContent section="usage" />, { wrapper: WithQueries });
 
     expect(
       screen
@@ -139,7 +149,9 @@ describe("<SettingsModalContent />", () => {
   });
 
   it("opens the Sandboxes page for a modal opened on the retired Machine setup", () => {
-    render(<SettingsModalContent section="machine-setup" />);
+    render(<SettingsModalContent section="machine-setup" />, {
+      wrapper: WithQueries,
+    });
 
     expect(screen.getByTestId("sandboxes-page-probe")).toBeTruthy();
   });
@@ -147,7 +159,9 @@ describe("<SettingsModalContent />", () => {
   // A tab that remembers Machine setup is shown through `lastPath`, so the
   // route's redirect never runs and the panel itself must resolve it.
   it("hands the Local-move gate and the panel Sandboxes for a remembered retired Machine setup", () => {
-    render(<SettingsPanelForSection section="machine-setup" />);
+    render(<SettingsPanelForSection section="machine-setup" />, {
+      wrapper: WithQueries,
+    });
 
     expect(screen.getByTestId("local-move-gate-probe").dataset.section).toBe(
       "sandboxes",

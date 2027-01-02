@@ -26,16 +26,14 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import {
-  ENVIRONMENTS,
-  PERSONAL_ID,
+  PERSONAL_ACCOUNT,
   hostBucket,
   response,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
-import { type UsageOwnerControl } from "@/hooks/usage-analytics/use-usage-owner-control";
+import type { UsageAccount } from "@/components/settings/panels/use-usage-account";
 import { type SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
@@ -137,12 +135,6 @@ export const resourceAnswer: ResourceResponse = {
   diskActivityMeasured: false,
   sandboxes: [],
 };
-const PICKER_OWNER_CONTROL: UsageOwnerControl = {
-  kind: "picker",
-  options: buildUsageOwnerOptions(ENVIRONMENTS, false),
-  defaultOwner: { kind: "environment", environmentId: PERSONAL_ID },
-};
-
 interface SandboxPanelFixture {
   resourceRequests: ResourceRequest[];
   resourceReply: (request: ResourceRequest) => ResourceResponse;
@@ -153,7 +145,7 @@ interface SandboxPanelFixture {
   accountSandboxListError: boolean;
   accountSandboxRows: SandboxSummary[];
   target: "computer" | "pool";
-  ownerControl: UsageOwnerControl;
+  account: UsageAccount;
 }
 
 function initialFixture(): SandboxPanelFixture {
@@ -170,7 +162,7 @@ function initialFixture(): SandboxPanelFixture {
       sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
     ],
     target: "computer",
-    ownerControl: PICKER_OWNER_CONTROL,
+    account: PERSONAL_ACCOUNT,
   };
 }
 
@@ -208,6 +200,8 @@ interface RenderedPanel {
   readonly spine: HostClient<HostRpcRegistry>;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly queryClient: QueryClient;
+  /** The page is handed another account, as a pick in the picker does. */
+  readonly setAccount: (account: UsageAccount) => void;
   readonly setModelReply: (
     reply: () => ModelUsageResponse | Promise<ModelUsageResponse>,
   ) => void;
@@ -300,21 +294,24 @@ export function renderPanel(plane: "local-only" | null): RenderedPanel {
       <TooltipProvider>{props.children}</TooltipProvider>
     </QueryClientProvider>
   );
-  render(
+  const panel = (account: UsageAccount): ReactNode => (
     <UsageSummaryPanel
       client={client}
       hostNames={new Map()}
       currentHostId={fixture.currentHostId}
       plane={plane}
-      ownerControl={fixture.ownerControl}
-    />,
-    { wrapper },
+      account={account}
+      notice={null}
+      transactions={false}
+    />
   );
+  const view = render(panel(fixture.account), { wrapper });
   return {
     sandboxRequests,
     spine,
     messenger,
     queryClient,
+    setAccount: (account) => view.rerender(panel(account)),
     setModelReply: (reply) => {
       modelReply = reply;
     },

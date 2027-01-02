@@ -37,12 +37,14 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useDefaultTraycerAccount } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
+import { shownShortfallMc } from "@/lib/buying/buying-offer";
 import {
   creditsOfAccount,
   payerChoiceValue,
@@ -593,6 +595,7 @@ function ShapeSheetForm(props: {
     };
   });
   const [sizeCommitted, setSizeCommitted] = useState(true);
+  const offer = useBuyingOffer();
   const provider = shapeSheetProvider(catalogue, initialShape, form.os);
   if (provider === null) {
     return (
@@ -634,7 +637,10 @@ function ShapeSheetForm(props: {
     credits,
     price,
     needsCredits,
-    shortfallMc: stageCreditShortfallMc(balance, price),
+    shortfallMc: shownShortfallMc(
+      stageCreditShortfallMc(balance, price),
+      offer,
+    ),
   });
   const disclosures = shapeDisclosures(configuration, props.context);
   const readiness = (

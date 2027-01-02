@@ -188,10 +188,10 @@ describe("Appearance in the settings rail", () => {
 
   it.each([
     { sounds: true, digit: 9, section: "app-diagnostics" },
-    { sounds: true, digit: 0, section: "devices" },
+    { sounds: true, digit: 0, section: "profile" },
     { sounds: false, digit: 8, section: "app-diagnostics" },
-    { sounds: false, digit: 9, section: "devices" },
-    { sounds: false, digit: 0, section: "link-phone" },
+    { sounds: false, digit: 9, section: "profile" },
+    { sounds: false, digit: 0, section: "devices" },
   ] as const)(
     "opens the row that shows digit $digit (sounds $sounds)",
     async ({ sounds, digit, section }) => {

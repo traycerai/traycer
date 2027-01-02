@@ -12,7 +12,13 @@ import {
   tearDownCall,
   world,
 } from "./call-controller-harness";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  type RenderResult,
+} from "@testing-library/react";
 import { toast } from "sonner";
 import {
   atlas,
@@ -28,6 +34,12 @@ import {
 } from "@/lib/sandbox/overlay-owner";
 import { useReportCallInBox } from "@/stores/voice/call-bar-on-screen-store";
 import { CallOutcomeNotice } from "../call-outcome-notice";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 
 const edges = vi.hoisted(() => ({
   openLink:
@@ -72,9 +84,10 @@ function toasts(): NodeListOf<Element> {
   return document.querySelectorAll("[data-sonner-toast]");
 }
 
-beforeEach(async () => {
-  await setUpCall();
-  render(
+let notice: RenderResult;
+
+function mountNotice(): void {
+  notice = render(
     <>
       <RunnerHostContext value={world().runner}>
         <CallOutcomeNotice />
@@ -82,6 +95,11 @@ beforeEach(async () => {
       <Toaster />
     </>,
   );
+}
+
+beforeEach(async () => {
+  await setUpCall();
+  mountNotice();
 });
 
 afterEach(async () => {
@@ -93,6 +111,7 @@ afterEach(async () => {
   tearDownCall();
   edges.openLink.mockReset();
   edges.route.mockReset();
+  leaveBuyingCase();
 });
 
 describe("<CallOutcomeNotice />", () => {
@@ -196,5 +215,72 @@ describe("<CallOutcomeNotice />", () => {
     await settle();
 
     expect(screen.getByText(LOST)).not.toBeNull();
+  });
+
+  it.each(BUYING_CASES)(
+    "says on $name only what that place may about a call out of credits",
+    async (buyingCase) => {
+      notice.unmount();
+      edges.openLink.mockResolvedValue(undefined);
+      // The shell answers for its storefront from the first draw.
+      Object.assign(world().runner, {
+        appStorefront: enterBuyingCase(buyingCase),
+      });
+      mountNotice();
+      await dialLive(CALL);
+      world().mint.mockImplementation(() =>
+        Promise.resolve({ kind: "credits-exhausted" }),
+      );
+
+      await renew();
+      await settle();
+
+      const back = screen.getByRole("button", {
+        name: "Call ended: out of credits. Return to the conversation.",
+      });
+      expect(back.textContent).toBe("Call ended: out of credits.");
+      const sentence = screen.queryByText("You can add credit on our website.");
+      expect(sentence === null).toBe(buyingCase.offer !== "words");
+      expect(
+        screen.queryByRole("button", { name: "Get credits" }) === null,
+      ).toBe(buyingCase.offer !== "link");
+      if (buyingCase.offer === "nothing") {
+        expect(toasts()[0].textContent).not.toMatch(SAYS_OF_BUYING);
+      }
+    },
+  );
+
+  it("does nothing at a press on the words beside the button on Android", async () => {
+    notice.unmount();
+    enterBuyingCase({
+      name: "Android",
+      offer: "words",
+      platform: "android",
+      website: false,
+      country: null,
+    });
+    mountNotice();
+    await dialLive(CALL);
+    world().mint.mockImplementation(() =>
+      Promise.resolve({ kind: "credits-exhausted" }),
+    );
+    await renew();
+    await settle();
+    const sentence = screen.getByText("You can add credit on our website.");
+    expect(sentence.closest("button")).toBeNull();
+    expect([...toasts()].map((drawn) => drawn.contains(sentence))).toEqual([
+      true,
+    ]);
+
+    fireEvent.click(sentence);
+
+    expect(edges.route).not.toHaveBeenCalled();
+    expect(edges.openLink).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Return to the conversation/ }),
+    );
+
+    expect(edges.route).toHaveBeenCalledTimes(1);
   });
 });

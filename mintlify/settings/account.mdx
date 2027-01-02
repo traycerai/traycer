@@ -1,19 +1,63 @@
 ---
 title: "Account"
-description: "Review and sign out sessions, link the mobile app, and see your account's usage."
-keywords: ['account', 'sessions', 'sign out', 'sign out everywhere', 'verification code', 'link mobile app', 'qr code', 'usage', 'tokens', 'cost', 'credits', 'manage subscription', 'web dashboard']
+description: "See your profile, change your email, sign out sessions, link the mobile app, invite a friend, and delete your account."
+keywords: ['account', 'profile', 'email', 'change email', 'delete account', 'sessions', 'sign out', 'sign out everywhere', 'verification code', 'link mobile app', 'qr code', 'invite a friend', 'referral', 'manage subscription', 'web dashboard']
 ---
 
-The **Account** group in Settings holds **Sessions**, **Link mobile app**, **Usage** and **Credits**. Billing and teams are in the [web dashboard](https://traycer.ai/settings); see [Where to manage your account](#where-to-manage-your-account).
+The **Account** group in Settings holds **Profile and sign-in**, **Sessions**, **Link mobile app** and **Invite a friend**. Buy credits, change a plan and manage teams in the [web dashboard](https://traycer.ai/settings); see [Where to manage your account](#where-to-manage-your-account).
+
+## Profile and sign-in
+
+**Profile and sign-in** shows your name, picture and email. Your name and picture come from the way you sign in. Your invoices and payment receipts go to your email.
+
+### Change your email
+
+<Steps>
+  <Step title="Confirm the new address">
+    Open **Settings › Profile and sign-in** and click **Change** beside your email. Type the new address, click **Send code**, then type the 6-digit code from that inbox.
+  </Step>
+  <Step title="Confirm it's you">
+    Click **Change email**. If Traycer asks, type the code sent to your current email.
+  </Step>
+</Steps>
+
+If you can't open your current inbox, click **Change it on the website**. If your account has no email, click **Add on website**.
+
+### Ways to sign in
+
+To add or remove a way to sign in, click **Open website** beside **Ways to sign in**.
+
+### Delete your account
+
+<Steps>
+  <Step title="Request the deletion">
+    Open **Settings › Profile and sign-in**, click **Request deletion** beside **Delete account**, then **Open the form**.
+  </Step>
+  <Step title="Submit the form">
+    A form opens in your browser. Check that it has the email address of your account, then submit it.
+  </Step>
+  <Step title="Wait for the confirmation email">
+    The Traycer team deletes the account within 30 days, then emails you. You lose access before the deletion is finished.
+  </Step>
+</Steps>
+
+It can't be undone. Before you ask:
+
+- **You're the only member of a team:** the team is deleted too, with its sandboxes. [Claim any computer](/cli/commands#add-a-team-computer) in it first.
+- **You're the only admin of a team with other members:** make someone else an admin.
+
+Your profile, sessions, Tasks, agents and artifacts are deleted from Traycer's active services. Your plan ends, and credits you haven't used are lost. Tasks that belong to a team stay. Your comments in other people's Tasks stay too, without your name. The [Privacy Policy](https://traycer.ai/legal/privacy-policy) lists what may be kept in backups or where the law requires it.
 
 ## Sessions
 
 **Sessions** lists where your account is signed in. The current one is marked **This session**.
 
-- **Sign out** ends one session. Signing out a sandbox stops it; a sandbox in use stays awake.
+- **Sign out** ends one session. It also signs out any computer that session set up; Traycer names them first. Signing out a sandbox stops it; a sandbox in use stays awake.
 - **Sign out everywhere** signs out all your devices, including this one. It also tries to stop sandboxes signed in to your account, which ends work running there. Save your work first.
 
 Both ask for a 6-digit code that Traycer emails you.
+
+To rename or remove a computer, open [Hosts](/settings/host#remove-a-host).
 
 If you are warned that sandboxes are still running, sign in again, pick **Personal** in Settings and check **Sandboxes**.
 
@@ -34,25 +78,11 @@ Each code signs in one phone and changes about once a minute. If it stops workin
 
 You can also run `traycer link-phone` in a terminal. See [Link from a terminal](/account/mobile-app#link-from-a-terminal).
 
-## Usage
+## Invite a friend
 
-**Usage** shows the last **7 days**, **30 days** (the default) or **90 days**. For one Task's usage, or your coding agents' plan limits, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
+**Invite a friend** has your invite link. You both get 10 credits the first time they pay. Below the link are the credits you earned and everyone who joined with it. See [Refer & earn](/account/pricing) for the limits.
 
-### Models
-
-Token counts and estimated cost, by coding agent, model and day. Pick a computer to narrow it down from **All computers**. You can export the dashboard as an image.
-
-Costs are estimated at the providers' published API prices, so they can differ from what you are billed.
-
-### Sandboxes
-
-What your sandboxes were charged in the period: the total, cost per day, and the sandboxes with the highest charges. Click a sandbox's name to see its own cost per day and its CPU, memory and disk charts.
-
-**Awake with nothing running** counts sandboxes you may want to suspend.
-
-## Credits
-
-**Credits** shows the credits you have left and any offers. Click **Add credits** to buy more. See [Pricing](/account/pricing) for what uses credits.
+It isn't in the mobile app.
 
 ## Where to manage your account
 
@@ -61,6 +91,11 @@ What your sandboxes were charged in the period: the total, cost per day, and the
 | Sign out | Avatar menu › **Sign out**, or **Settings › Sessions** |
 | Link the mobile app | **Settings › Link mobile app** |
 | Manage your subscription | Avatar menu › **Manage subscription** |
-| Buy credits, see credit usage, get a referral link | Web dashboard › **Billing**, **Usage**, **Referrals** |
+| See the credits, plan and next bill of your account or a team | **Settings › Billing**. See [Billing](/settings#billing). |
+| See invoices or update the saved card | **Settings › Billing** › **Invoices** or **Payment details** |
+| See usage and credit transactions | **Settings › Usage**. See [Usage](/settings#usage). |
+| Invite a friend | **Settings › Invite a friend** |
+| Buy credits | Web dashboard › **Billing** |
 | Manage a team | Web dashboard › pick the team › **Members**, **Billing**, **Settings** |
-| Delete your account | Mobile app › **Settings › Delete account**. See [Delete your account](/account/mobile-app#delete-your-account). |
+| See your name, change your email, or delete your account | **Settings › Profile and sign-in** |
+| Add or remove a way to sign in | Web dashboard › **Settings** |

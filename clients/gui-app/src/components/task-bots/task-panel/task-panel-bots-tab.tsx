@@ -230,6 +230,7 @@ import {
   useChatInActivePane,
   useChatInFrontOnCanvas,
 } from "./use-task-bots";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import {
   taskChatIdentity,
   type ChatIdentity,
@@ -3487,6 +3488,7 @@ function ChatRowTooltip(props: {
 }): ReactNode {
   const { powers, hostId, chatKind, inDrawer, needsYou } = props;
   const workers = use(ShowWorkersContext);
+  const offer = useBuyingOffer();
   const describeThread = chatKind === "thread" && workers && powers === "full";
   // The task computer can make this row older only when it is the chat's host.
   let label: ReactNode = null;
@@ -3497,7 +3499,7 @@ function ChatRowTooltip(props: {
     needsYou !== null &&
     (chatKind === "bot" || workers)
   ) {
-    label = `Needs you: ${needsYouAsk(needsYou)}`;
+    label = `Needs you: ${needsYouAsk(needsYou, offer)}`;
   }
   return (
     <PanelRowTooltip label={label} describe={describeThread}>

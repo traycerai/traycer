@@ -110,6 +110,8 @@ export interface TraycerTeamSubscription extends Subscription {
   totalPlanCredits: number;
   rechargeRateSeconds: number;
   hasActiveBundle: boolean;
+  /** Present, and true, only while the caller's seat is not paid for. */
+  seatAwaitingPayment?: true;
 }
 
 export interface AuthenticatedUserBase {

@@ -31,8 +31,9 @@ import {
   mayChangeConfiguration,
 } from "@/components/settings/environment/configuration-source";
 import {
+  TEAM_UNAVAILABLE,
   useInvitedTeamName,
-  usePickedTeamLabel,
+  usePickedTeam,
 } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
@@ -248,9 +249,7 @@ function useSwitcherDisplay(input: {
   readonly subtitle: string | null;
 } {
   const { pick } = input;
-  const teamLabel = usePickedTeamLabel(
-    pick.kind === "team" ? pick.environmentId : "",
-  );
+  const team = usePickedTeam(pick.kind === "team" ? pick.environmentId : null);
   if (pick.kind === "unresolved") {
     return {
       tileKind: "personal",
@@ -290,12 +289,15 @@ function useSwitcherDisplay(input: {
     return {
       tileKind: "team",
       titleNode:
-        teamLabel === null ? (
-          <InvitedTeamNameLabel environmentId={pick.environmentId} />
-        ) : (
+        team?.kind === "named" ? (
           <TruncatedTextWithTooltip
-            text={teamLabel}
+            text={team.name}
             className="min-w-0 truncate"
+          />
+        ) : (
+          <UnnamedTeamLabel
+            environmentId={pick.environmentId}
+            unavailable={team?.kind === "unavailable"}
           />
         ),
       subtitle: viewOnly ? "Team · View only" : "Team",
@@ -512,18 +514,20 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
   );
 }
 
-function InvitedTeamNameLabel(props: {
+function UnnamedTeamLabel(props: {
   readonly environmentId: string;
+  readonly unavailable: boolean;
 }): ReactNode {
   const invited = useInvitedTeamName(props.environmentId);
-  return (
-    invited ?? (
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-        tone="muted"
-      />
-    )
+  if (invited !== null) return invited;
+  return props.unavailable ? (
+    TEAM_UNAVAILABLE
+  ) : (
+    <AgentSpinningDots
+      className={undefined}
+      testId={undefined}
+      variant={undefined}
+      tone="muted"
+    />
   );
 }

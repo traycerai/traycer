@@ -1,3 +1,5 @@
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -23,6 +25,7 @@ import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
+import { ProfileSettingsPanel } from "@/components/settings/panels/profile-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
@@ -37,6 +40,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -47,14 +51,28 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 // contract needs the page mounted, not connected, and resolving a real scope
 // would need a whole host runtime for content this test never asserts. Mocked
 // at the same boundary the panel's own suite uses.
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
-  useOptionalHostClient: () => null,
-}));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostClient: () => null,
+    useOptionalHostClient: () => null,
+    // Profile, the one with a person, mounts no host runtime and asks the auth
+    // service only whether this shell can change an email.
+    useAuthService: () =>
+      authUserState.current === null
+        ? actual.useAuthService()
+        : { canUpdateUserEmail: () => true },
+  };
+});
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),
+}));
+
+// Profile draws its Email row only for an answered, signed-in person.
+const authUserState = vi.hoisted((): { current: AuthenticatedUser | null } => ({
+  current: null,
 }));
 
 // The query options stay real: Sandboxes observes the signed-in user with them.
@@ -62,7 +80,8 @@ vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/auth/use-auth-user-query")
   >()),
-  useAuthUser: () => ({ data: null }),
+  useAuthUser: () => ({ data: authUserState.current }),
+  useAuthRereadUser: () => () => Promise.resolve(null),
   useAuthUserWhen: () => ({ data: null }),
 }));
 
@@ -190,6 +209,7 @@ const MOUNTS: {
 } = {
   "getting-started": <GettingStartedSettingsPanel />,
   members: <MembersSettingsPanel />,
+  profile: <ProfileSettingsPanel />,
   general: <GeneralSettingsPanel />,
   appearance: <AppearanceSettingsPanel />,
   "opening-behavior": <OpeningBehaviorPanel />,
@@ -207,6 +227,8 @@ const executed = new Set<string>();
 afterEach(() => {
   cleanup();
   hostScopeState.current = null;
+  authUserState.current = null;
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   useSettingsEnvironmentPickStore.getState().setPick(null);
   setMobileApp(false);
   setWebApp(false);
@@ -233,6 +255,19 @@ describe("settings search fixtures", () => {
             kind: "team",
             environmentId: "env-team",
           });
+        }
+        if (fixture.section === "profile") {
+          const person = createAuthenticatedUserFixture(undefined);
+          authUserState.current = person;
+          useAuthStore.getState().setSignedIn(
+            {
+              userId: person.user.id,
+              userName: "Ada",
+              email: "ada@example.com",
+            },
+            { userId: person.user.id, username: "ada" },
+            [],
+          );
         }
         let mounted: SettingsAvailabilityContext | null = null;
         const container = mountInShell(

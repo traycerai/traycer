@@ -60,5 +60,14 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
 describeSweep(
   "Environment, second half",
   ["personal"],
-  ["fallback", "shell", "secrets", "sandboxes", "storage", "members"],
+  [
+    "fallback",
+    "shell",
+    "secrets",
+    "sandboxes",
+    "storage",
+    "members",
+    "credits",
+    "usage",
+  ],
 );

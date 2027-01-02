@@ -414,6 +414,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({
     fileDrops: {
       resolveDroppedFilePaths: () => Promise.resolve([]),

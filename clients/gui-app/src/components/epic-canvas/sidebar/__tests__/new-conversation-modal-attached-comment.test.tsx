@@ -224,6 +224,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
 }));
 const NO_CHATS = vi.hoisted(() => ({ byId: {}, allIds: [] }));
 vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({
     fileDrops: {},
   }),

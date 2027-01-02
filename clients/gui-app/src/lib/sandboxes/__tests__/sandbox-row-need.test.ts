@@ -263,7 +263,9 @@ const NEEDS: readonly NeedCase[] = [
 
 describe("sandboxRowNeed", () => {
   it.each(NEEDS)("says what is wrong for $name", (row) => {
-    expect(sandboxRowNeed(inputOf(row.summary, row.input))).toBe(row.need);
+    expect(sandboxRowNeed(inputOf(row.summary, row.input), "link")).toBe(
+      row.need,
+    );
   });
 
   it.each([
@@ -290,7 +292,20 @@ describe("sandboxRowNeed", () => {
     },
   ])("names the problem the row names: $name", ({ input, state, need }) => {
     expect(sandboxRowStatus(input).state.text).toBe(state);
-    expect(sandboxRowNeed(input)).toBe(need);
+    expect(sandboxRowNeed(input, "link")).toBe(need);
+  });
+});
+
+describe("a frozen row's need, by what may be said of buying", () => {
+  it.each([
+    { offer: "words" as const, added: " You can add credit on our website." },
+    { offer: "nothing" as const, added: "" },
+  ])("adds '$added' to the cause for $offer", ({ offer, added }) => {
+    const input = inputOf({ state: "suspended", frozen: true }, {});
+
+    expect(sandboxRowNeed(input, offer)).toBe(
+      `Your credits ran out, so this sandbox is suspended.${added}`,
+    );
   });
 });
 

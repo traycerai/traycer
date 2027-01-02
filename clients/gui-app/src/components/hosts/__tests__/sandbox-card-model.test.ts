@@ -446,12 +446,12 @@ describe("sandboxFrozenLine", () => {
   const BASE = "Out of credits. Top up to resume.";
 
   it("omits the date when the server did not say when the row froze", () => {
-    expect(sandboxFrozenLine(null)).toBe(BASE);
+    expect(sandboxFrozenLine(null, "link")).toBe(BASE);
   });
 
   it("names the day thirty days after frozenAt when it did", () => {
     const frozenAt = new Date(2026, 9, 9, 12, 0, 0).getTime();
-    const line = sandboxFrozenLine(frozenAt);
+    const line = sandboxFrozenLine(frozenAt, "link");
     expect(line).toBe(
       `${BASE} Will be removed on ${formatSandboxDate(frozenDestroyAt(frozenAt), false)}.`,
     );
@@ -459,6 +459,18 @@ describe("sandboxFrozenLine", () => {
     expect(formatSandboxDate(frozenDestroyAt(frozenAt), false)).toBe(
       formatSandboxDate(new Date(2026, 10, 8, 12, 0, 0).getTime(), false),
     );
+  });
+});
+
+describe("sandboxFrozenLine where this app may not lead to buying", () => {
+  it.each([
+    {
+      offer: "words" as const,
+      said: "Out of credits. You can add credit on our website.",
+    },
+    { offer: "nothing" as const, said: "Out of credits." },
+  ])("says '$said' for $offer", ({ offer, said }) => {
+    expect(sandboxFrozenLine(null, offer)).toBe(said);
   });
 });
 

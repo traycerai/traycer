@@ -1,13 +1,24 @@
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import { isStepUpRequiredError, type StepUpCredential } from "./step-up-flow";
 
 export const STEP_UP_CODE_LENGTH = 6;
 
 /**
- * Which action is being re-authenticated. Only the dialog's copy varies - the
- * challenge/verify round trip is identical - but the copy is what tells the
- * user WHY a code was suddenly demanded.
+ * Which action is being re-authenticated. The dialog's copy tells the user WHY
+ * a code was suddenly demanded, and the shell spends the confirm on nothing
+ * else (`confirmedPurpose`).
  */
-export type StepUpPromptPurpose = "session-revoke" | "global-revoke";
+export type StepUpPromptPurpose =
+  | { readonly kind: "session-revoke" }
+  | { readonly kind: "global-revoke" }
+  | { readonly kind: "email-change"; readonly email: string };
+
+/** What the shell is told that the person confirms. */
+export function confirmedPurpose(purpose: StepUpPromptPurpose): StepUpPurpose {
+  return purpose.kind === "email-change"
+    ? purpose
+    : { kind: "session-sign-out" };
+}
 
 export interface StepUpPromptRequest {
   readonly id: number;
@@ -33,8 +44,8 @@ export function isStepUpCanceledError(error: unknown): boolean {
 
 /**
  * Raised when the person chose to sign in again instead of entering a code.
- * The sign-out is finished on the web Sessions page, so this attempt ends
- * without a failure to report.
+ * The action is finished on the website, so this attempt ends without a
+ * failure to report.
  */
 export class StepUpSignInAgainError extends Error {
   constructor() {

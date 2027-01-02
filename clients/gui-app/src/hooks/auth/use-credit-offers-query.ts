@@ -40,9 +40,9 @@ function creditOffersQueryOptions(
 }
 
 /**
- * The credit offers Settings ▸ Credits can claim from (`api/user/credit-
- * campaigns`). `enabled` is the caller's account context: offers belong to
- * the personal account, so a team context never asks.
+ * The credit offers Settings ▸ Billing can claim from (`api/user/credit-
+ * campaigns`). `enabled` is whether the page shows the personal account:
+ * offers belong to it, so a team's page never asks.
  */
 export function useAuthListCreditOffers(
   enabled: boolean,

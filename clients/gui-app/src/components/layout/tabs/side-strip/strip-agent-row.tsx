@@ -5,6 +5,8 @@ import {
   needsYouAsk,
   type BotActivityParts,
 } from "@/components/task-bots/task-panel/task-thread-state";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
@@ -29,13 +31,14 @@ function activityOf(marks: StripAgentMarks): BotActivityParts {
 function marksLabel(
   marks: StripAgentMarks,
   activity: BotActivityParts,
+  offer: BuyingOffer,
 ): string {
   const otherMark = marks.needsYou !== null || marks.failed;
   return [
     ...(idleIsSaid(activity, otherMark) ? [] : [activity.word.toLowerCase()]),
     ...(marks.needsYou === null
       ? []
-      : [`needs you: ${needsYouAsk(marks.needsYou)}`]),
+      : [`needs you: ${needsYouAsk(marks.needsYou, offer)}`]),
     ...(marks.failed ? ["failed"] : []),
   ].join(", ");
 }
@@ -66,8 +69,9 @@ export function StripAgentRow(props: {
   const paused = props.pausedService;
   const marks = props.move?.state ?? agent.marks;
   const activity = props.move?.activity ?? activityOf(marks);
+  const offer = useBuyingOffer();
   const said =
-    marksLabel(marks, activity) + (paused ? `, ${paused} paused` : "");
+    marksLabel(marks, activity, offer) + (paused ? `, ${paused} paused` : "");
   const label = agent.unread ? `${name}, unread, ${said}` : `${name}, ${said}`;
   return (
     <button

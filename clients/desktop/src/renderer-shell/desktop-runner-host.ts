@@ -190,6 +190,11 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
+import type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "@traycer-clients/shared/auth/update-user-email";
 import {
   linkLoginStatusViaHttp,
   mintLinkLoginCodeViaHttp,
@@ -486,6 +491,11 @@ export interface DesktopPreloadBridge {
     familyId: string,
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
   claimWhatsNew(
     bearerToken: string,
@@ -497,6 +507,7 @@ export interface DesktopPreloadBridge {
   ): Promise<MintHostCredentialFetchResult>;
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult>;
   verifyStepUpChallenge(
     bearerToken: string,
@@ -1118,6 +1129,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly pushPermission: null = null;
   // The Dock, taskbar and launcher show the header bell's number.
   readonly appIconBadge: IAppIconBadgeHost;
+  readonly appStorefront: null = null;
   // No OS back request on the desktop: back is the header arrows, the mouse
   // buttons and the keybinding, all of which the GUI owns itself.
   readonly systemBack: null = null;
@@ -1473,6 +1485,18 @@ export class DesktopRunnerHost implements IRunnerHost {
     );
   }
 
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult> {
+    return this.bridge.updateUserEmail(
+      bearerToken,
+      change,
+      useStepUpCredential,
+    );
+  }
+
   revokeAllSessions(
     bearerToken: string,
   ): Promise<RevokeAllSessionsFetchResult> {
@@ -1543,8 +1567,9 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult> {
-    return this.bridge.requestStepUpChallenge(bearerToken);
+    return this.bridge.requestStepUpChallenge(bearerToken, purpose);
   }
 
   verifyStepUpChallenge(

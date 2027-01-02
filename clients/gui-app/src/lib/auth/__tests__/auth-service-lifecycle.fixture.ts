@@ -63,7 +63,7 @@ export const NEGOTIATED_VALIDATION_URL =
 export const FROZEN_VALIDATION_URL = "http://localhost:5005/api/v3/user";
 export const REFRESH_URL = "http://localhost:5005/api/v3/auth/refresh";
 export const SESSIONS_URL =
-  "http://localhost:5005/api/v3/user/sessions?include=sandbox";
+  "http://localhost:5005/api/v3/user/sessions?include=sandbox,setUpBy";
 
 // The default `/device/authorize` user code the `MockDeviceFlowHost` hands back,
 // and the pre-filled verification URL the controller asks the shell to open.

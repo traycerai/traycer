@@ -91,6 +91,8 @@ const TOAST_CANCEL_BUTTON_CLASS_NAME = cn(
 const INTERACTIVE_ELEMENT_SELECTOR =
   "button, a, input, textarea, select, [role='button']";
 const NOTIFICATION_TOAST_ACTION_SELECTOR = "[data-notification-toast-action]";
+/** Words beside a notice's action, which a press on them does not take. */
+const TOAST_WORDS_ONLY_SELECTOR = "[data-toast-words-only]";
 const ERROR_TOAST_TEXT_SELECTOR =
   "[data-sonner-toast]:is([data-type='error'], [data-type='warning']) :is([data-title], [data-description])";
 // The outer `<section>` sonner renders is a static, zero-height wrapper -
@@ -352,6 +354,7 @@ function activateNotificationToastSurface(
     NOTIFICATION_TOAST_ACTION_SELECTOR,
   );
   if (interactiveTarget !== null) return;
+  if (target.closest(TOAST_WORDS_ONLY_SELECTOR) !== null) return;
 
   if (action === undefined || action === null) return;
   action.click();

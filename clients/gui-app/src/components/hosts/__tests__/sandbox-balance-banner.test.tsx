@@ -13,6 +13,13 @@ import type { ReactNode } from "react";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxRunwayWarning } from "@/lib/sandboxes/sandbox-balance";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const mocks = vi.hoisted(() => ({
   list: undefined as SandboxListResponse | undefined,
@@ -280,5 +287,45 @@ describe("<SandboxBalanceBanner /> watching the row set", () => {
     view.rerender(tree(both()));
 
     expect(keysInvalidated(invalidate)).toEqual([COSTS_KEY, USER_KEY]);
+  });
+});
+
+describe.each(BUYING_CASES)("the runway warning on $name", (buyingCase) => {
+  afterEach(leaveBuyingCase);
+
+  function textFor(level: "low" | "critical", runwayMinutes: number): string {
+    const appStorefront = enterBuyingCase(buyingCase);
+    const { container } = render(
+      <RunnerHostContext value={createFakeRunnerHost({ appStorefront })}>
+        <SandboxRunwayWarningLine warning={{ kind: level, runwayMinutes }} />
+      </RunnerHostContext>,
+    );
+    return container.textContent;
+  }
+
+  it("says how long the credits last while there is some time", () => {
+    const cause =
+      "Credits cover about 1 h 40 min at your sandboxes' current burn.";
+
+    expect(textFor("low", 100)).toBe(
+      {
+        link: `${cause} Add credits to keep them running.`,
+        words: `${cause} You can add credit on our website.`,
+        nothing: cause,
+      }[buyingCase.offer],
+    );
+  });
+
+  it("says what freezes when the time is short", () => {
+    const cause =
+      "Credits run out in 25 min at your sandboxes' current burn. Awake sandboxes freeze when they do";
+
+    expect(textFor("critical", 25)).toBe(
+      {
+        link: `${cause}; add credits to keep them running.`,
+        words: `${cause}. You can add credit on our website.`,
+        nothing: `${cause}.`,
+      }[buyingCase.offer],
+    );
   });
 });

@@ -3,8 +3,12 @@ import { X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useCallBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
 import { useVoiceMicrophoneSettingsMutation } from "@/hooks/voice/use-voice-session-mutations";
-import { useOpenLink } from "@/lib/links/open-link";
+import { creditLine } from "@/lib/buying/buying-offer";
 import {
   callOutcomeLine,
   callOutcomeNeedsCredits,
@@ -23,6 +27,7 @@ export function VoiceOutcomeLine(): ReactNode {
   const needsCredits = useVoiceSessionStore(callOutcomeNeedsCredits);
   const refusal = useVoiceSessionStore((s) => s.refusal);
   const owned = useVoiceSessionStore(ownsLastCall);
+  const offer = useBuyingOffer();
   const clearRefusal = useVoiceSessionStore((s) => s.clearRefusal);
   const clearEndReason = useVoiceSessionStore((s) => s.clearEndReason);
   if (!owned || line === null) return null;
@@ -34,9 +39,9 @@ export function VoiceOutcomeLine(): ReactNode {
       className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-muted-foreground"
     >
       <span className="min-w-0 flex-1" data-testid="voice-outcome-line">
-        {line}
+        {needsCredits ? creditLine(line, null, offer) : line}
       </span>
-      {needsCredits ? <GetCreditsButton /> : null}
+      {needsCredits && offer === "link" ? <GetCreditsButton /> : null}
       {refusal === "microphone-denied" ? <MicrophoneSettingsButton /> : null}
       <Button
         type="button"
@@ -54,14 +59,14 @@ export function VoiceOutcomeLine(): ReactNode {
 
 function GetCreditsButton(): ReactNode {
   const billingUrl = useCallBillingUrl();
-  const openLink = useOpenLink();
+  const openBillingPage = useOpenBillingPage();
   return (
     <Button
       type="button"
       variant="outline"
       size="xs"
       data-testid="voice-outcome-get-credits"
-      onClick={(event) => void openLink(billingUrl, "account", event)}
+      onClick={(event) => openBillingPage(billingUrl, event)}
     >
       Get credits
     </Button>

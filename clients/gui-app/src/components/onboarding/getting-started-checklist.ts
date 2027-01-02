@@ -11,6 +11,7 @@ import {
   type CreditsVisit,
 } from "@/hooks/sandboxes/use-payer-credits";
 import { useStagedPayer } from "@/hooks/sandboxes/use-account-credits";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
@@ -129,7 +130,8 @@ function stepIsDone(
 /**
  * Whether a card is shown at all. Four are conditional, each on a fact about
  * whether the step EXISTS for this person, or can be judged, rather than
- * whether it is done: credits while a sandbox is staged in this window,
+ * whether it is done: credits while a sandbox is staged in this window and
+ * this app may lead to buying some,
  * providers while a computer can say what is set up, the secret unless the
  * serving computer is in no environment, and the move while this computer can
  * say where its settings stand - a card nobody can finish would hold the
@@ -223,11 +225,9 @@ export function useGettingStartedFacts(): GettingStartedSnapshot {
   const countedHosts = running.hosts.filter(
     (host) => host.kind === "personal" || countedSandboxIds.has(host.hostId),
   );
-  const creditsPayer = useStagedPayer(
-    useStagedSandboxInThisWindow(),
-    sandboxes,
-  );
-  const { figure, visit } = usePayerCredits(creditsPayer, "staged", undefined);
+  const stagedPayer = useStagedPayer(useStagedSandboxInThisWindow(), sandboxes);
+  const creditsPayer = useBuyingOffer() === "link" ? stagedPayer : null;
+  const { figure, visit } = usePayerCredits(creditsPayer, null);
   // The move is about THIS computer, not the host this window happens to be
   // bound to: it is the computer whose settings the card offers to move, and
   // the one the sheet the card opens is for.

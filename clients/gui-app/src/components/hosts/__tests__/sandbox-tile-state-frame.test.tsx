@@ -5,7 +5,15 @@ import type {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -88,6 +96,7 @@ const mocks = vi.hoisted(() => ({
   useRealCosts: false,
   costs: null as { sandboxes: readonly SandboxCost[] } | null,
   entryReads: vi.fn(),
+  appStorefront: null as IAppStorefrontHost | null,
 }));
 
 vi.mock("sonner", () => {
@@ -172,7 +181,7 @@ vi.mock("@/providers/use-runner-host", () => ({
     refreshHostFleet: vi.fn(),
     signInUrl: "https://billing.test",
   }),
-  useRunnerHostOrNull: () => ({}),
+  useRunnerHostOrNull: () => ({ appStorefront: mocks.appStorefront }),
 }));
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 // These harnesses replace the whole host runtime, so there is no session cache
@@ -193,6 +202,12 @@ import {
   clearSandboxPageRequest,
   useSandboxPageRequestStore,
 } from "@/stores/sandboxes/sandbox-page-request-store";
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
@@ -778,6 +793,31 @@ describe("<SandboxTileStateFrame />", () => {
     expect(text).not.toMatch(/out of credits|credits ran out/i);
   });
 
+  it.each(BUYING_CASES)(
+    "words a frozen sandbox by what may be said of buying on $name",
+    (buyingCase) => {
+      onTestFinished(() => {
+        leaveBuyingCase();
+        mocks.appStorefront = null;
+      });
+      mocks.appStorefront = enterBuyingCase(buyingCase);
+      setSandboxEntry("suspended", true);
+      frozenOnThePersonsOwnSandbox();
+
+      renderFrame(null);
+
+      const overlay = screen.getByTestId("sandbox-tile-overlay");
+      expect(overlayParagraph(overlay, 0).textContent).toBe(
+        {
+          link: "Suspended · Out of credits. Top up to resume.",
+          words:
+            "Suspended · Out of credits. You can add credit on our website.",
+          nothing: "Suspended · Out of credits.",
+        }[buyingCase.offer],
+      );
+    },
+  );
+
   it("overlays a frozen sandbox with the frozen line and its destroy date, and offers no wake", () => {
     const frozenAt = new Date(2026, 9, 9, 12).getTime();
     setSandboxEntry("suspended", true);
@@ -797,7 +837,7 @@ describe("<SandboxTileStateFrame />", () => {
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.getAttribute("data-kind")).toBe("frozen");
     expect(overlayParagraph(overlay, 0).textContent).toBe(
-      `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null)}`,
+      `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null, "link")}`,
     );
     const clock = sandboxFrozenClock(frozenAt);
     if (clock === null) throw new Error("expected a removal clock");
@@ -812,7 +852,7 @@ describe("<SandboxTileStateFrame />", () => {
     renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.textContent).toBe(
-      `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null)}`,
+      `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null, "link")}`,
     );
     expect(overlay.querySelectorAll("p")).toHaveLength(1);
   });
@@ -853,7 +893,7 @@ describe("<SandboxTileStateFrame />", () => {
           (paragraph) => paragraph.textContent,
         ),
       ).toEqual([
-        `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null)}`,
+        `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null, "link")}`,
         "Kept files $1.23.",
         ...(frozenAt === null ? [] : [sandboxFrozenClock(frozenAt)]),
       ]);
@@ -875,7 +915,7 @@ describe("<SandboxTileStateFrame />", () => {
     renderFrame(null);
 
     expect(screen.getByTestId("sandbox-tile-overlay").textContent).toBe(
-      `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null)}`,
+      `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null, "link")}`,
     );
   });
 

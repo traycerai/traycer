@@ -23,6 +23,7 @@ import {
   type StepUpCredential,
 } from "@/lib/auth/step-up-flow";
 import {
+  confirmedPurpose,
   messageFromError,
   normalizeStepUpCodeInput,
   STEP_UP_CODE_LENGTH,
@@ -30,34 +31,49 @@ import {
 } from "@/lib/auth/step-up-prompt";
 
 function dialogTitle(request: StepUpPromptRequest): string {
-  return request.purpose === "global-revoke"
-    ? "Verify sign out everywhere"
-    : "Verify session sign-out";
+  switch (request.purpose.kind) {
+    case "global-revoke":
+      return "Verify sign out everywhere";
+    case "session-revoke":
+      return "Verify session sign-out";
+    case "email-change":
+      return "Confirm it's you";
+  }
 }
 
 function stopsSandboxesLine(
   request: StepUpPromptRequest,
   mayStopSandboxes: boolean,
 ): string | null {
-  return request.purpose === "global-revoke" && mayStopSandboxes
+  return request.purpose.kind === "global-revoke" && mayStopSandboxes
     ? "This also stops your sandboxes and ends the work running on them."
     : null;
 }
 
-function sentCodeDescription(request: StepUpPromptRequest): string {
-  return request.purpose === "global-revoke"
-    ? "Enter the code sent to your email before signing out every session."
-    : "Enter the code sent to your email to continue signing out sessions.";
+function sentCodeDescription(
+  request: StepUpPromptRequest,
+  savedEmail: string,
+): string {
+  switch (request.purpose.kind) {
+    case "global-revoke":
+      return "Enter the code sent to your email before signing out every session.";
+    case "session-revoke":
+      return "Enter the code sent to your email to continue signing out sessions.";
+    case "email-change":
+      // Two addresses are in play, so it says which one has this code.
+      return `Enter the code we sent to ${savedEmail} to change it.`;
+  }
 }
 
 /** A code is described as sent only once the request for it has succeeded. */
 function codeDescription(
   request: StepUpPromptRequest,
   challenge: ChallengeStatus,
+  savedEmail: string,
 ): string {
   switch (challenge) {
     case "sent":
-      return sentCodeDescription(request);
+      return sentCodeDescription(request, savedEmail);
     case "sending":
       return "Sending code";
     case "unsent":
@@ -67,8 +83,8 @@ function codeDescription(
 
 export function StepUpChallengeDialog(props: {
   readonly request: StepUpPromptRequest | null;
-  /** Without a saved address no code can be sent; the account signs in again. */
-  readonly hasSavedEmail: boolean;
+  /** Where the code goes. Without one the account signs in again. */
+  readonly savedEmail: string | null;
   /** Whether signing out everywhere has a sandbox to stop. */
   readonly mayStopSandboxes: boolean;
   readonly onVerified: (credential: StepUpCredential) => void;
@@ -79,7 +95,7 @@ export function StepUpChallengeDialog(props: {
     return null;
   }
   const alsoStops = stopsSandboxesLine(props.request, props.mayStopSandboxes);
-  if (!props.hasSavedEmail) {
+  if (props.savedEmail === null) {
     return (
       <StepUpSignInAgainDialog
         request={props.request}
@@ -93,9 +109,11 @@ export function StepUpChallengeDialog(props: {
     <StepUpChallengeDialogActive
       key={props.request.id}
       request={props.request}
+      savedEmail={props.savedEmail}
       alsoStops={alsoStops}
       onVerified={props.onVerified}
       onCancel={props.onCancel}
+      onSignInAgain={props.onSignInAgain}
     />
   );
 }
@@ -156,10 +174,13 @@ type ChallengeStatus = "sending" | "sent" | "unsent";
 
 function StepUpChallengeDialogActive(props: {
   readonly request: StepUpPromptRequest;
+  readonly savedEmail: string;
   readonly alsoStops: string | null;
   readonly onVerified: (credential: StepUpCredential) => void;
   readonly onCancel: () => void;
+  readonly onSignInAgain: () => void;
 }) {
+  const { purpose } = props.request;
   const requestChallenge = useAuthRequestStepUpChallenge();
   const [code, setCode] = useState("");
   const submittedCode = useSubmittedSecretInput<string>(
@@ -179,7 +200,14 @@ function StepUpChallengeDialogActive(props: {
   const mountedRef = useRef(true);
   const autoSentRef = useRef(false);
   const sendAttemptRef = useRef(0);
-  const description = codeDescription(props.request, challenge);
+  // `busy` follows a press one render later, and a second press can come
+  // before. Opens again only after a failure: an accepted code is used up.
+  const verifyingRef = useRef(false);
+  const description = codeDescription(
+    props.request,
+    challenge,
+    props.savedEmail,
+  );
 
   // Set on every effect RUN, not only at declaration: StrictMode's cleanup
   // between its two setups would otherwise leave this false for the life of
@@ -201,7 +229,7 @@ function StepUpChallengeDialogActive(props: {
     const attempt = sendAttemptRef.current;
     const current = (): boolean =>
       attempt === sendAttemptRef.current && mountedRef.current;
-    void requestChallengeMutateAsync().then(
+    void requestChallengeMutateAsync(confirmedPurpose(purpose)).then(
       () => {
         if (current()) setChallenge("sent");
       },
@@ -212,7 +240,7 @@ function StepUpChallengeDialogActive(props: {
         if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       },
     );
-  }, [requestChallengeMutateAsync]);
+  }, [purpose, requestChallengeMutateAsync]);
 
   useEffect(() => {
     // Guard the REQUEST: StrictMode runs this effect setup -> cleanup ->
@@ -237,11 +265,13 @@ function StepUpChallengeDialogActive(props: {
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (verifyingRef.current) return;
     const normalized = normalizeStepUpCodeInput(code);
-    if (!challengeSent || normalized.length !== STEP_UP_CODE_LENGTH || busy) {
+    if (!challengeSent || normalized.length !== STEP_UP_CODE_LENGTH) {
       setError("Enter the 6-digit verification code.");
       return;
     }
+    verifyingRef.current = true;
     setError(null);
     submittedCode.set(normalized);
     void verifyChallenge
@@ -252,6 +282,7 @@ function StepUpChallengeDialogActive(props: {
         }
       })
       .catch((caught: unknown) => {
+        verifyingRef.current = false;
         if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       });
   };
@@ -327,6 +358,22 @@ function StepUpChallengeDialogActive(props: {
                 {error}
               </p>
             )}
+            {/* People change their email mostly because they lost the old one,
+                and that is where this code goes. */}
+            {props.request.purpose.kind === "email-change" ? (
+              <p className="text-ui-xs text-muted-foreground">
+                Can&apos;t open that inbox?{" "}
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline"
+                  disabled={busy}
+                  onClick={props.onSignInAgain}
+                >
+                  Change it on the website
+                </Button>
+              </p>
+            ) : null}
           </div>
 
           <DialogFooter>

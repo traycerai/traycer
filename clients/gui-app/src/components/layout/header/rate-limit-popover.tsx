@@ -189,7 +189,7 @@ import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
-import { isMobileApp } from "@/lib/mobile-app";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { cn } from "@/lib/utils";
 
 /**
@@ -3539,13 +3539,13 @@ function TraycerAccountCards({
                     `MobileAppHeader` renders `RateLimitIconButton`. The card
                     keeps its account name, its Active state and the whole
                     usage body underneath; only the tier goes. */}
-                {isMobileApp() ? null : (
+                {showsPlans() ? (
                   <Badge variant="secondary" wrap>
                     {subscriptionPlanLabel(
                       account.subscription.subscriptionStatus,
                     )}
                   </Badge>
-                )}
+                ) : null}
                 {active ? (
                   <Badge variant="outline">
                     {decidesPayer ? "Active" : "Shown"}

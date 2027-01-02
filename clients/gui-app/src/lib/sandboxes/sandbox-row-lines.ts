@@ -94,6 +94,13 @@ export type SandboxPageConfiguration =
       readonly paysForOwn?: true;
     };
 
+/** The key a configuration's environment is listed under: `personal` or the team id. */
+export function configurationEnvironmentKey(
+  configuration: SandboxPageConfiguration,
+): string {
+  return configuration.kind === "team" ? configuration.teamId : "personal";
+}
+
 /** What the page keeps a configuration's own view under. */
 export function configurationKeyOf(
   configuration: SandboxPageConfiguration,
@@ -105,22 +112,21 @@ export function configurationKeyOf(
 
 /**
  * The Environment group's pick as this page's configuration: Personal, or the
- * team whose environment it names. Personal while that team is unresolved;
- * its list waits for the teams there.
+ * team whose environment it names. `null` while that team is unresolved, which
+ * is never Personal: what is changed there would be the person's own.
  */
 export function configurationForPick(
   configurations: readonly SandboxPageConfiguration[],
   pick: EnvironmentPick,
-): SandboxPageConfiguration {
-  const team =
-    pick.kind === "team"
-      ? configurations.find(
-          (candidate) =>
-            candidate.kind === "team" &&
-            candidate.environmentId === pick.environmentId,
-        )
-      : undefined;
-  return team ?? configurations[0];
+): SandboxPageConfiguration | null {
+  if (pick.kind !== "team") return configurations[0];
+  return (
+    configurations.find(
+      (candidate) =>
+        candidate.kind === "team" &&
+        candidate.environmentId === pick.environmentId,
+    ) ?? null
+  );
 }
 
 export function configurationCopy(

@@ -20,11 +20,13 @@ import {
   type SandboxRefusalCopy,
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import {
+  buyerFrozenRefusalCopy,
   teamFrozenRefusalCopy,
   unknownPayerFrozenRefusalCopy,
   ownSandboxFrozenRefusalCopy,
 } from "@/components/chat/segments/sandbox-refusal-copy";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { ErrorReportAction } from "@/components/chat/segments/error-report-action";
@@ -32,6 +34,7 @@ import { FailureCard } from "@/components/chat/segments/failure-card";
 import { FailureRemedies } from "@/components/chat/segments/failure-remedies";
 import { FailureTime } from "@/components/chat/segments/failure-time";
 import type { CourierFailure } from "@/components/courier/courier-failures";
+import { withinOffer } from "@/lib/buying/purchase-sentences";
 import { cn } from "@/lib/utils";
 
 interface ErrorSegmentProps {
@@ -157,6 +160,7 @@ export function ErrorSegment({
   settledNoticeFindUnitId,
   failures,
 }: ErrorSegmentProps) {
+  const offer = useBuyingOffer();
   const reportAction = (
     <ErrorReportAction
       error={{ code, message, recoverable, hostTimestamp }}
@@ -195,7 +199,7 @@ export function ErrorSegment({
   const refusal = turnRefusalCopyFor(code, message);
   const row = {
     findUnitId,
-    message: visibleErrorMessage(code, message),
+    message: withinOffer(visibleErrorMessage(code, message), offer),
     harnessId,
     failure,
     code,
@@ -230,7 +234,8 @@ interface ErrorSegmentRowProps {
 function FrozenErrorSegmentRow(
   props: ErrorSegmentRowProps & { readonly copy: SandboxRefusalCopy },
 ): ReactNode {
-  const { copy, ...row } = props;
+  const { copy: hostCopy, ...row } = props;
+  const copy = buyerFrozenRefusalCopy(hostCopy, useBuyingOffer());
   const payer = useSandboxHostPayer(
     useMaybeChatTranscript()?.payerHostId ?? null,
   );
@@ -294,6 +299,7 @@ function ErrorSegmentRow(props: ResolvedErrorRowProps): ReactNode {
     failures,
     refusal,
   } = props;
+  const offer = useBuyingOffer();
   const history = codexSignOutHistory(failure?.reason ?? null, message);
   if (history !== null && failures === undefined) {
     return (
@@ -317,7 +323,7 @@ function ErrorSegmentRow(props: ResolvedErrorRowProps): ReactNode {
       <FailureCard
         failures={failures}
         refusal={refusal}
-        message={refusal === null ? words.detail : message}
+        message={refusal === null ? withinOffer(words.detail, offer) : message}
         title={refusal?.headline ?? words.title}
         reportAction={reportAction}
         remedies={<FailureRemedies code={code} harnessId={harnessId} />}

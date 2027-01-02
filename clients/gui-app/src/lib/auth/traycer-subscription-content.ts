@@ -17,7 +17,9 @@ import type {
   TraycerTeamSubscription,
   TraycerUserSubscription,
 } from "@traycer/protocol/auth";
+import type { CreditLeftPart } from "@traycer/protocol/auth/credit-left";
 import { titleCaseFromToken } from "@/lib/provider-rate-limit-content";
+import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 
 /** The account-scoped subscription arms the account-context store can select between. */
 export type TraycerSubscription =
@@ -178,6 +180,28 @@ export function selectCreditLeft(
     : { kind: "member", teamName: team.team.slug, creditLeft };
 }
 
+/** What the record could not read: the reader's share, or the team's account. */
+export type UnreadTeamCredit = "share" | "account";
+
+/**
+ * What the server could not read of a team's credit, `null` when nothing is
+ * missing. It leaves a team out of `teamCreditLeft` when its read failed, and
+ * also when there is nothing to read: a team with no billing account, or a seat
+ * awaiting payment.
+ */
+export function unreadTeamCredit(
+  user: AuthenticatedUser,
+  teamId: string,
+): UnreadTeamCredit | null {
+  const team = user.teamSubscriptions.find((t) => t.team.id === teamId);
+  if (team === undefined) return null;
+  const left = user.teamCreditLeft?.find((t) => t.teamId === teamId);
+  if (left !== undefined) return left.account === undefined ? "account" : null;
+  return team.customerId === "" || team.seatAwaitingPayment === true
+    ? null
+    : "share";
+}
+
 export function accountContextValue(context: AccountContext): string {
   return context.type === "PERSONAL"
     ? PERSONAL_VALUE
@@ -222,21 +246,48 @@ export function formatCreditAmount(
     : formatCredits(credits);
 }
 
-const PRICE_PATTERN =
-  /\p{Sc}|\d\s*(?:usd|eur|gbp|inr|dollars?|euros?)\b|\b(?:usd|eur|gbp|inr)\s*\d/iu;
+/**
+ * {@link formatCreditAmount} for one transaction, to the thousandth of a credit
+ * the account is charged by: two decimals would show most of them as nothing.
+ * `toFixed` rounds as the website's own list does, and an amount too small for
+ * it is never shown as zero.
+ */
+export function formatTransactionAmount(
+  credits: number,
+  installedApp: boolean,
+): string {
+  const millicredits = Math.round(Number(credits.toFixed(3)) * 1000);
+  const amount =
+    millicredits === 0 && credits !== 0
+      ? `${credits < 0 ? "-" : ""}<$0.001`
+      : formatSandboxMillicredits(millicredits);
+  return installedApp ? `${amount.replace("$", "")} credits` : amount;
+}
+
+/** Any number may be a price: no list holds every currency's name. */
+const MAY_NAME_A_PRICE = /[\p{Sc}\p{N}]/u;
 
 /**
- * An offer's name or description as this app may show it: null for one with a
- * price or a currency sign in the installed app, which shows neither
- * (`formatCreditsPlain`).
+ * An offer's name as this app may show it: null for one that may name a price
+ * in the installed app, which shows none (`formatCreditsPlain`).
  */
-export function offerWords(
-  words: string | null,
+export function offerName(
+  name: string | null,
   installedApp: boolean,
 ): string | null {
-  return words !== null && installedApp && PRICE_PATTERN.test(words)
+  return name !== null && installedApp && MAY_NAME_A_PRICE.test(name)
     ? null
-    : words;
+    : name;
+}
+
+/** The same for one part of what an account has left. People name bundles. */
+export function creditPartName(
+  part: CreditLeftPart,
+  installedApp: boolean,
+): string | null {
+  return installedApp && part.source === "bundle"
+    ? null
+    : offerName(part.name, installedApp);
 }
 
 // Local mirror of the extension's `getCreditBreakdown` (the helper lives in

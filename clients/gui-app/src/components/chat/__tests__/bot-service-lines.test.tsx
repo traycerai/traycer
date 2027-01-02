@@ -114,6 +114,17 @@ import {
   type SceneProps,
 } from "./chat-messages-old-history-support";
 import { SlackChatServer } from "./slack-chat-server";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { LastFailedAttempt } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { AccountContext } from "@/stores/auth/account-context-store";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const openLink = vi.hoisted(() => vi.fn());
 const openSettings = vi.hoisted(() => vi.fn());
@@ -210,6 +221,7 @@ afterEach(() => {
   openLink.mockReset();
   openSettings.mockReset();
   openPicker.mockClear();
+  leaveBuyingCase();
   listed.providers = null;
   listed.removedProfiles = [];
 });
@@ -225,9 +237,9 @@ describe("BotServiceLines", () => {
     traycerCli: null,
   });
 
-  function mountLines(): HTMLElement {
+  function mountLines(host: IRunnerHost): HTMLElement {
     return renderWithQueryClient(
-      <RunnerHostContext.Provider value={runnerHost}>
+      <RunnerHostContext.Provider value={host}>
         <ChatTileSessionContext
           value={{ epicId: EPIC_ID, address: BOT, hostId: HOST }}
         >
@@ -241,6 +253,64 @@ describe("BotServiceLines", () => {
   const user = { kind: "user", id: "user-1" } as const;
   const team = { kind: "team", id: atlas.teamId, name: "Atlas" } as const;
   const traycer = { ...PICKED_SETTINGS, harnessId: "traycer" } as const;
+
+  interface CreditsStopRow {
+    readonly profileId: string | null;
+    readonly owner: HostDirectoryEntry["owner"];
+    readonly selected: AccountContext;
+    readonly minor?: number;
+    readonly codex?: boolean;
+    readonly attempt?: LastFailedAttempt;
+  }
+
+  /** The bot's chat, its payer and computer, and the filed stop. */
+  function fileCreditsStop(row: CreditsStopRow): void {
+    const { profileId, owner, selected } = row;
+    const { minor } = row;
+    const codex = row.codex === true;
+    installPayers(HOST, selected);
+    if (minor !== undefined)
+      recordNegotiatedHostManifest(HOST, {
+        "providers.list": { major: 10, minor },
+      });
+    const entry = { ...remoteEntry(HOST, null), owner };
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST ? entry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    onTestFinished(resetHostConnectionRegistryForTest);
+
+    const identity = {
+      epicId: EPIC_ID,
+      chatId: BOT,
+      hostId: HOST,
+      snapshotHostId: HOST,
+      userId: user.id,
+    };
+    const session = createLegacyChatSessionHarness(identity);
+    getChatSessionRegistry().acquire(
+      { ...identity, scopeKey: "credits" },
+      () => session.handle,
+    );
+    onTestFinished(() => disposeAllChatSessions());
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    const { store } = session.handle;
+    const chat = store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    const settings = { ...(codex ? PICKED_SETTINGS : traycer), profileId };
+    store.setState({
+      chat: { ...chat, settings },
+      ...(row.attempt === undefined ? {} : { lastFailedAttempt: row.attempt }),
+    });
+
+    file(BOT, CREDITS, 10);
+  }
 
   it.each([
     ...(
@@ -335,52 +405,9 @@ describe("BotServiceLines", () => {
       codex: true,
     },
   ])("offers billing only for the bot's known payer ($name)", (row) => {
-    const { profileId, owner, selected, path } = row;
-    const minor = "minor" in row ? row.minor : undefined;
-    const codex = "codex" in row && row.codex;
-    installPayers(HOST, selected);
-    if (minor !== undefined)
-      recordNegotiatedHostManifest(HOST, {
-        "providers.list": { major: 10, minor },
-      });
-    const entry = { ...remoteEntry(HOST, null), owner };
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: (id) => (id === HOST ? entry : null),
-        onDirectoryChanged: () => ({ dispose: () => undefined }),
-      },
-      leases: null,
-    });
-    onTestFinished(resetHostConnectionRegistryForTest);
-
-    const identity = {
-      epicId: EPIC_ID,
-      chatId: BOT,
-      hostId: HOST,
-      snapshotHostId: HOST,
-      userId: user.id,
-    };
-    const session = createLegacyChatSessionHarness(identity);
-    getChatSessionRegistry().acquire(
-      { ...identity, scopeKey: "credits" },
-      () => session.handle,
-    );
-    onTestFinished(() => disposeAllChatSessions());
-    emitLegacySnapshot(session.callbacks(), identity, {
-      pendingFallback: undefined,
-      pendingReturn: undefined,
-    });
-    const { store } = session.handle;
-    const chat = store.getState().chat;
-    if (!chat) throw new Error("missing chat");
-    const settings = { ...(codex ? PICKED_SETTINGS : traycer), profileId };
-    store.setState({
-      chat: { ...chat, settings },
-      ...("attempt" in row ? { lastFailedAttempt: row.attempt } : {}),
-    });
-
-    file(BOT, CREDITS, 10);
-    mountLines();
+    const { path } = row;
+    fileCreditsStop(row);
+    mountLines(runnerHost);
     expect(screen.getByText("Out of credits")).toBeDefined();
     const button = { name: "Add credits" };
     if (path === null) {
@@ -392,6 +419,35 @@ describe("BotServiceLines", () => {
       [`https://auth.traycer.test${path}`, "account", expect.anything()],
     ]);
   });
+
+  it.each(BUYING_CASES)(
+    "says and offers on $name only what that place may about buying",
+    (buyingCase) => {
+      const host = createFakeRunnerHost({
+        signInUrl: "https://auth.traycer.test/sign-in",
+        appStorefront: enterBuyingCase(buyingCase),
+      });
+      openLink.mockResolvedValue(undefined);
+      fileCreditsStop({ profileId: null, owner: user, selected: atlas });
+      const container = mountLines(host);
+
+      expect(screen.getByText("Out of credits")).toBeDefined();
+      const add = screen.queryByRole("button", { name: "Add credits" });
+      const words = screen.queryByText("You can add credit on our website.");
+      expect(words === null).toBe(buyingCase.offer !== "words");
+      if (buyingCase.offer !== "link") {
+        expect(add).toBeNull();
+        if (buyingCase.offer === "nothing") {
+          expect(container.textContent).not.toMatch(SAYS_OF_BUYING);
+        }
+        return;
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+      expect(openLink.mock.calls).toEqual([
+        ["https://auth.traycer.test/billing", "account", expect.anything()],
+      ]);
+    },
+  );
 
   it.each([
     {
@@ -423,7 +479,7 @@ describe("BotServiceLines", () => {
     "opens Providers to sign in again when the row names $names",
     ({ stop, focus }) => {
       file(BOT, stop, 10);
-      mountLines();
+      mountLines(runnerHost);
 
       expect(
         screen.getByText("Sign-in to Priya’s Account ran out"),
@@ -451,7 +507,7 @@ describe("BotServiceLines", () => {
       { providerId: "claude-code", enabled: false, profiles: [] },
     ];
     file(BOT, ON_PROFILE, 10);
-    mountLines();
+    mountLines(runnerHost);
 
     expect(screen.getByText("Priya’s Account is switched off")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Turn it on" }));
@@ -480,7 +536,7 @@ describe("BotServiceLines", () => {
       },
     ];
     file(BOT, { ...SIGN_IN, providerId: "claude-code" }, 10);
-    mountLines();
+    mountLines(runnerHost);
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(openSettings).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -513,7 +569,7 @@ describe("BotServiceLines", () => {
       { ...SIGN_IN, providerId: "claude-code", profileId: "unknown" },
       10,
     );
-    mountLines();
+    mountLines(runnerHost);
 
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
 
@@ -538,7 +594,7 @@ describe("BotServiceLines", () => {
       { providerId: "claude-code", profileId: "profile-1", aliases: [] },
     ];
     file(BOT, ON_PROFILE, 10);
-    mountLines();
+    mountLines(runnerHost);
 
     expect(screen.getByText("Priya’s Account was removed")).toBeDefined();
     fireEvent.click(
@@ -572,7 +628,7 @@ describe("BotServiceLines", () => {
       { providerId: "claude-code", enabled: true, profiles: [row] },
     ];
     file(BOT, stop, 10);
-    mountLines();
+    mountLines(runnerHost);
 
     expect(screen.getByText(line)).toBeDefined();
   });
@@ -580,18 +636,18 @@ describe("BotServiceLines", () => {
   it("draws nothing for another chat of the task", () => {
     file("chat-other", CREDITS, 10);
 
-    expect(mountLines().innerHTML).toBe("");
+    expect(mountLines(runnerHost).innerHTML).toBe("");
   });
 
   it("draws nothing for a post that did not go out", () => {
     file(BOT, { cause: "post_failed", account: null }, 10);
 
-    expect(mountLines().innerHTML).toBe("");
+    expect(mountLines(runnerHost).innerHTML).toBe("");
   });
 
   it("takes a dismissed line away until the same cause is filed again", () => {
     file(BOT, CREDITS, 10);
-    mountLines();
+    mountLines(runnerHost);
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText("Out of credits")).toBeNull();

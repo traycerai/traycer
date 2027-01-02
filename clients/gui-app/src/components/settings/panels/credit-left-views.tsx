@@ -1,6 +1,6 @@
 /**
  * What an account has left. `CreditLeftView` is the full version, on
- * Settings ▸ Credits and the Traycer provider card; `CreditLeftSummary` is the
+ * Settings ▸ Billing and the Traycer provider card; `CreditLeftSummary` is the
  * small one, in the header popover's account cards. The server computes the
  * amounts and `@traycer/protocol/auth/credit-left` holds the words, so the app
  * and the web dashboard say the same.
@@ -36,10 +36,10 @@ import {
   formatCreditAmount,
   formatCredits,
   formatCreditsPlain,
-  offerWords,
+  creditPartName,
   type AccountCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
-import { isMobileApp } from "@/lib/mobile-app";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 
@@ -86,7 +86,7 @@ export function CreditLeftSummary({
   readonly account: AccountCreditLeft;
 }): ReactNode {
   const now = useSampledNow();
-  const installedApp = isMobileApp();
+  const installedApp = !showsPlans();
   const amountInText = installedApp ? formatCreditsPlain : formatCredits;
   useRefreshCreditsAtChange((at) => accountChangedAt(account, at));
   let total: number;
@@ -146,7 +146,7 @@ function AccountCreditLeftView({
   readonly testId: string;
 }): ReactNode {
   const now = useSampledNow();
-  const installedApp = isMobileApp();
+  const installedApp = !showsPlans();
   const { total, lines } = creditLeftAt(creditLeft, now);
   const shown = updating ? [] : lines.filter((line) => line.left > 0);
   const split = shown.length > 1;
@@ -194,7 +194,7 @@ function AccountCreditLeftView({
                 {creditPartsText(
                   line.parts.map((part) => ({
                     ...part,
-                    name: offerWords(part.name, installedApp),
+                    name: creditPartName(part, installedApp),
                   })),
                   now,
                   installedApp ? formatCreditsPlain : formatCredits,
@@ -219,7 +219,7 @@ function MemberCreditLeftView({
   readonly teamName: string;
   readonly creditLeft: AuthenticatedUserTeamCreditLeft;
 }): ReactNode {
-  const amountInText = isMobileApp() ? formatCreditsPlain : formatCredits;
+  const amountInText = showsPlans() ? formatCredits : formatCreditsPlain;
   const { total, seat, budget, account } = creditLeft;
   const seatText = seatCreditText(seat);
   // A budget of nothing is still one the team's admin set.
@@ -302,7 +302,7 @@ function CreditLeftHeadline({
       ) : (
         <p className="text-ui-xs text-muted-foreground">
           <span className="text-title-md font-semibold tabular-nums text-foreground">
-            {formatCreditAmount(credits, isMobileApp())}
+            {formatCreditAmount(credits, !showsPlans())}
           </span>{" "}
           {unit}
         </p>
@@ -338,7 +338,7 @@ function CreditLeftRow({
         </span>
         {credits === null ? null : (
           <span className="shrink-0 tabular-nums">
-            {formatCreditAmount(credits, isMobileApp())}
+            {formatCreditAmount(credits, !showsPlans())}
           </span>
         )}
       </div>

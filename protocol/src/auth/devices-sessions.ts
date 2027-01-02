@@ -29,6 +29,11 @@ export type UserSessionListItem = {
    * sandboxes (`clientKind: "sandbox"`); null on a session no host holds.
    */
   hostId?: string | null;
+  /**
+   * Only with `?include=setUpBy`, from a server that knows it: the `familyId`
+   * of the session that set this computer up, and signs it out with itself.
+   */
+  setUpBy?: string | null;
 };
 
 export type ListUserSessionsResponse = {
@@ -128,6 +133,7 @@ export const userSessionListItemSchema: z.ZodType<UserSessionListItem> =
         revokedBy: z.string().nullable(),
         current: z.boolean(),
         hostId: z.string().nullable().optional(),
+        setUpBy: z.string().nullable().optional(),
       })
       .strict(),
   );

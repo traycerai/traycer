@@ -71,6 +71,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
+import { describedFacts } from "@/components/settings/__tests__/described-facts";
 
 /**
  * What takes a host away: removing this computer's install locally, removing a
@@ -84,23 +85,33 @@ import { isConcealed } from "@/components/settings/host-scope/concealment-test-h
 const {
   removeFromAccountSpy,
   removeFromAccountHostIds,
+  removeForGoodSpy,
+  removeForGoodHostIds,
 }: {
   readonly removeFromAccountSpy: Mock;
   /** Which host id the account-removal hook was BOUND to, per render. */
   readonly removeFromAccountHostIds: string[];
+  readonly removeForGoodSpy: Mock;
+  readonly removeForGoodHostIds: string[];
 } = vi.hoisted(() => ({
   removeFromAccountSpy: vi.fn(),
   removeFromAccountHostIds: [],
+  removeForGoodSpy: vi.fn(),
+  removeForGoodHostIds: [],
 }));
 
-// "Remove from account" is an ACCOUNT write, not host RPC and not the local
-// bridge — it goes out through `AuthService` over the host binding. Mocked at
-// the hook the way this suite already mocks the uninstall hook, so the row's
+// "Remove from account" and "Remove for good" are ACCOUNT writes, not host RPC
+// and not the local bridge — they go out through `AuthService` over the host
+// binding. Mocked at the hook the way this suite already mocks the uninstall hook, so the row's
 // gating and copy can be tested without standing up an auth boundary.
 vi.mock("@/hooks/auth/use-deregister-host-mutation", () => ({
   useDeregisterHostFromAccount: (hostId: string) => {
     removeFromAccountHostIds.push(hostId);
     return { mutate: removeFromAccountSpy, isPending: false };
+  },
+  useRemoveHostForGood: (hostId: string) => {
+    removeForGoodHostIds.push(hostId);
+    return { mutate: removeForGoodSpy, isPending: false };
   },
 }));
 
@@ -226,6 +237,8 @@ beforeEach(() => {
   destroySandbox.mockClear();
   removeFromAccountSpy.mockClear();
   removeFromAccountHostIds.length = 0;
+  removeForGoodSpy.mockClear();
+  removeForGoodHostIds.length = 0;
   runnerHostMock.hostManagement = null;
   uninstallMock.data = null;
   uninstallMock.mutate.mockClear();
@@ -470,7 +483,7 @@ describe("removing a host", () => {
     screen.getByRole("dialog", { name: "Remove Traycer from this computer?" });
   });
 
-  it.each(["Remove Traycer", "Remove from account"])(
+  it.each(["Remove Traycer", "Remove from account", "Remove for good"])(
     "withdraws %s on demotion and keeps it closed when edit access returns",
     (action) => {
       runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
@@ -489,8 +502,81 @@ describe("removing a host", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(uninstallMock.mutate).not.toHaveBeenCalled();
       expect(removeFromAccountSpy).not.toHaveBeenCalled();
+      expect(removeForGoodSpy).not.toHaveBeenCalled();
     },
   );
+
+  it("offers Remove for good for the person's own computer, saying it can't be undone and a sign-in makes a new one", () => {
+    render(
+      <HostRemovalHarness
+        scope={hostScopeFixture({
+          host: registeredRemoteHost("host-b", PERSON_OWNER),
+          status: "unreachable",
+          client: null,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("settings-remove-host-for-good"));
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove host-b for good?",
+    });
+    expect(describedFacts(dialog)).toEqual([
+      "It signs out.",
+      "Work running on it stops, and the profiles and keys an environment put there are removed.",
+      "If it's offline, all this happens once it's online again.",
+      "A Traycer app on it stays signed in. Sign that out in Sessions.",
+      "You can't undo this. If you sign in on it again, it comes back as a new computer.",
+    ]);
+    expect(removeForGoodHostIds).toContain("host-b");
+    expect(removeForGoodSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove for good" }),
+    );
+    expect(removeForGoodSpy).toHaveBeenCalledTimes(1);
+    expect(removeFromAccountSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      title: "a team's computer",
+      host: registeredRemoteHost("host-team", TEAM_OWNER),
+    },
+    {
+      title: "a sandbox",
+      host: {
+        ...registeredRemoteHost("host-sbx", PERSON_OWNER),
+        sandbox: buildAutomationHostScopeOptionFixture({
+          state: "released",
+          registryState: "released",
+          updating: false,
+          connectivity: "connectable",
+        }).sandbox,
+      },
+    },
+    {
+      title: "this computer",
+      host: hostScopeOptionFixture({
+        hostId: "host-local",
+        name: "This Mac",
+        isLocalMachine: true,
+      }),
+    },
+  ])("does not offer Remove for good for $title", ({ host }) => {
+    runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <HostRemovalHarness
+          scope={hostScopeFixture({ host, status: "unreachable" })}
+        />
+      </QueryClientProvider>,
+    );
+
+    // The menu is up, so the absence is the removal's and not the page's.
+    expect(screen.getByRole("menu")).toBeDefined();
+    expect(screen.queryByTestId("settings-remove-host-for-good")).toBeNull();
+  });
 
   it("offers Remove from account for a remote host, and never the word deregister", () => {
     // The remote counterpart to Remove Traycer, on a THIRD capability plane:
@@ -696,18 +782,7 @@ describe("removing a host", () => {
     });
   });
 
-  it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {
-    // Pinned because the copy is a claim about behaviour the client does not
-    // decide. `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt` and
-    // clears the presence lease: no revoke, nothing touched on the box. The
-    // computer then stays out of the account, even while it runs and holds its
-    // sign-in, until someone signs in on that computer after the removal; that
-    // sign-in brings back the same id with its name and settings. The sign-in
-    // service decides this when the host enrols.
-    //
-    // This asserts the NEGATIVE claim explicitly. A dialog that quietly
-    // promises self-recovery is worse than one that says nothing: it is the
-    // reason someone would leave a host removed and expect it back.
+  it("says what removing from the account stops, that an offline computer may be missed, and that a sign-in brings it back", () => {
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     render(
       <HostRemovalHarness
@@ -720,19 +795,14 @@ describe("removing a host", () => {
     );
     expect(removeFromAccountHostIds).toContain("host-b");
     fireEvent.click(screen.getByTestId("settings-remove-host-from-account"));
-    const dialog = screen.getByRole("dialog");
-    const copy = dialog.textContent;
-    expect(copy).toMatch(/nothing on that computer changes/i);
-    // The negative, stated rather than implied.
-    expect(copy).toMatch(/won't rejoin on its own/i);
-    // The way back: the row is deregistered, not revoked, so a sign-in on that
-    // computer restores the same host.
-    expect(copy).toMatch(/signing in again on that computer adds it back/i);
-    expect(copy).toMatch(/with the same name and settings/i);
-    expect(copy).not.toMatch(/deregister/i);
-    // Self-recovery, pinned as ABSENT: every positive assertion above still
-    // passes beside a sentence that promises it.
-    expect(copy).not.toMatch(/re-enrols on its own|re-enrolls on its own/i);
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove host-b from this account?",
+    });
+    expect(describedFacts(dialog)).toEqual([
+      "Work running on it stops, and the profiles and keys an environment put there are removed.",
+      "If it's offline now, that may not happen.",
+      "If you sign in on it again, it comes back with the same name and settings.",
+    ]);
 
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Remove from account" }),

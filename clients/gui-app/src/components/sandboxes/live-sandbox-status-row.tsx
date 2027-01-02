@@ -36,6 +36,7 @@ import { openSandboxUsageFromCard } from "@/stores/sandboxes/sandbox-usage-navig
 import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
@@ -84,7 +85,9 @@ function useLiveSandboxControls(
   const teamBillingAdmin = useTeamBillingAdmin(
     summary.frozen && credits?.kind === "team" ? credits.teamId : null,
   );
+  const leadsToBilling = useBuyingOffer() === "link";
   const frozenOffersAddCredits =
+    leadsToBilling &&
     credits !== null &&
     sandboxFrozenOffersAddCredits(credits, teamBillingAdmin);
   const offer = sandboxCardOffer(summary, frozenOffersAddCredits);

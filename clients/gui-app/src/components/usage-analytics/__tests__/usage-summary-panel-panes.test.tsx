@@ -2,7 +2,9 @@ import { setMobileApp } from "@/lib/mobile-app";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  NO_ENVIRONMENT_ACCOUNT,
   PERSONAL_ID,
+  TEAM_ACCOUNT,
   TEAM_ID,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -795,7 +797,7 @@ describe("usage panel panes", () => {
   });
 
   it("reads the caller's own resources when the owner is No environment", async () => {
-    fixture.ownerControl = { kind: "fixed", owner: { kind: "none" } };
+    fixture.account = NO_ENVIRONMENT_ACCOUNT;
     await renderSandboxes();
     await waitFor(() => expect(fixture.resourceRequests).toHaveLength(1));
     expect(fixture.resourceRequests[0].scope).toEqual({
@@ -896,7 +898,7 @@ describe("usage panel panes", () => {
     const team = pagesOf(boxes("Team", 12));
     const week = pagesOf(boxes("Week", 12));
     const user = userEvent.setup();
-    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    const { sandboxRequests, setSandboxReply, setAccount } = renderPanel(null);
     setSandboxReply((request) => {
       if (request.windowDays === 7) return week(request);
       return request.owner?.kind === "environment" &&
@@ -909,10 +911,7 @@ describe("usage panel panes", () => {
     await user.click(showMore());
     await screen.findByRole("button", { name: "Mine 1" });
 
-    await user.click(screen.getByTestId("usage-owner-picker"));
-    await user.click(
-      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
-    );
+    act(() => setAccount(TEAM_ACCOUNT));
     await screen.findByRole("button", { name: "Team 12" });
     expect(rowNames()).toEqual(boxNames("Team", 12, 3));
     expect(sandboxRequests.at(-1)).toMatchObject(pageRead(TEAM_ID, null));
@@ -952,7 +951,6 @@ describe("usage panel panes", () => {
     expect(screen.queryByTestId("usage-copy-image")).toBeNull();
     expect(screen.queryByTestId("usage-download-image")).toBeNull();
     expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
-    expect(screen.getByTestId("usage-owner-picker")).toBeDefined();
     expect(screen.getByTestId("usage-date-range-label")).toBeDefined();
     expect(rowNames()).toEqual(["Alpha"]);
     expect(sandboxRequests).toHaveLength(1);

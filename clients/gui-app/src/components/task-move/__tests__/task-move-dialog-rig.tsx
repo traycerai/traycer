@@ -18,6 +18,7 @@ const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   inputs: null as MoveInputs | null,
   source: { kind: "personal", name: "Personal" } as MovePlaceLabel | null,
+  planHandle: null as string | null,
   refreshDestinationSetup: vi.fn(),
   sourceAdminNames: [] as string[],
   targetAdminNames: [] as string[],
@@ -95,6 +96,7 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
   useTaskMoveReads: () => ({
     inputs: harness.inputs,
     source: harness.source,
+    planHandle: harness.planHandle,
     loading: harness.readsLoading,
     recheckingSources: harness.recheckingSources,
     failed: false,
@@ -149,6 +151,7 @@ beforeEach(() => {
     sources: INPUTS.sources.filter((source) => source.state === "ok"),
   };
   harness.source = { kind: "personal", name: "Personal" };
+  harness.planHandle = null;
   harness.refreshDestinationSetup.mockReset();
   harness.refreshDestinationSetup.mockResolvedValue(true);
   harness.sourceAdminNames = [];

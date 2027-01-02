@@ -6,7 +6,7 @@ import {
   settlement,
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
 import {
@@ -77,6 +77,15 @@ import {
   REFUSED_COMPACTION_ERROR,
   renderedCompactionMessages,
 } from "@/stores/chats/__tests__/rendered-compaction-fixture";
+
+import { installRunnerHostSnapshot } from "@/lib/host/runner-host-snapshot";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const TILE_INSTANCE_ID = "chat-find-test-tile";
 const SUBAGENT_READING = {
@@ -2498,6 +2507,64 @@ function interviewSegment(
     forkedWithoutAnswer: false,
   };
 }
+
+describe("chat find over a Traycer server's refusal over credits", () => {
+  afterEach(leaveBuyingCase);
+
+  const REFUSAL =
+    "You're out of credits. Please purchase credits or upgrade your plan to continue using Traycer.";
+  const SHOWN = {
+    link: REFUSAL,
+    words: "You're out of credits. You can add credit on our website.",
+    nothing: "You're out of credits.",
+  } as const;
+
+  it.each(BUYING_CASES)(
+    "searches only the words $name draws, in a transcript and in a bot's conversation",
+    (buyingCase) => {
+      installRunnerHostSnapshot(
+        createFakeRunnerHost({
+          appStorefront: enterBuyingCase(buyingCase),
+        }),
+      );
+      const message: ChatMessageModel = {
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            id: "refused",
+            kind: "error",
+            hostTimestamp: null,
+            message: REFUSAL,
+            recoverable: false,
+            code: "RUNTIME_THROWN",
+            failure: null,
+          },
+        ],
+      };
+
+      for (const botConversation of [false, true]) {
+        const [row] = buildChatFindRows(
+          [message],
+          TILE_INSTANCE_ID,
+          new Set(),
+          {
+            ...PLAIN_FIND_RENDERING,
+            isBotConversationRow: () => botConversation,
+          },
+        );
+        const text = rowSearchText(row);
+
+        expect(text).toContain(SHOWN[buyingCase.offer]);
+        if (buyingCase.offer === "nothing") {
+          expect(text).not.toMatch(SAYS_OF_BUYING);
+        }
+        if (buyingCase.offer === "words") {
+          expect(text).not.toContain("purchase");
+        }
+      }
+    },
+  );
+});
 
 function rowSearchText(row: ChatFindRow): string {
   return row.units.map((unit) => unit.text).join("\n");

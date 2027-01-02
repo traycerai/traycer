@@ -57,6 +57,11 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "../auth/devices-sessions-fetcher";
+import type { StepUpPurpose } from "../auth/step-up-holder";
+import type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "../auth/update-user-email";
 import type {
   LinkLoginStatusFetchResult,
   MintLinkLoginCodeFetchResult,
@@ -431,13 +436,26 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   /**
    * Revokes one session family. Callers pass the user's normal session bearer
    * plus whether the runner-host boundary should attach its retained step-up
-   * credential. Renderer callers never pass the raw step-up bearer.
+   * credential. It does only for the person and the purpose that the confirm
+   * was started for; anything else goes out on the caller's bearer. Renderer
+   * callers never pass the raw step-up bearer.
    */
   revokeUserSession(
     bearerToken: string,
     familyId: string,
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
+
+  /**
+   * Changes the account's email. Takes the normal session bearer and attaches
+   * the retained step-up credential on request, as `revokeUserSession` does,
+   * when it was confirmed for this address. Absent on an older shell.
+   */
+  updateUserEmail?(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult>;
 
   /**
    * Revokes all other sessions and broadcasts host/session invalidation. This
@@ -469,8 +487,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     request: MintHostCredentialRequest,
   ): Promise<MintHostCredentialFetchResult>;
 
+  /**
+   * Starts a confirm: emails its code, and fixes what the credential it gives
+   * can be spent on. A later start takes its place.
+   */
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult>;
 
   /**
@@ -543,8 +566,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /**
    * Verifies a step-up OTP and retains the short-TTL bearer credential inside
-   * the runner-host boundary. Returns only expiry metadata for renderer batch
-   * window logic.
+   * the runner-host boundary, for the confirm this page started last. Returns
+   * only expiry metadata for renderer batch window logic, or `invalid` when
+   * another confirm or another person has come in between.
    */
   verifyStepUpChallenge(
     bearerToken: string,
@@ -1280,6 +1304,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly appIconBadge: IAppIconBadgeHost | null;
 
   /**
+   * The country of the App Store account on this phone. Present on the iPhone
+   * app alone, and `null` in every other shell and in an iPhone app without the
+   * native part. See {@link IAppStorefrontHost}.
+   */
+  readonly appStorefront: IAppStorefrontHost | null;
+
+  /**
    * The Traycer notifications this device's OS lists, which the shell takes
    * out of the list once their item is read or cleared on any device. Present
    * on the phone shells and `null` everywhere else. See
@@ -1607,6 +1638,21 @@ export interface IAppIconBadgeHost {
   readonly countSource: AppIconBadgeCountSource;
   /** `count` is a non-negative integer; `0` clears the badge. */
   setCount(count: number): Promise<void>;
+}
+
+/**
+ * Which country's App Store the person's Apple account buys in. It is the
+ * account's, never the phone's language, region setting or network, and it can
+ * change while the app runs.
+ */
+export interface IAppStorefrontHost {
+  /**
+   * ISO 3166-1 alpha-3, such as `"USA"`. `null` until the phone has answered,
+   * and whenever it can't say.
+   */
+  country(): string | null;
+  /** Calls `handler` after every change of {@link country}. */
+  subscribe(handler: () => void): Disposable;
 }
 
 /**

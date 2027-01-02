@@ -10,6 +10,7 @@ import {
   type MoveChoices,
   type MoveInputs,
 } from "../task-move-facts";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { taskMoveReason, type BlockedMove } from "../task-move-reason";
 import { baseMove, INPUTS, MOVE_ID } from "./task-move-fixtures";
 
@@ -19,6 +20,7 @@ interface ReasonOptions {
   readonly failed: boolean;
   readonly sourceAdmin: boolean;
   readonly planHandle: string | null;
+  readonly offer: BuyingOffer;
   readonly choices: MoveChoices;
   readonly sourceAdmins: readonly string[];
   readonly sourceCanEdit: boolean;
@@ -43,6 +45,7 @@ function reasonFor(inputs: MoveInputs, overrides: Partial<ReasonOptions>) {
       localNotInPersonal: true,
       sharingReachable: true,
       planHandle: null,
+      offer: "link",
       move: null,
       refusals: [],
       failed: false,
@@ -263,6 +266,31 @@ describe("task move reasons", () => {
       ways: [{ action: { label: "Open Plans", handle: "plans/acme" } }],
     });
   });
+
+  it.each([
+    {
+      offer: "words" as const,
+      ways: [
+        {
+          title: `You can start a plan for ${INPUTS.teamName} on our website`,
+          detail: "An admin of the team can do it.",
+          action: null,
+        },
+      ],
+    },
+    { offer: "nothing" as const, ways: [] },
+  ])(
+    "offers no way to Plans for a team without one when $offer",
+    ({ offer, ways }) => {
+      expect(
+        reasonFor(INPUTS, {
+          refusals: ["PLAN_REQUIRED"],
+          planHandle: "plans/acme",
+          offer,
+        }),
+      ).toMatchObject({ code: "PLAN_REQUIRED", ways });
+    },
+  );
 
   it("shows FEATURE_OFF sharing only for a Personal to team move", () => {
     const teamToPerson: MoveInputs = {

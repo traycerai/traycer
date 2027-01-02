@@ -75,6 +75,7 @@ import { DeviceDictation, MobileDeviceDictation } from "../device-dictation";
 import { createHostPageViewBridge, HostPageView } from "../host-page-view";
 import { openCanvasPage } from "../canvas-page";
 import { AppBadge } from "../app-badge";
+import { AppStorefront } from "../app-storefront";
 import {
   ClipboardText,
   installNativeClipboardTextRead,
@@ -402,6 +403,10 @@ async function mount(input: {
     appBadge: {
       plugin: Capacitor.isPluginAvailable("AppBadge") ? AppBadge : null,
     },
+    // Present where the app project carries the native reader (iOS).
+    appStorefront: Capacitor.isPluginAvailable("AppStorefront")
+      ? AppStorefront
+      : null,
     deliveredNotifications: { plugin: PushNotifications, platform },
     // The one place this difference is allowed to be named. WKWebView honours
     // an image clipboard write; Android's WebView RESOLVES it having written

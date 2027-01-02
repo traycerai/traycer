@@ -7,6 +7,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import type { BotPick } from "@/lib/skill-store/skills-pick";
 import type {
+  CreditsDestination,
   OpenSettingsModalOpts,
   SettingsRuleDraft,
 } from "@/stores/tabs/system-overlay-types";
@@ -104,10 +105,7 @@ export const useSettingsOpenIntentStore = create<SettingsOpenIntentState>(
  */
 export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
   const { section, tab, draft } = opts;
-  // Keep this visit across modal-to-tab promotion, which remounts the panel.
-  const credits = opts.credits ?? null;
-  if (useSettingsScopeStore.getState().credits !== credits)
-    useSettingsScopeStore.setState({ credits });
+  replaceAskedAccount(opts.credits ?? null);
   const hostId = opts.hostId === POOL_HOST_ID ? null : opts.hostId;
   const scope = useSettingsHostScopeStore.getState();
   if (section === "providers" || section === "shell") {
@@ -145,6 +143,17 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
     },
     lastId: id,
   });
+}
+
+/**
+ * An open asks for the account it names, or for none: what an earlier open or
+ * address asked for goes. Modal-to-tab promotion, which remounts the panel, is
+ * no open and keeps it.
+ */
+function replaceAskedAccount(credits: CreditsDestination | null): void {
+  const asked = useSettingsScopeStore.getState();
+  if (asked.credits !== credits || asked.asked !== null)
+    useSettingsScopeStore.setState({ credits, asked: null });
 }
 
 /**
@@ -269,6 +278,11 @@ export function useSettingsSectionDeparture(
       retireProviderDestination();
     if (previous.current === "credits" && section !== "credits")
       useSettingsScopeStore.setState({ credits: null });
+    if (
+      previous.current !== section &&
+      previous.current === useSettingsScopeStore.getState().asked?.section
+    )
+      useSettingsScopeStore.setState({ asked: null });
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
       if (intent !== null && (intent.review !== null || intent.page !== null))

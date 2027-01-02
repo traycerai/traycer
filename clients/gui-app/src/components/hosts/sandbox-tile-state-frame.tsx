@@ -29,7 +29,9 @@ import {
 } from "@/components/hosts/sandbox-card-model";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
@@ -213,8 +215,11 @@ function TileOverlay(props: {
 }
 
 /** The Personal remedy only on the person's own sandbox; no remedy while it is not known whose. */
-function frozenCauseFor(payer: StageConfiguration | null): string {
-  if (payer?.kind === "personal") return sandboxFrozenLine(null);
+function frozenCauseFor(
+  payer: StageConfiguration | null,
+  offer: BuyingOffer,
+): string {
+  if (payer?.kind === "personal") return sandboxFrozenLine(null, offer);
   if (payer?.kind === "team" && payer.teamName.length > 0) {
     return payer.paysForOwn
       ? `${HOST_FROZEN_WORD}. ${teamPaysForIt(payer.teamName)}.`
@@ -245,10 +250,11 @@ function SandboxTileOverlayLayer(props: {
   const waiting = summary !== null && sandboxCapacityWait(summary) !== null;
   const payer = useSandboxHostPayer(props.hostId);
   const payerLost = useSandboxPayerLost();
+  const offer = useBuyingOffer();
   const frozenCause =
     summary !== null && sandboxPayerChangeDue(summary, payerLost(summary))
       ? TEAM_NO_LONGER_PAYS
-      : frozenCauseFor(payer);
+      : frozenCauseFor(payer, offer);
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
   // Every overlay reads the cost list, not only a frozen one: a tile overlaid

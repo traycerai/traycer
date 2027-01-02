@@ -98,6 +98,13 @@ import {
   chooseAcme,
 } from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { installRunnerHostSnapshot } from "@/lib/host/runner-host-snapshot";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 function sandboxOption(
   state: HostSandboxState,
@@ -274,6 +281,7 @@ beforeEach(() => {
   mocks.toastError.mockClear();
 });
 afterEach(() => {
+  leaveBuyingCase();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   queryClient.clear();
   vi.useRealTimers();
@@ -2983,5 +2991,95 @@ describe("a wake a button recorded", () => {
 
     expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
     expect(binding.directory.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(BUYING_CASES)("a refused wake's toast on $name", (buyingCase) => {
+  beforeEach(() => {
+    const appStorefront = enterBuyingCase(buyingCase);
+    installRunnerHostSnapshot(createFakeRunnerHost({ appStorefront }));
+  });
+
+  async function wakeRefused(
+    team: { readonly id: string; readonly name: string } | null,
+    answer: SandboxLifecycleVerbFetchResult,
+  ): Promise<void> {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const entry = sandboxHostEntry(HOST_ID, team);
+    binding.directory.findById.mockReturnValue(entry);
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({ state: "suspended" }),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValueOnce(answer);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
+    await settleWake();
+  }
+
+  /** The warning's title, and its description where it has one. */
+  function expectToast(title: string, description: string | null): void {
+    expect(mocks.toastWarning.mock.calls).toEqual([
+      description === null ? [title] : [title, { description }],
+    ]);
+  }
+
+  it("says a frozen sandbox is out of credits", async () => {
+    await wakeRefused(null, refusal(402, "sandbox_frozen"));
+
+    expectToast(
+      "This sandbox is out of credits.",
+      {
+        link: "This sandbox is paused because your credits ran out. Add credits to wake it.",
+        words: "You can add credit on our website.",
+        nothing: null,
+      }[buyingCase.offer],
+    );
+  });
+
+  it("says a team's frozen sandbox the same, with nothing to buy", async () => {
+    await wakeRefused(
+      { id: "team_1", name: "Acme" },
+      refusal(402, "sandbox_frozen"),
+    );
+
+    expectToast("This sandbox is out of credits.", "Acme's bundle is out.");
+  });
+
+  it("says the person's own credits are too few", async () => {
+    await wakeRefused(null, {
+      ...refusal(402, "insufficient_credit"),
+      shortfallMc: 10_100,
+    });
+
+    expectToast(
+      "Not enough credits to wake this sandbox",
+      {
+        link: "Add 11 credits, then try again.",
+        words: "You can add credit on our website.",
+        nothing: null,
+      }[buyingCase.offer],
+    );
+  });
+
+  it("names no amount to buy for a team's credits where nothing is said", async () => {
+    await wakeRefused(
+      { id: "team_1", name: "Acme" },
+      {
+        ...refusal(402, "insufficient_credit"),
+        shortfallMc: 120,
+        creditSource: "team",
+      },
+    );
+
+    const amount =
+      "Acme's credits are short $0.12. $0.12 more wakes it for an hour.";
+    expectToast(
+      "Not enough credits to wake this sandbox",
+      {
+        link: amount,
+        words: amount,
+        nothing: "Acme's credits don't cover an hour of this sandbox.",
+      }[buyingCase.offer],
+    );
   });
 });

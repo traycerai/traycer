@@ -112,6 +112,10 @@ vi.mock("@/stores/settings/settings-environment-pick-store", () => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://example.test" }),
+  useRunnerHostOrNull: () => ({
+    signInUrl: "https://example.test",
+    appStorefront: null,
+  }),
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/lib/relative-time", () => ({

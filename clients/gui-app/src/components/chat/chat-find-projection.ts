@@ -73,6 +73,8 @@ import {
   userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
 import { sentMessageParts } from "@/components/chat/sent-message-parts";
+import { currentBuyingOffer } from "@/lib/buying/buying-offer";
+import { withinOffer } from "@/lib/buying/purchase-sentences";
 import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -717,7 +719,7 @@ function failureFindText({ error, settled }: CourierFailure): {
   }
   return {
     unitId: chatFindSegmentUnitId(error.id),
-    text: conversationErrorText(error),
+    text: withinOffer(conversationErrorText(error), currentBuyingOffer()),
   };
 }
 
@@ -1735,7 +1737,7 @@ function segmentSearchText(
     case "todo":
       return todoSegmentSearchText(segment);
     case "error":
-      return [transcriptErrorText(segment)];
+      return [withinOffer(transcriptErrorText(segment), currentBuyingOffer())];
     case "provider_notice":
       return [providerNoticeSearchText(segment)];
     case "forked-chat-link":

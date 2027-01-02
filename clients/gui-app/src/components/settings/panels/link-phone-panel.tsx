@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { QrCode, Smartphone, TriangleAlert } from "lucide-react";
 import type { MintLinkLoginCodeResponse } from "@traycer/protocol/auth/link-login";
 import { claimantDeviceLabel } from "@traycer-clients/shared/auth/link-login";
+import { LinkPhoneGetApp } from "@/components/settings/panels/link-phone-get-app";
 import { LinkPhoneQrTile } from "@/components/settings/panels/link-phone-qr-tile";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -12,6 +13,7 @@ import { LINK_LOGIN_REMINT_MS } from "@/hooks/auth/use-link-login-code-query";
 import { LinkLoginMintError } from "@/lib/auth/link-login-mint-error";
 import { platformOriginFromSignInUrl } from "@/lib/auth/platform-base-url";
 import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   useLinkLoginWatch,
@@ -583,6 +585,7 @@ function MintErrorCard(props: {
  */
 export function LinkPhonePanel() {
   const signedIn = useAuthStore((s) => s.status === "signed-in");
+  const compact = useSettingsDensity() === "compact";
   const [approvedDone, setApprovedDone] = useState(false);
   /**
    * The code whose decision never landed, or `null`. Stored by CODE rather
@@ -728,33 +731,37 @@ export function LinkPhonePanel() {
     <SettingsPanelShell
       title="Link mobile app"
       description="Sign in to the mobile app by scanning this QR code."
+      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      <div className="flex flex-col items-center gap-6 p-6">
-        <LinkPhonePanelBody
-          signedIn={signedIn}
-          approvedDone={approvedDone}
-          claim={claim}
-          awaitingElsewhere={awaitingElsewhere}
-          deadKind={deadKind}
-          minted={minted}
-          respondFailed={claim !== null && claim.code === respondFailedCode}
-          decidedElsewhere={decidedElsewhere}
-          code={{
-            isError: code.isError,
-            isRefetching: code.isRefetching,
-            error: code.error,
-            refetch: () => {
-              void code.refetch();
-            },
-          }}
-          respondVerdict={pendingRespondVerdict(
-            respond.isPending,
-            respond.variables,
-          )}
-          onDecide={decide}
-          onRestart={resumeAfterApproval}
-          onShowNew={showNewCode}
-        />
+      <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>
+        <div className="flex flex-col items-center gap-6 rounded-lg border border-border/60 bg-card/40 p-6">
+          <LinkPhonePanelBody
+            signedIn={signedIn}
+            approvedDone={approvedDone}
+            claim={claim}
+            awaitingElsewhere={awaitingElsewhere}
+            deadKind={deadKind}
+            minted={minted}
+            respondFailed={claim !== null && claim.code === respondFailedCode}
+            decidedElsewhere={decidedElsewhere}
+            code={{
+              isError: code.isError,
+              isRefetching: code.isRefetching,
+              error: code.error,
+              refetch: () => {
+                void code.refetch();
+              },
+            }}
+            respondVerdict={pendingRespondVerdict(
+              respond.isPending,
+              respond.variables,
+            )}
+            onDecide={decide}
+            onRestart={resumeAfterApproval}
+            onShowNew={showNewCode}
+          />
+        </div>
+        <LinkPhoneGetApp />
       </div>
     </SettingsPanelShell>
   );

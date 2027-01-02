@@ -14,6 +14,7 @@ import {
   OCCUPIED_NEW_CHAT_CONTENT,
   mocks,
   environmentListAnswer,
+  openedLinks,
   sandboxListState,
   mirrorMountHosts,
   NEW_TARGET,
@@ -196,6 +197,13 @@ import {
 
 import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { billingShell } from "@/hooks/sandboxes/__tests__/sandbox-billing-shell";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+  SAYS_OF_BUYING,
+} from "../../../../__tests__/buying-cases";
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -3575,6 +3583,100 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
   }
 
+  /** A sent message waiting on a sandbox that froze, as this person sees it. */
+  async function renderCreditBlockedMessage({
+    configuration,
+    environmentRole,
+    environmentLoading,
+    environmentFailed,
+  }: {
+    readonly configuration: SandboxPageConfiguration;
+    readonly environmentRole: "admin" | "editor" | "viewer" | null;
+    readonly environmentLoading: boolean;
+    readonly environmentFailed: boolean;
+  }): Promise<HTMLElement> {
+    if (configuration.kind === "team") {
+      mocks.authUser = createAuthenticatedUserFixture({
+        teamSubscriptions: [
+          {
+            ...teamSubscription(0),
+            teamID: "team-1",
+            team: {
+              ...teamSubscription(0).team,
+              id: "team-1",
+              slug: "Acme",
+            },
+          },
+        ],
+      });
+    }
+    environmentListAnswer.role = environmentRole;
+    environmentListAnswer.loading = environmentLoading;
+    environmentListAnswer.failed = environmentFailed;
+    environmentListAnswer.personalEnvironmentId =
+      configuration.kind === "personal" ? PERSONAL_ENVIRONMENT_ID : null;
+    const input: PendingSandboxSendDispatch["input"] = {
+      epicId: "epic-1",
+      hostId: SANDBOX_HOST,
+      parentId: null,
+      chatId: "chat-credit-blocked",
+      workspaceMode: "folderless",
+      worktreeIntent: null,
+      settings: PICKED_SETTINGS,
+      title: "",
+      initialMessage: {
+        messageId: "message-credit-blocked",
+        clientActionId: "action-credit-blocked",
+        content: sendable(MESSAGE_CONTENT),
+        sender: { type: "user", userId: AUTHENTICATED_USER_FIXTURE_ID },
+        settings: PICKED_SETTINGS,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+      },
+    };
+    const delivery = {
+      chatId: input.chatId,
+      hostId: SANDBOX_HOST,
+      sandboxId: SANDBOX_ID,
+      readySeconds: 24,
+    };
+    const sandboxRow = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "suspended",
+      frozen: true,
+      createdBy:
+        configuration.kind === "team"
+          ? { userId: AUTHENTICATED_USER_FIXTURE_ID, displayName: "Viewer" }
+          : null,
+      environmentId:
+        configuration.kind === "team"
+          ? configuration.environmentId
+          : PERSONAL_ENVIRONMENT_ID,
+    });
+    usePendingSandboxSendStore.getState().add(
+      pendingSend({
+        id: SEND_ID,
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        request: { kind: "message", chatId: input.chatId },
+        // The claim has asked for an observation, so a row read after it
+        // counts; a claim that has not yet reads every row as unknown.
+        observationRequestedAt: 1_000,
+        dispatch: {
+          input,
+          status: "uncertain",
+          delivery,
+          blocker: "credits",
+        },
+      }),
+    );
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mountInChatWithBillingRuntime(input.chatId);
+    const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
+    answerSandboxRows([sandboxRow], Date.now() + 60_000);
+    return dispatch;
+  }
+
   it.each([
     {
       role: "Editor",
@@ -3632,99 +3734,93 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   ] as const)(
     "renders the pending message's credit line for a $role",
-    async ({
-      configuration,
-      environmentRole,
-      environmentLoading,
-      environmentFailed,
-      expected,
-      remedy,
-    }) => {
-      if (configuration.kind === "team") {
-        mocks.authUser = createAuthenticatedUserFixture({
-          teamSubscriptions: [
-            {
-              ...teamSubscription(0),
-              teamID: "team-1",
-              team: {
-                ...teamSubscription(0).team,
-                id: "team-1",
-                slug: "Acme",
-              },
-            },
-          ],
-        });
-      }
-      environmentListAnswer.role = environmentRole;
-      environmentListAnswer.loading = environmentLoading;
-      environmentListAnswer.failed = environmentFailed;
-      environmentListAnswer.personalEnvironmentId =
-        configuration.kind === "personal" ? PERSONAL_ENVIRONMENT_ID : null;
-      const input: PendingSandboxSendDispatch["input"] = {
-        epicId: "epic-1",
-        hostId: SANDBOX_HOST,
-        parentId: null,
-        chatId: "chat-credit-blocked",
-        workspaceMode: "folderless",
-        worktreeIntent: null,
-        settings: PICKED_SETTINGS,
-        title: "",
-        initialMessage: {
-          messageId: "message-credit-blocked",
-          clientActionId: "action-credit-blocked",
-          content: sendable(MESSAGE_CONTENT),
-          sender: { type: "user", userId: AUTHENTICATED_USER_FIXTURE_ID },
-          settings: PICKED_SETTINGS,
-          accountContext: { type: "PERSONAL" },
-          sentFromHostId: null,
-        },
-      };
-      const delivery = {
-        chatId: input.chatId,
-        hostId: SANDBOX_HOST,
-        sandboxId: SANDBOX_ID,
-        readySeconds: 24,
-      };
-      const sandboxRow = sandboxSummaryFixture({
-        id: SANDBOX_ID,
-        hostId: SANDBOX_HOST,
-        state: "suspended",
-        frozen: true,
-        createdBy:
-          configuration.kind === "team"
-            ? { userId: AUTHENTICATED_USER_FIXTURE_ID, displayName: "Viewer" }
-            : null,
-        environmentId:
-          configuration.kind === "team"
-            ? configuration.environmentId
-            : PERSONAL_ENVIRONMENT_ID,
-      });
-      usePendingSandboxSendStore.getState().add(
-        pendingSend({
-          id: SEND_ID,
-          userId: AUTHENTICATED_USER_FIXTURE_ID,
-          request: { kind: "message", chatId: input.chatId },
-          // The claim has asked for an observation, so a row read after it
-          // counts; a claim that has not yet reads every row as unknown.
-          observationRequestedAt: 1_000,
-          dispatch: {
-            input,
-            status: "uncertain",
-            delivery,
-            blocker: "credits",
-          },
-        }),
-      );
-      answerHost(SANDBOX_HOST, CODEX_READY);
-      mountInChatWithBillingRuntime(input.chatId);
-      const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
-      answerSandboxRows([sandboxRow], Date.now() + 60_000);
+    async ({ expected, remedy, ...asker }) => {
+      const dispatch = await renderCreditBlockedMessage(asker);
       await waitFor(() => {
         expect(within(dispatch).getByText(expected)).toBeTruthy();
       });
       expect(
         within(dispatch).getByRole("button", { name: remedy }),
       ).toBeTruthy();
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "tells a team member who may not buy nothing about buying on $name",
+    async (buyingCase) => {
+      billingShell.appStorefront = enterBuyingCase(buyingCase);
+      openedLinks.mockClear();
+      onTestFinished(() => {
+        leaveBuyingCase();
+        billingShell.appStorefront = null;
+      });
+
+      const dispatch = await renderCreditBlockedMessage({
+        configuration: TEAM_CONFIGURATION,
+        environmentRole: "viewer",
+        environmentLoading: false,
+        environmentFailed: false,
+      });
+
+      await waitFor(() => {
+        expect(
+          within(dispatch).getByText("Acme's credits ran out."),
+        ).toBeTruthy();
+      });
+      expect(
+        within(dispatch).queryByRole("button", { name: "Add credits" }),
+      ).toBeNull();
+      expect(dispatch.textContent).not.toMatch(SAYS_OF_BUYING);
+      fireEvent.click(
+        within(dispatch).getByRole("button", { name: "Details" }),
+      );
+      expect(openedLinks).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(BUYING_CASES)(
+    "words a message waiting on the person's own frozen sandbox on $name",
+    async (buyingCase) => {
+      billingShell.appStorefront = enterBuyingCase(buyingCase);
+      openedLinks.mockClear();
+      onTestFinished(() => {
+        leaveBuyingCase();
+        billingShell.appStorefront = null;
+      });
+      const linked = buyingCase.offer === "link";
+
+      const dispatch = await renderCreditBlockedMessage({
+        configuration: { kind: "personal" },
+        environmentRole: null,
+        environmentLoading: false,
+        environmentFailed: false,
+      });
+
+      await waitFor(() => {
+        expect(
+          within(dispatch).getByText(
+            {
+              link: "Add credits to resume this sandbox.",
+              words:
+                "This sandbox is out of credits. You can add credit on our website.",
+              nothing: "This sandbox is out of credits.",
+            }[buyingCase.offer],
+          ),
+        ).toBeTruthy();
+      });
+      expect(
+        within(dispatch).queryByRole("button", { name: "Add credits" }) !==
+          null,
+      ).toBe(linked);
+      if (buyingCase.offer === "nothing") {
+        expect(dispatch.textContent).not.toMatch(SAYS_OF_BUYING);
+      }
+      fireEvent.click(
+        within(dispatch).getByRole("button", {
+          name: linked ? "Add credits" : "Details",
+        }),
+      );
+      expect(openedLinks).toHaveBeenCalledTimes(linked ? 1 : 0);
     },
   );
 

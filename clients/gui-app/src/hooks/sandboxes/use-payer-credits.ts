@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
@@ -10,6 +10,7 @@ import {
 import { readTeamCredits } from "@traycer-clients/shared/environment/team-bundle-balance";
 import { teamBundleBalanceMc } from "@/components/hosts/sandbox-create-model";
 import { useAuthUserWhen } from "@/hooks/auth/use-auth-user-query";
+import { useOnceOnReturn } from "@/hooks/use-once-on-return";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
@@ -34,7 +35,6 @@ interface Payer {
   readonly userId: string | null;
   readonly teamId: string | null;
   readonly slug: string | null;
-  readonly staged: boolean;
 }
 
 interface Verification extends Payer {
@@ -56,8 +56,7 @@ function samePayer(a: Payer, b: Payer) {
     a.auth === b.auth &&
     a.userId === b.userId &&
     a.teamId === b.teamId &&
-    a.slug === b.slug &&
-    a.staged === b.staged
+    a.slug === b.slug
   );
 }
 
@@ -65,7 +64,7 @@ function restart(visit: CreditsVisit) {
   visit.setState({ id: crypto.randomUUID() });
 }
 
-function useVisit(payer: Payer, handoff: CreditsVisit | undefined) {
+function useVisit(payer: Payer, handoff: CreditsVisit | null) {
   const [local] = useState(() =>
     createStore<Verification>(() => ({
       ...payer,
@@ -81,33 +80,6 @@ function useVisit(payer: Payer, handoff: CreditsVisit | undefined) {
       visit.setState({ ...payer, id: crypto.randomUUID() });
   }, [visit, payer]);
   return { visit, verification, matches };
-}
-
-function useRefreshOnReturn(visit: CreditsVisit, active: boolean) {
-  useEffect(() => {
-    if (!active) return;
-    let returned = false;
-    function leave() {
-      returned = false;
-    }
-    function resume() {
-      if (document.visibilityState === "hidden") {
-        leave();
-        return;
-      }
-      if (returned) return;
-      returned = true;
-      restart(visit);
-    }
-    window.addEventListener("blur", leave);
-    window.addEventListener("focus", resume);
-    document.addEventListener("visibilitychange", resume, true);
-    return () => {
-      window.removeEventListener("blur", leave);
-      window.removeEventListener("focus", resume);
-      document.removeEventListener("visibilitychange", resume, true);
-    };
-  }, [active, visit]);
 }
 
 function matchesRoster(check: Verification, user: AuthenticatedUser) {
@@ -132,7 +104,7 @@ async function verify(
   visit: CreditsVisit,
   check: Verification,
 ): Promise<CreditsFigure | null> {
-  const { auth, userId, teamId, slug, staged } = check;
+  const { auth, userId, teamId, slug } = check;
   if (auth === null || userId === null) return null;
   // An ordinary fetch can join another caller's pre-payment read, even
   // when the user query looks idle. Ask for a read after this visit began.
@@ -151,8 +123,7 @@ async function verify(
   // another request and lose the service's ordering guarantee.
   client.setQueryData(authQueryKeys.user(auth), result.user);
   if (teamId === null) return personalFigure(result.user);
-  if (slug === null) return staged ? null : personalFigure(result.user);
-  if (slug.trim().length === 0) return null;
+  if (slug === null || slug.trim().length === 0) return null;
   const summary = await readTeamCredits(auth.environmentCloud(), {
     id: teamId,
     slug,
@@ -166,24 +137,26 @@ async function verify(
   };
 }
 
+/**
+ * What `requested` has left, read again for this visit. A team the person is
+ * not in has no figure: another account's never stands in for it.
+ */
 export function usePayerCredits(
   requested: AccountContext | null,
-  source: "selected" | "staged",
-  handoff: CreditsVisit | undefined,
+  handoff: CreditsVisit | null,
 ) {
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore(signedInUserId);
   const teamId = requested?.type === "TEAM" ? requested.teamId : null;
   const slug = useAuthStore((state) => liveSlug(state, teamId));
-  const staged = requested !== null && source === "staged";
   const payer = useMemo(
-    () => ({ auth, userId, teamId, slug, staged }),
-    [auth, userId, teamId, slug, staged],
+    () => ({ auth, userId, teamId, slug }),
+    [auth, userId, teamId, slug],
   );
   const { visit, verification, matches } = useVisit(payer, handoff);
   const active = requested !== null && auth !== null && userId !== null;
-  useRefreshOnReturn(visit, active);
+  useOnceOnReturn(active, () => restart(visit));
   const read = () => verify(client, visit, verification).catch(() => null);
   const options = queryOptions({
     queryKey: sandboxQueryKeys.payerCredits(verification),

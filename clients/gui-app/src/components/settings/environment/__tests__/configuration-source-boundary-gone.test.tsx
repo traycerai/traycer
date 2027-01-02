@@ -46,6 +46,7 @@ import {
   usePickedTeamLabel,
 } from "@/components/settings/environment/team-pick-label";
 import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/held-value-host-runtime";
+import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { SettingsSurface } from "@/components/settings/settings-surface";
@@ -571,6 +572,36 @@ describe("a team the environment list no longer carries", () => {
         PERSONAL_PICK,
       ),
     );
+  });
+
+  // Billing reads an account and no configuration: it says what it can't show
+  // and the pick stays. The Secrets case above is the same list moving it.
+  it("keeps a team the list no longer carries picked on Billing, which says so itself", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.list": () => ({ environments: [PERSONAL] }),
+    });
+    answerInvitations(() => ({ invitations: [] }));
+    render(
+      <HeldValueHostRuntime>
+        <PersonalPageFrame section="credits">
+          <CreditsSettingsPanel />
+        </PersonalPageFrame>
+      </HeldValueHostRuntime>,
+      { wrapper: harness.Wrapper },
+    );
+
+    expect(
+      await screen.findByText("You don't have access to this team."),
+    ).toBeTruthy();
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-a",
+    });
+    expect(hoisted.toasts).toEqual([]);
   });
 
   it("keeps a team that invited the person back on a page outside the Environment group", async () => {

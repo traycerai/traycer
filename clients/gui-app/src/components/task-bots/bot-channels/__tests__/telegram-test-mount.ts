@@ -37,7 +37,14 @@ export interface TelegramMounted {
 
 // The phone app's tests reach Testing Library through here: that project does
 // not depend on it.
-export { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+export {
+  act,
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 function telegramTree(
   server: Server,

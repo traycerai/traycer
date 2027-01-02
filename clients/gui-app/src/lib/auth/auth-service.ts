@@ -162,11 +162,40 @@ import {
   type ClaimedComputersResult,
 } from "@traycer-clients/shared/auth/claimed-computers";
 import {
+  openBillingPortalViaHttp,
+  readBillingPlanViaHttp,
+  type OpenBillingPortalFetchResult,
+  type ReadBillingPlanFetchResult,
+} from "@traycer-clients/shared/auth/billing-plan";
+import type { BillingPortalRequest } from "@traycer/protocol/auth/billing-plan";
+import {
   claimCreditOfferViaHttp,
   listCreditOffersViaHttp,
   type ClaimCreditOfferFetchResult,
   type ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
+import {
+  listCreditTransactionsViaHttp,
+  type CreditTransactionsRequest,
+  type ListCreditTransactionsFetchResult,
+} from "@traycer-clients/shared/auth/credit-transactions";
+import {
+  removeHostViaHttp,
+  type RemoveHostFetchResult,
+} from "@traycer-clients/shared/auth/remove-host";
+import {
+  sendEmailCodeViaHttp,
+  type SendEmailCodeFetchResult,
+} from "@traycer-clients/shared/auth/send-email-code";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
+import type {
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
+} from "@traycer-clients/shared/auth/update-user-email";
+import {
+  readReferralsViaHttp,
+  type ReadReferralsFetchResult,
+} from "@traycer-clients/shared/auth/referrals";
 import type {
   EnvironmentInvitationsListResponse,
   EnvironmentInvitationsAcceptResponse,
@@ -5026,12 +5055,49 @@ export class AuthService
     return this.runnerHost.mintHostCredential(bearer, request);
   }
 
-  async requestStepUpChallenge(): Promise<StepUpChallengeFetchResult> {
+  /** Emails a code to a new address for `updateUserEmail`. */
+  async sendEmailCode(email: string): Promise<SendEmailCodeFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
-    return this.runnerHost.requestStepUpChallenge(bearer);
+    return sendEmailCodeViaHttp(this.runnerHost.authnBaseUrl, bearer, email);
+  }
+
+  /** Whether this shell can change the account's email: an older one can't. */
+  canUpdateUserEmail(): boolean {
+    return this.runnerHost.updateUserEmail !== undefined;
+  }
+
+  /** Changes the account's email. `useStepUpCredential` as for a session. */
+  async updateUserEmail(
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return (
+      this.runnerHost.updateUserEmail?.(
+        bearer,
+        change,
+        useStepUpCredential,
+      ) ?? {
+        kind: "network-error",
+      }
+    );
+  }
+
+  /** Emails a code to confirm who this is, for `purpose` alone. */
+  async requestStepUpChallenge(
+    purpose: StepUpPurpose,
+  ): Promise<StepUpChallengeFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.requestStepUpChallenge(bearer, purpose);
   }
 
   /**
@@ -5207,6 +5273,15 @@ export class AuthService
       throw new Error("Sign in to remove this host.");
     }
     return this.runnerHost.deregisterHostFromAccount(bearer, hostId);
+  }
+
+  /** "Remove for good": the computer's id never signs in again. */
+  async removeHostForGood(hostId: string): Promise<RemoveHostFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      throw new Error("Sign in to remove this host.");
+    }
+    return removeHostViaHttp(this.runnerHost.authnBaseUrl, bearer, hostId);
   }
 
   /**
@@ -7504,7 +7579,7 @@ export class AuthService
   }
 
   /**
-   * Settings ▸ Credits: the credit offers the signed-in user can see. The raw
+   * Settings ▸ Billing: the credit offers the signed-in user can see. The raw
    * bearer stays inside this auth boundary, and a refusal is a result kind
    * the panel renders as no list, never a sign-out.
    */
@@ -7534,6 +7609,66 @@ export class AuthService
       this.runnerHost.authnBaseUrl,
       bearer,
       campaignId,
+    );
+  }
+
+  /** Settings ▸ Usage: one page of the signed-in user's credit transactions. */
+  async listCreditTransactions(
+    request: CreditTransactionsRequest,
+    signal: AbortSignal,
+  ): Promise<ListCreditTransactionsFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return listCreditTransactionsViaHttp(
+      this.runnerHost.authnBaseUrl,
+      bearer,
+      request,
+      signal,
+    );
+  }
+
+  /** Settings ▸ Invite a friend: the signed-in user's link and who joined with it. */
+  async readReferrals(signal: AbortSignal): Promise<ReadReferralsFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return readReferralsViaHttp(this.runnerHost.authnBaseUrl, bearer, signal);
+  }
+
+  /** Settings ▸ Billing: the plan of `personal` or of a team, by its id. */
+  async readBillingPlan(
+    account: string,
+    signal: AbortSignal,
+  ): Promise<ReadBillingPlanFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return readBillingPlanViaHttp(
+      this.runnerHost.authnBaseUrl,
+      bearer,
+      account,
+      signal,
+    );
+  }
+
+  /** Asks for the address of an account's invoices or saved card at Stripe. */
+  async openBillingPortal(
+    request: BillingPortalRequest,
+    signal: AbortSignal,
+  ): Promise<OpenBillingPortalFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return openBillingPortalViaHttp(
+      this.runnerHost.authnBaseUrl,
+      bearer,
+      request,
+      signal,
     );
   }
 

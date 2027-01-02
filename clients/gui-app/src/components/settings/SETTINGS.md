@@ -125,6 +125,13 @@ changed in old tasks", which opens an example of the lesson and holds the
 no step, so it is in neither number. The page stays in the sidebar when every
 step is done, because it is also where the What's new tour is opened again.
 
+A window whose first address shows Settings opens with neither the first-run
+setup nor the What's new tour for that page load (`routersOpenedOnSettings`).
+That is an address under `/settings` and, on the website, one that opens
+Settings over another page (`settingsOverlay`), as a reload does. An app that
+comes back to such an overlay starts as usual. Neither is recorded as done, so
+both come on the next start that opens elsewhere.
+
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.
 A halo marks the target; there is no arrow. While the card has focus, Right/Enter
@@ -430,7 +437,8 @@ different answers:
   predicates module has no React in it and tests call it with a literal
   context.
 - **Gated on the SELECTED HOST** (which removal verb a host has — "Remove
-  Traycer" for this computer, "Remove from account" for a registered remote;
+  Traycer" for this computer, "Remove from account" and "Remove for good" for
+  the person's own registered remote;
   File edit snapshots behind a live route; Data & migration behind the host's
   stream and a negotiated import capability; host Diagnostics' Log detail and
   both Shell cards, Terminal shell · New terminals and Host environment ·
@@ -631,6 +639,8 @@ to join.
   mobile app"). A phone _could_ show the code to a second phone; linking that way is
   given up knowingly, because a pairing surface that names the wrong end of
   itself costs more than the case it serves.
+- **The Invite a friend SECTION** - it offers credits for a payment, and the
+  phone shows nothing about buying.
 
 Each returns `null` outright rather than rendering disabled with rewritten
 copy: a control the build will never perform is worse than no control.
@@ -644,27 +654,23 @@ the offered list: the sidebar, the palette's settings sub-page
 (`navigation.source.ts`), and the leader digits (`keybindings/dispatch.ts`,
 which indexes positionally and must walk the same list the sidebar badges).
 Three more can arrive holding an id and each resolves it: the route, the modal,
-and the palette. Keybindings, Link mobile app and Delete account each redirect
-in `beforeLoad` to `/settings/general` with `replace`
+and the palette. Keybindings, Link mobile app and Invite a friend each
+redirect in `beforeLoad` to `/settings/general` with `replace`
 (`settings.keybindings.tsx`, `settings.link-phone.tsx`,
-`settings.delete-account.tsx`). Application Diagnostics does not. The phone's
+`settings.invite-friend.tsx`). Application Diagnostics does not. The phone's
 and the website's offered lists drop it (`WEB_SECTIONS`), and `/settings/app-diagnostics` still renders the panel:
 one sentence when this shell has none of the desktop bridges, and only the
 groups whose bridges exist when one does. The modal falls back to General for
 any section the build does not offer, since its section is persisted across
 launches. The palette's `help:keybindings` row is dropped rather than left as
 the one entry point that routes around the rest. Only Keybindings needs that
-last one; nothing navigates directly to Link mobile app or Delete account, so
-neither gets machinery it does not need.
+last one; nothing navigates directly to the others, so none of them gets
+machinery it does not need.
 
-**The list differs in both directions.** `MOBILE_APP_OMITTED_SECTION_IDS` names
-what the phone drops (Keybindings, Link mobile app, and Application
-Diagnostics); `MOBILE_APP_ONLY_SECTION_IDS` names what only the phone
-has, which today is Delete account (see its entry under § Sections). Both lists
-are applied once at module load, so each build's offered list keeps ONE identity
-for the process's life - consumers memoize on it. That guarantee used to come
-free from returning `SETTINGS_SECTIONS` itself on non-mobile builds; once both
-builds dropped something, each needed a constant of its own.
+`MOBILE_APP_OMITTED_SECTION_IDS` names what the phone drops (Keybindings, Link
+mobile app, Invite a friend, and Application Diagnostics). It is applied once at
+module load, so each build's offered list keeps ONE identity for the process's
+life - consumers memoize on it. No section is the phone's alone.
 
 The gate is by SHELL, not by attached hardware: an iPad running the mobile app
 with a keyboard paired loses the section, which is the accepted cost of
@@ -1070,9 +1076,10 @@ Account; the rest is the app itself.
 - **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
-- **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
-  account on mobile. Read through the window's own host, never
-  through the picker. The list is headed **Signed-in sessions**. A row's
+- **Account** - Profile and sign-in, Sessions, Link mobile app and Invite a
+  friend. Read through the window's own host, never
+  through the picker. Link mobile app has **Get the app** under the code, with a
+  row for each phone's store. Sessions' list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
   badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
   **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
@@ -1081,11 +1088,23 @@ Account; the rest is the app itself.
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list. A **Sandbox** row is one of
+  the row; **Sign out everywhere** is on the list. Signing out a session also
+  signs out the computers it set up, so a confirm first names them from the
+  list's `setUpBy`, or says so in words when the server sends none; a session
+  that set none up has no such confirm. An open confirm follows the newest list
+  and closes with its session. A computer goes by the same name in its row and
+  in the confirm (`session-computers.ts`): the server's, with the short ID of
+  the Hosts page when two share one. The confirm counts those without a name.
+  It says that the person **may** need to sign in there again, as another
+  signed-in app can sign a computer in. Computers themselves are in Hosts, which
+  a line under the heading opens. A failed read has **Retry**, and a failed
+  refresh keeps the list. The page is keyed by person, so the next one on this
+  window finds nothing open. A **Sandbox** row is one of
   the person's own sandboxes while it is awake: signing it out stops it, so its
   row goes, and a sandbox in use stays awake and says so. Signing out
   everywhere stops each of them first, one in use too, ending its running
-  work, which the verification dialog says, and signs out even when a stop
+  work, which the verification dialog says unless a list read just now has no
+  sandbox, and signs out even when a stop
   fails: a toast then names the sandboxes that may still be running, the
   person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
@@ -1100,8 +1119,8 @@ Account; the rest is the app itself.
   available and uses the same fallback as **Open settings** otherwise; the
   return link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
-  and moves. On a phone the card opens that directory directly. Hosts comes
-  first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
+  and moves. On a phone the card opens that directory directly. Billing and
+  Usage come first under the card, followed by Hosts, Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
@@ -1120,8 +1139,67 @@ Account; the rest is the app itself.
   routes). Machine setup's per-OS script runs only on a sandbox without the
   newer sandbox setup, which Sandboxes edits. These pages read through the
   window's own host (`usePersonalHostScope()`), never through the picker.
+- **Billing** (section id `credits`, route `/settings/credits`,
+  `panels/credits-settings-panel.tsx`) sits directly after Environments and
+  shows the credits of the account behind the pick (`useBillingCredits`):
+  Personal, a team's, or the person's own for a Local computer, which a line
+  says. It reads and writes no `accountContext`. It mounts outside
+  `PersonalPageFrame`'s boundaries: a team the person has left, or one whose
+  credits can't be read, stays picked, and the page names it with Retry and
+  shows no amount and no billing link, never Personal's. `openBillingPage`
+  opens it for a named account; `/settings/credits?account=personal` or
+  `?account=<team id>` does so from outside. The address is taken once
+  (`takeAskedAccount`) and loses the parameter; any later pick wins, and leaving
+  the page drops what is left of the ask. So does a step through the history,
+  also to another entry of the same page (`retireAskedAccount`). Usage,
+  Connectors and Sandboxes take the same parameter through the same code
+  (`ADDRESSED_PAGES`, `useAskedAccount`), and until the picker is on the account
+  `AskedAccountPageOr` waits or names what is wrong with Retry, over the Local
+  offer and the frame: never another account's page.
+  On the website a sign-in the server refuses after the app opened leads to the
+  sign-in page, which returns to the address alone. What the page is still asked
+  for goes back into the address first (`returnAskedAccount`), with the row or
+  tab it already went to, unless the person signed out. A reload before the
+  picker is on the account loses the ask.
+  A team's amount and link show only while the environment list holds the team
+  and the picker is on it (`useListedTeam`, which the picker reads too). Until
+  then the page waits, or says what is wrong with the team it was asked for. A
+  list without the team it was opened for is read again, once, before the team
+  counts as missing: the team may be newer than the list. Personal never waits
+  for the list. `teamCreditLeft` lacks a team whose credits could not be read,
+  and also one with none to read: no billing account, or a seat awaiting
+  payment. `unreadTeamCredit` tells them apart, so a failed read is an error
+  with Retry, never $0.00. When only the team's shared credit is unread, the
+  reader's own share stays, with that error and no link.
+  Under the credits, the **Plan** card (`usePlanCard`, `panels/plan-card.tsx`)
+  shows the plan, next bill and payment state of the same account, only while
+  the picker is on it. The two load, fail and retry apart. The server sends
+  final amounts, dates and the reader's role; the card works out none of them.
+  Its query key holds the person, account and role, and its answer leaves the
+  cache with any of them. **Invoices** and **Payment details** ask for a Stripe
+  address per press: same tab on the website, the browser on desktop. A press
+  ends with the account, the role and the sign-in it was made on: a later answer
+  opens nothing. A server without the read
+  gives no card. The installed mobile app shows the plan's name, its dates and a
+  failed payment: no amount and no link.
+  What an app may say where more credit would help is one decision,
+  `lib/buying/buying-offer.ts`, and every place that offers credit asks it, here
+  and outside Settings (`useBuyingOffer`; `currentBuyingOffer` for a toast or an
+  error): `link`, its button, on desktop, on the website and in the iPhone app
+  while the App Store account is a US one; `words`, "You can add credit on our
+  website.", in the Android app; `nothing`, only that credit has run out, in the
+  iPhone app everywhere else and until the phone has named its store
+  (`IRunnerHost.appStorefront`). `useOpenBillingPage` asks again at the press.
+  Plans, prices, **Manage subscription** and **View team billing** are
+  `showsPlans`: on no installed app. Who may buy is separate
+  (`useOffersAddCredits`). `buying-offer-boundary-lint.test.ts` holds each user
+  of a billing address to it.
+- **Usage** (section id `usage`, route `/settings/usage`) sits directly after
+  Billing and shows the usage of the account behind the pick. Like Billing it
+  mounts outside `PersonalPageFrame`'s boundaries, so a team that is gone stays
+  picked and the page says so. See its own entry below.
 - **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
-  sits in the Environment group, after Environments. The sidebar label is
+  sits in the Environment group, after Usage. The sidebar label is
   **Hosts**, or **Host** on a Local row. The page is the collection and the
   detail: a Local row, or a configuration with one host and no still-local
   computers, opens that host full width; otherwise a virtualized list sits
@@ -1155,7 +1233,7 @@ thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
-Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
+Sandboxes (`sandboxes`) has four tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
@@ -1173,11 +1251,40 @@ running** can therefore reopen on page 1, since its rows match only once their
 hosts have answered; until then the open row and the ticks wait. A row left open
 takes the person to the page it is on now, or is folded in where it no longer
 matches. A host picker's **Manage sandboxes in Settings** opens the list
-whichever tab was last used, with the rest kept. A dot on **Setup** says a
-script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
-when idle for** and **Destroy when asleep for** rows with **Save defaults**;
-viewers see the same rows read-only. Viewers see the named editors and admins,
-with loading, failure and retry states, plus **Members**.
+whichever tab was last used, with the rest kept. A dot on **Setup** or
+**Network** says that something typed there is unsaved. On **Defaults**, editors
+see the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
+with **Save defaults**; viewers see the same rows read-only. Viewers see the named
+editors and admins, with loading, failure and retry states, plus **Members**.
+
+**Network** says which hosts the configuration's sandboxes may connect to
+(`panels/sandbox-network-section.tsx`), and is read only while its tab is shown.
+**Hosts not on the list** is **Allow connections** or **Refuse connections**, over
+the **Allowed hosts**, one per line. Editors change both with **Save rules**, and
+**Discard** drops what is typed, unless **Use the newer rules** is there for it;
+viewers read them under who can. Refusing with an empty list asks first. The app
+does not know what a line may be: the service names the wrong ones, which the
+form shows under the list, and the text stays. Rules that could not be read are
+never drawn as an empty form: the tab says so, with **Retry**. The service takes
+the last write, so a save reads the rules again first
+(`hooks/sandboxes/use-network-rules.ts`). Where somebody changed them since the
+person began, nothing is sent: what was typed stays, the form says that saving
+replaces that change, and **Use the newer rules** drops what was typed. An
+answer that comes after newer rules were read never puts the older ones back:
+the form shows the newer ones and says that the save was changed again. A change
+that lands between that read and the write is replaced unseen, which the saved
+revision gives away and the form says. What is typed is kept in memory by person
+and environment (`stores/sandboxes/network-rules-draft-store.ts`), also while
+Settings is closed, until it is saved, dropped or the person signs out. Only
+**Hosts › Overview** knows whether a running sandbox has taken the rules.
+
+`/settings/sandboxes?account=personal` or `?account=<team id>` opens the page on
+that account, as for Billing. `#network` opens it on **Network**, with or without
+an account; without it the page opens on the tab last used.
+
+A picked team whose environment id is unread is never shown as Personal
+(`configurationForPick`): the page waits, or names the team it couldn't read with
+**Retry** (`panels/sandboxes-unread-team.tsx`), and mounts none of its tabs.
 
 On **Setup**, **Setup script** is one box of a fixed height with a tab per
 system. Its header says what became of the script's image and holds **History**
@@ -1312,8 +1419,8 @@ state's main one first and **Destroy** last. **Give it another {period}** leads
 on a resting row inside its warning lead. After a failed setup, **Retry
 applying** (or **Repair setup** on an older host) leads. Where available,
 **Suspend** comes just before **Stop**, followed by **Choose another host**.
-A frozen row leads with **Add credits** for whoever can add them and
-**Resume** for everyone else. A resting sandbox whose team no longer pays, since
+A frozen row leads with **Add credits** for whoever can add them, in an app that
+may lead to billing, and **Resume** for everyone else. A resting sandbox whose team no longer pays, since
 the person left it, says so and leads with **Change who pays…** in place of
 what would start it. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
@@ -1422,6 +1529,11 @@ People with read-only access can inspect the setting and its example. Hover
 over, focus or tap the information mark to read the example. Escape closes
 the example first, then the menu. Settings search finds Connectors for
 “funny”, “jokes” and “bot messages”.
+
+`/settings/mcp-servers?account=personal` or `?account=<team id>` opens the page
+on that account and moves the picker there, as for Billing. `#github` goes to
+GitHub's row once the list is read, with or without an account. Any other `#`
+part stays in the address and does nothing.
 
 **Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
@@ -1947,15 +2059,14 @@ and that route opens Hosts on the Diagnostics tab. The command palette's
 settings sub-page is a flat list, so `navigation.source.ts` gives every
 section row its group label as a `statusBadge`.
 
-Usage sits in **Account**, not Host (ticket 13). What it reports is the
-ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
-that defaults to all of them - so it does not vary by host, which is the rule
-the groups encode. Under the sidebar's picker it would have put two competing
-host scopes on one screen, with the outer one unable to describe the number
-the inner one produced. For a signed-in member using a team computer or team
-sandbox, Settings asks Traycer cloud for account usage under the member's
-own sign-in. A personal computer can serve the account directly. Local-only
-usage stays on the computer. The sidebar picker has no effect on those reads.
+Usage sits under the Environment picker beside Billing: the picker names whose
+usage it is, and the page has no account choice of its own. Computers stay one
+filter INSIDE the page, all of them by default, so its host scope never
+competes with the Hosts page's. The reads go through the host that serves the
+window whatever the picker names. For a signed-in member using a team computer
+or team sandbox, Settings asks Traycer cloud for account usage under the
+member's own sign-in. A personal computer can serve the account directly.
+Local-only usage stays on the computer.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
@@ -2289,7 +2400,7 @@ styles on purpose because its regions sit on three different capability planes:
   withheld outright without a route rather than rendered disabled - "disabled"
   would read as a capability verdict when the fact is connectivity.
 - the **account-backed** half - update policy, drain-gate force, Host ID and
-  Added, and Remove from account - needs no route and keeps rendering for a host that cannot be
+  Added, Remove from account and Remove for good - needs no route and keeps rendering for a host that cannot be
   reached, which is a common moment to want exactly those. The menu's removal
   item gates itself for the same reason. The version PIN used to sit here and
   no longer does: picking a version means picking one the host listed, so it
@@ -3912,8 +4023,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Traycer subscription + credits.** The Traycer provider detail leads with a
     `TraycerSubscriptionSection` card (always visible, not gated by the
     enable/disable toggle since it is account- not binary-level) showing the
-    signed-in user's **credit left** (`CreditLeftView`, also on Account ▸
-    Credits): one total and up to three lines that add up to it - **Only for
+    signed-in user's **credit left** (`CreditLeftView`, also on
+    Billing): one total and up to three lines that add up to it - **Only for
     model use**, **Only for sandboxes**, **For anything** - each with what it is
     made of and when that ends or starts again. A line with nothing left is not
     shown. On a team account it is the reader's own share, **With your seat**
@@ -3926,13 +4037,14 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     and a line under it only when one kind of use is low or trial credit is
     about to end. While one of these is on screen the record is read again just
     after a part of it ends or starts again (`useRefreshCreditsAtChange`).
-    Account ▸ Credits also reads it again with the offers, and shows
+    Billing also reads it again with the offers, and shows
     "Updating…" for the total until a claimed offer is counted in it, about 10
     seconds at most (`useCreditsWithOffers`). When the record carries neither
     field, the two cards show a consumed/total bar per bucket instead -
-    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
-    and Account ▸ Credits shows the same bars for a team, and for the personal
-    account what is left outside offers. There is no
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0.
+    Billing shows no bars: it has one line with the account's name and what is
+    left, for a team with no credit to read and, outside offers, for the
+    personal account. There is no
     tier badge and no Trial badge (feedback: "badge is not needed"); the tier
     chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by
@@ -3957,7 +4069,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     (TanStack Query against `AuthService.fetchAuthenticatedUser` →
     `/api/v3/user`, `refetchOnWindowFocus`); they live only in the query cache,
     never the auth store.
-    - **Mobile-app variant (`isMobileApp()`).** App Store review guideline
+    - **Mobile-app variant (`showsPlans()`).** App Store review guideline
       3.1.1 forbids an app from presenting or linking to a subscription that
       cannot be bought through Apple, and Traycer's is bought on the web - so
       the INSTALLED mobile app renders this card as a usage readout with
@@ -3966,8 +4078,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       state lines say "usage" rather than "subscription". The account picker,
       the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
       view are all unchanged except for denomination: `formatCreditAmount`
-      names the unit there instead of the `$`, an offer whose name or
-      description names a price goes without it (`offerWords`), and
+      names the unit there instead of the `$`, an offer goes without its
+      description, and without a name that holds a number or a currency sign
+      (`offerName`), a bundle goes without its name (`creditPartName`), and
       `creditMeterDetail`
       (`traycer-subscription-views.tsx`) states a bar's reading as
       `C / T credits` (no spelled-out percent - the bar
@@ -7423,11 +7536,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     to the copy-command affordance for a remote host. That is not a missing RPC:
     they repair a host that is typically not answering RPCs at all, so remote
     verbs for them were dropped from the plan on purpose.
-  - **Removal** (`host-scope/host-removal.tsx`) is the last item of the header's
-    `⋯` menu: Remove Traycer (local CLI bridge, local host only, never gated on
-    reachability), or **Remove from account** (an account write, remote +
-    registered only), or **Destroy** (the sandbox lifecycle action, with its
-    typed-name confirmation). There is no item when no removal is available.
+  - **Removal** (`host-scope/host-removal.tsx`) ends the header's `⋯` menu:
+    Remove Traycer (local CLI bridge, local host only, never gated on
+    reachability), or **Remove from account** and **Remove for good** (account
+    writes, remote + registered + the person's own only), or **Destroy** (the
+    sandbox lifecycle action, with its typed-name confirmation). There is no item when no removal is available.
     Remove Traycer stays after a removal: one that left the background service
     registered says so under the header with **Try again**, but only until the
     page is left.
@@ -7441,10 +7554,21 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     account, even while it runs and holds its sign-in, until someone signs in
     on that computer after the removal; that sign-in brings back the same id
     with its name and settings. The sign-in service decides this, not the
-    client. The dialog says it won't rejoin on its own and that signing in
-    again on that computer adds it back, and the test pins self-recovery as
-    ABSENT - a dialog that promises self-recovery is the reason someone would
-    leave a host removed and expect it back. A successful removal returns Settings to the active
+    client. **Remove for good** is `DELETE /api/v3/hosts/:id`: it ends the id, so
+    the computer signs out, deletes its identity, and a later sign-in on it
+    makes a new computer. A team's computer (404) and a sandbox (409) are
+    refused, and the toast says nothing was removed.
+    Each dialog lists its facts one per line (`ConfirmFacts`), and each fact is
+    what the computer's host does when it learns of the removal: it stops the
+    work running there and removes what an environment put on it. After Remove
+    for good it learns of it whenever it is next online. After Remove from
+    account it learns of it only while its last access token is good, so that
+    dialog says what may not happen on an offline computer. Neither may promise
+    that the computer comes back by itself: that is the reason someone would
+    leave a host removed and expect it back.
+    When the answer to a removal is lost, the account's list is read again:
+    gone is a success, still there is a failure, and a list that can't be read
+    (or a Remove for good that isn't confirmed when it is sent once more) gets **Couldn't confirm that this host was removed**. A successful removal returns Settings to the active
     host (`scope.returnToActive`): left pinned to the removed id, the page fell
     to the `vanished` notice ("<uuid> is no longer registered") as soon as the
     lists refreshed. `vanished` stays the answer for a host that disappears
@@ -7568,13 +7692,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     instead, or renders no card when the logs region is already stating it. A
     zero-log response is
     likewise explicit ("No log files on &lt;host&gt;.") rather than an empty card.
-- `Usage` (`usage-settings-panel.tsx`, in the **Account** group beside
-  Sessions - see "Scope: the organising idea" above for why it is not under
-  the host picker. Groups stay contiguous in `settings-sections.ts`, and only
-  Getting started, the Application entries and Sessions carry a leader digit;
-  Usage is in the digit-less tail. See that file's own note). All reading
-  `host.usage.summary` through `UsageSummaryPanel`
-  (`components/usage-analytics/`), placement-agnostic. `host.usage.summary`
+- `Usage` (`usage-settings-panel.tsx`, in the **Environment** group after
+  Billing - see "Scope: the organising idea" above). Models and Sandboxes read
+  through `UsageSummaryPanel` (`components/usage-analytics/`). `host.usage.summary`
   is an OPTIONAL RPC (`degrade: { kind: "unsupported" }` in the protocol
   registry), so this section stays in the static list either way and instead
   swaps its BODY for a capability notice (same anatomy as `HostScopeGate`'s
@@ -7593,18 +7713,34 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   error card rather than silently falling back to local-looking data (the
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
-  offers Retry unconditionally instead).
-  - **Two panes under one top bar: Models and Sandboxes.** Model cost is an
+  offers Retry unconditionally instead, and never shows the error's own message,
+  which is written for a log).
+  - **Three panes: Models, Sandboxes and Transactions.** Model cost is an
     estimate at list prices and a sandbox charge is billed, so no figure on
-    the page adds the two. The top bar holds what both panes obey: the
-    "Usage for" picker, the window picker and the date-range label, which
-    names the days the open pane's own read covers. The host filter and the
-    image actions are drawn on Models only; a picked host is kept while
-    Sandboxes is open, which ignores it, because charges are per account and
-    not per host. Models opens first and the choice is not saved. The tabs
-    are drawn only while Sandboxes can be read, that is with a resolved owner
-    and off the `local-only` plane; otherwise the page is the Models content
-    alone.
+    the page adds the two. The tabs come first. Under them, Models and
+    Sandboxes share the window picker and the date-range label, which names the
+    days the open pane's own read covers. The host filter and the image actions
+    are drawn on Models only; a picked host is kept while another pane is open,
+    because charges are per account and not per host. Models opens first and
+    the choice is not saved. Personal has all three panes whenever the person is
+    signed in, a team has Models and Sandboxes, and a local computer, which the
+    person's own credit pays for, has Models and Transactions. What a host
+    can't serve is said in place of the first two panes.
+    - **Transactions** (`usage-transactions.tsx`) lists what was taken from the
+      person's own credit, newest first: date, what it was used for, what paid,
+      and the amount. It reads `api/user/usage-logs` straight from the account
+      server (`useAuthListCreditTransactions`), only while it is open, so it
+      needs no computer and no Traycer cloud. The server sends the name and the
+      sources in its own words. A request in progress or failed has no amount.
+      It opens on the other panes' window and takes custom dates, up to 90
+      days; **Show more** adds 50. A failed refresh and a failed next page both
+      keep the rows, and each says so in its own line. The person and the dates
+      are in the query key and nothing is kept after the pane closes. On a local
+      computer a line says the person's Personal credit pays. An amount under a
+      thousandth of a credit is shown as less than that, never as zero. The
+      installed mobile app names amounts in credits and never a price: every
+      bundle there reads **Bundle**, by the kind the server sends with each
+      source, because a bundle's own name can hold a price.
     - **Models** is everything the bullets below describe.
     - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) shows four
       top figures (**Charged**, **Sandboxes charged**, and when the live
@@ -7692,53 +7828,83 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     rule, not this one, so the rule can't fragment across two descriptions.
   - **Usage belongs to an environment** (`host.usage.summary@3.0`'s `owner`).
     Every member of an environment reads its usage; usage from a computer in
-    no environment is the person's alone. The dashboard's read is
-    account-wide, which must name one owner, so it carries a **"Usage for"
-    picker** (`usage-owner-picker.tsx`) beside the window and host controls:
-    each environment from the app's `environment.list` read (Personal, then
-    teams by name), then "No environment". There is no "all" entry. It opens
-    on the environment the active host is in now, read the way
-    `useHostOwnEnvironment` reads it (`use-usage-owner-control.ts`). The
-    reads wait only while one of those reads is in flight. A host in no
-    environment, or a read that failed, was refused or cannot run, opens it
-    on "No environment" rather than holding the dashboard on an answer that
-    is not coming. Against a host below `@3.0` the picker
-    is hidden and the reads send `{ kind: "none" }`, because the downgrade
-    refuses an environment owner. The epic and chat dialogs send a `null`
-    owner: every owner the viewer can read in that task or chat. An exported
-    image names the owner's kind in its subheading ("Personal", "Team" or
-    "No environment"), never a team's own name; a hidden picker names none.
+    no environment is the person's alone. The dashboard's read is account-wide,
+    which must name one owner, and `useUsageAccount` takes it from the picker:
+    - **Personal** is `{ kind: "mine" }`, the person's usage in Personal and
+      outside any environment. A `@3` host can't add the two, so it reads
+      Personal's environment, and an older one only what is outside any. A line
+      over the figures says which, and to update that computer.
+    - **A team** is its environment, only while the environment list holds it
+      (`useNamedTeam`, which Billing uses too). Until then the page waits, or
+      names the team and what is wrong. A host below `@3` can't tell owners
+      apart, so it shows no team's usage and says to update it.
+    - **A local computer** is `{ kind: "none" }` narrowed to that computer, which
+      a line says.
 
-- `Delete account` (`panels/delete-account-settings-panel.tsx`,
-  `/settings/delete-account`, last in the **Account** group) **Installed mobile
-  app only** - listed in `MOBILE_APP_ONLY_SECTION_IDS`, so it is the one entry
-  that inverts the mobile-omission mechanism above; on every other build the
-  row is absent and the route redirects to General. It exists because App Store
-  review guideline 5.1.1(v) requires an app that creates accounts to let
-  someone start deleting theirs from inside the app. Desktop and the web GUI
-  are not under that rule and manage the account on the web, so a second,
-  slower route there would answer a question they can already answer.
+    Without a confirmed sign-in only the computer's own records answer, for
+    Personal and for that computer. No other account's figures ever stand in.
+    The epic and chat dialogs send a `null` owner: every owner the viewer can
+    read in that task or chat. An exported image names the account's kind in its
+    subheading ("Personal", "Team", "No environment", or for one computer's own
+    usage "One computer, no environment"), never a team's or a computer's own
+    name.
+
+- `Invite a friend` (`panels/invite-friend-settings-panel.tsx`, section id
+  `invite-friend`, in the **Account** group) The person's invite link, what it
+  has earned, and who joined with it with the state and date of each. It is the
+  person's own, so it ignores the Environment picker, and needs no computer:
+  `useAuthReadReferrals` reads authn's `GET /api/user/referrals`. The server
+  sends the amount each person gets; the app never writes one. A failed read
+  shows a line with **Retry** and no figure at all, and a failed refresh keeps
+  the last answer under such a line.
+
+- `Profile and sign-in` (`panels/profile-settings-panel.tsx`, section id
+  `profile`, first in the **Account** group) The person's own name, picture,
+  email and ways in and out of the account, so it ignores the Environment
+  picker and needs no computer. It reads `useAuthUser()`, whose cache belongs
+  to the window: an answer whose user is not the one signed in is not shown.
+  The name and picture come from the way the person signs in and have no
+  editor. The Email row waits for the answer, so **No email** is only ever the
+  server's word. **Ways to sign in** opens the website, which alone can add or
+  remove one. That row and the deletion stay usable when the read fails.
+
+  **Change** opens the form in the Email row (`panels/profile-email.tsx`): a
+  code to the new address first, then `StepUpChallengeDialog`'s code to the
+  saved one, when the server asks who it is (`useAuthUpdateUserEmail`). That
+  confirm counts for this address alone, and the shell holds it to that
+  (`clients/shared/auth/step-up-holder.ts`): another address asks again. The
+  address and its code stay in the form through that dialog, also when it is
+  closed. A change whose answer was lost, or whose code is refused as spent,
+  counts as made only when the account read again has the new address. No other
+  window is told of a change, so the row reads the account again when the
+  person returns to its window and when the form opens (`useAuthRereadUser`).
+  The dialog links to the website for a person who can't open the saved
+  inbox. Without a saved email no such code can be sent, so the row offers
+  **Add on website** and no form. In a shell too old to change an email it
+  offers **Change on website**. The form is keyed by person, so the next one on
+  this window finds nothing typed.
+
+  **Delete account** is the end of this page, in every build
+  (`panels/profile-delete-account.tsx`). The `delete-account` id is retired into
+  `profile`, and `/settings/delete-account` redirects there. App Store review
+  guideline 5.1.1(v) requires an app that creates accounts to let someone start
+  deleting theirs from inside the app.
 
   There is no deletion RPC: the request goes to a Google Form that notifies
-  support, and the team performs the deletion by hand. What the panel owes the
-  reader is therefore honesty about that shape - what is removed, that it
-  cannot be undone, that a PERSON does it within 30 days, and that a
-  confirmation email follows - and it never claims the account is gone when the
-  button is pressed. Two deliberate shapes:
+  support, and the team performs the deletion by hand. It is one row like the
+  others, and its confirm says what the deletion does before the form opens,
+  one fact per line: each has to match the team's deletion runbook. The page
+  never claims the account is gone when the button is pressed. Two deliberate
+  shapes:
 
-  - **A confirm in front of the button** (`ConfirmDestructiveDialog`, action
-    label `Continue`). Not because the tap destroys anything - it opens a form -
-    but because it leaves the app for the browser, and a destructive-sounding
-    control that silently backgrounds the app reads as "it already happened".
-    The confirm is where "your account stays active until our team completes the
-    deletion" lands, which is the one sentence a reader needs BEFORE the handoff.
-  - **The account's address, shown** under the button (`Signed in as <email>.`),
-    from `useAuthUser()`. The form is pre-filled from it, so this line is what
-    lets someone notice they are about to request deletion of the wrong account
-    before they submit. Omitted rather than faked when the address has not
-    resolved (`User.email` is nullable on the wire); the form still opens with
-    its address questions blank, because it is the only deletion route the app
-    has.
+  - **A confirm in front of the form** (`ConfirmDestructiveDialog`, action
+    label `Open the form`). Not because the tap destroys anything, but because
+    it leaves the app for the browser, and the facts are needed before that.
+  - **The account's address, named** in that confirm. The form is pre-filled
+    from it, so this is what lets someone notice they are about to request
+    deletion of the wrong account. Left out when the address has not resolved
+    (`User.email` is nullable on the wire); the form still opens with its
+    address questions blank, because it is the only deletion route there is.
 
   The URL is built in `lib/account/account-deletion-form.ts` -
   `buildAccountDeletionFormUrl(email)`, a pure function with its own unit test.

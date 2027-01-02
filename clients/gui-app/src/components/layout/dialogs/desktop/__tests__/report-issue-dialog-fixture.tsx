@@ -268,6 +268,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    updateUserEmail: () => Promise.resolve({ kind: "network-error" as const }),
     claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
@@ -379,6 +380,7 @@ function createBaseRunnerHost(): IRunnerHost {
     deliveredNotifications: null,
     pushPermission: null,
     appIconBadge: null,
+    appStorefront: null,
     systemBack: null,
     statusBarTap: null,
     haptics: null,

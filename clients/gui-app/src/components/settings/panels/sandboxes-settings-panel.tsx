@@ -100,12 +100,14 @@ import {
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useTeamBillingAdminOf } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import {
   useSandboxConfigurations,
   type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
+import { useNetworkRulesUnsaved } from "@/hooks/sandboxes/use-network-rules";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import {
   useSandboxList,
@@ -189,75 +191,111 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SandboxDefaultsSection } from "@/components/settings/panels/sandbox-defaults-section";
+import { SandboxNetworkSection } from "@/components/settings/panels/sandbox-network-section";
+import { SandboxesUnreadTeam } from "@/components/settings/panels/sandboxes-unread-team";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 /**
- * Settings › Sandboxes for one configuration, in three tabs: every sandbox on
+ * Settings › Sandboxes for one configuration, in four tabs: every sandbox on
  * its settings, whoever started it, with its cost; what a new one is set up
- * with; and its defaults. It manages and never creates: a sandbox starts from
+ * with; its defaults; and where its sandboxes may connect. It manages and never creates: a sandbox starts from
  * a task's host picker, and the empty list's `New task` goes there.
  */
 export function SandboxesSettingsPanel(): ReactNode {
-  const sandboxConfigurations = useSandboxConfigurations();
-  const { configurations, personalEnvironmentId } = sandboxConfigurations;
+  const configurations = useSandboxConfigurations();
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
-  const configuration = configurationForPick(configurations, pick);
-  const listed = useConfigurationSandboxes(
-    configuration,
-    sandboxConfigurations,
+  const configuration = configurationForPick(
+    configurations.configurations,
+    pick,
   );
-  const configurationKey = configurationKeyOf(configuration);
-  const { tab, selectTab } = useSandboxesTab(configurationKey);
   return (
     <SettingsPanelShell
       title={SANDBOXES.page.label}
       description={
-        configuration.kind === "team"
+        pick.kind === "team"
           ? "Cloud machines your team's agents and shells run on."
           : "Cloud machines your agents and shells run on."
       }
       bodyClassName="overflow-visible rounded-none border-0 bg-transparent"
     >
-      <SandboxesTabs
-        // A list's order and held rows, an unsaved script, and a defaults form
-        // and its save outcome are one configuration's own.
-        key={configurationKey}
-        tab={tab}
-        onSelectTab={selectTab}
-        listLabel={
-          configuration.kind === "team"
-            ? `${configuration.teamName}'s sandboxes`
-            : SANDBOXES_TAB_GROUPS.list.label
-        }
-        listCount={listed.total}
-        list={
-          <SandboxListSection
-            configurationKey={configurationKey}
-            configuration={configuration}
-            configurations={sandboxConfigurations}
-            listed={listed}
-            tabSelected={tab === "list"}
-          />
-        }
-        setupEnvironmentId={
-          configuration.kind === "team"
-            ? configuration.environmentId
-            : personalEnvironmentId
-        }
-        defaults={<SandboxDefaultsSection configuration={configuration} />}
-      />
+      {configuration === null ? (
+        <SandboxesUnreadTeam pick={pick} />
+      ) : (
+        <ConfigurationSandboxesTabs
+          configuration={configuration}
+          configurations={configurations}
+        />
+      )}
     </SettingsPanelShell>
+  );
+}
+
+function ConfigurationSandboxesTabs(props: {
+  readonly configuration: SandboxPageConfiguration;
+  readonly configurations: SandboxConfigurations;
+}): ReactNode {
+  const { configuration, configurations } = props;
+  const listed = useConfigurationSandboxes(configuration, configurations);
+  const configurationKey = configurationKeyOf(configuration);
+  const { tab, selectTab } = useSandboxesTab(configurationKey);
+  const networkUnsaved = useNetworkRulesUnsaved(configuration);
+  return (
+    <SandboxesTabs
+      // A list's order and held rows, an unsaved script, and a defaults form
+      // and its save outcome are one configuration's own.
+      key={configurationKey}
+      tab={tab}
+      onSelectTab={selectTab}
+      listLabel={
+        configuration.kind === "team"
+          ? `${configuration.teamName}'s sandboxes`
+          : SANDBOXES_TAB_GROUPS.list.label
+      }
+      listCount={listed.total}
+      list={
+        <SandboxListSection
+          configurationKey={configurationKey}
+          configuration={configuration}
+          configurations={configurations}
+          listed={listed}
+          tabSelected={tab === "list"}
+        />
+      }
+      setupEnvironmentId={
+        configuration.kind === "team"
+          ? configuration.environmentId
+          : configurations.personalEnvironmentId
+      }
+      defaults={<SandboxDefaultsSection configuration={configuration} />}
+      network={
+        <SandboxNetworkSection
+          configuration={configuration}
+          shown={tab === "network"}
+        />
+      }
+      networkUnsaved={networkUnsaved}
+    />
+  );
+}
+
+function UnsavedDot(): ReactNode {
+  return (
+    <span
+      role="img"
+      aria-label="Unsaved"
+      className="size-1.5 shrink-0 rounded-full bg-warning"
+    />
   );
 }
 
 /**
  * The page's tabs for one configuration, with what is typed into Setup held
- * above them. The page draws the list and the defaults, so typing a script
- * renders neither again.
+ * above them. The page draws the other tabs, so typing a script renders none
+ * of them again.
  */
 function SandboxesTabs(props: {
   readonly tab: string;
@@ -269,6 +307,8 @@ function SandboxesTabs(props: {
   /** `null` while the configuration's environment is unread. */
   readonly setupEnvironmentId: string | null;
   readonly defaults: ReactNode;
+  readonly network: ReactNode;
+  readonly networkUnsaved: boolean;
 }): ReactNode {
   const { listCount, setupEnvironmentId } = props;
   const setup = useSandboxSetupTab(setupEnvironmentId);
@@ -292,19 +332,20 @@ function SandboxesTabs(props: {
           data-settings-anchor={SANDBOXES_TAB_GROUPS.setup.anchor}
         >
           {SANDBOXES_TAB_GROUPS.setup.label}
-          {setup.unsaved ? (
-            <span
-              role="img"
-              aria-label="Unsaved"
-              className="size-1.5 shrink-0 rounded-full bg-warning"
-            />
-          ) : null}
+          {setup.unsaved ? <UnsavedDot /> : null}
         </TabsTrigger>
         <TabsTrigger
           value="defaults"
           data-settings-anchor={SANDBOXES_TAB_GROUPS.defaults.anchor}
         >
           {SANDBOXES_TAB_GROUPS.defaults.label}
+        </TabsTrigger>
+        <TabsTrigger
+          value="network"
+          data-settings-anchor={SANDBOXES_TAB_GROUPS.network.anchor}
+        >
+          {SANDBOXES_TAB_GROUPS.network.label}
+          {props.networkUnsaved ? <UnsavedDot /> : null}
         </TabsTrigger>
       </TabsList>
       {/* Every tab is mounted while hidden, so a row's result and an unsaved
@@ -336,6 +377,13 @@ function SandboxesTabs(props: {
         className="data-[state=inactive]:hidden"
       >
         {props.defaults}
+      </TabsContent>
+      <TabsContent
+        value="network"
+        forceMount
+        className="data-[state=inactive]:hidden"
+      >
+        {props.network}
       </TabsContent>
     </Tabs>
   );
@@ -1548,6 +1596,11 @@ const SandboxListRow = memo(function SandboxListRow(
   );
   const quickLookId = useId();
   const rowElement = useRedrawnRowFocus();
+  const offer = useBuyingOffer();
+  // Never while whose credits it uses is unknown.
+  const buysCredits =
+    credits !== null &&
+    sandboxFrozenOffersAddCredits(credits, props.teamBillingAdmin);
   const drawRow = (use: SandboxRowUse): ReactNode => {
     if (!props.shown) return null;
     const status: SandboxRowStatusInput = {
@@ -1594,7 +1647,7 @@ const SandboxListRow = memo(function SandboxListRow(
             id={quickLookId}
             sandboxId={summary.id}
             hostId={summary.hostId}
-            need={sandboxRowNeed(status)}
+            need={sandboxRowNeed(status, buysCredits ? offer : "nothing")}
             fix={use.fix}
             focusRow={use.focusRow}
             sessions={sessions.report}
@@ -1611,11 +1664,7 @@ const SandboxListRow = memo(function SandboxListRow(
       credits={credits}
       payerLost={props.payerLost}
       unreachable={unreachable}
-      // Never while whose credits it uses is unknown.
-      frozenOffersAddCredits={
-        credits !== null &&
-        sandboxFrozenOffersAddCredits(credits, props.teamBillingAdmin)
-      }
+      frozenOffersAddCredits={buysCredits}
       settingsFailed={settingsFailed}
       listFailed={props.listFailed}
       facts={props.facts}

@@ -3,10 +3,22 @@ import { vi } from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { projectShareableTeams } from "@/hooks/epic/use-epic-shareable-teams";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EnvironmentInvitationsListResponse } from "@traycer/protocol/host/environment/contracts";
+import type { BillingPortalRequest } from "@traycer/protocol/auth/billing-plan";
+import type {
+  OpenBillingPortalFetchResult,
+  ReadBillingPlanFetchResult,
+} from "@traycer-clients/shared/auth/billing-plan";
 import type {
   ClaimCreditOfferFetchResult,
   ListCreditOffersFetchResult,
 } from "@traycer-clients/shared/auth/credit-offers";
+import type {
+  CreditTransactionsRequest,
+  ListCreditTransactionsFetchResult,
+} from "@traycer-clients/shared/auth/credit-transactions";
+import type { ReadReferralsFetchResult } from "@traycer-clients/shared/auth/referrals";
+import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
@@ -17,7 +29,48 @@ export class CreditsAuthFixture {
     vi.fn<(signal: AbortSignal) => Promise<ListCreditOffersFetchResult>>();
   readonly claimCreditOffer =
     vi.fn<(campaignId: string) => Promise<ClaimCreditOfferFetchResult>>();
+  readonly listCreditTransactions =
+    vi.fn<
+      (
+        request: CreditTransactionsRequest,
+        signal: AbortSignal,
+      ) => Promise<ListCreditTransactionsFetchResult>
+    >();
+  readonly readReferrals =
+    vi.fn<(signal: AbortSignal) => Promise<ReadReferralsFetchResult>>();
+  /** No invitation waits for the person. */
+  readonly listEnvironmentInvitations = vi.fn<
+    () => Promise<EnvironmentInvitationsListResponse>
+  >(() => Promise.resolve({ invitations: [] }));
+  /** A server without the plan read, until a test gives it a plan. */
+  readonly readBillingPlan = vi.fn<
+    (
+      account: string,
+      signal: AbortSignal,
+    ) => Promise<ReadBillingPlanFetchResult>
+  >(() => Promise.resolve({ kind: "unsupported" }));
+  readonly openBillingPortal =
+    vi.fn<
+      (
+        request: BillingPortalRequest,
+        signal: AbortSignal,
+      ) => Promise<OpenBillingPortalFetchResult>
+    >();
+  /** The sign-in a press is made on; another one ends it. */
+  signIn: object = {};
   readonly teamTransport = vi.fn<EnvironmentCloud["transport"]>();
+  /** The environment list's two reads, apart from the team credit reads. */
+  readonly listEnvironments =
+    vi.fn<() => Promise<EnvironmentDirectoryResult>>();
+  readonly summaryTransport = vi.fn<EnvironmentCloud["transport"]>();
+
+  chosenSignIn(): object {
+    return this.signIn;
+  }
+
+  signInCurrent(chosen: object): boolean {
+    return chosen === this.signIn;
+  }
 
   async revalidateCurrentContextAfterInvalidation(): Promise<{
     readonly kind: "valid";
@@ -53,7 +106,10 @@ export class CreditsAuthFixture {
     return {
       authnBaseUrl: "https://traycer.test",
       bearer: { kind: "cloud", getBearerToken: () => "local" },
-      transport: this.teamTransport,
+      transport: (request) =>
+        request.url.endsWith("/settings-summary")
+          ? this.summaryTransport(request)
+          : this.teamTransport(request),
       onOriginSignIn: () => true,
     };
   }

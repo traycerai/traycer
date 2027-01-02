@@ -20,10 +20,12 @@ import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-histo
 import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useStatusColumn } from "@/lib/layout/status-column";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { useOpenPlanPage } from "@/hooks/buying/use-buying-offer";
 import { useOpenLink } from "@/lib/links/open-link";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { cn } from "@/lib/utils";
@@ -58,6 +60,7 @@ export function MobileNavDrawer(): ReactNode {
   const { openSettings } = useSystemTabModalActions();
   const billingUrl = usePlatformBillingUrl();
   const openLink = useOpenLink();
+  const openPlanPage = useOpenPlanPage();
   const siteUrl = webAppSiteUrl();
   // Latched on the first open: closing before the first task paint must not
   // unmount the list (and its query) out from under the closing panel.
@@ -106,7 +109,7 @@ export function MobileNavDrawer(): ReactNode {
   };
   const handleManageSubscription = () => {
     close();
-    void openLink(billingUrl, "account", null);
+    void openPlanPage(billingUrl, null);
     Analytics.getInstance().track(AnalyticsEvent.SubscriptionManagementOpened, {
       source: "direct_ui",
     });
@@ -234,7 +237,7 @@ export function MobileNavDrawer(): ReactNode {
                 {profile.email}
               </span>
             </div>
-            {installedApp ? null : (
+            {showsPlans() ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -245,7 +248,7 @@ export function MobileNavDrawer(): ReactNode {
               >
                 <SquareArrowOutUpRight className="size-4" />
               </Button>
-            )}
+            ) : null}
             {/* Opens the confirm rather than signing out: unlike its
                 neighbours this control doesn't `close()` first, so cancelling
                 puts the user back in the drawer where they were. */}

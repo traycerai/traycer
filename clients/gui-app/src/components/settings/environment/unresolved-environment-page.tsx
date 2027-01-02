@@ -21,12 +21,15 @@ import {
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
+  type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { useSettingsEnvironmentDefaultHost } from "@/components/settings/settings-default-host";
 import {
   TeamReadFailed,
   TeamReadRetry,
 } from "@/components/settings/environment/team-read-failed";
+import { defaultPickHostId } from "@/components/settings/environment/environment-picker-model";
+import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
 import { hostRowHealth } from "@/components/settings/host-scope/host-health";
 import { hostScopeNeedsUpdate } from "@/components/settings/host-scope/host-scope-status";
@@ -74,6 +77,34 @@ function useHostAwaitingUpdate(
       nowMs,
     }),
   };
+}
+
+/** The wait for a default pick, or the failed read that holds it up. */
+function DefaultPickWait(props: {
+  readonly scope: HostScope;
+  readonly hostId: string | null;
+  readonly listFailed: boolean;
+}): ReactNode {
+  const { scope } = props;
+  const needsPersonalHosts =
+    defaultPickHostId(scope.hosts, props.hostId) === null;
+  const personalHosts = useHostsRunningPersonal(needsPersonalHosts);
+  if (props.listFailed) {
+    return (
+      <HostScopeGate scope={scope} skeleton={null}>
+        {null}
+      </HostScopeGate>
+    );
+  }
+  if (needsPersonalHosts && personalHosts.state === "failed") {
+    return (
+      <TeamReadFailed
+        message="Couldn't read these settings."
+        onRetry={personalHosts.retry}
+      />
+    );
+  }
+  return <SettingsPageLoading testId="environment-source-loading" />;
 }
 
 /** No configuration is known yet: never mount a configuration's editors. */
@@ -156,12 +187,8 @@ export function UnresolvedEnvironmentPage(): ReactNode {
     );
   }
   const listFailed = scope.host === null && scope.listsFailed;
-  const waiting = listFailed ? (
-    <HostScopeGate scope={scope} skeleton={null}>
-      {null}
-    </HostScopeGate>
-  ) : (
-    <SettingsPageLoading testId="environment-source-loading" />
+  const waiting = (
+    <DefaultPickWait scope={scope} hostId={hostId} listFailed={listFailed} />
   );
   if (!isOwnComputer || host.localHostState !== "unavailable") return waiting;
   return (

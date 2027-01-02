@@ -107,7 +107,7 @@ describe("devices/sessions authn fetcher", () => {
     }
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(
-      "https://authn.example.test/api/v3/user/sessions?include=sandbox",
+      "https://authn.example.test/api/v3/user/sessions?include=sandbox,setUpBy",
     );
     expect(init?.method).toBe("GET");
     expect((init?.headers as Record<string, string>).Authorization).toBe(
@@ -271,6 +271,24 @@ describe("devices/sessions authn fetcher", () => {
     const result = await verifyStepUpChallengeViaHttp(AUTHN, "jwt", "123456");
 
     expect(result.kind).toBe("invalid");
+  });
+
+  it.each([
+    {
+      name: "the step-up challenge",
+      send: () => requestStepUpChallengeViaHttp(AUTHN, "jwt"),
+    },
+    {
+      name: "the step-up verify",
+      send: () => verifyStepUpChallengeViaHttp(AUTHN, "jwt", "123456"),
+    },
+  ])("maps a 429 on $name to too-many-requests", async ({ send }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(429, {})),
+    );
+
+    await expect(send()).resolves.toEqual({ kind: "too-many-requests" });
   });
 
   it("fails closed on a contract-violating verify success body", async () => {

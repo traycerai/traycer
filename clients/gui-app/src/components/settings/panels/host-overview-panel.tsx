@@ -21,7 +21,6 @@ import {
   type SandboxHeaderControls,
 } from "@/components/hosts/sandbox-header-controls";
 import {
-  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -65,7 +64,10 @@ import {
   HostRemoval,
   HostRemovalMenuItem,
 } from "@/components/settings/host-scope/host-removal";
-import { hostRemovalKind } from "@/components/settings/host-scope/host-removal-kind";
+import {
+  hostRemovalKinds,
+  type HostRemovalKind,
+} from "@/components/settings/host-scope/host-removal-kind";
 import { HostRunningTab } from "@/components/settings/hosts/tabs/host-running-tab";
 import { hostRunningState } from "@/components/settings/hosts/tabs/host-running-state";
 import { HostOverviewDiagnosticsTab } from "@/components/settings/hosts/tabs/host-overview-diagnostics-tab";
@@ -1600,26 +1602,28 @@ export function HostOverviewPanel(props: {
     wasEditingRef.current = rename.isEditing;
   }, [rename.isEditing]);
   // The host the confirm was opened for, so it never points at another one.
-  const [removalHostId, setRemovalHostId] = useState<string | null>(null);
-  const setRemovalOpen = useCallback(
-    (open: boolean) => setRemovalHostId(open ? scope.hostId : null),
-    [scope.hostId],
-  );
+  const [removal, setRemoval] = useState<{
+    readonly hostId: string;
+    readonly kind: HostRemovalKind;
+  } | null>(null);
   const localManagement = useRunnerHostOrNull()?.hostManagement ?? null;
   if (host === null) return null;
 
   const registryItem = host.item;
-  const removalKind = hostRemovalKind(host, localManagement !== null);
+  const removalKinds = hostRemovalKinds(host, localManagement !== null);
   const removeItem =
-    removalKind === null ? null : (
-      <HostRemovalMenuItem
-        kind={removalKind}
-        hostName={displayName}
-        canEdit={mayChangeConfiguration}
-        foregroundRun={localForegroundRun}
-        onSelect={() => setRemovalOpen(true)}
-      />
-    );
+    removalKinds.length === 0
+      ? null
+      : removalKinds.map((kind) => (
+          <HostRemovalMenuItem
+            key={kind}
+            kind={kind}
+            hostName={displayName}
+            canEdit={mayChangeConfiguration}
+            foregroundRun={localForegroundRun}
+            onSelect={() => setRemoval({ hostId: host.hostId, kind })}
+          />
+        ));
 
   // ATTEMPT-DERIVED CARD CONTROLS. When the view carries an attempt AND
   // this host advertises the matching bound method, the card's control comes
@@ -2409,17 +2413,20 @@ export function HostOverviewPanel(props: {
         }
         embedded={embedded}
       >
-        {removalKind === null ? null : (
+        {removalKinds.map((kind) => (
           <HostRemoval
-            kind={removalKind}
+            key={kind}
+            kind={kind}
             host={host}
             hostName={displayName}
             canEdit={mayChangeConfiguration}
-            open={removalHostId === host.hostId}
-            onOpenChange={setRemovalOpen}
+            open={removal?.hostId === host.hostId && removal.kind === kind}
+            onOpenChange={(open) => {
+              if (!open) setRemoval(null);
+            }}
             onRemoved={scope.returnToActive}
           />
-        )}
+        ))}
         {/* The tab bar and the one body showing, pinned under the header. */}
         <HostOverviewTabs
           tab={props.tab}

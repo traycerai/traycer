@@ -9,6 +9,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { cn } from "@/lib/utils";
 import { useMarksFit, useNameFloor } from "./marks-fit";
 import type { TaskBotState } from "./task-bots-model";
@@ -48,7 +49,9 @@ export function BotStateMarks(props: {
   const { state, activity } = props;
   const paused =
     props.pausedService === null ? null : `${props.pausedService} paused`;
-  const ask = state.needsYou === null ? null : needsYouAsk(state.needsYou);
+  const offer = useBuyingOffer();
+  const ask =
+    state.needsYou === null ? null : needsYouAsk(state.needsYou, offer);
   const shown = idleIsSaid(activity, ask !== null || state.failed)
     ? null
     : activity;

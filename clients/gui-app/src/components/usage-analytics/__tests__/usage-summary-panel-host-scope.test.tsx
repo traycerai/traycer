@@ -14,6 +14,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import {
   createUsageHostClient,
+  NO_ENVIRONMENT_ACCOUNT,
   hostBucket,
   response,
   type UsageSummaryRequest,
@@ -35,7 +36,6 @@ function renderPanel(input: {
         ? input.response(request)
         : input.response,
     null,
-    null,
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -51,7 +51,9 @@ function renderPanel(input: {
       hostNames={input.hostNames}
       currentHostId={mockLocalHostEntry.hostId}
       plane={null}
-      ownerControl={{ kind: "fixed", owner: { kind: "none" } }}
+      account={NO_ENVIRONMENT_ACCOUNT}
+      notice={null}
+      transactions={false}
     />,
     { wrapper },
   );

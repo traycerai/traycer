@@ -250,7 +250,7 @@ vi.mock(
   },
 );
 
-const openLink = vi.hoisted(() => vi.fn());
+const openLink = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 
 const trackMock = vi.hoisted(() => vi.fn());
@@ -607,6 +607,11 @@ import {
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { setMobileApp, setWebApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -1683,6 +1688,21 @@ describe("MobileNavDrawer", () => {
       // row's icon pair.
       expect(screen.queryByTestId("mobile-nav-settings")).not.toBeNull();
     });
+
+    it.each(BUYING_CASES)(
+      "shows Manage subscription on $name only outside an installed app",
+      async (buyingCase) => {
+        enterBuyingCase(buyingCase);
+        onTestFinished(leaveBuyingCase);
+        renderDrawer();
+
+        await screen.findByTestId("mobile-nav-sign-out");
+
+        expect(
+          screen.queryByTestId("mobile-nav-manage-subscription") === null,
+        ).toBe(buyingCase.platform !== null);
+      },
+    );
 
     // Both controls are icon-only, and Radix tooltips never open on touch - the
     // accessible name is the only label a phone user's screen reader gets.

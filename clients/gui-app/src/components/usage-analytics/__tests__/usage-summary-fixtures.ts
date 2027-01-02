@@ -8,6 +8,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
+import type { UsageAccount } from "@/components/settings/panels/use-usage-account";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
@@ -18,10 +19,6 @@ export type UsageSummaryResponse = ResponseOfMethod<
 export type UsageSummaryRequest = RequestOfMethod<
   HostRpcRegistry,
   "host.usage.summary"
->;
-type EnvironmentStatusResult = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.status"
 >;
 type SandboxSummaryResult = ResponseOfMethod<
   HostRpcRegistry,
@@ -112,12 +109,12 @@ export function response(input: {
 /**
  * A requester over a mock host whose `host.usage.summary` answers through
  * `respond`; every request it receives is recorded in `requests`. A host that
- * should answer `environment.status` passes its handler, else `null`; one
- * that should report sandbox charges passes `sandboxSummary`, else `null`.
+ * should report sandbox charges passes `sandboxSummary`, else `null`.
  */
 export function createUsageHostClient(
-  respond: (request: UsageSummaryRequest) => UsageSummaryResponse,
-  environmentStatus: (() => EnvironmentStatusResult) | null,
+  respond: (
+    request: UsageSummaryRequest,
+  ) => UsageSummaryResponse | Promise<UsageSummaryResponse>,
   sandboxSummary:
     | ((request: HostSandboxUsageSummaryRequest) => SandboxSummaryResult)
     | null,
@@ -140,9 +137,6 @@ export function createUsageHostClient(
           requests.push(params);
           return respond(params);
         },
-        ...(environmentStatus === null
-          ? {}
-          : { "environment.status": environmentStatus }),
         ...(sandboxSummary === null
           ? {}
           : { "host.usage.sandboxSummary": sandboxSummary }),
@@ -174,3 +168,27 @@ export const ENVIRONMENTS: readonly EnvironmentDescriptor[] = [
     label: "acme",
   },
 ];
+
+/** The Personal environment's account, as the panel is handed it. */
+export const PERSONAL_ACCOUNT: UsageAccount = {
+  kind: "personal",
+  owner: { kind: "environment", environmentId: PERSONAL_ID },
+  host: null,
+  exportName: "Personal",
+  note: null,
+  problem: null,
+};
+
+export const TEAM_ACCOUNT: UsageAccount = {
+  ...PERSONAL_ACCOUNT,
+  kind: "team",
+  owner: { kind: "environment", environmentId: TEAM_ID },
+  exportName: "Team",
+};
+
+/** Only what is under no environment. */
+export const NO_ENVIRONMENT_ACCOUNT: UsageAccount = {
+  ...PERSONAL_ACCOUNT,
+  owner: { kind: "none" },
+  exportName: "No environment",
+};

@@ -129,6 +129,7 @@ export type AnalyticsSettingsSection =
   | "app-notifications"
   | "appearance"
   | "delete-account"
+  | "profile"
   | "dev-artifact-proof"
   | "dev-canvas-proof"
   | "devices"
@@ -146,6 +147,7 @@ export type AnalyticsSettingsSection =
   | "agent-definitions"
   | "machine-setup"
   | "host"
+  | "invite-friend"
   | "keybindings"
   | "layout"
   | "link-phone"
@@ -1558,6 +1560,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "app-notifications": true,
     appearance: true,
     "delete-account": true,
+    profile: true,
     "dev-artifact-proof": true,
     "dev-canvas-proof": true,
     devices: true,
@@ -1573,6 +1576,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "agent-definitions": true,
     "machine-setup": true,
     host: true,
+    "invite-friend": true,
     keybindings: true,
     layout: true,
     "link-phone": true,

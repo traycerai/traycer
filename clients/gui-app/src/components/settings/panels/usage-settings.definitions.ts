@@ -12,6 +12,7 @@ export const USAGE = defineSettingsSection("usage", {
       "spend",
       "billing",
       "credits",
+      "transactions",
       "quota",
       "analytics",
     ],

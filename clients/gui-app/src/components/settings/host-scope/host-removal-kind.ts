@@ -2,20 +2,27 @@ import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 
 /**
- * Offer at most one action even offline. Uninstall removes local components
- * via the CLI bridge. Remove ends account membership without changing the
- * machine. Sandboxes have their own destroy action.
+ * Uninstall removes local components via the CLI bridge. Remove ends account
+ * membership without changing the machine, and remove-for-good ends its id too.
  */
-export type HostRemovalKind = "uninstall" | "remove";
+export type HostRemovalKind = "uninstall" | "remove" | "remove-for-good";
 
-export function hostRemovalKind(
+const NONE: readonly HostRemovalKind[] = [];
+const UNINSTALL: readonly HostRemovalKind[] = ["uninstall"];
+const FROM_ACCOUNT: readonly HostRemovalKind[] = ["remove", "remove-for-good"];
+
+/**
+ * The removals a host offers, even offline. Sandboxes have their own destroy
+ * action.
+ */
+export function hostRemovalKinds(
   host: HostScopeOption | null,
   localBridgeAvailable: boolean,
-): HostRemovalKind | null {
-  if (host === null || host.sandbox !== null) return null;
-  if (host.isLocalMachine) return localBridgeAvailable ? "uninstall" : null;
+): readonly HostRemovalKind[] {
+  if (host === null || host.sandbox !== null) return NONE;
+  if (host.isLocalMachine) return localBridgeAvailable ? UNINSTALL : NONE;
   // Registered only: a directory-only host has no membership to end.
-  return host.registered && !isTeamOwnedHost(host) ? "remove" : null;
+  return host.registered && !isTeamOwnedHost(host) ? FROM_ACCOUNT : NONE;
 }
 
 function isTeamOwnedHost(host: HostScopeOption): boolean {

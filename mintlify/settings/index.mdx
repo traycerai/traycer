@@ -39,15 +39,17 @@ The group tells you what a setting applies to:
 
 | Section | What it covers |
 | --- | --- |
+| [Profile and sign-in](/settings/account#profile-and-sign-in) | Your name, changing your email, ways to sign in, and deleting your account. |
 | [Sessions](/settings/account#sessions) | Where your account is signed in. |
 | [Link mobile app](/settings/account#link-mobile-app) | Signing the mobile app in to your account. |
-| [Usage](/settings/account#usage) | Token, cost and sandbox usage. |
-| [Credits](/account/pricing) | Your credit balance, and adding more. |
+| [Invite a friend](/settings/account#invite-a-friend) | Your invite link, and what it earned. |
 
 ### Environment
 
 | Section | What it covers |
 | --- | --- |
+| [Billing](#billing) | The credits left in your account or the team's, and adding more. |
+| [Usage](#usage) | Token, cost and sandbox usage, and your credit transactions. |
 | [Hosts](/settings/host) | Each computer's and sandbox's status, updates, ports, data and logs. |
 | [Worktrees](/settings/worktrees) | The worktrees Traycer created on a host, and automatic cleanup. |
 | [Providers](/settings/providers) | Coding agents, their accounts, models and plugins. |
@@ -74,6 +76,34 @@ The picker at the top of the **Environment** group shows whose settings you are 
 | **A local computer** | That computer's own. It has no **Connectors**, **Secrets**, **Sandboxes** or **Storage** section. |
 
 Switching changes what Settings shows. It doesn't move a computer to that environment. To see every environment or move a computer, click **Manage**. See [Environments](/sandboxes-and-cloud/environments).
+
+## Billing
+
+**Billing** shows the credits left in the account of the environment you picked, and your own credit offers on **Personal**. Click **Add credits** to buy more. In a team, only an admin can; everyone else gets **View team billing**. A local computer uses your personal account. See [Pricing](/account/pricing) for what uses credits.
+
+**Plan** shows that account's plan, what it costs and the next bill. On your own account, or as the team's admin, you can also open **Invoices** and **Payment details**. **Manage plan** opens the web dashboard. The mobile app shows no plan prices and no links to pay, except **Add credits** on an iPhone or iPad that uses the US App Store.
+
+## Usage
+
+**Usage** shows the usage of the environment you picked, for the last **7 days**, **30 days** (the default) or **90 days**. A local computer shows your usage on that computer alone. For one Task's usage, or your coding agents' plan limits, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
+
+### Models
+
+Token counts and estimated cost, by coding agent, model and day. Pick a computer to narrow it down from **All computers**. You can export the dashboard as an image.
+
+Costs are estimated at the providers' published API prices, so they can differ from what you are billed.
+
+### Sandboxes
+
+What sandboxes were charged in the period: the total, cost per day, and the sandboxes with the highest charges. Click a sandbox's name to see its own cost per day and its CPU, memory and disk charts.
+
+**Awake with nothing running** counts sandboxes you may want to suspend.
+
+### Transactions
+
+What was taken from your own credit: the date, what it was used for, what paid for it and the amount. You see it on **Personal** and on a local computer, which is paid from your Personal credit. It works with no computer online. Pick **Custom dates** for any period of up to 90 days.
+
+Transactions are listed by the day they were charged, the other tabs by the day of use.
 
 ## Message review
 
@@ -105,6 +135,5 @@ While Settings is open, hold <kbd>Opt</kbd> / <kbd>Alt</kbd> to see a number bes
 
 ## In the mobile app
 
-- There is no **Keybindings**, **Diagnostics** or **Link mobile app** section.
-- **Account** adds **Delete account**. See [Delete your account](/account/mobile-app#delete-your-account).
+- There is no **Keybindings**, **Diagnostics**, **Link mobile app** or **Invite a friend** section.
 - Settings that need the desktop app are hidden, such as **Prevent sleep while running** and **Zoom**.

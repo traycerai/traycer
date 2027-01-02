@@ -60,6 +60,7 @@ import {
   connectorReturnDelivery,
   connectorReturnUrl,
 } from "./connector-return-fixtures";
+import { MOBILE_RUNNER_HOST_OPTIONS } from "./mobile-runner-host-options";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -370,48 +371,6 @@ vi.mock("capacitor-secure-storage-plugin", () => ({
   },
 }));
 
-const runnerOptions: MobileRunnerHostOptions = {
-  signInUrl: "http://localhost:32352/sign-in",
-  authnBaseUrl: "http://localhost:32350",
-  hostLabel: "test-slot",
-  relayBaseUrl: "ws://localhost:8787/attach",
-  poolBaseUrl: "",
-  webAppBaseUrl: null,
-  serverBaseUrl: "http://localhost:5010",
-  iapKey: null,
-  iapAudience: "",
-  fleetHostIds: null,
-  // Push lifecycle is exercised in push-registration.test.ts; the host's
-  // click sink with `null` is the dev-web no-op these tests always had.
-  pushRegistration: null,
-  openPushSettings: null,
-  returnScheme: null,
-  authSheet: null,
-  linkCodeScanner: null,
-  deviceDescriber: null,
-  linkLoginDeepLinks: null,
-  webhookLinks: null,
-  connectorReturns: null,
-  connectorAppLinks: null,
-  connectorLinks: null,
-  // The native save leg has its own suite (`file-save.test.ts`); `null` is
-  // the dev-web answer, and keeps the plugin pair out of these tests.
-  fileSave: null,
-  // Dev-web flavoured, matching `fileSave` above: a browser tab honours an
-  // image clipboard write.
-  canCopyImages: true,
-  // The Android back adapter has its own suite (`system-back.test.ts`);
-  // `null` is every other platform's answer.
-  systemBack: null,
-  statusBarTap: null,
-  haptics: null,
-  deviceDictation: null,
-  appBadge: null,
-  hostPageView: null,
-  deliveredNotifications: null,
-  voiceAudio: null,
-};
-
 function runner(returnScheme: string | null): MobileRunnerHost {
   return runnerWithPage(returnScheme, null);
 }
@@ -420,7 +379,11 @@ function runnerWithPage(
   returnScheme: string | null,
   hostPageView: HostPageViewBridge | null,
 ): MobileRunnerHost {
-  return new MobileRunnerHost({ ...runnerOptions, returnScheme, hostPageView });
+  return new MobileRunnerHost({
+    ...MOBILE_RUNNER_HOST_OPTIONS,
+    returnScheme,
+    hostPageView,
+  });
 }
 
 function notifyWhen(
@@ -497,7 +460,7 @@ function runnerWithFleet(
     stored: StoredCredentials | null,
   ) => Promise<readonly FleetHostRow[] | null>,
 ): MobileRunnerHost {
-  return new MobileRunnerHost({ ...runnerOptions, fleetHostIds });
+  return new MobileRunnerHost({ ...MOBILE_RUNNER_HOST_OPTIONS, fleetHostIds });
 }
 
 class FakePushPlugin implements PushNotificationsPluginSlice {
@@ -592,6 +555,7 @@ function runnerAround(
     haptics: null,
     deviceDictation: null,
     appBadge: null,
+    appStorefront: null,
     hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
@@ -678,6 +642,7 @@ function runnerWithAuthSheet(
     haptics: null,
     deviceDictation: null,
     appBadge: null,
+    appStorefront: null,
     hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
@@ -758,6 +723,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     haptics: null,
     deviceDictation: null,
     appBadge: null,
+    appStorefront: null,
     hostPageView: null,
     deliveredNotifications: null,
     voiceAudio,
@@ -1659,7 +1625,7 @@ describe("MobileRunnerHost", () => {
             const result =
               operation === "hosts"
                 ? await fetchRegisteredHostsViaHttp(
-                    runnerOptions.authnBaseUrl,
+                    MOBILE_RUNNER_HOST_OPTIONS.authnBaseUrl,
                     phone.stored.token,
                   )
                 : await phone.host.listSandboxes(
@@ -4964,7 +4930,10 @@ describe("MobileRunnerHost", () => {
     const connectorReturns = new MobileConnectorReturns(
       CONNECTOR_RETURN_CONFIG,
     );
-    const host = new MobileRunnerHost({ ...runnerOptions, connectorReturns });
+    const host = new MobileRunnerHost({
+      ...MOBILE_RUNNER_HOST_OPTIONS,
+      connectorReturns,
+    });
     const receive = vi.fn();
     const subscription = host.onConnectorReturn(receive);
 
@@ -6037,7 +6006,7 @@ describe("MobileRunnerHost", () => {
         Promise.reject(new Error("the host list is unreachable")),
       );
       const host = new MobileRunnerHost({
-        ...runnerOptions,
+        ...MOBILE_RUNNER_HOST_OPTIONS,
         poolBaseUrl: "wss://pool.example/v1/session",
       });
       const refreshes = vi.spyOn(host, "refreshHostFleet");
@@ -6074,7 +6043,7 @@ describe("MobileRunnerHost", () => {
       ];
       vi.stubGlobal("fetch", async () => Response.json({ hosts }));
       const host = new MobileRunnerHost({
-        ...runnerOptions,
+        ...MOBILE_RUNNER_HOST_OPTIONS,
         poolBaseUrl: "wss://pool.example/v1/session",
       });
       await signInAndRefresh(host);

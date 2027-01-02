@@ -165,23 +165,56 @@ describe("botStateWord, the hover card's word", () => {
 describe("the words a Tasks-list slot keeps", () => {
   it("says a working bot's workers, a needs-you ask and a bare Failed", () => {
     expect(
-      botStateParts({ kind: "working", agents: 2 }, BOT_ROW, NEVER_SEEN, NOW),
+      botStateParts(
+        { kind: "working", agents: 2 },
+        BOT_ROW,
+        { readState: NEVER_SEEN, offer: "link" },
+        NOW,
+      ),
     ).toEqual({ word: "Working", detail: "2 workers" });
     expect(
-      botStateParts({ kind: "working", agents: 0 }, BOT_ROW, NEVER_SEEN, NOW),
+      botStateParts(
+        { kind: "working", agents: 0 },
+        BOT_ROW,
+        { readState: NEVER_SEEN, offer: "link" },
+        NOW,
+      ),
     ).toEqual({ word: "Working", detail: null });
     expect(
       botStateParts(
         { kind: "needs-you", reason: "approval" },
         BOT_ROW,
-        NEVER_SEEN,
+        { readState: NEVER_SEEN, offer: "link" },
         NOW,
       ),
-    ).toEqual({ word: "Needs you", detail: needsYouAsk("approval") });
-    expect(botStateParts({ kind: "failed" }, BOT_ROW, NEVER_SEEN, NOW)).toEqual(
-      { word: "Failed", detail: null },
-    );
+    ).toEqual({ word: "Needs you", detail: needsYouAsk("approval", "link") });
+    expect(
+      botStateParts(
+        { kind: "failed" },
+        BOT_ROW,
+        { readState: NEVER_SEEN, offer: "link" },
+        NOW,
+      ),
+    ).toEqual({ word: "Failed", detail: null });
     expect(agentCountWords(1)).toBe("1 worker");
+  });
+});
+
+describe("a wait over credits", () => {
+  it.each([
+    { offer: "link" as const, ask: "add credits" },
+    { offer: "words" as const, ask: "out of credits" },
+    { offer: "nothing" as const, ask: "out of credits" },
+  ])("asks '$ask' for $offer", ({ offer, ask }) => {
+    expect(needsYouAsk("credits", offer)).toBe(ask);
+    expect(
+      botStateParts(
+        { kind: "needs-you", reason: "credits" },
+        BOT_ROW,
+        { readState: NEVER_SEEN, offer },
+        NOW,
+      ),
+    ).toEqual({ word: "Needs you", detail: ask });
   });
 });
 

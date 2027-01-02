@@ -4,7 +4,7 @@ import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/ho
 import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import type { SystemResumeEvent } from "@traycer-clients/shared/platform/runner-host";
 import { WebRunnerHost } from "../src/web-runner-host";
-import { WEB_RUNNER_HOST_OPTIONS } from "./web-runner-host-options";
+import { signInAs, WEB_RUNNER_HOST_OPTIONS } from "./web-runner-host-options";
 import { installWebLocks } from "@traycer-clients/shared/auth/web-session/__tests__/web-page";
 
 function runner(): WebRunnerHost {
@@ -36,17 +36,6 @@ function offlineRow(hostId: string): HostListItem {
     },
     updatePolicy: "manual",
   };
-}
-
-function signInAs(
-  host: WebRunnerHost,
-  token: string,
-  userId: string,
-): Promise<unknown> {
-  return host.tokenStore.signIn(
-    { token, refreshToken: `${token}-refresh` },
-    { id: userId, email: `${userId}@example.com`, name: userId },
-  );
 }
 
 /** What the start page's notice reads of the computer list. */

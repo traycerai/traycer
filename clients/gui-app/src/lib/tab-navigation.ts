@@ -102,6 +102,17 @@ import {
 import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
+import {
+  askAddressedPage,
+  retireAskedAccount,
+  standingAsk,
+} from "@/stores/settings/settings-scope-store";
+import {
+  ACCOUNT_PARAM,
+  addressAccount,
+  addressedPage,
+  addressedPath,
+} from "@/lib/settings/account-address";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -156,6 +167,8 @@ export interface TabNavigationLocation {
   readonly pathname: string;
   readonly state: unknown;
   readonly search: Readonly<Record<string, unknown>> | undefined;
+  /** Without its `#`. Only a page's address that asks for a row reads it. */
+  readonly hash?: string;
 }
 
 export type TabNavigationOptions = Pick<
@@ -2061,11 +2074,13 @@ export class TabNavigationController {
    * want opposite things from the same pathname.
    */
   private resolveExternalLocation(
-    location: TabNavigationLocation,
+    arrival: TabNavigationLocation,
     preserveStartupFocus: boolean,
     historyStep: boolean,
     navigate: NavigateFn,
   ): void {
+    if (historyStep) retireAskedAccount();
+    const location = this.takeAskedAccount(arrival, navigate);
     if (location.pathname === "/draft/new") {
       this.resolveDraftEntry(location, navigate);
       return;
@@ -2100,6 +2115,53 @@ export class TabNavigationController {
   }
 
   /**
+   * Takes the account out of an address that can name one, and the row or tab
+   * its `#` part names, and asks the page for them, so a reload, a step back or
+   * a remembered tab does not ask again over a pick the person has made since.
+   * Returns the location without them. A value that names no account leaves the
+   * address too and asks for nothing. Any other `#` part stays.
+   */
+  private takeAskedAccount(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): TabNavigationLocation {
+    const { pathname, state } = location;
+    const page = addressedPage(pathname);
+    if (page === null) return location;
+    const asked = location.search ?? {};
+    const part = location.hash === page.part ? page.part : null;
+    if (!(ACCOUNT_PARAM in asked) && part === null) return location;
+    const { [ACCOUNT_PARAM]: value, ...search } = asked;
+    askAddressedPage(page.section, addressAccount(value), part);
+    const hash = part === null ? (location.hash ?? "") : "";
+    this.rewriteEntry(navigate, {
+      to: addressedPath(page.section),
+      search,
+      hash,
+      state: isRecord(state) ? state : {},
+    });
+    return { ...location, search, hash };
+  }
+
+  /**
+   * Puts what the open page is still asked for back into the address. The
+   * website signs in on another page, which comes back to the address alone.
+   */
+  returnAskedAccount(navigate: NavigateFn): void {
+    const ask = standingAsk();
+    if (ask === null) return;
+    const { section, payer, part } = ask;
+    const account = payer?.type === "TEAM" ? payer.teamId : "personal";
+    const search: Readonly<Record<string, unknown>> =
+      payer === null ? {} : { [ACCOUNT_PARAM]: account };
+    this.rewriteEntry(navigate, {
+      to: addressedPath(section),
+      search,
+      hash: part ?? "",
+    });
+  }
+
+  /**
    * {@link applyRetiredSectionHint} for the retired Layout page, whose hint is
    * taken out of the entry as it is applied.
    */
@@ -2120,22 +2182,27 @@ export class TabNavigationController {
 
   /**
    * Rewrites the current entry without its Layout hint: a browser keeps an
-   * entry's state across a reload, which would follow the link again. The visit
-   * is still the one being resolved, with whatever focus a launch asked it to
-   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   * entry's state across a reload, which would follow the link again.
    */
   private dropLayoutHint(
     { retiredLayout: _taken, ...state }: Readonly<Record<string, unknown>>,
     navigate: NavigateFn,
   ): void {
+    this.rewriteEntry(navigate, { to: "/settings/appearance", state });
+  }
+
+  /**
+   * Rewrites the current entry without what was just taken from it. The visit
+   * is still the one being resolved, with whatever focus a launch asked it to
+   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   */
+  private rewriteEntry(
+    navigate: NavigateFn,
+    entry: Pick<NavigateOptions, "to" | "search" | "hash" | "state">,
+  ): void {
     this.rewritingEntry = true;
     try {
-      void navigate({
-        to: "/settings/appearance",
-        state,
-        replace: true,
-        ignoreBlocker: true,
-      });
+      void navigate({ ...entry, replace: true, ignoreBlocker: true });
     } finally {
       this.rewritingEntry = false;
     }

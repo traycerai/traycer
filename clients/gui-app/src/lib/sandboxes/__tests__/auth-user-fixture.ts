@@ -73,6 +73,13 @@ export function teamSubscription(
   };
 }
 
+/** A team with a balance and rightly no `teamCreditLeft` entry, so Billing shows the balance. */
+export function awaitingSeatPayment<Team extends object>(
+  team: Team,
+): Team & { readonly seatAwaitingPayment: true } {
+  return { ...team, seatAwaitingPayment: true };
+}
+
 export function userWith(
   personal: TraycerUserSubscription,
   teams: TraycerTeamSubscription[],

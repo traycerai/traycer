@@ -352,7 +352,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
     });
     renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
-    const cause = `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null)}`;
+    const cause = `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null, "link")}`;
     expect(overlayParagraph(overlay, 0).textContent).toBe(cause);
     expect(overlay.textContent).toBe(cause);
     expect(overlay.querySelectorAll("p")).toHaveLength(1);

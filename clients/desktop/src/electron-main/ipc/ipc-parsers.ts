@@ -37,6 +37,8 @@ import type {
   StoredCredentialsIdentity,
 } from "../../ipc-contracts/auth-types";
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
+import type { UserEmailChange } from "@traycer-clients/shared/auth/update-user-email";
 
 export {
   parseJsonRecord,
@@ -133,6 +135,31 @@ export function parseMintHostCredentialRequest(
     hostLabel: typeof record.hostLabel === "string" ? record.hostLabel : null,
     platform: typeof record.platform === "string" ? record.platform : null,
   };
+}
+
+/** Never says what it refused: the address must not reach a log. */
+export function parseStepUpPurpose(value: unknown): StepUpPurpose {
+  if (value !== null && typeof value === "object" && "kind" in value) {
+    if (value.kind === "session-sign-out") return { kind: "session-sign-out" };
+    if (
+      value.kind === "email-change" &&
+      "email" in value &&
+      typeof value.email === "string"
+    ) {
+      return { kind: "email-change", email: value.email };
+    }
+  }
+  throw new Error("requestStepUpChallenge requires a known purpose");
+}
+
+export function parseUserEmailChange(value: unknown): UserEmailChange {
+  if (value === null || typeof value !== "object") {
+    throw new Error("updateUserEmail requires a change object");
+  }
+  const record = value as Record<string, unknown>;
+  assertString(record.email, "updateUserEmail.email");
+  assertString(record.code, "updateUserEmail.code");
+  return { email: record.email, code: record.code };
 }
 
 /**

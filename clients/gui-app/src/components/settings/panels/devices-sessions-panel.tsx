@@ -16,10 +16,17 @@ import {
   TabletSmartphone,
   Terminal,
 } from "lucide-react";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import {
+  alsoSignsOut,
+  presentText,
+  sessionNames,
+} from "@/components/settings/panels/session-computers";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   type RevokedUserSession,
@@ -27,6 +34,7 @@ import {
   useAuthRevokeUserSession,
 } from "@/hooks/auth/use-revoke-user-session-mutation";
 import { useAuthRevokeAllSessions } from "@/hooks/auth/use-revoke-all-sessions-mutation";
+import { useStepUpPrompt } from "@/hooks/auth/use-step-up-prompt";
 import { useAuthFetchUserSessions } from "@/hooks/auth/use-user-sessions-query";
 import {
   isStepUpRequiredError,
@@ -34,13 +42,7 @@ import {
   type StepUpCredential,
 } from "@/lib/auth/step-up-flow";
 import { StepUpChallengeDialog } from "@/components/auth/step-up-challenge-dialog";
-import {
-  actionErrorFromStepUpError,
-  StepUpCanceledError,
-  StepUpSignInAgainError,
-  type StepUpPromptPurpose,
-  type StepUpPromptRequest,
-} from "@/lib/auth/step-up-prompt";
+import { actionErrorFromStepUpError } from "@/lib/auth/step-up-prompt";
 import { dashboardUrl } from "@/lib/auth/platform-base-url";
 import { useHostBinding } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -49,15 +51,50 @@ import {
   warnSandboxesStillRunning,
 } from "@/lib/sandboxes/stop-session-sandboxes";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { savedEmailOrNull, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  accountUserId,
+  savedEmailOrNull,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 
 interface SessionMutation {
   readonly isPending: boolean;
   readonly mutateAsync: (
     input: RevokeUserSessionInput,
   ) => Promise<RevokedUserSession>;
+}
+
+interface SessionSignOut {
+  readonly familyId: string;
+  readonly mutation: SessionMutation;
+}
+
+/**
+ * The sign-out a confirm is open for, its session as the newest list has it.
+ * It ends with that session: a later list must not ask again.
+ */
+function useSignOutConfirm(
+  sessions: readonly UserSessionListItem[] | null,
+): readonly [
+  {
+    readonly session: UserSessionListItem;
+    readonly mutation: SessionMutation;
+  } | null,
+  (signOut: SessionSignOut | null) => void,
+] {
+  const [signOut, setSignOut] = useState<SessionSignOut | null>(null);
+  const session = sessions?.find(
+    ({ familyId, revoked }) => familyId === signOut?.familyId && !revoked,
+  );
+  if (signOut === null) return [null, setSignOut];
+  if (session === undefined) {
+    setSignOut(null);
+    return [null, setSignOut];
+  }
+  return [{ session, mutation: signOut.mutation }, setSignOut];
 }
 
 function sessionClientLabel(session: UserSessionListItem): string {
@@ -81,16 +118,19 @@ function sessionClientLabel(session: UserSessionListItem): string {
   }
 }
 
-function presentText(value: string | null): string | null {
-  if (value === null) return null;
-  const trimmed = value.trim();
-  return trimmed.length === 0 ? null : trimmed;
+/** What a computer's row is called when nothing names it. */
+function unnamedSession(session: UserSessionListItem): string | null {
+  if (session.clientKind === "host") return "Unnamed computer";
+  return session.clientKind === "sandbox" ? "Unnamed sandbox" : null;
 }
 
-function sessionDisplayLine(session: UserSessionListItem): string {
+function sessionDisplayLine(
+  session: UserSessionListItem,
+  name: string | null,
+): string {
   const version = presentText(session.appVersion);
   const parts = [
-    presentText(session.displayLabel),
+    name ?? unnamedSession(session),
     presentText(session.platform),
     version === null ? null : `App ${version}`,
     // Coarse place is the strongest "is this me?" signal on the row.
@@ -174,77 +214,48 @@ function sessionIcon(session: UserSessionListItem): ReactNode {
   }
 }
 
+/** One per signed-in person: what one has open or under way ends with them. */
 export function DevicesSessionsPanel() {
+  return <SessionsPanel key={useAuthStore(accountUserId)} />;
+}
+
+function SessionsPanel() {
   const queryClient = useQueryClient();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
-  const hasSavedEmail = useAuthStore(
-    (s) => savedEmailOrNull(s.profile?.email) !== null,
-  );
+  const savedEmail = useAuthStore((s) => savedEmailOrNull(s.profile?.email));
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
   const binding = useHostBinding();
   const query = useAuthFetchUserSessions();
   const revokeAllSessions = useAuthRevokeAllSessions();
   const [actionError, setActionError] = useState<string | null>(null);
-  const [stepUpPrompt, setStepUpPrompt] = useState<StepUpPromptRequest | null>(
-    null,
-  );
+  const prompt = useStepUpPrompt();
   const [activeSessionFamilyId, setActiveSessionFamilyId] = useState<
     string | null
   >(null);
-  const stepUpPromptIdRef = useRef(0);
   const stepUpCredentialRef = useRef<StepUpCredential | null>(null);
+  const listed = query.data?.sessions;
   const sessions = useMemo(
-    () => sortSessions(query.data?.sessions ?? []),
-    [query.data?.sessions],
+    () => (listed === undefined ? null : sortSessions(listed)),
+    [listed],
   );
-  // An unread list may hold one, and the sign-out reads it afresh.
+  const names = useMemo(() => sessionNames(sessions ?? []), [sessions]);
+  // Only a list read just now can rule them out, and the sign-out reads afresh.
   const mayStopSandboxes =
-    query.data === undefined || sessions.some(isSandboxSession);
-  const loading = query.isPending && query.fetchStatus !== "idle";
+    sessions === null || query.isError || sessions.some(isSandboxSession);
+  const [confirming, setConfirming] = useSignOutConfirm(sessions);
+  // `null` is a sign-in the server has not confirmed: nothing was read.
+  const failed = (query.isError || query.data === null) && !query.isFetching;
   const actionBusy =
     activeSessionFamilyId !== null ||
     revokeAllSessions.isPending ||
-    stepUpPrompt !== null;
-
-  const requestStepUpCredential = useCallback(
-    (purpose: StepUpPromptPurpose): Promise<StepUpCredential> => {
-      const id = stepUpPromptIdRef.current + 1;
-      stepUpPromptIdRef.current = id;
-      return new Promise((resolve, reject) => {
-        setStepUpPrompt({ id, purpose, resolve, reject });
-      });
-    },
-    [],
-  );
-
-  const handleStepUpVerified = useCallback(
-    (credential: StepUpCredential) => {
-      if (stepUpPrompt === null) {
-        return;
-      }
-      stepUpPrompt.resolve(credential);
-      setStepUpPrompt(null);
-    },
-    [stepUpPrompt],
-  );
-
-  const handleStepUpCanceled = useCallback(() => {
-    if (stepUpPrompt === null) {
-      return;
-    }
-    stepUpPrompt.reject(new StepUpCanceledError());
-    setStepUpPrompt(null);
-  }, [stepUpPrompt]);
+    prompt.request !== null;
+  const askStepUp = prompt.ask;
 
   // No saved address, so no code: the web Sessions page takes it from here,
   // where the person signs in again and signs the session out.
-  const handleSignInAgain = useCallback(() => {
-    if (stepUpPrompt === null) {
-      return;
-    }
-    stepUpPrompt.reject(new StepUpSignInAgainError());
-    setStepUpPrompt(null);
+  const handleSignInAgain = (): void => {
+    prompt.leaveForWebsite();
     const sessionsUrl = dashboardUrl(runnerHost.signInUrl, "/_/sessions");
     // The browser didn't open: the address still gets the person there.
     openLink(sessionsUrl, "account", null).catch(() => {
@@ -252,7 +263,7 @@ export function DevicesSessionsPanel() {
         `Open ${sessionsUrl} in your browser to finish signing out.`,
       );
     });
-  }, [openLink, runnerHost.signInUrl, stepUpPrompt]);
+  };
 
   const handleRevokeSession = useCallback(
     async (
@@ -273,7 +284,7 @@ export function DevicesSessionsPanel() {
           setCredential: (credential) => {
             stepUpCredentialRef.current = credential;
           },
-          requestCredential: () => requestStepUpCredential("session-revoke"),
+          requestCredential: () => askStepUp({ kind: "session-revoke" }),
           action: (useStepUpCredential) =>
             mutation.mutateAsync({
               familyId: session.familyId,
@@ -293,7 +304,20 @@ export function DevicesSessionsPanel() {
         setActiveSessionFamilyId(null);
       }
     },
-    [activeSessionFamilyId, binding, queryClient, requestStepUpCredential],
+    [activeSessionFamilyId, binding, queryClient, askStepUp],
+  );
+
+  const handleSignOut = useCallback(
+    async (
+      session: UserSessionListItem,
+      mutation: SessionMutation,
+    ): Promise<void> => {
+      if (alsoSignsOut(session, sessions ?? [], names) === null) {
+        return handleRevokeSession(session, mutation);
+      }
+      setConfirming({ familyId: session.familyId, mutation });
+    },
+    [handleRevokeSession, names, sessions, setConfirming],
   );
 
   const handleRevokeAll = useCallback(async (): Promise<void> => {
@@ -303,7 +327,7 @@ export function DevicesSessionsPanel() {
     setActionError(null);
     const revocation = binding.auth.prepareSessionRevocation(null);
     const revokeAll = async () => {
-      await requestStepUpCredential("global-revoke");
+      await askStepUp({ kind: "global-revoke" });
       return revokeAllSessions.mutateAsync(revocation.isCurrent);
     };
     try {
@@ -322,7 +346,7 @@ export function DevicesSessionsPanel() {
     } catch (error) {
       setActionError(actionErrorFromStepUpError(error));
     }
-  }, [binding, queryClient, requestStepUpCredential, revokeAllSessions]);
+  }, [binding, queryClient, askStepUp, revokeAllSessions]);
 
   return (
     <>
@@ -332,7 +356,21 @@ export function DevicesSessionsPanel() {
       >
         <div className="flex flex-col">
           <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-ui font-medium">Signed-in sessions</h2>
+            <div className="flex min-w-0 flex-col gap-1">
+              <h2 className="text-ui font-medium">Signed-in sessions</h2>
+              <p className="text-ui-sm text-muted-foreground">
+                To rename or remove a computer, open{" "}
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline"
+                  onClick={() => navigateToSettingsSection("host")}
+                >
+                  Hosts
+                </Button>
+                .
+              </p>
+            </div>
             <Button
               type="button"
               variant="outline"
@@ -354,22 +392,44 @@ export function DevicesSessionsPanel() {
 
           <DevicesSessionsBody
             signedIn={signedIn}
-            loading={loading}
-            isError={query.isError}
+            failed={failed}
+            onRetry={() => void query.refetch()}
             sessions={sessions}
+            names={names}
             actionBusy={actionBusy}
             activeSessionFamilyId={activeSessionFamilyId}
             actionError={actionError}
-            onRevokeSession={handleRevokeSession}
+            onRevokeSession={handleSignOut}
           />
         </div>
       </SettingsPanelShell>
+      {confirming === null ? null : (
+        <ConfirmDestructiveDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setConfirming(null);
+          }}
+          title="Sign out this session?"
+          description={
+            alsoSignsOut(confirming.session, sessions ?? [], names) ??
+            "Nothing else signs out with it."
+          }
+          cascadeSummary={null}
+          actionLabel="Sign out"
+          isPending={false}
+          blockedReason={null}
+          onConfirm={() => {
+            setConfirming(null);
+            void handleRevokeSession(confirming.session, confirming.mutation);
+          }}
+        />
+      )}
       <StepUpChallengeDialog
-        request={stepUpPrompt}
-        hasSavedEmail={hasSavedEmail}
+        request={prompt.request}
+        savedEmail={savedEmail}
         mayStopSandboxes={mayStopSandboxes}
-        onVerified={handleStepUpVerified}
-        onCancel={handleStepUpCanceled}
+        onVerified={prompt.verified}
+        onCancel={prompt.cancel}
         onSignInAgain={handleSignInAgain}
       />
     </>
@@ -378,9 +438,11 @@ export function DevicesSessionsPanel() {
 
 function DevicesSessionsBody(props: {
   readonly signedIn: boolean;
-  readonly loading: boolean;
-  readonly isError: boolean;
-  readonly sessions: readonly UserSessionListItem[];
+  readonly failed: boolean;
+  readonly onRetry: () => void;
+  /** The last list read, which a failed refresh keeps; `null` with none. */
+  readonly sessions: readonly UserSessionListItem[] | null;
+  readonly names: ReadonlyMap<string, string>;
   readonly actionBusy: boolean;
   readonly activeSessionFamilyId: string | null;
   readonly actionError: string | null;
@@ -396,17 +458,6 @@ function DevicesSessionsBody(props: {
       </div>
     );
   }
-  if (props.loading) {
-    return <DevicesSessionsSkeleton />;
-  }
-  if (props.isError) {
-    return (
-      <div className="flex items-start gap-3 px-5 py-6 text-ui-sm text-destructive">
-        <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-        <span>Couldn&apos;t load your sessions. Retrying...</span>
-      </div>
-    );
-  }
   return (
     <div className="flex flex-col">
       {props.actionError === null ? null : (
@@ -418,24 +469,55 @@ function DevicesSessionsBody(props: {
           <span>{props.actionError}</span>
         </div>
       )}
-      {props.sessions.length === 0 ? (
-        <div className="px-5 py-6 text-ui-sm text-muted-foreground">
-          No signed-in sessions found.
-        </div>
+      {props.sessions === null ? (
+        <SessionsUnread failed={props.failed} onRetry={props.onRetry} />
       ) : (
-        <ul className="divide-y divide-border/60">
-          {props.sessions.map((session) => (
-            <SessionRow
-              key={session.familyId}
-              session={session}
-              actionBusy={props.actionBusy}
-              activeSessionFamilyId={props.activeSessionFamilyId}
-              onRevokeSession={props.onRevokeSession}
-            />
-          ))}
-        </ul>
+        <>
+          {props.failed ? (
+            <div className="border-b border-border/60 px-5 py-3">
+              <TeamReadFailed
+                message="Couldn't refresh your sessions."
+                onRetry={props.onRetry}
+              />
+            </div>
+          ) : null}
+          {props.sessions.length === 0 ? (
+            <div className="px-5 py-6 text-ui-sm text-muted-foreground">
+              No signed-in sessions found.
+            </div>
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {props.sessions.map((session) => (
+                <SessionRow
+                  key={session.familyId}
+                  session={session}
+                  name={props.names.get(session.familyId) ?? null}
+                  actionBusy={props.actionBusy}
+                  activeSessionFamilyId={props.activeSessionFamilyId}
+                  onRevokeSession={props.onRevokeSession}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
+  );
+}
+
+function SessionsUnread(props: {
+  readonly failed: boolean;
+  readonly onRetry: () => void;
+}) {
+  return props.failed ? (
+    <div className="px-5 py-6">
+      <TeamReadFailed
+        message="Couldn't read your sessions."
+        onRetry={props.onRetry}
+      />
+    </div>
+  ) : (
+    <DevicesSessionsSkeleton />
   );
 }
 
@@ -451,6 +533,7 @@ function DevicesSessionsSkeleton() {
 
 function SessionRow(props: {
   readonly session: UserSessionListItem;
+  readonly name: string | null;
   readonly actionBusy: boolean;
   readonly activeSessionFamilyId: string | null;
   readonly onRevokeSession: (
@@ -483,7 +566,7 @@ function SessionRow(props: {
             {session.revoked ? <Badge variant="muted">Signed out</Badge> : null}
           </div>
           <p className="wrap-anywhere text-ui-sm text-muted-foreground">
-            {sessionDisplayLine(session)}
+            {sessionDisplayLine(session, props.name)}
           </p>
           <p className="min-w-0 wrap-anywhere text-ui-xs text-muted-foreground">
             <Clock className="mr-1.5 inline size-3.5 align-text-bottom" />
@@ -497,7 +580,11 @@ function SessionRow(props: {
         size="sm"
         className="max-w-full"
         disabled={disabled}
-        onClick={() => void props.onRevokeSession(session, mutation)}
+        // Not `disabled`, which would take the focus off the row.
+        aria-disabled={pending ? true : undefined}
+        onClick={() => {
+          if (!pending) void props.onRevokeSession(session, mutation);
+        }}
       >
         <LogOut className="size-3.5" />
         Sign out

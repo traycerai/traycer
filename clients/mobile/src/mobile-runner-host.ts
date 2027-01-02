@@ -78,6 +78,10 @@ import { approveVisibleScreen } from "@traycer-clients/shared/crash-reports/page
 import { RotationCodeStore } from "./rotation-code";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import {
+  MobileAppStorefront,
+  type AppStorefrontPluginSlice,
+} from "./app-storefront";
+import {
   MobileDeliveredNotifications,
   type DeliveredNotificationsPlatform,
   type DeliveredNotificationsPluginSlice,
@@ -215,6 +219,11 @@ export interface MobileRunnerHostOptions {
    */
   readonly appBadge: { readonly plugin: AppBadgePluginSlice | null } | null;
   /**
+   * The App Store country of the person's account (see `app-storefront.ts`),
+   * or `null` where the app has no native part that reads it.
+   */
+  readonly appStorefront: AppStorefrontPluginSlice | null;
+  /**
    * Opens a host's loopback page in the phone's own web view
    * (`host-page-view.ts`), or `null` where there is no native shell
    * (tests).
@@ -268,6 +277,7 @@ export class MobileRunnerHost extends InPageRunnerHost implements IRunnerHost {
    */
   readonly pushPermission: IPushPermissionHost | null;
   readonly appIconBadge: MobileAppIconBadge | null;
+  readonly appStorefront: MobileAppStorefront | null;
   readonly deliveredNotifications: MobileDeliveredNotifications | null;
   readonly systemBack: ISystemBackHost | null;
   readonly statusBarTap: IStatusBarTapHost | null;
@@ -386,6 +396,10 @@ export class MobileRunnerHost extends InPageRunnerHost implements IRunnerHost {
             tokenStore,
             systemResume,
           );
+    this.appStorefront =
+      options.appStorefront === null
+        ? null
+        : new MobileAppStorefront(options.appStorefront, systemResume);
     this.deliveredNotifications =
       options.deliveredNotifications === null
         ? null

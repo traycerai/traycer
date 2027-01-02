@@ -1,6 +1,7 @@
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { useConfigurationSource } from "./configuration-source";
+import { useListedTeam } from "./use-listed-team";
 
 /**
  * The picker and its pages name the same account-scoped configuration: a
@@ -16,6 +17,42 @@ export function usePickedTeamLabel(environmentId: string): string | null {
   );
   if (entry === undefined) return null;
   return entry.ownerKind === "user" ? "Personal" : entry.label;
+}
+
+/** In place of a picked team's name, where that can't be read. */
+export const TEAM_UNAVAILABLE = "Unavailable";
+
+/** A picked team as the picker names it. */
+type PickedTeamLabel =
+  | { readonly kind: "named"; readonly name: string }
+  | { readonly kind: "loading" }
+  /** The list answered without the team, or could not be read. */
+  | { readonly kind: "unavailable" };
+
+/**
+ * What the picker says for a team pick, `null` for none. Billing, Usage and the
+ * Environments page keep a pick whose team is gone, and the picker says so; the
+ * other Environment pages move it to Personal.
+ */
+export function usePickedTeam(
+  environmentId: string | null,
+): PickedTeamLabel | null {
+  const team = useListedTeam(
+    environmentId === null ? null : { teamId: null, environmentId },
+    null,
+  );
+  switch (team?.state) {
+    case undefined:
+      return null;
+    case "listed":
+      return { kind: "named", name: team.row.label };
+    case "loading":
+    case "off":
+      return { kind: "loading" };
+    case "missing":
+    case "failed":
+      return { kind: "unavailable" };
+  }
 }
 
 /**

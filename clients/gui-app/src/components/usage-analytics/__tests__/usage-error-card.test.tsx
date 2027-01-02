@@ -130,7 +130,7 @@ describe("UsageErrorCard", () => {
     // connectivity for a local-database failure.
     expect(screen.getByText("Couldn't load usage data.")).not.toBeNull();
     expect(screen.queryByText(/Traycer Cloud/)).toBeNull();
-    // The specific cause still reaches the reader through the message line.
-    expect(screen.getByText("sqlite: database is locked")).not.toBeNull();
+    // The error's own message is written for a log.
+    expect(screen.queryByText("sqlite: database is locked")).toBeNull();
   });
 });

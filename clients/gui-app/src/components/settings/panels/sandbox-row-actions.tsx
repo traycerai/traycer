@@ -71,7 +71,11 @@ import {
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
@@ -134,6 +138,7 @@ interface SandboxRowActionsProps {
   readonly credits: SandboxPageConfiguration | null;
   readonly payerLost: boolean;
   readonly unreachable: boolean;
+  /** The person may buy the credits it uses. Whether this app leads to buying them is `useBuyingOffer`. */
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
   /** The list's last read failed, so the row may have changed since. */
@@ -305,6 +310,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
   const { summary, configuration, credits, facts, children } = props;
   const menu = useSandboxRowMenu();
   const rowOperation = useSandboxRowOperation(summary);
+  const offer = useBuyingOffer();
   return (
     <SandboxFailedRow
       summary={summary}
@@ -338,7 +344,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
             {children({
               outcome: failedRowOutcome(
                 row,
-                operationOutcome(operation, props),
+                operationOutcome(operation, props, offer),
               ),
               menu: (
                 <SandboxRowMenu
@@ -393,6 +399,7 @@ function failedRowOutcome(
 function operationOutcome(
   operation: SandboxRowOperation | null,
   payer: Pick<SandboxRowActionsProps, "credits" | "frozenOffersAddCredits">,
+  offer: BuyingOffer,
 ): SandboxRowOutcome | null {
   switch (operation?.kind) {
     case "failed":
@@ -404,6 +411,7 @@ function operationOutcome(
           operation.error,
           payer.credits,
           payer.frozenOffersAddCredits,
+          offer,
         ),
       };
     case "skipped":
@@ -481,9 +489,15 @@ function AutomationsLifecycleRowActions(
 function settingsRowActions(
   props: SandboxRowActionsProps,
   settingsRetry: SettingsRetryAction | null,
+  leadsToCredits: boolean,
 ): SandboxRowActionSet {
   const { summary } = props;
-  const matrix = sandboxRowActions(props);
+  const matrix = sandboxRowActions({
+    summary,
+    unreachable: props.unreachable,
+    frozenOffersAddCredits: leadsToCredits,
+    settingsFailed: props.settingsFailed,
+  });
   if (sandboxPayerChangeDue(summary, props.payerLost)) {
     return {
       primary: "change-payer",
@@ -687,7 +701,7 @@ function lifecycleMenuGroups(input: {
   readonly wait: RowCapacityWait;
   readonly actions: SandboxRowActionSet;
   readonly shown: SandboxRowOperation | null;
-  readonly frozenOffersAddCredits: boolean;
+  readonly leadsToCredits: boolean;
   readonly creditsPressedFor: ReadonlySet<number>;
   readonly summary: SandboxSummary;
   readonly now: number;
@@ -700,7 +714,7 @@ function lifecycleMenuGroups(input: {
   return sandboxRowMenu({
     actions: input.actions,
     failedVerb: failedVerbOf(shown),
-    addCredits: input.frozenOffersAddCredits
+    addCredits: input.leadsToCredits
       ? addCreditsPlace(shown, input.creditsPressedFor)
       : null,
     giveAnother:
@@ -730,7 +744,7 @@ function SandboxLifecycleRowActions(
   const wait = useRowCapacityWait(summary);
   const patch = useSandboxPatch(summary.id);
   const settings = useSettingsRetry(summary);
-  const openLink = useOpenLink();
+  const openBillingPage = useOpenBillingPage();
   const runnerHost = useRunnerHost();
   const openOnLanding = useOpenSandboxOnLanding();
   const creditsPressedFor = useSandboxesPageStore(
@@ -738,7 +752,9 @@ function SandboxLifecycleRowActions(
   );
   const terminal = props.automationTerminal;
   const registryState = useRegistryState(summary.hostId);
-  const actions = settingsRowActions(props, settings.action);
+  const offer = useBuyingOffer();
+  const leadsToCredits = props.frozenOffersAddCredits && offer === "link";
+  const actions = settingsRowActions(props, settings.action, leadsToCredits);
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   const [dialog, setDialog] = useRowDialog(offered);
@@ -804,7 +820,7 @@ function SandboxLifecycleRowActions(
     wait,
     actions,
     shown,
-    frozenOffersAddCredits: props.frozenOffersAddCredits,
+    leadsToCredits,
     creditsPressedFor,
     summary,
     now: props.now,
@@ -823,12 +839,11 @@ function SandboxLifecycleRowActions(
       "repair-setup": settings.repairSetup,
       "add-credits": () => {
         if (shown?.kind === "failed") noteSandboxCreditsPressed(shown.record);
-        void openLink(
+        openBillingPage(
           sandboxAddCreditsUrl(
             runnerHost.signInUrl,
             props.credits ?? configuration,
           ),
-          "account",
           null,
         );
       },
@@ -857,7 +872,7 @@ function SandboxLifecycleRowActions(
             settings: settings.pending,
             retrying,
           }),
-          settled: operationOutcome(shown, props),
+          settled: operationOutcome(shown, props, offer),
           terminal,
           retryOffered: offered("retry"),
           applyingFailed: settingsFailure && settings.failed,

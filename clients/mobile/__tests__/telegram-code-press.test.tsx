@@ -86,6 +86,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   haptics: null,
   deviceDictation: null,
   appBadge: null,
+  appStorefront: null,
   hostPageView: null,
   deliveredNotifications: null,
   voiceAudio: null,

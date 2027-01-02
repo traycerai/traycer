@@ -36,6 +36,11 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { setMobileApp } from "@/lib/mobile-app";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -278,6 +283,33 @@ describe("<UserMenu />", () => {
     expect(screen.getByTestId("user-menu-sign-out")).toBeTruthy();
     result.cleanupClient();
   });
+
+  it.each(BUYING_CASES)(
+    "shows Manage subscription on $name only outside an installed app",
+    async (buyingCase) => {
+      enterBuyingCase(buyingCase);
+      onTestFinished(leaveBuyingCase);
+      const result = mountMenu(
+        buildHost(),
+        <UserMenu
+          userName="Ada Lovelace"
+          email="ada@example.com"
+          avatarUrl={null}
+          showAppSettings={false}
+          triggerTooltip={null}
+          trigger={null}
+        />,
+      );
+
+      fireEvent.click(await screen.findByTestId("user-menu-trigger"));
+      await screen.findByTestId("user-menu-identity");
+
+      expect(
+        screen.queryByTestId("user-menu-manage-subscription") === null,
+      ).toBe(buyingCase.platform !== null);
+      result.cleanupClient();
+    },
+  );
 
   it("offers Manage subscription outside the installed mobile app", async () => {
     const host = buildHost();

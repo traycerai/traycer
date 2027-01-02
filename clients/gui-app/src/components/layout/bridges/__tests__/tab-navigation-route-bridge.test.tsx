@@ -42,7 +42,7 @@ import {
   parseHistorySearch,
 } from "@/lib/history-search";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
-import { draftPathname } from "@/lib/routes";
+import { draftPathname, epicPathname } from "@/lib/routes";
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
 import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
@@ -78,6 +78,8 @@ interface HistoryObserverInput {
     readonly pathname: string;
     readonly state: unknown;
     readonly search: string;
+    /** With its leading `#`, or empty. */
+    readonly hash: string;
   };
   readonly action: {
     readonly type: "PUSH" | "REPLACE" | "BACK" | "FORWARD" | "GO";
@@ -102,6 +104,8 @@ interface TestRouterLocation {
   readonly pathname: string;
   readonly search: Record<string, unknown>;
   readonly searchStr: string;
+  /** Without its `#`. */
+  readonly hash: string;
   readonly state:
     | TestEntryState
     | Record<string, never>
@@ -170,6 +174,7 @@ const testState = vi.hoisted<TestState>(() => ({
     pathname: "/live",
     search: {},
     searchStr: "",
+    hash: "",
     state: {},
   },
 }));
@@ -225,6 +230,7 @@ vi.mock("@tanstack/react-router", () => ({
             pathname: url.pathname,
             search: testState.parseSearch(url.search),
             searchStr: url.search,
+            hash: url.hash.slice(1),
             state: nextState,
           };
           testState.subscriber?.({
@@ -232,6 +238,7 @@ vi.mock("@tanstack/react-router", () => ({
               pathname: url.pathname,
               state: nextState,
               search: url.search,
+              hash: url.hash,
             },
             action: { type: "REPLACE" },
           });
@@ -267,6 +274,7 @@ beforeEach(() => {
     pathname: "/live",
     search: {},
     searchStr: "",
+    hash: "",
     state: {},
   };
   useTabsStore.setState({
@@ -436,6 +444,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/draft/new",
         search: { [open]: true },
         searchStr: `?${open}=true`,
+        hash: "",
         state: {},
       };
 
@@ -472,6 +481,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/epics/e1",
         state: {},
         search: "?focusedAt=7&tab=b",
+        hash: "",
       },
       action: { type: "PUSH" },
     });
@@ -481,11 +491,90 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       pathname: "/epics/e1",
       state: {},
       search: { focusedAt: 7, tab: "b" },
+      hash: "",
     });
     expect(observed.mock.calls[0][1]).toBe("PUSH");
     // The persisted route keeps the RAW query string, leading `?` included.
     expect(activeRoute).toHaveBeenCalledWith("/epics/e1?focusedAt=7&tab=b");
   });
+
+  it.each(["settings", "task"] as const)(
+    "ends a %s address the same with and without a # part",
+    async (page) => {
+      // The Settings tab is the phone's Settings; a wider window shows the modal.
+      setWindowWidth(PHONE_WIDTH);
+      seedRestoredRoute(null);
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
+      const seeded = {
+        canvas: useEpicCanvasStore.getState(),
+        tabs: useTabsStore.getState(),
+      };
+      const pathname =
+        page === "settings"
+          ? "/settings/usage"
+          : epicPathname({ epicId: "epic-a", tabId });
+      const activeRoute = vi.spyOn(
+        DesktopTabsPersistence,
+        "updateDesktopTabsActiveRoute",
+      );
+
+      const arrive = async (hash: string) => {
+        useEpicCanvasStore.setState(seeded.canvas, true);
+        useTabsStore.setState(seeded.tabs, true);
+        __resetTabNavigationControllerForTesting();
+        testState.routerLocation = {
+          pathname: "/live",
+          search: {},
+          searchStr: "",
+          hash: "",
+          state: {},
+        };
+        render(<TabNavigationRouteBridge />);
+        await Promise.resolve();
+        activeRoute.mockClear();
+        testState.navigate.mockClear();
+
+        act(() => {
+          testState.routerLocation = {
+            pathname,
+            search: {},
+            searchStr: "",
+            hash: hash.slice(1),
+            state: {},
+          };
+          testState.subscriber?.({
+            location: { pathname, state: {}, search: "", hash },
+            action: { type: "PUSH" },
+          });
+        });
+
+        const { items, activeItemId, stripOrder, systemTabs } =
+          useTabsStore.getState();
+        const ended = {
+          layout: { items, activeItemId, stripOrder, systemTabs },
+          activeRoutes: activeRoute.mock.calls.map(([route]) => route),
+          navigated: testState.navigate.mock.calls,
+        };
+        const copy: unknown = JSON.parse(JSON.stringify(ended));
+        cleanup();
+        return { copy, ended };
+      };
+
+      const plain = await arrive("");
+      const hashed = await arrive("#section");
+
+      expect(hashed.copy).toEqual(plain.copy);
+      expect(plain.ended.activeRoutes).toContain(pathname);
+      if (page === "settings") {
+        expect(plain.ended.layout.systemTabs.settings?.lastPath).toBe(pathname);
+        return;
+      }
+      expect(plain.ended.layout.activeItemId).toBe(
+        tabItemId({ kind: "epic", id: tabId }),
+      );
+    },
+  );
 
   it("lets an escape-hatch navigation made before hydration outrank the desktop restored route", () => {
     // The Settings tab is the phone's Settings; a wider window shows the modal.
@@ -506,6 +595,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/settings/host",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
@@ -516,6 +606,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
           // own, and it is why the restore below stands down.
           state: { [STARTUP_NAVIGATION_INTENT_KEY]: true },
           search: "",
+          hash: "",
         },
         action: { type: "PUSH" },
       });
@@ -555,6 +646,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/settings/host",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
@@ -565,6 +657,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
             __traycerStartupMenuSettingsIntent: true,
           },
           search: "",
+          hash: "",
         },
         action: { type: "PUSH" },
       });
@@ -607,11 +700,12 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
         // No marker: nothing about this came from the user.
-        location: { pathname: "/", state: {}, search: "" },
+        location: { pathname: "/", state: {}, search: "", hash: "" },
         action: { type: "REPLACE" },
       });
     });
@@ -806,10 +900,11 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
           pathname: path,
           search: {},
           searchStr: "",
+          hash: "",
           state: {},
         };
         testState.subscriber?.({
-          location: { pathname: path, state: {}, search: "" },
+          location: { pathname: path, state: {}, search: "", hash: "" },
           action: { type: action },
         });
       });
@@ -840,6 +935,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       pathname: bootstrapPath,
       search: {},
       searchStr: "",
+      hash: "",
       state: {},
     };
     const synchronize = vi.spyOn(
@@ -853,7 +949,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     const { rerender } = render(<TabNavigationRouteBridge />);
     act(() => {
       testState.subscriber?.({
-        location: { pathname: bootstrapPath, state: {}, search: "" },
+        location: { pathname: bootstrapPath, state: {}, search: "", hash: "" },
         action: { type: "REPLACE" },
       });
     });
@@ -886,6 +982,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       pathname: "/draft/new",
       search: {},
       searchStr: "",
+      hash: "",
       state: {},
     };
     render(<TabNavigationRouteBridge />);
@@ -894,10 +991,11 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/epics",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
-        location: { pathname: "/epics", state: {}, search: "" },
+        location: { pathname: "/epics", state: {}, search: "", hash: "" },
         action: { type: "PUSH" },
       });
     });
@@ -917,17 +1015,18 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     const { rerender } = render(<TabNavigationRouteBridge />);
     act(() => {
       testState.subscriber?.({
-        location: { pathname: "/", state: {}, search: "" },
+        location: { pathname: "/", state: {}, search: "", hash: "" },
         action: { type: "REPLACE" },
       });
       testState.routerLocation = {
         pathname: "/draft/new",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
-        location: { pathname: "/draft/new", state: {}, search: "" },
+        location: { pathname: "/draft/new", state: {}, search: "", hash: "" },
         action: { type: "REPLACE" },
       });
       testState.hydrated = true;
@@ -939,10 +1038,11 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/epics",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
-        location: { pathname: "/epics", state: {}, search: "" },
+        location: { pathname: "/epics", state: {}, search: "", hash: "" },
         action: { type: "PUSH" },
       });
     });
@@ -964,10 +1064,11 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/draft/new",
         search: {},
         searchStr: "",
+        hash: "",
         state: {},
       };
       testState.subscriber?.({
-        location: { pathname: "/draft/new", state: {}, search: "" },
+        location: { pathname: "/draft/new", state: {}, search: "", hash: "" },
         action: { type: "PUSH" },
       });
       testState.hydrated = true;
@@ -1002,6 +1103,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/settings/host",
         search: {},
         searchStr: "",
+        hash: "",
         state: { [STARTUP_NAVIGATION_INTENT_KEY]: true },
       };
       testState.hydrated = true;
@@ -1021,6 +1123,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         pathname: "/settings/host",
         search: {},
         searchStr: "",
+        hash: "",
         state: {
           [STARTUP_NAVIGATION_INTENT_KEY]: true,
           __traycerStartupMenuSettingsIntent: true,
@@ -1046,6 +1149,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       pathname: "/settings/host",
       search: {},
       searchStr: "",
+      hash: "",
       state: { [STARTUP_NAVIGATION_INTENT_KEY]: true },
     };
 
@@ -1062,6 +1166,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       pathname: "/epics/current-epic/current-tab",
       search: {},
       searchStr: "",
+      hash: "",
       state: {},
     };
     render(<TabNavigationRouteBridge />);
@@ -1087,6 +1192,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       pathname: "/epics",
       search: {},
       searchStr: "",
+      hash: "",
       state: { __TSR_key: "history-start", __TSR_index: 0 },
     };
     render(<TabNavigationRouteBridge />);
@@ -1102,6 +1208,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
           pathname: "/epics",
           state: { __TSR_key: "history-filtered", __TSR_index: 1 },
           search: rawHistorySearch,
+          hash: "",
         },
         action: { type: "PUSH" },
       });
@@ -1118,6 +1225,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
           pathname: "/settings/general",
           state: { __TSR_key: "settings", __TSR_index: 2 },
           search: "",
+          hash: "",
         },
         action: { type: "PUSH" },
       });
@@ -1271,6 +1379,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
       pathname: restoredPath,
       search: {},
       searchStr: "",
+      hash: "",
       state: restoredState,
     };
     const { rerender } = render(<TabNavigationRouteBridge />);
@@ -1285,11 +1394,17 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
       pathname: input.navigation.pathname,
       search: {},
       searchStr: "",
+      hash: "",
       state,
     };
     act(() => {
       testState.subscriber?.({
-        location: { pathname: input.navigation.pathname, state, search: "" },
+        location: {
+          pathname: input.navigation.pathname,
+          state,
+          search: "",
+          hash: "",
+        },
         action: { type: "REPLACE" },
       });
     });
@@ -1484,6 +1599,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
       pathname: "/epics/epic-a/tab-a",
       search: {},
       searchStr: "",
+      hash: "",
       state: actualNavState,
     };
     act(() => {
@@ -1492,6 +1608,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
           pathname: "/epics/epic-a/tab-a",
           state: actualNavState,
           search: "",
+          hash: "",
         },
         action: { type: "PUSH" },
       });
@@ -1752,6 +1869,7 @@ describe("a draft another browser tab ended", () => {
       pathname: draftPathname("here"),
       search: {},
       searchStr: "",
+      hash: "",
       state: {},
     };
     render(<TabNavigationRouteBridge />);

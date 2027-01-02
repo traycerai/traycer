@@ -99,6 +99,7 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
       document.title = count === 0 ? "Traycer" : `(${count}) Traycer`;
     },
   };
+  readonly appStorefront = null;
   readonly deliveredNotifications = null;
   readonly systemBack = null;
   readonly statusBarTap = null;

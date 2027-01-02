@@ -17,6 +17,7 @@ import {
 import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { resetEnvironmentPick } from "./credits-environment-fixture";
 
 type UsageSummaryResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -87,6 +88,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 });
 
 beforeEach(() => {
+  resetEnvironmentPick();
   // The panel is a cloud surface and only mounts for a session holding a
   // cloud verdict; every case here is about the account scope of such one.
   useAuthStore

@@ -5,9 +5,11 @@ import {
   Bell,
   Bot,
   Boxes,
+  CircleUser,
   Cloud,
   Coins,
   FileText,
+  Gift,
   GitBranch,
   HardDrive,
   LayoutGrid,
@@ -68,8 +70,10 @@ export type SettingsSectionId =
   | "shell"
   | "worktrees"
   | "host"
+  | "profile"
   | "devices"
   | "link-phone"
+  | "invite-friend"
   | "delete-account"
   // `app-diagnostics` is this window's own logging and heap; `diagnostics` was
   // the selected host's, now a tab of Hosts. The host one keeps the bare id
@@ -238,6 +242,13 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Activity,
     group: "app",
   },
+  // Leads the group: it says whose account the pages below it belong to.
+  {
+    id: "profile",
+    label: "Profile and sign-in",
+    icon: CircleUser,
+    group: "account",
+  },
   {
     id: "devices",
     label: "Sessions",
@@ -252,23 +263,10 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: QrCode,
     group: "account",
   },
-  // Account, not Host: what this reports is the ACCOUNT's token and cost
-  // spend, with the host as one filter INSIDE the page (defaulting to all of
-  // them). Under the sidebar's host picker it would have put two competing
-  // host scopes on one screen, with the outer one unable to describe the
-  // number the inner one produced. It still reads through a host client -
-  // every RPC does - but that is a transport fact, not a scope one.
   {
-    id: "usage",
-    label: "Usage",
-    icon: LineChart,
-    group: "account",
-  },
-  // Credits belong beside Usage because the person adds and spends them.
-  {
-    id: "credits",
-    label: "Credits",
-    icon: Coins,
+    id: "invite-friend",
+    label: "Invite a friend",
+    icon: Gift,
     group: "account",
   },
   // Retired with notification hooks, the last thing it held
@@ -280,11 +278,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Bell,
     group: "account",
   },
-  // Offered ONLY by the installed mobile app (`MOBILE_APP_ONLY_SECTION_IDS`
-  // below). Last in its group because it is the group's one irreversible
-  // action, and because appending it keeps Account contiguous without moving
-  // a single desktop row: the desktop list does not contain it at all, so no
-  // existing leader digit shifts there.
+  // Retired into Profile and sign-in (`RETIRED_SETTINGS_SECTION_IDS`).
   {
     id: "delete-account",
     label: "Delete account",
@@ -298,6 +292,22 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     id: "environments",
     label: "Environments",
     icon: Cloud,
+    group: "personal",
+  },
+  // The picked configuration's account: a team's, or the person's own.
+  {
+    id: "credits",
+    label: "Billing",
+    icon: Coins,
+    group: "personal",
+  },
+  // The same account's use, beside what pays for it. It reads through a host,
+  // as every RPC does, but that is how it travels and not whose it is: the
+  // computers are a filter inside the page.
+  {
+    id: "usage",
+    label: "Usage",
+    icon: LineChart,
     group: "personal",
   },
   // The configuration's machines, each with its own tabs. The id stays
@@ -465,29 +475,17 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
  * - Application Diagnostics needs desktop bridges for logs and heap capture.
  *   Its route still renders the panel, which can show available groups.
  *   Navigation is fixed per build regardless of live bridge availability.
+ * - Invite a friend earns credits by a payment, and the stores have rules for
+ *   that. The route redirects to General.
  * - Sounds needs the soundtrack, unavailable on the phone. Its route and
  *   remembered section open Alerts.
  */
 const MOBILE_APP_OMITTED_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "keybindings",
   "link-phone",
+  "invite-friend",
   "app-diagnostics",
   "app-notifications",
-]);
-
-/**
- * The mirror image: sections ONLY the installed mobile app offers.
- *
- * - **Delete account — the requirement is the App Store's.** Guideline
- *   5.1.1(v) obliges an app that creates accounts to offer deletion from
- *   inside the app, and this section is how Traycer's iOS build satisfies it.
- *   Desktop and web already offer account management on the web.
- *
- * Keep mobile-only and mobile-omitted sets separate so callers need not
- * interpret one availability flag in opposite directions.
- */
-const MOBILE_APP_ONLY_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
-  "delete-account",
 ]);
 
 /**
@@ -508,8 +506,8 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * and Browser agent access became the Browser tab of Permissions.
  * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
- * A host's Diagnostics is a tab of each host on Hosts, and Layout is a tab of
- * Appearance.
+ * A host's Diagnostics is a tab of each host on Hosts, Layout is a tab of
+ * Appearance, and Delete account is the end of Profile and sign-in.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "machine-setup",
@@ -518,6 +516,7 @@ const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "notifications",
   "diagnostics",
   "layout",
+  "delete-account",
 ]);
 
 /**
@@ -537,6 +536,7 @@ export const RETIRED_SECTION_REPLACEMENTS: Readonly<
   notifications: "alerts",
   diagnostics: "host",
   layout: "appearance",
+  "delete-account": "profile",
 };
 
 type RetiredHostTab = "diagnostics";
@@ -577,10 +577,7 @@ export function retiredMachineSetupState(): HistoryState & {
  *
  * Precomputed rather than filtered per call so each build's list keeps ONE
  * identity for the process's life - consumers memoize on it and compare it by
- * reference. (This used to be `SETTINGS_SECTIONS` itself on every non-mobile
- * build, which gave the same guarantee for free; now that both builds drop
- * something, both need a constant of their own, and the desktop one a second
- * without Sounds.) The `isMobileApp()` and `isWebApp()` reads stay inside the
+ * reference. The `isMobileApp()` and `isWebApp()` reads stay inside the
  * function below: each flag is written by its shell's entry before the first
  * render, which is not necessarily before this module is evaluated.
  */
@@ -590,13 +587,8 @@ const OFFERED_SECTIONS = SETTINGS_SECTIONS.filter(
     (import.meta.env.DEV || !DEV_ONLY_SETTINGS_SECTION_IDS.has(section.id)),
 );
 
-const DESKTOP_SECTIONS: ReadonlyArray<SettingsSection> =
-  OFFERED_SECTIONS.filter(
-    (section) => !MOBILE_APP_ONLY_SECTION_IDS.has(section.id),
-  );
-
-const DESKTOP_SECTIONS_WITHOUT_SOUNDS: ReadonlyArray<SettingsSection> =
-  DESKTOP_SECTIONS.filter((section) => section.id !== "app-notifications");
+const OFFERED_SECTIONS_WITHOUT_SOUNDS: ReadonlyArray<SettingsSection> =
+  OFFERED_SECTIONS.filter((section) => section.id !== "app-notifications");
 
 const MOBILE_APP_SECTIONS: ReadonlyArray<SettingsSection> =
   OFFERED_SECTIONS.filter(
@@ -608,7 +600,7 @@ const MOBILE_APP_SECTIONS: ReadonlyArray<SettingsSection> =
  * reason: every control on it needs a desktop bridge. Its route still renders
  * the panel, which says so in one sentence.
  */
-const WEB_SECTIONS: ReadonlyArray<SettingsSection> = DESKTOP_SECTIONS.filter(
+const WEB_SECTIONS: ReadonlyArray<SettingsSection> = OFFERED_SECTIONS.filter(
   (section) => section.id !== "app-diagnostics",
 );
 
@@ -632,7 +624,7 @@ export function visibleSettingsSections(): ReadonlyArray<SettingsSection> {
   // the desktop bridge it reads is a window global, not a module constant.
   const sounds = soundtrackOffered();
   if (isWebApp()) return sounds ? WEB_SECTIONS : WEB_SECTIONS_WITHOUT_SOUNDS;
-  return sounds ? DESKTOP_SECTIONS : DESKTOP_SECTIONS_WITHOUT_SOUNDS;
+  return sounds ? OFFERED_SECTIONS : OFFERED_SECTIONS_WITHOUT_SOUNDS;
 }
 
 /**

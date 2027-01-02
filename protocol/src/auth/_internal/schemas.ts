@@ -397,6 +397,18 @@ const teamCreditLeftSchema = lazySchema(() =>
 );
 
 /**
+ * On major 2 and up only, like the fields below. The mark is there, and true,
+ * only while the caller's seat on the team is not paid for: such a team has no
+ * `teamCreditLeft` entry because its credit can't be used, not because the
+ * server could not read it.
+ */
+const teamSubscriptionWithSeatStateSchema = lazySchema(() =>
+  traycerTeamSubscriptionSchema.extend({
+    seatAwaitingPayment: z.literal(true).optional().catch(undefined),
+  }),
+);
+
+/**
  * On major 2 and up only, never `authenticatedUserResponseFields`, whose
  * fields land on major 1 too. `.catch(undefined)` keeps a malformed value from
  * failing the whole identity response: the reader loses the campaigns or the
@@ -405,10 +417,14 @@ const teamCreditLeftSchema = lazySchema(() =>
 export const authenticatedUserSchema = lazySchema(() =>
   authenticatedUserBaseSchema.extend({
     ...authenticatedUserResponseFields,
+    teamSubscriptions: z.array(teamSubscriptionWithSeatStateSchema),
     campaignCredits: z.array(campaignCreditSchema).optional().catch(undefined),
     /** Absent when the server does not say, or could not read all of it. */
     creditLeft: creditLeftSchema.optional().catch(undefined),
-    /** One entry per team whose balance the server could read. */
+    /**
+     * One entry per team whose balance the server could read. A team with no
+     * `customerId` has none to read, nor has a seat awaiting payment.
+     */
     teamCreditLeft: z.array(teamCreditLeftSchema).optional().catch(undefined),
   }),
 );

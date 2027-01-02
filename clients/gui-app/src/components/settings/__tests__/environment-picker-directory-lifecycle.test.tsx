@@ -473,3 +473,44 @@ it("refreshes a changed placement when a host-list answer is delivered while ope
     await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
 });
+
+it.each([
+  {
+    list: "could not be read",
+    answer: () => Promise.resolve({ kind: "unavailable" as const }),
+    spinning: false,
+  },
+  {
+    list: "is still loading",
+    answer: () => Promise.withResolvers<{ kind: "unavailable" }>().promise,
+    spinning: true,
+  },
+  {
+    list: "answered without the team",
+    answer: () =>
+      Promise.resolve({
+        kind: "ok" as const,
+        list: { environments: [] },
+      }),
+    spinning: false,
+  },
+])(
+  "names a saved team while the environment list $list",
+  async ({ answer, spinning }) => {
+    const reads = vi
+      .spyOn(runtime.binding.auth, "listEnvironments")
+      .mockImplementation(answer);
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-gone" },
+    });
+    mount();
+
+    await waitFor(() => expect(reads).toHaveBeenCalled());
+    const title = () => screen.getByText("Team").previousElementSibling;
+    await waitFor(() =>
+      expect(title()?.textContent === "Unavailable").toBe(!spinning),
+    );
+    // A spinner draws braille frames.
+    expect(/[\u2800-\u28ff]/.test(title()?.textContent ?? "")).toBe(spinning);
+  },
+);

@@ -13,6 +13,7 @@ import {
   makeCreditsQueryClient,
   useCreditsAuthFixture,
 } from "./credits-auth-fixture";
+import { resetEnvironmentPick } from "./credits-environment-fixture";
 
 import { authQueryKeys } from "@/lib/query-keys";
 import {
@@ -35,6 +36,10 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
+  useRunnerHostOrNull: () => ({
+    signInUrl: "https://traycer.ai/sign-in",
+    appStorefront: null,
+  }),
 }));
 
 import { CreditsSettingsPanel } from "../credits-settings-panel";
@@ -43,6 +48,7 @@ beforeEach(() => {
   creditsAuth.fetchAuthenticatedUser.mockReset();
   creditsAuth.listCreditOffers.mockReset();
   creditsAuth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
+  resetEnvironmentPick();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAuthStore
     .getState()

@@ -57,6 +57,7 @@ describe("task move facts", () => {
     names: INPUTS.names,
     sourceAdmin: false,
     planHandle: null,
+    offer: "link" as const,
     refusals: [],
     move: null,
     failed: false,

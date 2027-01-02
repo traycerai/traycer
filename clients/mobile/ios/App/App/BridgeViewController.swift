@@ -37,6 +37,7 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(VoiceAudioPlugin())
         bridge?.registerPluginInstance(DeviceDictationPlugin())
         bridge?.registerPluginInstance(AppBadgePlugin())
+        bridge?.registerPluginInstance(AppStorefrontPlugin())
         bridge?.registerPluginInstance(HostPageViewPlugin())
         bridge?.registerPluginInstance(PushBindingPlugin())
         bridge?.registerPluginInstance(TextCompositionPlugin())

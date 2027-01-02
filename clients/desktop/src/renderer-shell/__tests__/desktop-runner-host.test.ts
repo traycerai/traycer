@@ -344,6 +344,7 @@ function buildFakeBridge(
     },
     listUserSessions: async () => ({ kind: "network-error" as const }),
     revokeUserSession: async () => ({ kind: "network-error" as const }),
+    updateUserEmail: async () => ({ kind: "network-error" as const }),
     revokeAllSessions: async () => ({ kind: "network-error" as const }),
     claimWhatsNew: async () => ({ kind: "network-error" as const }),
     mintHostCredential: async () => ({ kind: "network-error" as const }),
@@ -1918,6 +1919,10 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     }));
     fake.bridge.listUserSessions = listUserSessions;
     fake.bridge.revokeUserSession = revokeUserSession;
+    const updateUserEmail = vi.fn(async () => ({
+      kind: "network-error" as const,
+    }));
+    fake.bridge.updateUserEmail = updateUserEmail;
     fake.bridge.revokeAllSessions = revokeAllSessions;
     fake.bridge.requestStepUpChallenge = requestStepUpChallenge;
     fake.bridge.verifyStepUpChallenge = verifyStepUpChallenge;
@@ -1938,10 +1943,18 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     await expect(
       host.revokeUserSession("jwt", "family-1", true),
     ).resolves.toEqual({ kind: "network-error" });
+    const change = { email: "ada@example.com", code: "123456" };
+    await expect(host.updateUserEmail("jwt", change, true)).resolves.toEqual({
+      kind: "network-error",
+    });
     await expect(host.revokeAllSessions("jwt")).resolves.toEqual({
       kind: "network-error",
     });
-    await expect(host.requestStepUpChallenge("jwt")).resolves.toEqual({
+    const purpose = {
+      kind: "email-change" as const,
+      email: "ada@example.com",
+    };
+    await expect(host.requestStepUpChallenge("jwt", purpose)).resolves.toEqual({
       kind: "network-error",
     });
     await expect(host.verifyStepUpChallenge("jwt", "123456")).resolves.toEqual({
@@ -1953,8 +1966,9 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     // never forwarded into main.
     expect(listUserSessions).toHaveBeenCalledWith("jwt");
     expect(revokeUserSession).toHaveBeenCalledWith("jwt", "family-1", true);
+    expect(updateUserEmail).toHaveBeenCalledWith("jwt", change, true);
     expect(revokeAllSessions).toHaveBeenCalledWith("jwt");
-    expect(requestStepUpChallenge).toHaveBeenCalledWith("jwt");
+    expect(requestStepUpChallenge).toHaveBeenCalledWith("jwt", purpose);
     expect(verifyStepUpChallenge).toHaveBeenCalledWith("jwt", "123456");
     await expect(host.claimWhatsNew("jwt", "2.0")).resolves.toEqual({
       kind: "network-error",

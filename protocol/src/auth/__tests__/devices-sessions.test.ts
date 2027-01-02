@@ -30,7 +30,7 @@ describe("devices and sessions auth DTO schemas", () => {
     expect(parsed.sessions[0]?.familyId).toBe("family-1");
   });
 
-  it("reads a session with, without and with a null hostId, and no other new key", () => {
+  it("reads a session with, without and with a null hostId and setUpBy, and no other new key", () => {
     const item = {
       familyId: "family-1",
       clientKind: "sandbox",
@@ -52,6 +52,13 @@ describe("devices and sessions auth DTO schemas", () => {
         ...item,
         hostId,
       });
+    }
+    for (const setUpBy of ["family-2", null]) {
+      expect(
+        listUserSessionsResponseSchema.parse({
+          sessions: [{ ...item, setUpBy }],
+        }),
+      ).toEqual({ sessions: [{ ...item, setUpBy }] });
     }
     expect(() =>
       userSessionListItemSchema.parse({ ...item, hostName: "build box" }),

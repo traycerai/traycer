@@ -320,10 +320,11 @@ describe("settings search", () => {
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
       ["Worktrees", "worktrees", "Worktrees"],
+      ["Usage", "usage", "Usage"],
     ] as const) {
       expect(pageScopeFor(query, section, label), query).toBe("Environment");
     }
-    expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
+    expect(pageScopeFor("Billing", "credits", "Billing")).toBe("Environment");
     expect(landingsFor("Worktrees", DESKTOP)).not.toContain(
       "host#host-overview-tab-worktrees",
     );
@@ -364,6 +365,21 @@ describe("settings search", () => {
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
   });
 
+  it.each(["usage", "transactions"])("opens Usage for %s", (query) => {
+    expect(landingFor(query, DESKTOP)).toBe("usage#<top>");
+  });
+
+  it.each(["invite", "referral"])("opens Invite a friend for %s", (query) => {
+    expect(landingFor(query, DESKTOP)).toBe("invite-friend#<top>");
+  });
+
+  it.each(["close account", "delete account"])(
+    "opens Profile and sign-in's Delete account for %s",
+    (query) => {
+      expect(landingFor(query, DESKTOP)).toBe("profile#profile-delete-account");
+    },
+  );
+
   it.each(["funny", "jokes", "bot messages"])(
     "opens Connectors for %s",
     (query) => {
@@ -380,12 +396,15 @@ describe("settings search", () => {
     },
   );
 
-  it("lands Sandboxes' setup and defaults words on their own tabs", () => {
+  it("lands Sandboxes' setup, defaults and network words on their own tabs", () => {
     expect(landingFor("setup script", DESKTOP)).toBe(
       "sandboxes#sandboxes-tab-setup",
     );
     expect(landingFor("sandbox defaults", DESKTOP)).toBe(
       "sandboxes#sandboxes-tab-defaults",
+    );
+    expect(landingFor("network rules", DESKTOP)).toBe(
+      "sandboxes#sandboxes-tab-network",
     );
   });
 

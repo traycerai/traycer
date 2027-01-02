@@ -162,6 +162,7 @@ vi.mock(
   },
 );
 vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({ signInUrl: "https://billing.test" }),
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({

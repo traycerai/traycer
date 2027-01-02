@@ -160,6 +160,7 @@ vi.mock("@/components/settings/move-sheet", () => ({
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
   useInvitedTeamName: () => null,
+  usePickedTeam: () => null,
 }));
 // The Skills entry's count reads the skill store on the person's sign-in,
 // which this suite does not mount.
@@ -734,13 +735,15 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["keybindings", "app"],
   ["layout", "app"],
   ["app-diagnostics", "app"],
+  ["profile", "account"],
   ["devices", "account"],
   ["link-phone", "account"],
-  ["usage", "account"],
-  ["credits", "account"],
+  ["invite-friend", "account"],
   ["notifications", "account"],
   ["delete-account", "account"],
   ["environments", "personal"],
+  ["credits", "personal"],
+  ["usage", "personal"],
   ["host", "personal"],
   ["worktrees", "personal"],
   ["providers", "personal"],
@@ -899,11 +902,11 @@ describe("<SettingsSidebar /> scope groups", () => {
           );
       }
 
-      // Desktop: Delete account is offered by the installed mobile app only.
       // Environments is rendered as the Environment switcher card at the top
       // of the Environment group (`environment-picker-trigger`), not as a
       // `settings-sidebar-item-*` row; Machine setup, Agent definitions,
-      // Browser agent access and Notifications are retired from navigation;
+      // Browser agent access, Notifications and Delete account are retired from
+      // navigation;
       // Members and Message review are team pages. The default pick is Personal.
       const omittedIds = new Set<string>([
         "delete-account",
@@ -1046,6 +1049,8 @@ describe("<SettingsSidebar /> Environment pick", () => {
   });
 
   const PERSONAL_ROWS = [
+    "Billing",
+    "Usage",
     "Hosts",
     "Worktrees",
     "Providers",
@@ -1061,6 +1066,8 @@ describe("<SettingsSidebar /> Environment pick", () => {
   ];
 
   const LOCAL_ROWS = [
+    "Billing",
+    "Usage",
     "Host",
     "Worktrees",
     "Providers",
@@ -1126,9 +1133,9 @@ describe("<SettingsSidebar /> Environment pick", () => {
       await renderRail();
 
       expect(environmentRows()).toEqual([
-        ...PERSONAL_ROWS.slice(0, 6),
+        ...PERSONAL_ROWS.slice(0, 8),
         "Message review",
-        ...PERSONAL_ROWS.slice(6),
+        ...PERSONAL_ROWS.slice(8),
         "Members",
       ]);
       fireEvent.change(screen.getByRole("combobox"), {

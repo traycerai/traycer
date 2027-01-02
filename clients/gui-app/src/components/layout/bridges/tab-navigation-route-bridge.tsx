@@ -5,11 +5,13 @@ import {
   routersWithoutAuthAdmission,
   runWhenRouterSettled,
 } from "@/lib/router-settled";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import { isWebApp } from "@/lib/mobile-app";
 import { readDraftIdFromPath } from "@/lib/routes";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   isOpenLandingDraft,
   subscribeDraftEndedElsewhere,
@@ -40,6 +42,8 @@ export interface TabNavigationHistoryEvent {
     // Persist the raw query like the hydration writer. Rebuilding it from
     // string values alone loses numeric parameters such as `focusedAt`.
     readonly search: string;
+    /** With its leading `#`, or empty. */
+    readonly hash: string;
   };
   readonly action: {
     readonly type: "PUSH" | "REPLACE" | "BACK" | "FORWARD" | "GO";
@@ -122,6 +126,7 @@ export function TabNavigationRouteBridge(): null {
       pathname: router.state.location.pathname,
       state: router.state.location.state,
       search: router.state.location.search,
+      hash: router.state.location.hash,
     }));
     let currentEntryKey = readHistoryEntryKey(router.history.location);
     const observe = (input: TabNavigationHistoryEvent): void => {
@@ -169,6 +174,8 @@ export function TabNavigationRouteBridge(): null {
           // would leave them as JSON-looking strings and double-encode them on
           // reactivation.
           search: router.options.parseSearch(input.location.search),
+          // The router's own form, without the `#`.
+          hash: input.location.hash.slice(1),
         },
         input.action.type,
         router.navigate,
@@ -181,6 +188,8 @@ export function TabNavigationRouteBridge(): null {
       unsubscribe();
       tabNavigationController.setLocationReader(null);
       tabNavigationController.setNavigator(null);
+      if (hostedSignIn() && useAuthStore.getState().status !== "signed-in")
+        tabNavigationController.returnAskedAccount(router.navigate);
     };
   }, [router]);
 

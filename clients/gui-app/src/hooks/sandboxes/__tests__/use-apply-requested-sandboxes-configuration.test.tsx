@@ -360,4 +360,23 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
     ).toEqual(kept);
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
+
+  it("leaves Personal's tab alone when an open fails while an unread team is picked", () => {
+    reads.configurations = [{ kind: "personal" }];
+    reads.complete = true;
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setPick({ kind: "team", environmentId: "env-b" });
+    selectSandboxesTab("personal", "setup");
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    act(() => {
+      requestSandboxesPageConfiguration({ kind: "team", teamId: "team-a" });
+    });
+
+    expect(useSandboxesPageStore.getState().views.get("personal")?.tab).toBe(
+      "setup",
+    );
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
 });

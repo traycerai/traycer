@@ -2,7 +2,11 @@ import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
 import { useReturnToCall } from "@/components/layout/voice/use-return-to-call";
 import { useCallBillingUrl } from "@/hooks/auth/use-platform-billing-url";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
+import { ADD_CREDIT_ON_WEBSITE } from "@/lib/buying/buying-offer";
 import { onceNothingRaised } from "@/lib/sandbox/overlay-owner";
 import {
   callOutcomeLine,
@@ -22,38 +26,46 @@ import {
 export function CallOutcomeNotice(): null {
   const returnToCall = useReturnToCall();
   const billingUrl = useCallBillingUrl();
-  const openLink = useOpenLink();
+  const offer = useBuyingOffer();
+  const openBillingPage = useOpenBillingPage();
 
   const showOutcomeOf = useEffectEvent((sessionToken: number) => {
     const state = useVoiceSessionStore.getState();
-    const line = callOutcomeLine(state);
+    const outcome = callOutcomeLine(state);
     if (
-      line === null ||
+      outcome === null ||
       state.sessionToken !== sessionToken ||
       !ownsLastCall(state)
     ) {
       return null;
     }
+    const needsCredits = callOutcomeNeedsCredits(state);
     const id = toast(
       <button
         type="button"
         data-notification-toast-action=""
-        aria-label={`${line} Return to the conversation.`}
+        aria-label={`${outcome} Return to the conversation.`}
         className="min-w-0 text-left"
         onClick={() => {
           toast.dismiss(id);
           returnToCall();
         }}
       >
-        {line}
+        {outcome}
       </button>,
       {
-        action: callOutcomeNeedsCredits(state)
-          ? {
-              label: "Get credits",
-              onClick: (event) => void openLink(billingUrl, "account", event),
-            }
-          : undefined,
+        // Beside the button, which leads to the conversation and not to buying.
+        description:
+          needsCredits && offer === "words" ? (
+            <span data-toast-words-only="">{ADD_CREDIT_ON_WEBSITE}</span>
+          ) : undefined,
+        action:
+          needsCredits && offer === "link"
+            ? {
+                label: "Get credits",
+                onClick: (event) => openBillingPage(billingUrl, event),
+              }
+            : undefined,
       },
     );
     return id;

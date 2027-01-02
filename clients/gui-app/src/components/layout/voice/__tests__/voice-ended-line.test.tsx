@@ -6,15 +6,25 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { VoiceOutcomeLine } from "../voice-ended-line";
+import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  BUYING_CASES,
+  SAYS_OF_BUYING,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 
+const shell = vi.hoisted((): { appStorefront: IAppStorefrontHost | null } => ({
+  appStorefront: null,
+}));
 vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => null,
+  useRunnerHostOrNull: () => shell,
   useRunnerHost: () => ({
     signInUrl: "https://calls.test/sign-in",
     openMicrophoneSettings: () => Promise.resolve(),
   }),
 }));
-const openLink = vi.hoisted(() => vi.fn());
+const openLink = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 
 const CONFIRM_LINE =
@@ -29,7 +39,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  openLink.mockReset();
+  openLink.mockClear();
+  shell.appStorefront = null;
+  leaveBuyingCase();
 });
 
 function outcomeLine(): string | null {
@@ -108,4 +120,35 @@ describe("the voice outcome lines", () => {
       "refused",
     );
   });
+
+  it.each(BUYING_CASES)(
+    "says on $name only what that place may about a call that needs credits",
+    (buyingCase) => {
+      shell.appStorefront = enterBuyingCase(buyingCase);
+      for (const [outcome, cause] of [
+        [{ endReason: "credits" }, "Call ended: out of credits."],
+        [{ refusal: "credits" }, "Calls need credits."],
+      ] as const) {
+        useVoiceSessionStore.setState(
+          useVoiceSessionStore.getInitialState(),
+          true,
+        );
+        useVoiceSessionStore.setState(outcome);
+        const { container, unmount } = render(<VoiceOutcomeLine />);
+
+        expect(outcomeLine()).toBe(
+          buyingCase.offer === "words"
+            ? `${cause} You can add credit on our website.`
+            : cause,
+        );
+        expect(
+          screen.queryByRole("button", { name: "Get credits" }) === null,
+        ).toBe(buyingCase.offer !== "link");
+        if (buyingCase.offer === "nothing") {
+          expect(container.textContent).not.toMatch(SAYS_OF_BUYING);
+        }
+        unmount();
+      }
+    },
+  );
 });

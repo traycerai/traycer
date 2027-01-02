@@ -4,6 +4,7 @@ import {
   useTaskNeedsYou,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { needsYouAsk } from "@/components/task-bots/task-panel/task-thread-state";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import {
@@ -44,6 +45,7 @@ export function useAgentStatuses(
   const { working } = useEpicAgentActivity(epicId);
   const starts = useEpicAgentRunStarts(epicId);
   const canAnswer = isEditableRole(useEpicPermissionRole());
+  const offer = useBuyingOffer();
   return useMemo(() => {
     const listed = new Set(agentIds);
     const parents = new Map(chats.map((chat) => [chat.id, chat.parentId]));
@@ -78,10 +80,10 @@ export function useAgentStatuses(
       for (const [chatId, reason] of reasons) {
         update(chatId, (current) => ({
           ...current,
-          needsYou: { chatId, ask: needsYouAsk(reason) },
+          needsYou: { chatId, ask: needsYouAsk(reason, offer) },
         }));
       }
     }
     return statuses;
-  }, [agentIds, canAnswer, chats, reasons, starts, working]);
+  }, [agentIds, canAnswer, chats, offer, reasons, starts, working]);
 }

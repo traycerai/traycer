@@ -83,6 +83,11 @@ import {
   isCreditBasedPricing,
 } from "@/lib/auth/traycer-subscription-content";
 import { setMobileApp } from "@/lib/mobile-app";
+import {
+  BUYING_CASES,
+  enterBuyingCase,
+  leaveBuyingCase,
+} from "../../../../../__tests__/buying-cases";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -4771,6 +4776,27 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     expect(activeCards).toHaveLength(1);
     expect(activeCards[0].textContent).toContain("Personal");
   });
+
+  it.each(BUYING_CASES)(
+    "names each account's plan on $name only outside an installed app",
+    (buyingCase) => {
+      enterBuyingCase(buyingCase);
+      onTestFinished(leaveBuyingCase);
+      mocks.configured = [];
+      mocks.authUser = readyAuthUser(
+        authUserFixture({ status: "PRO_V3", withTeam: true }),
+      );
+
+      renderPopover();
+
+      expect(
+        screen.getByRole("button", { name: "Use Personal account" }),
+      ).toBeTruthy();
+      const installed = buyingCase.platform !== null;
+      expect(screen.queryByText("Pro") === null).toBe(installed);
+      expect(screen.queryByText("Ultra") === null).toBe(installed);
+    },
+  );
 
   it("wraps the full long Traycer account label on its real account card", () => {
     mocks.configured = [];

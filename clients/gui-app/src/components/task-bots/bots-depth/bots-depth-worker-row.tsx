@@ -10,6 +10,7 @@ import {
   PanelNeedsYouDot,
   PanelRowTooltip,
 } from "@/components/task-bots/task-panel/task-panel-parts";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { needsYouAsk } from "@/components/task-bots/task-panel/task-thread-state";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
@@ -76,6 +77,7 @@ export function WorkerRowBody(props: {
 }) {
   const { worker, panel, onOpen } = props;
   const stateId = useId();
+  const offer = useBuyingOffer();
   const { state, moving } = useDrawnWorkerState(
     props.epicId,
     worker,
@@ -139,7 +141,9 @@ export function WorkerRowBody(props: {
       <PanelRowTooltip
         describe
         label={
-          panel.needsYou ? `Needs you: ${needsYouAsk(panel.needsYou)}` : null
+          panel.needsYou
+            ? `Needs you: ${needsYouAsk(panel.needsYou, offer)}`
+            : null
         }
       >
         {button}

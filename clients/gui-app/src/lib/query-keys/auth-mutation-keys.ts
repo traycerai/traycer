@@ -22,10 +22,15 @@ export const authMutationKeys = {
   // uses that word for OS-service deregistration).
   deregisterHostFromAccount: (hostId: string) =>
     ["auth", "deregisterHostFromAccount", hostId] as const,
+  removeHostForGood: (hostId: string) =>
+    ["auth", "removeHostForGood", hostId] as const,
   revokeUserSession: (familyId: string) =>
     ["auth", "revokeUserSession", familyId] as const,
   revokeAllSessions: () => ["auth", "revokeAllSessions"] as const,
   claimCreditOffer: () => ["auth", "claimCreditOffer"] as const,
+  openBillingPortal: () => ["auth", "openBillingPortal"] as const,
+  sendEmailCode: () => ["auth", "sendEmailCode"] as const,
+  updateUserEmail: () => ["auth", "updateUserEmail"] as const,
   requestStepUpChallenge: () => ["auth", "requestStepUpChallenge"] as const,
   verifyStepUpChallenge: () => ["auth", "verifyStepUpChallenge"] as const,
 };

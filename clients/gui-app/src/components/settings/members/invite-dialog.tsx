@@ -31,11 +31,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
+import type { BuyingOffer } from "@/lib/buying/buying-offer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 /** The role line, which the Role picker names as its description. */
 const ROLE_LINE_ID = "members-invite-role-line";
+
+type InviteRefusal = Exclude<MembersInviteOutcome, { outcome: "sent" }>;
 
 type InviteDialogPhase =
   | { readonly kind: "form"; readonly email: string; readonly role: TeamRole }
@@ -44,7 +48,7 @@ type InviteDialogPhase =
       readonly email: string;
       readonly role: TeamRole;
     }
-  | { readonly kind: "refused"; readonly message: string };
+  | { readonly kind: "refused"; readonly refusal: InviteRefusal };
 
 function emailLooksValid(value: string): boolean {
   const trimmed = value.trim();
@@ -56,14 +60,9 @@ function emailLooksValid(value: string): boolean {
   );
 }
 
-function refusalMessage(
-  outcome: Extract<
-    MembersInviteOutcome,
-    { outcome: "forbidden" } | { outcome: "seat_limit" } | { outcome: "failed" }
-  >,
-): string {
-  if (outcome.outcome === "seat_limit") return seatLimitRefusal();
-  if (outcome.outcome === "failed") return INVITE_FAILED;
+function refusalMessage(refusal: InviteRefusal, offer: BuyingOffer): string {
+  if (refusal.outcome === "seat_limit") return seatLimitRefusal(offer);
+  if (refusal.outcome === "failed") return INVITE_FAILED;
   return inviteForbiddenRefusal();
 }
 
@@ -99,6 +98,7 @@ export function InviteDialog(props: {
     readonly role: TeamRole;
   }) => Promise<MembersInviteOutcome>;
 }): ReactNode {
+  const offer = useBuyingOffer();
   const [phase, setPhase] = useState<InviteDialogPhase>({
     kind: "form",
     email: "",
@@ -115,10 +115,7 @@ export function InviteDialog(props: {
         setPhase({ kind: "sent", email, role });
         return;
       }
-      setPhase({
-        kind: "refused",
-        message: refusalMessage(outcome),
-      });
+      setPhase({ kind: "refused", refusal: outcome });
     });
   };
 
@@ -187,7 +184,7 @@ export function InviteDialog(props: {
             data-testid="members-invite-refusal"
             role="status"
           >
-            {phase.message}
+            {refusalMessage(phase.refusal, offer)}
           </p>
         ) : null}
         <DialogFooter>

@@ -10,10 +10,12 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import {
   createVerifiedTeamAuthService,
   mountTeamPageWithRealBoundary,
   resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
@@ -582,7 +584,11 @@ describe("one-shot auth mutation inputs", () => {
   it.each([
     {
       status: 200,
-      body: '{"access_token":"synthetic-step-up-token","token_type":"Bearer","expires_in":300}',
+      body: JSON.stringify({
+        access_token: unsignedJwt({ id: TEAM_TEST_VIEWER }),
+        token_type: "Bearer",
+        expires_in: 300,
+      }),
       settles: "successfully" as const,
     },
     {
@@ -599,6 +605,21 @@ describe("one-shot auth mutation inputs", () => {
       await waitFor(() =>
         expect(authServiceHasSignedInProfile(harness.auth)).toBe(true),
       );
+      // The shell verifies a code only for a confirm that was started.
+      const started = installAuthHttpBoundary(
+        [
+          {
+            path: "/api/v3/user/step-up/challenge",
+            status: 200,
+            body: '{"ok":true,"expires_in":600}',
+          },
+        ],
+        secret,
+      );
+      expect(
+        await harness.auth.requestStepUpChallenge({ kind: "session-sign-out" }),
+      ).toMatchObject({ kind: "ok" });
+      started.restore();
       const boundary = installAuthHttpBoundary(
         [{ path: "/api/v3/user/step-up/verify", status, body }],
         secret,

@@ -16,6 +16,7 @@ import type { HttpOptions } from "@capacitor/core";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
 import type { VoiceAnswerRequest } from "@traycer-clients/shared/host-client/voice-sessions";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
+import { MOBILE_RUNNER_HOST_OPTIONS } from "./mobile-runner-host-options";
 
 const nativeMocks = vi.hoisted(() => ({
   httpRequests: new Array<HttpOptions>(),
@@ -187,37 +188,10 @@ function host(options: {
   readonly iapKey?: (() => Promise<string>) | null;
 }): MobileRunnerHost {
   return new MobileRunnerHost({
-    signInUrl: "http://localhost:32352/sign-in",
-    authnBaseUrl: "http://localhost:32350",
-    hostLabel: "test-slot",
-    relayBaseUrl: "ws://localhost:8787/attach",
-    poolBaseUrl: "",
-    webAppBaseUrl: null,
+    ...MOBILE_RUNNER_HOST_OPTIONS,
     serverBaseUrl: options.staging ? STAGING_SERVER : PRODUCTION_SERVER,
     iapKey: options.iapKey === undefined ? readKey : options.iapKey,
     iapAudience: options.staging ? AUDIENCE : "",
-    fleetHostIds: null,
-    pushRegistration: null,
-    openPushSettings: null,
-    returnScheme: null,
-    authSheet: null,
-    linkCodeScanner: null,
-    deviceDescriber: null,
-    linkLoginDeepLinks: null,
-    webhookLinks: null,
-    connectorReturns: null,
-    connectorAppLinks: null,
-    connectorLinks: null,
-    fileSave: null,
-    canCopyImages: true,
-    systemBack: null,
-    statusBarTap: null,
-    haptics: null,
-    deviceDictation: null,
-    appBadge: null,
-    hostPageView: null,
-    deliveredNotifications: null,
-    voiceAudio: null,
   });
 }
 

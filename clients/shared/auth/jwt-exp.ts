@@ -70,16 +70,15 @@ export function readHostTokenOrderClaims(
  * authn verifies the bearer itself.
  */
 export function readAccessTokenFamilyId(token: string): string | null {
-  const segments = token.split(".");
-  if (segments.length < 2) {
-    return null;
-  }
-  const payload = decodeJwtSegment(segments[1]);
-  if (typeof payload !== "object" || payload === null) {
-    return null;
-  }
-  const familyId: unknown = Reflect.get(payload, "familyId");
-  return typeof familyId === "string" && familyId.length > 0 ? familyId : null;
+  return readStringClaim(token, "familyId");
+}
+
+/**
+ * The person `token` acts as (its `id` claim, read without verifying it), or
+ * `null` when it is not a decodable JWT with a non-empty string `id`.
+ */
+export function readAccessTokenUserId(token: string): string | null {
+  return readStringClaim(token, "id");
 }
 
 /** Compare sign-in identity across credential refreshes. */
@@ -130,6 +129,20 @@ function decodeJwtSegment(segment: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** A non-empty string claim of `token`, or `null` for anything else. */
+function readStringClaim(token: string, claim: string): string | null {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return null;
+  }
+  const payload = decodeJwtSegment(segments[1]);
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const read: unknown = Reflect.get(payload, claim);
+  return typeof read === "string" && read.length > 0 ? read : null;
 }
 
 function readNumericClaim(value: unknown, claim: string): number | null {

@@ -2,7 +2,12 @@ import type { ReactNode } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SuspendAnywayAction } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxFailureDetails } from "@/components/hosts/sandbox-failure-details";
+import { CreditRemedy } from "@/components/buying/credit-remedy";
 import { Button } from "@/components/ui/button";
+import {
+  useBuyingOffer,
+  useOpenBillingPage,
+} from "@/hooks/buying/use-buying-offer";
 import type {
   SandboxRowOperation,
   SandboxRowVerb,
@@ -27,7 +32,11 @@ import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/
 import { useBillingUrlOf } from "@/hooks/sandboxes/use-configuration-billing-url";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
-import { useOpenLink } from "@/lib/links/open-link";
+import {
+  creditLine,
+  shownShortfallMc,
+  type BuyingOffer,
+} from "@/lib/buying/buying-offer";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { cn } from "@/lib/utils";
 
@@ -79,6 +88,7 @@ export function sandboxOperationFailureReason(
   error: Error,
   configuration: StageConfiguration | null,
   offersAddCredits: boolean,
+  offer: BuyingOffer,
 ): string | null {
   if (!(error instanceof SandboxOperationError)) return null;
   const { failure } = error;
@@ -90,15 +100,21 @@ export function sandboxOperationFailureReason(
   }
   const creditFailure = shortfallRefusalOf(error);
   if (creditFailure !== null) {
-    return creditFailureLine(configuration, creditFailure, "sentence");
+    const cause = creditFailureLine(
+      configuration,
+      creditFailure,
+      "sentence",
+      offer,
+    );
+    return offersAddCredits ? creditLine(cause, null, offer) : cause;
   }
-  const reason = sandboxFailureReason(failure);
+  const reason = sandboxFailureReason(failure, offer);
   return reason === null
     ? null
     : sandboxFailureMessageFor(
         failure,
         reason,
-        failureReaderOf(configuration, offersAddCredits),
+        failureReaderOf(configuration, offersAddCredits, offer),
       );
 }
 
@@ -106,11 +122,12 @@ function creditFailureLine(
   configuration: StageConfiguration | null,
   failure: Extract<SandboxControlFailure, { kind: "refused" }>,
   context: "sentence" | "clause",
+  offer: BuyingOffer,
 ): string {
   return sandboxCreditShortLine(
     configuration,
     failure.creditSource ?? null,
-    failure.shortfallMc,
+    shownShortfallMc(failure.shortfallMc, offer),
     { waking: true, context },
   );
 }
@@ -118,12 +135,14 @@ function creditFailureLine(
 function failureReaderOf(
   configuration: StageConfiguration | null,
   offersAddCredits: boolean,
+  offer: BuyingOffer,
 ): SandboxFailureReader {
   const team = configuration?.kind === "team" ? configuration : null;
   return {
     buysTeamCredits: offersAddCredits,
     teamName: team?.teamName ?? null,
     paysForOwn: team?.paysForOwn === true,
+    offer,
   };
 }
 
@@ -136,7 +155,8 @@ export function useSandboxOperationFailure(
   // Nothing is offered or said as the person's own until the surface or directory says whose it is.
   const configuration = props.configuration ?? hostConfiguration;
   const billingUrlOf = useBillingUrlOf();
-  const openLink = useOpenLink();
+  const offer = useBuyingOffer();
+  const openBillingPage = useOpenBillingPage();
   const offersAddCredits = useOffersAddCredits(configuration);
   if (operation?.kind !== "failed") return null;
   const shortfall = shortfallRefusalOf(operation.error);
@@ -145,10 +165,9 @@ export function useSandboxOperationFailure(
       ? operationFailureLine(
           operation,
           props.name,
-          configuration,
-          offersAddCredits,
+          failureReaderOf(configuration, offersAddCredits, offer),
         )
-      : `Couldn't ${operation.verb} ${props.name} · ${creditFailureLine(configuration, shortfall, "clause")}`;
+      : `Couldn't ${operation.verb} ${props.name} · ${creditFailureLine(configuration, shortfall, "clause", offer)}`;
   return (
     <div
       role="alert"
@@ -166,16 +185,16 @@ export function useSandboxOperationFailure(
       {creditRefusalOf(operation.error) === null ||
       !offersAddCredits ||
       configuration === null ? null : (
-        <Button
-          type="button"
-          variant="link"
-          size="inline-xs"
-          onClick={() =>
-            void openLink(billingUrlOf(configuration), "account", null)
-          }
-        >
-          {ADD_CREDITS_LINK}
-        </Button>
+        <CreditRemedy>
+          <Button
+            type="button"
+            variant="link"
+            size="inline-xs"
+            onClick={() => openBillingPage(billingUrlOf(configuration), null)}
+          >
+            {ADD_CREDITS_LINK}
+          </Button>
+        </CreditRemedy>
       )}
       {operation.busySuspend !== undefined &&
       !props.busy &&
@@ -204,15 +223,14 @@ export function useSandboxOperationFailure(
 function operationFailureLine(
   operation: Extract<SandboxRowOperation, { kind: "failed" }>,
   name: string,
-  configuration: StageConfiguration | null,
-  offersAddCredits: boolean,
+  reader: SandboxFailureReader,
 ): string {
   const failed = sandboxVerbFailureLine(operation.verb, name);
   if (!(operation.error instanceof SandboxOperationError)) return failed;
   const sentence = sandboxFailureMessageFor(
     operation.error.failure,
     operation.error.message,
-    failureReaderOf(configuration, offersAddCredits),
+    reader,
   );
   return `${failed}. ${sentence}`;
 }

@@ -6,7 +6,10 @@ import {
 } from "@tanstack/react-router";
 import { queryClient } from "@/lib/query-client";
 import { getAppHostClientSnapshot } from "@/lib/host/runtime";
-import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  createPersistentMemoryHistory,
+  getHistoryController,
+} from "@/lib/persistent-history";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
   ROUTE_PENDING_MS,
@@ -15,13 +18,16 @@ import {
 import { RouteErrorComponent } from "@/components/errors/route-error-component";
 import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import { warmRouteChunks } from "@/lib/warm-route-chunks";
+import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import {
+  routersOpenedOnSettings,
   routersWithRetiredIdentity,
   routersWithoutAuthAdmission,
   runWhenRouterSettled,
   type SettlingRouter,
 } from "@/lib/router-settled";
 import { routeTree } from "@/routeTree.gen";
+import { isSettingsPath } from "@/stores/tabs/kinds/settings";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   admitsLocalPlane,
@@ -77,6 +83,7 @@ export function createAppRouter(
     },
     ...(history === undefined ? {} : { history }),
   });
+  if (opensOnSettings(router)) routersOpenedOnSettings.add(router);
   bindAuthInvalidation(router);
   // Installed on `router.history` rather than the local `history`, because the
   // browser web app passes none and lets TanStack build its own: this is the
@@ -84,6 +91,19 @@ export function createAppRouter(
   observeNestedFocusTraversals(router.history);
   warmRouteChunks();
   return router;
+}
+
+/**
+ * The first address shows Settings. On the website a reload finds it open over
+ * the page behind it. An app that restores its last address starts as usual
+ * there: nobody asked that launch for Settings.
+ */
+function opensOnSettings({ history, state }: AppRouter): boolean {
+  if (isSettingsPath(state.location.pathname)) return true;
+  return (
+    getHistoryController(history) === null &&
+    parseSystemTabOverlayView(state.location.search).settingsOverlay
+  );
 }
 
 export interface AuthInvalidationRouter extends SettlingRouter {

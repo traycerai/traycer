@@ -3,6 +3,7 @@ import { create } from "zustand";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
 
 export interface UsageSandboxesNavigationRequest {
+  /** Whose sandbox `sandboxId` is. The page shows the Environment picker's account. */
   readonly owner: UsageOwnerScope;
   readonly windowDays: UsageSummaryWindowDays;
   readonly sandboxId: string | null;
@@ -17,7 +18,7 @@ export const useUsagePageRequestStore = create<UsagePageRequestStore>(() => ({
 }));
 
 /**
- * Hands Settings › Usage an initial Sandboxes-pane target (owner, period, and
+ * Hands Settings › Usage an initial Sandboxes-pane target (period and
  * optional selected sandbox) before opening the Usage settings section.
  * Stores a fresh copy each call so repeated requests carry distinct identity.
  */

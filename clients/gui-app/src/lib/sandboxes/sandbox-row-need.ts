@@ -9,6 +9,7 @@ import {
   sandboxImageVerificationStoppedMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxSessionNotice } from "@/components/hosts/sandbox-card-model";
+import { creditLine, type BuyingOffer } from "@/lib/buying/buying-offer";
 import { countWord } from "@/lib/count-word";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
@@ -36,8 +37,12 @@ import {
  * What a row that needs the person says when it folds out, or `null` for a
  * row that needs nothing. It looks for a problem in the order
  * `sandboxRowStatus` does, so the row and its fold-out name the same one.
+ * `offer` is what may be said of buying to this person.
  */
-export function sandboxRowNeed(input: SandboxRowStatusInput): string | null {
+export function sandboxRowNeed(
+  input: SandboxRowStatusInput,
+  offer: BuyingOffer,
+): string | null {
   const { summary, outcome } = input;
   if (outcome?.kind === "failed") {
     return outcome.reason ?? unfinishedSentence(outcome.verb, summary.state);
@@ -48,7 +53,8 @@ export function sandboxRowNeed(input: SandboxRowStatusInput): string | null {
   }
   if (sandboxPayerChangeDue(summary, input.payerLost))
     return payerLostSentence(summary, input.now);
-  if (sandboxPublicState(summary) === "frozen") return frozenSentence(input);
+  if (sandboxPublicState(summary) === "frozen")
+    return creditLine(frozenSentence(input), null, offer);
   if (summary.updating || sandboxStateMoving(summary.state)) return null;
   if (summary.state === "failed") {
     return (

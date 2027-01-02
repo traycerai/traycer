@@ -34,8 +34,10 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import { CreditRemedy } from "@/components/buying/credit-remedy";
 import { Button } from "@/components/ui/button";
 import { useChatBillingUrl } from "@/hooks/auth/use-chat-billing-url";
+import { useOpenBillingPage } from "@/hooks/buying/use-buying-offer";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -45,7 +47,6 @@ import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
-import { useOpenLink } from "@/lib/links/open-link";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { cn } from "@/lib/utils";
@@ -419,18 +420,18 @@ function AddCredits(props: {
 }): ReactNode {
   const settings = useStore(props.handle.store, settingsOutOfCredits);
   const billingUrl = useChatBillingUrl(settings, props.hostId);
-  const openLink = useOpenLink();
+  const openBillingPage = useOpenBillingPage();
   if (billingUrl === null) return null;
   return (
-    <ServiceRowButton
-      quiet={false}
-      onClick={(event) => {
-        void openLink(billingUrl, "account", event);
-      }}
-    >
-      Add credits
-      <ArrowUpRight aria-hidden />
-    </ServiceRowButton>
+    <CreditRemedy>
+      <ServiceRowButton
+        quiet={false}
+        onClick={(event) => openBillingPage(billingUrl, event)}
+      >
+        Add credits
+        <ArrowUpRight aria-hidden />
+      </ServiceRowButton>
+    </CreditRemedy>
   );
 }
 

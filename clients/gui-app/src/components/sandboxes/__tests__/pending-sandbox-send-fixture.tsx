@@ -1372,7 +1372,7 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
 }));
 
 vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => vi.fn(),
+  useOpenLink: () => openedLinks,
 }));
 
 // The isolated fixtures read the host's settings as ready; a settings hold is
@@ -1738,6 +1738,11 @@ export function seed(options: SeedOptions): void {
 
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
+
+/** Every link a mounted strip or chat opens. */
+export const openedLinks = vi.fn<(url: string) => Promise<void>>(() =>
+  Promise.resolve(),
+);
 
 /**
  * Every `[sandbox-delivery]` line's fields, on a clock that moves at each read

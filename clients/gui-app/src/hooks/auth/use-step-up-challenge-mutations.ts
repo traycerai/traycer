@@ -11,8 +11,12 @@ import type {
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import { useHostBinding } from "@/lib/host";
 import { authMutationKeys } from "@/lib/query-keys";
+
+// The server counts these for everyone behind one network address.
+const TOO_MANY_REQUESTS = "Too many requests. Wait a moment and try again.";
 
 function unwrapStepUpChallengeResult(
   result: StepUpChallengeFetchResult,
@@ -22,6 +26,9 @@ function unwrapStepUpChallengeResult(
   }
   if (result.kind === "unauthorized") {
     throw new Error("Sign in again to verify this action.");
+  }
+  if (result.kind === "too-many-requests") {
+    throw new Error(TOO_MANY_REQUESTS);
   }
   throw new Error("Couldn't send a verification code. Try again.");
 }
@@ -38,19 +45,22 @@ function unwrapStepUpVerifyResult(
   if (result.kind === "unauthorized") {
     throw new Error("Sign in again to verify this action.");
   }
+  if (result.kind === "too-many-requests") {
+    throw new Error(TOO_MANY_REQUESTS);
+  }
   throw new Error("Couldn't verify that code. Try again.");
 }
 
 export function useAuthRequestStepUpChallenge(): UseMutationResult<
   StepUpChallengeResponse,
   Error,
-  void
+  StepUpPurpose
 > {
   const binding = useHostBinding();
   const press = useWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.requestStepUpChallenge(),
-    mutationFn: (_variables: void, write: WritePress) =>
+    mutationFn: (purpose: StepUpPurpose, write: WritePress) =>
       onWritePress(
         write,
         "stepUp.request",
@@ -60,7 +70,7 @@ export function useAuthRequestStepUpChallenge(): UseMutationResult<
             throw new Error("Sign in again to verify this action.");
           }
           return unwrapStepUpChallengeResult(
-            await binding.auth.requestStepUpChallenge(),
+            await binding.auth.requestStepUpChallenge(purpose),
           );
         },
       ),

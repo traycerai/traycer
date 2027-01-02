@@ -70,6 +70,10 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://billing.test" }),
+  useRunnerHostOrNull: () => ({
+    signInUrl: "https://billing.test",
+    appStorefront: null,
+  }),
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 

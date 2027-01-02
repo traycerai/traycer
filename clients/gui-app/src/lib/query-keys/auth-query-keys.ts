@@ -148,7 +148,7 @@ export const authQueryKeys = {
     authService,
     userId,
   ],
-  // Settings ▸ Credits' claimable offers, keyed to the live AuthService and
+  // Settings ▸ Billing's claimable offers, keyed to the live AuthService and
   // signed-in user like `userSessions`, so one account's offers never render
   // for its replacement.
   creditOffers: (authService: object, userId: string): readonly unknown[] => [
@@ -160,6 +160,44 @@ export const authQueryKeys = {
   creditOffersMissing: (): readonly unknown[] => [
     "auth",
     "credit-offers",
+    "missing",
+  ],
+  creditTransactions: (read: {
+    readonly auth: object;
+    readonly userId: string | null;
+    readonly from: string;
+    readonly to: string | null;
+  }): readonly unknown[] => [
+    "auth",
+    "credit-transactions",
+    read.auth,
+    read.userId,
+    read.from,
+    read.to,
+  ],
+  referrals: (auth: object, userId: string | null): readonly unknown[] => [
+    "auth",
+    "referrals",
+    auth,
+    userId,
+  ],
+  /** The role is in the key, so an admin's answer ends with the role. */
+  billingPlan: (read: {
+    readonly auth: object;
+    readonly userId: string;
+    readonly account: string;
+    readonly role: string;
+  }): readonly unknown[] => [
+    "auth",
+    "billing-plan",
+    read.auth,
+    read.userId,
+    read.account,
+    read.role,
+  ],
+  billingPlanMissing: (): readonly unknown[] => [
+    "auth",
+    "billing-plan",
     "missing",
   ],
   // Stable, disabled key for when no `AuthService` binding is available yet

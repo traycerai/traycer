@@ -26,9 +26,10 @@ import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindin
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { WorktreesSettingsPanel } from "@/components/settings/panels/worktrees-settings-panel";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
+import { ProfileSettingsPanel } from "@/components/settings/panels/profile-settings-panel";
 import { DevicesSessionsPanel } from "@/components/settings/panels/devices-sessions-panel";
 import { LinkPhonePanel } from "@/components/settings/panels/link-phone-panel";
-import { DeleteAccountSettingsPanel } from "@/components/settings/panels/delete-account-settings-panel";
+import { InviteFriendSettingsPanel } from "@/components/settings/panels/invite-friend-settings-panel";
 import { AppDiagnosticsSettingsPanel } from "@/components/settings/panels/app-diagnostics-settings-panel";
 import { AppNotificationsSettingsPanel } from "@/components/settings/panels/app-notifications-settings-panel";
 import { AlertsSettingsPanel } from "@/components/settings/panels/alerts-settings-panel";
@@ -44,6 +45,7 @@ import { CreditsSettingsPanel } from "@/components/settings/panels/credits-setti
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
+import { AskedAccountPageOr } from "@/components/settings/environment/asked-account-page";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
@@ -205,9 +207,12 @@ const SETTINGS_PANELS = {
   shell: ShellSettingsPanel,
   worktrees: WorktreesSettingsPanel,
   host: HostsPage,
+  profile: ProfileSettingsPanel,
   devices: DevicesSessionsPanel,
   "link-phone": LinkPhonePanel,
-  "delete-account": DeleteAccountSettingsPanel,
+  "invite-friend": InviteFriendSettingsPanel,
+  // Retired: the end of Profile and sign-in, opened by its route.
+  "delete-account": ProfileSettingsPanel,
   "app-diagnostics": AppDiagnosticsSettingsPanel,
   diagnostics: DiagnosticsSettingsPanel,
   usage: UsageSettingsPanel,
@@ -239,18 +244,28 @@ export function SettingsPanelForSection(props: {
   const pendingConnectorsRequest = useConnectorsPageStore(
     (state) => section === "mcp-servers" && state.requested !== null,
   );
+  const page = (
+    // Outside the frame: a Local pick's offer page reads no configuration.
+    <LocalMovePageOr section={section}>
+      <PersonalPageFrame section={section}>
+        <Panel />
+      </PersonalPageFrame>
+    </LocalMovePageOr>
+  );
   return (
     <SettingsSectionContext value={section}>
       <SettingsRetiredHostTabContext value={retiredHostTab}>
         <EnvironmentPickUpkeep />
         {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
         {pendingConnectorsRequest ? <ApplyConnectorsPageRequest /> : null}
-        {/* Outside the frame: a Local pick's offer page reads no configuration. */}
-        <LocalMovePageOr section={section}>
-          <PersonalPageFrame section={section}>
-            <Panel />
-          </PersonalPageFrame>
-        </LocalMovePageOr>
+        {/* Outside both: the picker may still be on another account. */}
+        {section === "mcp-servers" ||
+        section === "usage" ||
+        section === "sandboxes" ? (
+          <AskedAccountPageOr section={section}>{page}</AskedAccountPageOr>
+        ) : (
+          page
+        )}
       </SettingsRetiredHostTabContext>
     </SettingsSectionContext>
   );

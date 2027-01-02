@@ -22,6 +22,7 @@
 		50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */; };
 		50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */; };
 		50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */; };
+		50A5E7D32E7100010016851F /* AppStorefrontPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7D22E7100010016851F /* AppStorefrontPlugin.swift */; };
 		7C0FFE012E7100010016851F /* TouchFeedbackPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFE002E7100010016851F /* TouchFeedbackPlugin.swift */; };
 		7C0FFE032E7100010016851F /* CoveredAreasPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFE022E7100010016851F /* CoveredAreasPlugin.swift */; };
 		7A3C11E02F0D000100C0FFEE /* TextCompositionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */; };
@@ -59,6 +60,7 @@
 		50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDictationPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBadgePlugin.swift; sourceTree = "<group>"; };
+		50A5E7D22E7100010016851F /* AppStorefrontPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStorefrontPlugin.swift; sourceTree = "<group>"; };
 		7C0FFE002E7100010016851F /* TouchFeedbackPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchFeedbackPlugin.swift; sourceTree = "<group>"; };
 		7C0FFE022E7100010016851F /* CoveredAreasPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoveredAreasPlugin.swift; sourceTree = "<group>"; };
 		7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextCompositionPlugin.swift; sourceTree = "<group>"; };
@@ -153,6 +155,7 @@
 				50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */,
 				50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */,
 				50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */,
+				50A5E7D22E7100010016851F /* AppStorefrontPlugin.swift */,
 				7C0FFE002E7100010016851F /* TouchFeedbackPlugin.swift */,
 				7C0FFE022E7100010016851F /* CoveredAreasPlugin.swift */,
 				7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */,
@@ -309,6 +312,7 @@
 				50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */,
 				50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */,
 				50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */,
+				50A5E7D32E7100010016851F /* AppStorefrontPlugin.swift in Sources */,
 				7C0FFE012E7100010016851F /* TouchFeedbackPlugin.swift in Sources */,
 				7C0FFE032E7100010016851F /* CoveredAreasPlugin.swift in Sources */,
 				7A3C11E02F0D000100C0FFEE /* TextCompositionPlugin.swift in Sources */,

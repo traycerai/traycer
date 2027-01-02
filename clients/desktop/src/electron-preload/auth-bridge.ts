@@ -31,6 +31,7 @@ import {
   RunnerHostSync,
 } from "../ipc-contracts/ipc-channels";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
+import type { StepUpPurpose } from "@traycer-clients/shared/auth/step-up-holder";
 import type {
   DeregisterHostFetchResult,
   DesktopHostListFetchResult,
@@ -43,6 +44,8 @@ import type {
   WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
+  UpdateUserEmailFetchResult,
+  UserEmailChange,
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
@@ -176,6 +179,11 @@ export interface AuthBridgeSurface {
     familyId: string,
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
+  updateUserEmail(
+    bearerToken: string,
+    change: UserEmailChange,
+    useStepUpCredential: boolean,
+  ): Promise<UpdateUserEmailFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
   claimWhatsNew(
     bearerToken: string,
@@ -187,6 +195,7 @@ export interface AuthBridgeSurface {
   ): Promise<MintHostCredentialFetchResult>;
   requestStepUpChallenge(
     bearerToken: string,
+    purpose: StepUpPurpose,
   ): Promise<StepUpChallengeFetchResult>;
   verifyStepUpChallenge(
     bearerToken: string,
@@ -399,6 +408,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         useStepUpCredential,
       ) as Promise<RevokeUserSessionFetchResult>,
 
+    updateUserEmail: (bearerToken, change, useStepUpCredential) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.updateUserEmail,
+        bearerToken,
+        change,
+        useStepUpCredential,
+      ) as Promise<UpdateUserEmailFetchResult>,
+
     revokeAllSessions: (bearerToken) =>
       invokeRunnerHost(
         RunnerHostInvoke.revokeAllSessions,
@@ -419,10 +436,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<MintHostCredentialFetchResult>,
 
-    requestStepUpChallenge: (bearerToken) =>
+    requestStepUpChallenge: (bearerToken, purpose) =>
       invokeRunnerHost(
         RunnerHostInvoke.requestStepUpChallenge,
         bearerToken,
+        purpose,
       ) as Promise<StepUpChallengeFetchResult>,
 
     verifyStepUpChallenge: (bearerToken, code) =>

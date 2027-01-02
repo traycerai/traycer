@@ -49,11 +49,11 @@ function renderDialog(): void {
       <StepUpChallengeDialog
         request={{
           id: 1,
-          purpose: "session-revoke",
+          purpose: { kind: "session-revoke" },
           resolve: () => undefined,
           reject: () => undefined,
         }}
-        hasSavedEmail
+        savedEmail="person@example.com"
         mayStopSandboxes={false}
         onVerified={() => undefined}
         onCancel={() => undefined}

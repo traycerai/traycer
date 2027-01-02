@@ -8,6 +8,7 @@ import {
   botSlotState,
   type TaskBotSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { botStateParts } from "@/components/task-bots/task-panel/task-thread-state";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
@@ -79,10 +80,16 @@ function BotLine(props: {
   const bots = useOpenTaskBots(props.taskId);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const now = useSampledNow();
+  const offer = useBuyingOffer();
   const bot = lastMoved(bots);
   if (bot === null) return <FallbackLine at={props.fallbackAt} />;
   const slot = botSlotState(bot.state);
-  const { word, detail } = botStateParts(slot, bot.chat, { byChatId }, now);
+  const { word, detail } = botStateParts(
+    slot,
+    bot.chat,
+    { readState: { byChatId }, offer },
+    now,
+  );
   if (slot.kind === "failed") {
     return (
       <span className="inline-flex items-center gap-1.5 text-destructive">

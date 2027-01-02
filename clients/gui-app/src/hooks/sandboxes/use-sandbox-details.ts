@@ -18,6 +18,8 @@ import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
+import { shownShortfallMc } from "@/lib/buying/buying-offer";
 import { useSampledNow } from "@/lib/relative-time";
 import {
   sandboxDetailsEntry,
@@ -61,6 +63,7 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
   const configuration = sandboxConfigurationOf(summary, configurations);
   const credits = sandboxCreditsOf(summary, configurations);
   const buysTeamCredits = useOffersAddCredits(credits);
+  const offer = useBuyingOffer();
   const payerLost = useSandboxPayerLost();
   const now = useSampledNow();
   const entry = sandboxDetailsEntry({
@@ -87,7 +90,7 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
             sandboxVerbFailureLine(failed.verb, summary.displayName),
             operationFailureMessage(
               failed.error,
-              { buysTeamCredits, teamName, paysForOwn },
+              { buysTeamCredits, teamName, paysForOwn, offer },
               credits !== null,
             ),
             `Support reference: ${failed.reference}`,
@@ -139,7 +142,7 @@ function operationFailureMessage(
     return sandboxCreditShortLine(
       null,
       failure.creditSource ?? null,
-      failure.shortfallMc,
+      shownShortfallMc(failure.shortfallMc, reader.offer),
       { waking: true, context: "sentence" },
     );
   }

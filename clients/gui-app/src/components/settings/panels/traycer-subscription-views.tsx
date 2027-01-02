@@ -10,7 +10,7 @@
  * which the caller renders for its own size (`credit-left-views.tsx`). When the
  * server does not say what is left, it shows a consumed/total bar per bucket.
  *
- * One thing this body reads from outside its props: `isMobileApp()`, which
+ * One thing this body reads from outside its props: `showsPlans()`, which
  * decides whether credit amounts are denominated in `$` (desktop, browser) or
  * stated as plain consumption (the installed mobile app - see
  * `creditMeterDetail`). Both callers inherit it, which is the point: the phone
@@ -46,7 +46,7 @@ import {
   type CreditBreakdown,
   type TraycerSubscription,
 } from "@/lib/auth/traycer-subscription-content";
-import { isMobileApp } from "@/lib/mobile-app";
+import { showsPlans } from "@/lib/buying/buying-offer";
 import {
   creditUsageSeverity,
   rateLimitWindowFillPercent,
@@ -295,9 +295,9 @@ function creditMeterDetail(args: {
   if (args.unit === "artifacts") {
     return `${formatArtifactTokens(args.consumed)} / ${formatArtifactTokens(args.total)}`;
   }
-  return isMobileApp()
-    ? `${formatCreditsPlain(args.consumed)} / ${formatCreditsPlain(args.total)} credits`
-    : `${formatCredits(args.consumed)} / ${formatCredits(args.total)}`;
+  return showsPlans()
+    ? `${formatCredits(args.consumed)} / ${formatCredits(args.total)}`
+    : `${formatCreditsPlain(args.consumed)} / ${formatCreditsPlain(args.total)} credits`;
 }
 
 /**

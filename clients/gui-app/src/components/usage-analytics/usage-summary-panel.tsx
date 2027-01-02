@@ -77,10 +77,10 @@ import {
 } from "@/lib/usage-analytics/usage-host-split";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { UsageOwnerScope } from "@traycer/protocol/host/usage-analytics/schemas";
-import type { UsageOwnerControl } from "@/hooks/usage-analytics/use-usage-owner-control";
-import { UsageOwnerPicker } from "@/components/usage-analytics/usage-owner-picker";
+import type { UsageAccount } from "@/components/settings/panels/use-usage-account";
+import { UsageTransactions } from "@/components/usage-analytics/usage-transactions";
+import type { TransactionDates } from "@/lib/usage-analytics/transaction-period";
 import {
-  resolveUsageOwner,
   USAGE_NO_ENVIRONMENT_OWNER,
   usageOwnerValue,
 } from "@/lib/usage-analytics/usage-owner-scope";
@@ -122,12 +122,15 @@ export interface UsageSummaryPanelProps {
    * this placement-agnostic surface.
    */
   readonly plane: "local-only" | null;
+  /** Whose usage every read names: the Environment picker's account. */
+  readonly account: UsageAccount;
   /**
-   * Whose usage every read names: the "Usage for" picker's entries and
-   * default, or one fixed owner on a host that predates the owner scope. Set
-   * by the caller, which knows the host's negotiated version.
+   * In place of the Models and Sandboxes panes, why this host has neither.
+   * Nothing is read through it then.
    */
-  readonly ownerControl: UsageOwnerControl;
+  readonly notice: ReactNode | null;
+  /** Whether the signed-in person's credit pays for the account, and is listed. */
+  readonly transactions: boolean;
 }
 
 type UsageSummaryQueryResult = UseQueryResult<
@@ -137,7 +140,25 @@ type UsageSummaryQueryResult = UseQueryResult<
 
 const DEFAULT_WINDOW_DAYS: UsageSummaryWindowDays = 30;
 
-type UsagePane = "models" | "sandboxes";
+type UsagePane = "models" | "sandboxes" | "transactions";
+
+const PANE_LABELS: Readonly<Record<UsagePane, string>> = {
+  models: "Models",
+  sandboxes: "Sandboxes",
+  transactions: "Transactions",
+};
+
+const MODELS_ONLY: readonly UsagePane[] = ["models"];
+const HOST_PANES: readonly UsagePane[] = ["models", "sandboxes"];
+const PERSONAL_PANES: readonly UsagePane[] = [...HOST_PANES, "transactions"];
+const COMPUTER_PANES: readonly UsagePane[] = ["models", "transactions"];
+
+const NO_HOST_IDS: readonly string[] = [];
+
+interface OwnerHostFilter {
+  readonly ownerKey: string;
+  readonly hostId: string | null;
+}
 
 interface OwnerSandboxSelection {
   readonly ownerKey: string;
@@ -155,18 +176,26 @@ function ownerSelectionFrom(
       };
 }
 
-function useUsageNavigationState(
-  ownerControl: UsageOwnerControl,
-  plane: "local-only" | null,
-) {
+/**
+ * The panes this account has. What the person's own credit pays for always has
+ * its transactions, so a host that comes and goes never takes them away. A
+ * computer in no environment has no sandboxes, and a read of a host's own
+ * records no charges.
+ */
+function usagePanes(props: UsageSummaryPanelProps): readonly UsagePane[] {
+  const local = props.account.kind === "local";
+  if (props.transactions) return local ? COMPUTER_PANES : PERSONAL_PANES;
+  return props.plane === null && !local && props.notice === null
+    ? HOST_PANES
+    : MODELS_ONLY;
+}
+
+function useUsageNavigationState(props: UsageSummaryPanelProps) {
   const navRequest = useUsagePageRequestStore((s) => s.request);
   const [appliedNav, setAppliedNav] =
     useState<UsageSandboxesNavigationRequest | null>(navRequest);
   const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(
     navRequest?.windowDays ?? DEFAULT_WINDOW_DAYS,
-  );
-  const [pickedOwner, setPickedOwner] = useState<UsageOwnerScope | null>(
-    navRequest?.owner ?? null,
   );
   const [selectedSandbox, setSelectedSandbox] =
     useState<OwnerSandboxSelection | null>(() =>
@@ -178,7 +207,6 @@ function useUsageNavigationState(
   if (navRequest !== null && navRequest !== appliedNav) {
     setAppliedNav(navRequest);
     setWindowDays(navRequest.windowDays);
-    setPickedOwner(navRequest.owner);
     setPickedPane("sandboxes");
     setSelectedSandbox(ownerSelectionFrom(navRequest));
   }
@@ -187,84 +215,35 @@ function useUsageNavigationState(
       clearUsagePageRequest();
     }
   }, [navRequest, appliedNav]);
-  const resolvedOwner =
-    ownerControl.kind === "fixed"
-      ? ownerControl.owner
-      : resolveUsageOwner({
-          picked: pickedOwner,
-          defaultOwner: ownerControl.defaultOwner,
-          options: ownerControl.options,
-        });
-  const sandboxOwner = plane === null ? resolvedOwner : null;
-  const sandboxOwnerKey =
-    sandboxOwner === null ? null : usageOwnerValue(sandboxOwner);
-  const selectedSandboxId =
-    sandboxOwnerKey !== null &&
-    selectedSandbox !== null &&
-    selectedSandbox.ownerKey === sandboxOwnerKey
-      ? selectedSandbox.sandboxId
-      : null;
-  const onSelectSandboxId = (sandboxId: string | null): void => {
-    if (sandboxOwnerKey === null) return;
-    setSelectedSandbox({ ownerKey: sandboxOwnerKey, sandboxId });
-  };
+  const { owner } = props.account;
+  const ownerKey = owner === null ? null : usageOwnerValue(owner);
+  const panes = usagePanes(props);
   return {
     windowDays,
     setWindowDays,
-    setPickedOwner,
-    resolvedOwner,
-    ownerReady: resolvedOwner !== null,
-    owner: resolvedOwner ?? USAGE_NO_ENVIRONMENT_OWNER,
-    sandboxOwner,
-    pane: sandboxOwner === null ? ("models" as const) : pickedPane,
+    ownerKey,
+    panes,
+    pane: panes.includes(pickedPane) ? pickedPane : ("models" as const),
     setPane: setPickedPane,
-    selectedSandboxId,
-    onSelectSandboxId,
+    selectedSandboxId:
+      selectedSandbox !== null && selectedSandbox.ownerKey === ownerKey
+        ? selectedSandbox.sandboxId
+        : null,
+    onSelectSandboxId: (sandboxId: string | null): void => {
+      if (ownerKey !== null) setSelectedSandbox({ ownerKey, sandboxId });
+    },
   };
 }
 
-/**
- * The Usage page's full body: the owner and window pickers over two panes,
- * Models (what the agents' tokens cost) and Sandboxes (what the account's
- * sandboxes were charged). Model cost is an estimate and a sandbox charge is
- * billed, so nothing here adds the two. Placement-agnostic (takes a client
- * directly) so wherever this ends up mounted, the surface itself doesn't
- * change.
- */
-export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
-  const { ownerControl, plane } = props;
-  const {
-    windowDays,
-    setWindowDays,
-    setPickedOwner,
-    resolvedOwner,
-    ownerReady,
-    owner,
-    sandboxOwner,
-    pane,
-    setPane,
-    selectedSandboxId,
-    onSelectSandboxId,
-  } = useUsageNavigationState(ownerControl, plane);
-  const [metric, setMetric] = useState<UsageMetric>("cost");
-  const [breakdownGroupBy, setBreakdownGroupBy] =
-    useState<UsageBreakdownGroupBy>("model");
-  const [chartGroupBy, setChartGroupBy] =
-    useState<UsageChartGroupBy>("harness");
-  // Default to All hosts. Keep the selection here so switching hosts
-  // changes the query key without remounting.
-  const [hostId, setHostId] = useState<string | null>(null);
-  const request = useMemo(
-    () =>
-      buildUsageSummaryRequest({
-        windowDays,
-        epicId: null,
-        hostId,
-        plane,
-        owner,
-      }),
-    [windowDays, hostId, plane, owner],
-  );
+/** The activity calendar's read, a year where the host serves one. */
+function useUsageActivityQuery(read: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
+  readonly plane: "local-only" | null;
+  readonly owner: UsageOwnerScope;
+  readonly enabled: boolean;
+}): UsageSummaryQueryResult {
+  const { client, hostId, plane, owner, enabled } = read;
   // The activity heatmap's own fixed-year read - independent of
   // the 7/30/90 picker (an activity calendar over one month is all padding)
   // but scoped by the same host filter and owner, so narrowing to a machine
@@ -280,24 +259,10 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       }),
     [hostId, plane, owner],
   );
-  // Gated only on the owner: this panel mounts once its caller has already
-  // confirmed `host.usage.summary` is supported AND settled the reader
-  // question - either the session holds a cloud verdict, or the host
-  // negotiated `@2.0` and `props.plane` is `"local-only"` (see
-  // `UsageSettingsPanelBody`'s early returns). No
-  // polling here - unlike the ambient epic cost badge, this is an
-  // actively-viewed screen with its own refetch triggers (window/metric
-  // change, manual Retry).
-  const query = useUsageSummaryForClient(
-    props.client,
-    request,
-    ownerReady,
-    false,
-  );
   const yearQuery = useUsageSummaryForClient(
-    props.client,
+    client,
     activityRequest,
-    ownerReady,
+    enabled,
     false,
   );
   // Hosts update independently of the app: an older release
@@ -319,13 +284,125 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   const showQuarter =
     yearQuery.data === undefined && isWindowTooWideError(yearQuery.error);
   const quarterQuery = useUsageSummaryForClient(
-    props.client,
+    client,
     activityFallbackRequest,
-    ownerReady && showQuarter,
+    enabled && showQuarter,
     false,
   );
   // A disabled quarter can still hold the primary window's cached 90 days.
-  const activityQuery = showQuarter ? quarterQuery : yearQuery;
+  return showQuarter ? quarterQuery : yearQuery;
+}
+
+/** The one computer the Models reads are narrowed to, or every one. */
+function useUsageHostFilter(
+  { account, plane, hostNames }: UsageSummaryPanelProps,
+  ownerKey: string | null,
+) {
+  // All computers until one is picked, and a pick is the account's it was made
+  // for: another account need not have that computer.
+  const [hostFilter, setHostFilter] = useState<OwnerHostFilter | null>(null);
+  const filteredHostId =
+    account.host === null && hostFilter?.ownerKey === ownerKey
+      ? hostFilter.hostId
+      : null;
+  // A host's own records name no other computer, so the local read names none.
+  const accountHostId = plane === null ? (account.host?.hostId ?? null) : null;
+  return {
+    hostId: accountHostId ?? filteredHostId,
+    /** The person's own pick in the filter, apart from the account's computer. */
+    filteredHostId,
+    filteredHostName:
+      filteredHostId === null
+        ? null
+        : resolveUsageHostName(filteredHostId, hostNames),
+    setHostId: (hostId: string | null): void => {
+      if (ownerKey !== null) setHostFilter({ ownerKey, hostId });
+    },
+  };
+}
+
+/**
+ * Host ids learned from the owner's last UNFILTERED response.
+ *
+ * The shared aggregator applies the `hostId` filter to the FACTS before it
+ * groups them, so a filtered response's `hostBuckets` holds only the host
+ * that was asked for. Only an unfiltered response is evidence about
+ * hosts OTHER than the selected one, so only that one updates this. It is
+ * evidence about its own owner alone: a team's computer is not the person's.
+ */
+function useDiscoveredHostIds(
+  ownerKey: string | null,
+  hostId: string | null,
+  responseHostIds: readonly string[],
+): readonly string[] {
+  const [byOwner, setByOwner] = useState<
+    ReadonlyMap<string, readonly string[]>
+  >(() => new Map());
+  if (ownerKey === null) return NO_HOST_IDS;
+  const discovered = byOwner.get(ownerKey) ?? NO_HOST_IDS;
+  if (hostId === null && !sameHostIds(responseHostIds, discovered)) {
+    setByOwner(new Map(byOwner).set(ownerKey, responseHostIds));
+  }
+  return discovered;
+}
+
+/**
+ * The Usage page's full body: Models (what the agents' tokens cost),
+ * Sandboxes (what the account's sandboxes were charged) and, where the person's
+ * own credit pays, Transactions (what was taken from it). Model cost is
+ * an estimate and a sandbox charge is billed, so nothing here adds the two.
+ */
+export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
+  const { account, plane, notice } = props;
+  const {
+    windowDays,
+    setWindowDays,
+    ownerKey,
+    panes,
+    pane,
+    setPane,
+    selectedSandboxId,
+    onSelectSandboxId,
+  } = useUsageNavigationState(props);
+  const ownerReady = account.owner !== null && notice === null;
+  const owner = account.owner ?? USAGE_NO_ENVIRONMENT_OWNER;
+  const [transactionDates, setTransactionDates] =
+    useState<TransactionDates | null>(null);
+  const [metric, setMetric] = useState<UsageMetric>("cost");
+  const [breakdownGroupBy, setBreakdownGroupBy] =
+    useState<UsageBreakdownGroupBy>("model");
+  const [chartGroupBy, setChartGroupBy] =
+    useState<UsageChartGroupBy>("harness");
+  const { hostId, filteredHostId, filteredHostName, setHostId } =
+    useUsageHostFilter(props, ownerKey);
+  const request = useMemo(
+    () =>
+      buildUsageSummaryRequest({
+        windowDays,
+        epicId: null,
+        hostId,
+        plane,
+        owner,
+      }),
+    [windowDays, hostId, plane, owner],
+  );
+  // Gated on the account alone: a host that can't serve these reads, or may not
+  // for this sign-in, comes with a `notice`. No polling here - unlike the
+  // ambient epic cost badge, this is an actively-viewed screen with its own
+  // refetch triggers (window/metric change, manual Retry).
+  const query = useUsageSummaryForClient(
+    props.client,
+    request,
+    ownerReady,
+    false,
+  );
+  const activityQuery = useUsageActivityQuery({
+    client: props.client,
+    hostId,
+    plane,
+    owner,
+    enabled: ownerReady,
+  });
   const days = useMemo(() => daysForResponse(query.data), [query.data]);
 
   // The local plane only ever holds this machine's own executions, so there
@@ -350,7 +427,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // OSCILLATE, because the resulting query-key change drops `query.data` to
   // `undefined` mid-refetch, which flips the derivation back to the stale id
   // and flips the key again. A latch settles in one pass.
-  if (pinnedToHostName !== null && hostId !== null) {
+  if (pinnedToHostName !== null && filteredHostId !== null) {
     setHostId(null);
   }
   // Hosts named by EITHER read. The activity calendar spans a year while
@@ -368,18 +445,11 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       ),
     [query.data, activityQuery.data],
   );
-  // Host ids learned from the last UNFILTERED response.
-  //
-  // The shared aggregator applies the `hostId` filter to the FACTS before it
-  // groups them, so a filtered response's `hostBuckets` holds only the host
-  // that was asked for. Only an unfiltered response is evidence about
-  // hosts OTHER than the selected one, so only that one updates this.
-  const [discoveredHostIds, setDiscoveredHostIds] = useState<readonly string[]>(
-    [],
+  const discoveredHostIds = useDiscoveredHostIds(
+    ownerKey,
+    hostId,
+    responseHostIds,
   );
-  if (hostId === null && !sameHostIds(responseHostIds, discoveredHostIds)) {
-    setDiscoveredHostIds(responseHostIds);
-  }
   const hostOptions = useMemo(
     () =>
       buildUsageHostFilterOptions({
@@ -402,11 +472,10 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // that looks unfinished. Both lanes must be at rest first - a displayed
   // error card inside the image is honest, an absent section is not.
   //
-  // `ownerReady` too: while the default owner resolves, the disabled reads
+  // `ownerReady` too: while the account is being found, the disabled reads
   // can still answer from a cached stand-in key, but the body shows only its
   // loading placeholder, so there is no region to capture.
-  const exportReady =
-    ownerReady && usageExportLanesSettled(query, activityQuery);
+  const exportReady = usageExportLanesSettled(ownerReady, query, activityQuery);
   const { pendingAction, copyImage, shareImage, downloadImage } =
     useUsageImageExport({
       getExportNode: () =>
@@ -420,12 +489,9 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       // calendar both obey it, and only the chart has the toggle beside it,
       // so without it a tokens-mode calendar is a page of magnitudes a reader
       // would take for dollars. The date range alone describes only half the
-      // scope of what the image shows. The owner picker sits outside the
-      // capture region.
-      subheading: usageExportSubheading(
-        usageExportOwnerName(ownerControl, resolvedOwner),
-        `${formatDateRangeLabel(days)} · ${USAGE_METRIC_LABELS[metric]}`,
-      ),
+      // scope of what the image shows. The account sits outside the capture
+      // region.
+      subheading: `${account.exportName} · ${formatDateRangeLabel(days)} · ${USAGE_METRIC_LABELS[metric]}`,
       errorSource: "Usage settings",
       analyticsSource: "settings",
     });
@@ -443,47 +509,36 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       onChartGroupByChange={setChartGroupBy}
       hostNames={props.hostNames}
       currentHostId={props.currentHostId}
-      hostScopeName={
-        hostId === null ? null : resolveUsageHostName(hostId, props.hostNames)
-      }
+      hostScopeName={filteredHostName}
     />
   );
-  return (
-    <div ref={panelRef} className="flex w-full max-w-4xl flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {ownerControl.kind === "picker" ? (
-            <UsageOwnerPicker
-              options={ownerControl.options}
-              owner={resolvedOwner}
-              onChange={setPickedOwner}
-            />
-          ) : null}
-          <UsageWindowPicker
-            windowDays={windowDays}
-            onChange={setWindowDays}
-            triggerClassName={undefined}
-          />
-          {/* Charges are the account's, never one computer's, so the pick
-              waits here for Models. */}
-          {pane === "models" ? (
+  const hostPane = notice ?? (
+    <>
+      <UsageControls
+        windowDays={windowDays}
+        onWindowDaysChange={setWindowDays}
+        // Charges are the account's, never one computer's, so the pick
+        // waits here for Models.
+        hostFilter={
+          pane === "models" && account.host === null ? (
             <UsageHostFilter
               options={hostOptions}
               hostId={hostId}
               onChange={setHostId}
               pinnedToHostName={pinnedToHostName}
             />
-          ) : null}
+          ) : null
+        }
+        dateRange={
           <UsageDateRange
             client={props.client}
-            sandboxOwner={sandboxOwner}
+            sandboxOwner={pane === "sandboxes" ? account.owner : null}
             windowDays={windowDays}
-            pane={pane}
             modelDays={days}
           />
-        </div>
-        {pane === "models" ? (
-          <div className="flex items-center gap-1.5">
+        }
+        actions={
+          pane === "models" ? (
             <UsageExportImageActions
               exportReady={exportReady}
               pendingAction={pendingAction}
@@ -494,32 +549,96 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
               variant="icon"
               buttonClassName={undefined}
             />
-          </div>
-        ) : null}
-      </div>
-      <UsagePanes
-        client={props.client}
-        sandboxOwner={sandboxOwner}
-        windowDays={windowDays}
-        pane={pane}
-        onPaneChange={setPane}
-        selectedSandboxId={selectedSandboxId}
-        onSelectSandboxId={onSelectSandboxId}
-        models={models}
+          ) : null
+        }
       />
+      {pane === "models" ? (
+        <>
+          <UsageAccountNote note={account.note} />
+          {models}
+        </>
+      ) : (
+        <AccountSandboxUsage
+          client={props.client}
+          owner={account.owner}
+          windowDays={windowDays}
+          selectedSandboxId={selectedSandboxId}
+          onSelectSandboxId={onSelectSandboxId}
+        />
+      )}
+    </>
+  );
+  return (
+    <div ref={panelRef} className="flex w-full max-w-4xl flex-col gap-5">
+      <UsagePanes panes={panes} pane={pane} onPaneChange={setPane}>
+        {pane === "transactions" ? (
+          <UsageTransactions
+            windowDays={windowDays}
+            onWindowDaysChange={setWindowDays}
+            dates={transactionDates}
+            onDatesChange={setTransactionDates}
+            note={
+              account.kind === "local"
+                ? "These are paid from your Personal credit."
+                : null
+            }
+          />
+        ) : (
+          hostPane
+        )}
+      </UsagePanes>
     </div>
+  );
+}
+
+/** The row over the Models and Sandboxes panes. */
+function UsageControls(props: {
+  readonly windowDays: UsageSummaryWindowDays;
+  readonly onWindowDaysChange: (windowDays: UsageSummaryWindowDays) => void;
+  readonly hostFilter: ReactNode | null;
+  readonly dateRange: ReactNode;
+  readonly actions: ReactNode | null;
+}): ReactNode {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <UsageWindowPicker
+          windowDays={props.windowDays}
+          onChange={props.onWindowDaysChange}
+          triggerClassName={undefined}
+        />
+        {props.hostFilter}
+        {props.dateRange}
+      </div>
+      {props.actions === null ? null : (
+        <div className="flex items-center gap-1.5">{props.actions}</div>
+      )}
+    </div>
+  );
+}
+
+/** What the figures leave out, where the picker's own name promises more. */
+function UsageAccountNote(props: { readonly note: string | null }): ReactNode {
+  if (props.note === null) return null;
+  return (
+    <p
+      className="text-ui-sm text-muted-foreground wrap-anywhere"
+      data-testid="usage-account-note"
+    >
+      {props.note}
+    </p>
   );
 }
 
 /** The days the open pane covers, as its own read reports them. */
 function UsageDateRange(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
+  /** `null` outside the Sandboxes pane. */
   readonly sandboxOwner: UsageOwnerScope | null;
   readonly windowDays: number;
-  readonly pane: UsagePane;
   readonly modelDays: readonly string[];
 }): ReactNode {
-  if (props.pane === "models" || props.sandboxOwner === null)
+  if (props.sandboxOwner === null)
     return <UsageDateRangeLabel days={props.modelDays} />;
   return (
     <SandboxDateRange
@@ -564,24 +683,21 @@ function UsageDateRangeLabel(props: {
   );
 }
 
+/** The open pane under its tabs, with no tabs for a single pane. */
 function UsagePanes(props: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  /** `null` draws the Models pane with no tabs. */
-  readonly sandboxOwner: UsageOwnerScope | null;
-  readonly windowDays: number;
+  readonly panes: readonly UsagePane[];
   readonly pane: UsagePane;
   readonly onPaneChange: (pane: UsagePane) => void;
-  readonly selectedSandboxId: string | null;
-  readonly onSelectSandboxId: (sandboxId: string | null) => void;
-  readonly models: ReactNode;
+  readonly children: ReactNode;
 }): ReactNode {
-  if (props.sandboxOwner === null) return props.models;
+  const { panes, onPaneChange } = props;
+  if (panes.length === 1) return props.children;
   return (
     <Tabs
       value={props.pane}
       onValueChange={(value) => {
-        if (value === "models" || value === "sandboxes")
-          props.onPaneChange(value);
+        const next = panes.find((pane) => pane === value);
+        if (next !== undefined) onPaneChange(next);
       }}
       className="gap-5"
     >
@@ -591,20 +707,29 @@ function UsagePanes(props: {
         className="w-full"
         aria-label="Usage"
       >
-        <TabsTrigger value="models">Models</TabsTrigger>
-        <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
+        {panes.map((pane) => (
+          <TabsTrigger key={pane} value={pane}>
+            {PANE_LABELS[pane]}
+          </TabsTrigger>
+        ))}
       </TabsList>
-      <TabsContent value="models">{props.models}</TabsContent>
-      <TabsContent value="sandboxes" className="flex flex-col gap-5">
-        <AccountSandboxUsage
-          client={props.client}
-          owner={props.sandboxOwner}
-          windowDays={props.windowDays}
-          selectedSandboxId={props.selectedSandboxId}
-          onSelectSandboxId={props.onSelectSandboxId}
-        />
+      <TabsContent value={props.pane} className="flex flex-col gap-5">
+        {props.children}
       </TabsContent>
     </Tabs>
+  );
+}
+
+function UsageLoading(): ReactNode {
+  return (
+    <div className="flex items-center gap-2 py-8 text-ui-sm text-muted-foreground">
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant={undefined}
+      />
+      Loading usage…
+    </div>
   );
 }
 
@@ -643,7 +768,21 @@ function useAccountSandboxReport(props: {
   };
 }
 
-function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
+function AccountSandboxUsage(
+  props: Omit<AccountSandboxUsageProps, "owner"> & {
+    /** `null` while it is being found. */
+    readonly owner: UsageOwnerScope | null;
+  },
+): ReactNode {
+  const { owner } = props;
+  return owner === null ? (
+    <UsageLoading />
+  ) : (
+    <OwnerSandboxUsage {...props} owner={owner} />
+  );
+}
+
+function OwnerSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
   const { targetHostId, query, timezone, todayDate, unread, paging, loading } =
     useAccountSandboxReport(props);
   const viewerId = useCloudChatViewerId();
@@ -785,7 +924,7 @@ function daysForResponse(
 }
 
 function UsageSummaryPanelBody(props: {
-  /** False while the owner's default resolves: the reads have not started. */
+  /** False while the account is being found: the reads have not started. */
   readonly ownerReady: boolean;
   readonly query: UsageSummaryQueryResult;
   /**
@@ -825,18 +964,7 @@ function UsageSummaryPanelBody(props: {
     hostScopeName,
   } = props;
 
-  if (!ownerReady || query.isLoading) {
-    return (
-      <div className="flex items-center gap-2 py-8 text-ui-sm text-muted-foreground">
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-        Loading usage…
-      </div>
-    );
-  }
+  if (!ownerReady || query.isLoading) return <UsageLoading />;
   if (query.error !== null) {
     return (
       <UsageErrorCard
@@ -1033,34 +1161,13 @@ function UsageActivitySection(props: {
 }
 
 function usageExportLanesSettled(
+  ownerReady: boolean,
   query: UsageSummaryQueryResult,
   activity: UsageSummaryQueryResult,
 ): boolean {
   return (
+    ownerReady &&
     query.data !== undefined &&
     (activity.data !== undefined || activity.error !== null)
   );
-}
-
-/**
- * What the exported image calls the owner it shows. A fixed control (a host
- * below `host.usage.summary@3.0`) reads the person's own usage with no owner
- * to name, so its image names none.
- */
-function usageExportOwnerName(
-  control: UsageOwnerControl,
-  owner: UsageOwnerScope | null,
-): string | null {
-  if (control.kind !== "picker" || owner === null) return null;
-  const value = usageOwnerValue(owner);
-  return (
-    control.options.find((option) => option.value === value)?.exportName ?? null
-  );
-}
-
-function usageExportSubheading(
-  ownerName: string | null,
-  scope: string,
-): string {
-  return ownerName === null ? scope : `${ownerName} · ${scope}`;
 }

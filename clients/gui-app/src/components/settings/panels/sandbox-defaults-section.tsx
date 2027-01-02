@@ -7,6 +7,7 @@ import { SandboxSizeOption } from "@/components/hosts/sandbox-size-option";
 import { mayChangeConfiguration } from "@/components/settings/environment/configuration-source";
 import { configurationWriteIssue } from "@/components/settings/environment/configuration-write-issue";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
+import { SandboxEditorsLine } from "@/components/settings/panels/sandbox-editors-line";
 import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -19,11 +20,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
-import {
-  canChangeNames,
-  canChangeSentence,
-} from "@/hooks/environment/team/can-change-names";
 import { useScopedConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import {
@@ -33,9 +29,9 @@ import {
   type SandboxDefaultsEnvironment,
   type SandboxDefaultsRead,
 } from "@/hooks/sandboxes/use-sandbox-defaults";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import {
   SANDBOX_PERIOD_LABEL,
+  configurationEnvironmentKey,
   sandboxPeriodDraft,
   sandboxPeriodLabel,
   sandboxPeriodMinutes,
@@ -68,13 +64,6 @@ import { cn } from "@/lib/utils";
 const SIZE_LABEL = "Size";
 
 const SIZE_GROUPS = ["linux", "windows"] as const;
-
-/** The key a configuration's environment is listed under: `personal` or the team id. */
-function configurationEnvironmentKey(
-  configuration: SandboxPageConfiguration,
-): string {
-  return configuration.kind === "team" ? configuration.teamId : "personal";
-}
 
 /** `Linux · 2 vCPU · 4 GB`. */
 function sizeLabel(size: StageSize): string {
@@ -183,7 +172,11 @@ export function SandboxDefaultsSection(props: {
         {defaultsScopeSentence(props.configuration)}
       </p>
       {environment !== null && !mayChangeConfiguration(environment.role) ? (
-        <DefaultsEditors environmentId={environment.environmentId} />
+        <SandboxEditorsLine
+          environmentId={environment.environmentId}
+          what="defaults"
+          testId="sandboxes-defaults-editors"
+        />
       ) : null}
       {body.kind === "list" ? (
         <SandboxDefaultsList catalogue={body.catalogue} shape={body.shape} />
@@ -246,44 +239,6 @@ function useDefaultsSave(
   const issue =
     put.data === undefined ? null : configurationWriteIssue(put.data);
   return { saving, issue, put };
-}
-
-function DefaultsEditors(props: { readonly environmentId: string }): ReactNode {
-  const members = useEnvironmentMembersList(props.environmentId, true);
-  const names = canChangeNames(members);
-  let description: string;
-  if (members.isPending) description = "Loading editors and admins…";
-  else if (members.isError)
-    description = "Couldn't read who can change defaults.";
-  else description = canChangeSentence(names, "defaults");
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <p
-        className="text-ui-sm text-muted-foreground wrap-anywhere"
-        data-testid="sandboxes-defaults-editors"
-      >
-        {description}
-      </p>
-      {members.isError ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={members.retry}
-        >
-          Retry members
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="link"
-        size="sm"
-        onClick={() => navigateToSettingsSection("members")}
-      >
-        Members
-      </Button>
-    </div>
-  );
 }
 
 /** The rows in one card, over what a save leaves alone and the save itself. */
