@@ -22,7 +22,7 @@ describe("the web entry", () => {
     vi.stubGlobal("location", { pathname });
     vi.stubGlobal("reportError", vi.fn());
     document.body.innerHTML =
-      '<script type="text/plain" id="task-page-files">surface.js rows.js</script>';
+      '<template id="task-page-files"><link rel="modulepreload" href="/app-assets/surface.js"><link rel="modulepreload" href="/app-assets/rows.js"></template>';
 
     await vi.importActual("../src/main");
 

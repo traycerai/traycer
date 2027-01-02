@@ -37,13 +37,8 @@ if (blocked !== null) {
  * A development page lists no files.
  */
 function fetchTaskPageFiles(): void {
-  const list = document.getElementById("task-page-files")?.textContent ?? "";
-  for (const name of list.split(" ").filter(Boolean)) {
-    const link = document.createElement("link");
-    link.rel = "modulepreload";
-    link.href = `/app-assets/${name}`;
-    document.head.append(link);
-  }
+  const files = document.getElementById("task-page-files");
+  if (files instanceof HTMLTemplateElement) document.head.append(files.content);
 }
 
 /** Why the browser lets this site keep nothing, or `null`. */

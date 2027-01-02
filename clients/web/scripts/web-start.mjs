@@ -11,6 +11,9 @@ const LATER_IMPORT = /\bimport\(\s*["'`](\.{1,2}\/[^"'`]+)["'`]/g;
 const FETCHED_WITH = /["'`]\/?(app-assets\/[^"'`]+\.(?:m?js|css))["'`]/g;
 const IMPORT_MAP = /<script type="importmap"[^>]*>([^<]*)</;
 
+// The entry asks for these, and on a task's page only.
+const TASK_PAGE_FILES = /<template id="task-page-files">.*?<\/template>/;
+
 const isScript = (file) => /\.m?js$/.test(file);
 
 /**
@@ -60,7 +63,9 @@ export function readWebStart(root) {
     return seen;
   };
 
-  const tags = [...page.matchAll(/(?:src|href)="\/([^"]+)"/g)]
+  const tags = [
+    ...page.replace(TASK_PAGE_FILES, "").matchAll(/(?:src|href)="\/([^"]+)"/g),
+  ]
     .map((match) => match[1])
     .filter((file) => files.has(file));
   const fetched = closure(tags);
