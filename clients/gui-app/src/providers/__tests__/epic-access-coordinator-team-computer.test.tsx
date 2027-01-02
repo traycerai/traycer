@@ -73,6 +73,7 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import {
   beginTaskCheck,
+  bindTaskHome,
   confirmTaskLoss,
   taskTurnBlocked,
   useScopedTaskLoss,
@@ -202,17 +203,19 @@ function installCloud(
         },
         "epic.getTaskContexts": async ({ taskIds }) => {
           asked(taskIds);
+          const task = await answer();
           return {
-            tasks: { [EPIC_ID]: await answer() },
-            ...(homeEnvironmentId && {
-              homeByTaskId: {
-                [EPIC_ID]: {
-                  taskId: EPIC_ID,
-                  homeRevision: "2",
-                  homeEnvironmentId,
+            tasks: { [EPIC_ID]: task },
+            ...(homeEnvironmentId &&
+              task.status === "found" && {
+                homeByTaskId: {
+                  [EPIC_ID]: {
+                    taskId: EPIC_ID,
+                    homeRevision: "3",
+                    homeEnvironmentId,
+                  },
                 },
-              },
-            }),
+              }),
           };
         },
       },
@@ -503,52 +506,61 @@ describe("the notice when a computer closes a task", () => {
   it.each([
     ["direct grant", "History"],
     ["membership", "History"],
+    ["task moved back", "History"],
     ["direct grant", "tab"],
   ])(
     "reopens the denied task after restoring %s via %s",
     async (grant, source) => {
       enableScopedTaskLookup();
       const member = grant === "membership";
+      const moved = grant === "task moved back";
       const home = directory.authorized[0];
       const epic = taskLight(EPIC_ID, "team").epic;
       if (!epic?.light) throw new Error("Expected a task fixture");
       const answer = Promise.withResolvers<TaskContextResult>();
       const requested = Promise.withResolvers<void>();
+      let away = moved;
       installCloud(
         () => {
+          if (away)
+            return Promise.resolve<TaskContextResult>({
+              status: "unknown",
+              reason: "denied",
+            });
           requested.resolve();
           return answer.promise;
         },
         false,
         home.environmentId,
       );
+      function joinProduction() {
+        useAuthStore.setState({
+          contextMetadata: {
+            userId: VIEWER.id,
+            username: "viewer",
+            directory: directoryPageSchema.parse({
+              ...directory,
+              authorized: [
+                {
+                  ...home,
+                  name: "Production",
+                  isDefault: false,
+                  role: "editor",
+                  capabilities: ["read", "createWork"],
+                },
+              ],
+            }),
+          },
+          shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+        });
+      }
+      if (moved) joinProduction();
       const user = createAuthenticatedUserFixture(undefined);
       mocks.binding.current = {
         ...mocks.binding.current,
         auth: {
           revalidateEnvironmentDirectory: () => {
-            if (member)
-              useAuthStore.setState({
-                contextMetadata: {
-                  userId: VIEWER.id,
-                  username: "viewer",
-                  directory: directoryPageSchema.parse({
-                    ...directory,
-                    authorized: [
-                      {
-                        ...home,
-                        name: "Production",
-                        isDefault: false,
-                        role: "editor",
-                        capabilities: ["read", "createWork"],
-                      },
-                    ],
-                  }),
-                },
-                shareableTeams: [
-                  { teamId: "team", slug: "Acme", avatarUrl: null },
-                ],
-              });
+            if (member) joinProduction();
             return Promise.resolve({
               kind: "valid",
               user: { ...user, user: { ...user.user, id: VIEWER.id } },
@@ -559,13 +571,14 @@ describe("the notice when a computer closes a task", () => {
       __resetTabNavigationControllerForTesting();
       installTabSyncCoordinator({ readyPromise: Promise.resolve() });
       const queryClient = new QueryClient();
+      const denied = Promise.withResolvers<string>();
       const admitted = Promise.withResolvers<string>();
       const observer = observeTaskLoss({
         queryClient,
         moving: () => false,
         checking: vi.fn(),
         deleted: vi.fn(),
-        denied: vi.fn(),
+        denied: denied.resolve,
         admitted: admitted.resolve,
       });
       onTestFinished(() => {
@@ -575,10 +588,7 @@ describe("the notice when a computer closes a task", () => {
         __resetTabNavigationControllerForTesting();
       });
       const title = "You don’t have access to this task.";
-      if (!member) {
-        openTask(VIEWER);
-        useEpicCanvasStore.getState().renameTab(TAB_ID, title);
-      }
+      if (!member) openTask(moved ? TEAM : VIEWER);
       const address = { epicId: EPIC_ID, chatId: "draft-chat" };
       const content = {
         type: "doc",
@@ -590,7 +600,18 @@ describe("the notice when a computer closes a task", () => {
         ],
       };
       useComposerDraftStore.getState().replaceDraft(address, content, null);
-      confirmTaskLoss(beginTaskCheck(VIEWER.id, EPIC_ID), ["keep this draft"]);
+      if (moved) {
+        // Only the task moves to Winter and back. Production membership never changes.
+        bindTaskHome(VIEWER.id, EPIC_ID, home.environmentId);
+        observer.check(EPIC_ID);
+        expect(await denied.promise).toBe(EPIC_ID);
+        away = false;
+      } else {
+        if (!member) useEpicCanvasStore.getState().renameTab(TAB_ID, title);
+        confirmTaskLoss(beginTaskCheck(VIEWER.id, EPIC_ID), [
+          "keep this draft",
+        ]);
+      }
       if (source === "History") {
         openEpicFromList(mocks.navigate, EPIC_ID, "/epics", {
           title,
@@ -615,15 +636,16 @@ describe("the notice when a computer closes a task", () => {
         task: {
           epic: {
             ...epic,
-            permission: member
-              ? epic.permission
-              : {
-                  accessType: "direct",
-                  role: "editor",
-                  userId: VIEWER.id,
-                  grantedBy: "maya",
-                  grantedAt: 0,
-                },
+            permission:
+              member || moved
+                ? epic.permission
+                : {
+                    accessType: "direct",
+                    role: "editor",
+                    userId: VIEWER.id,
+                    grantedBy: "maya",
+                    grantedAt: 0,
+                  },
           },
         },
       });
