@@ -147,9 +147,11 @@ afterEach(async () => {
 });
 
 describe("host-start parent adoption", () => {
-  it.skipIf(isWindows)(
-    "resolves the lease with the ACK writer's PID after an ENOENT open",
-    async () => {
+  it
+    .skipIf(isWindows)
+    .each(["pause", "fractional ticks", "wall clock steps"] as const)(
+    "reads the matching ACK across %s within the launch wait",
+    async (scenario) => {
       const hostHomeDir = await freshHome();
       homeRef.current = hostHomeDir;
       await mkdir(hostHomeDir, { recursive: true });
@@ -175,8 +177,35 @@ describe("host-start parent adoption", () => {
             `.host-start-adoption.${nonce}.ack`,
           );
           let serviceStarted = false;
+          const start = Date.now();
+          let elapsed = 0;
+          let polls = 0;
+          const monotonic = vi
+            .spyOn(performance, "now")
+            .mockImplementation(() => elapsed);
+          const clock = vi
+            .spyOn(Date, "now")
+            .mockImplementation(
+              () =>
+                start +
+                Math.floor(elapsed) +
+                (scenario === "wall clock steps" && polls % 2 ? 4_800 : 0),
+            );
+          onTestFinished(() => {
+            monotonic.mockRestore();
+            clock.mockRestore();
+          });
           openMiss.onMiss = async (path) => {
             if (path !== acknowledgementPath) return;
+            polls++;
+            if (scenario === "fractional ticks") {
+              // The next poll is still inside 76 seconds by a quarter millisecond.
+              elapsed += polls <= 18 ? 3_999.5 : 4_008.75;
+              if (polls < 19) return;
+            } else if (scenario === "wall clock steps") {
+              elapsed += 25;
+              if (polls < 32) return;
+            }
             const admission = await defaultRunHostStartDeps.admitHostStartSpawn(
               {
                 environment: "production",
@@ -205,9 +234,15 @@ describe("host-start parent adoption", () => {
               throw new Error("registered-service supervisor did not run");
             }
             serviceStarted = true;
+            if (scenario === "pause") clock.mockReturnValue(start + 900_000);
           };
 
           const acknowledgedPid = await lease.waitForSpawn();
+          expect(lease.waitPauses).toEqual(
+            scenario === "pause"
+              ? { count: 1, ms: 900_000 }
+              : { count: 0, ms: 0 },
+          );
           if (!serviceStarted) {
             throw new Error("the nonce ACK publication edge was not exercised");
           }

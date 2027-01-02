@@ -544,6 +544,71 @@ test("Team -> Person request picker renders display names and roles without emai
   await expect(dialog).not.toContainText("@");
 });
 
+test("the You radio joins arrow navigation and keeps the Personal choice local at large text", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const dialog = await open(page, "person-off");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  await expect(dialog.getByText(/lost for good/)).toBeInViewport({ ratio: 1 });
+  const members = dialog.getByRole("radiogroup", { name: "Member" });
+  await expect(members.getByRole("radio")).toHaveCount(3);
+  const self = members.getByRole("radio", {
+    name: "You Admin · no request needed",
+  });
+  const alex = members.getByRole("radio", { name: /Alex Rivera/ });
+  await alex.press("ArrowUp");
+  await expect(self).toBeFocused();
+  await expect(self).toBeChecked();
+  await expect(self).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText("Only you", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue" })).toBeEnabled();
+  await expect(dialog.getByText(/Home Linux is off/)).toHaveCount(0);
+  await self.press("ArrowDown");
+  await expect(alex).toBeChecked();
+  await expect(dialog.getByText("Time to answer")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Send request" }),
+  ).toBeEnabled();
+});
+
+for (const [width, height, size] of [
+  [375, 400, 20],
+  [390, 350, 20],
+  [390, 350, 26],
+] as const) {
+  test(`the active member clears the access warning at ${width} by ${height} with ${size}px text`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    const dialog = await open(page, "person-off");
+    await page.addStyleTag({ content: `html{font-size:${size}px !important}` });
+    await settledLayer(page, dialog);
+    const radios = dialog.getByRole("radio");
+    await radios.nth(1).press("ArrowUp");
+    await expect(radios.first()).toBeChecked();
+    for (const index of [1, 2]) {
+      await page.keyboard.press("ArrowDown");
+      const radio = radios.nth(index);
+      await expect(radio).toBeChecked();
+      await expect(radio).toBeFocused();
+      await nextFrames(page, 3);
+      expect(
+        await radio.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return el.contains(
+            document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            ),
+          );
+        }),
+      ).toBe(true);
+    }
+  });
+}
+
 test("keeps the loss of access visible while scrolling past the offline computer", async ({
   page,
 }) => {
@@ -555,6 +620,13 @@ test("keeps the loss of access visible while scrolling past the offline computer
   );
   const warning = dialog.getByText(/If Alex accepts, you and everyone else/);
   const retry = dialog.getByRole("button", { name: "Check again" });
+  const access = await warning.boundingBox();
+  const offline = await dialog
+    .getByText(/Home Linux is off/)
+    .first()
+    .boundingBox();
+  if (!access || !offline) throw new Error("Missing person warnings");
+  expect(access.y + access.height).toBeLessThanOrEqual(offline.y);
   await retry.focus();
   await expect(retry).toBeInViewport({ ratio: 1 });
   await dialog
@@ -1086,6 +1158,12 @@ for (const [width, height, size] of [
       await control.focus();
       await expect(control).toBeInViewport({ ratio: 1 });
       await expect(note).toBeInViewport({ ratio: 1 });
+      if (state === "person-off") {
+        const access = await note.boundingBox();
+        const retry = await control.boundingBox();
+        if (!access || !retry) throw new Error("Missing compact warnings");
+        expect(access.y + access.height).toBeLessThanOrEqual(retry.y);
+      }
       await expect(
         dialog.getByRole("button", { name: "Send request" }),
       ).toBeInViewport({ ratio: 1 });

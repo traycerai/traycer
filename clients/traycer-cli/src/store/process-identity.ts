@@ -9,6 +9,8 @@ export {
   computeProcessIdentityVerdict,
   currentProcessIdentityToken,
   getPublishedProcessIdentityVerdict,
+  probePublishedProcessIdentity,
+  type PublishedIdentityProbe,
   isProcessAlive,
   matchLiveProcessStartIdentity,
   ownProcessStartIdentity,

@@ -91,7 +91,7 @@ describe("where the bot listens", () => {
       server,
       `${ADDRESS} · only in acme/web`,
     );
-    const menu = await openRepositories(user, panel, "acme/web");
+    const menu = await openRepositories(user, panel, "web");
 
     await user.click(
       within(menu).getByRole("menuitem", { name: "All repositories" }),
@@ -141,6 +141,27 @@ describe("where the bot listens", () => {
     },
   );
 
+  it("shortens the picked repository only on the Mentions button", async () => {
+    const label = "a-long-organization-name/docs";
+    const server = githubServer([ACME], {
+      options: [{ key: "repo:2", label }],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(world, user, server, ADDRESS);
+    const menu = await openRepositories(user, panel, "All repositories");
+    await user.click(
+      await within(menu).findByRole("menuitemcheckbox", { name: label }),
+    );
+    await user.keyboard("{Escape}");
+    await world.writesSettled();
+    await rowSaying(`${ADDRESS} · only in ${label}`);
+
+    const reopened = await openRepositories(user, panel, "docs");
+    expect(repository(reopened, label).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
   it("keeps the last tick", async () => {
     const server = githubServer([ACME], { mentions: limitedTo(3) });
     const user = userEvent.setup();
@@ -150,7 +171,7 @@ describe("where the bot listens", () => {
       server,
       `${ADDRESS} · only in acme/web`,
     );
-    const menu = await openRepositories(user, panel, "acme/web");
+    const menu = await openRepositories(user, panel, "web");
 
     const only = await within(menu).findByRole("menuitemcheckbox", {
       name: "acme/web",
@@ -183,7 +204,7 @@ describe("where the bot listens", () => {
     );
   });
 
-  it("says that every ticked repository is off GitHub and carries a kept name to the row, button and list", async () => {
+  it("keeps the full name in the disconnected notice and menu", async () => {
     const server = githubServer([ACME], {
       mentions: [
         {
@@ -208,7 +229,7 @@ describe("where the bot listens", () => {
       "acme/docs isn’t connected",
     );
     within(panel).getByText("acme/docs isn’t connected");
-    const menu = await openRepositories(user, panel, "acme/docs");
+    const menu = await openRepositories(user, panel, "docs");
 
     await within(menu).findByRole("menuitemcheckbox", {
       name: /^acme\/docs ?Not connected$/,
@@ -256,7 +277,7 @@ describe("where the bot listens", () => {
       const menu = await openRepositories(
         user,
         panel,
-        keepWeb ? "2 repositories" : oldName,
+        keepWeb ? "2 repositories" : "api",
       );
 
       await user.click(
@@ -321,7 +342,7 @@ describe("where the bot listens", () => {
       server,
       `${ADDRESS} · only in acme/old`,
     );
-    const menu = await openRepositories(user, panel, "acme/old");
+    const menu = await openRepositories(user, panel, "old");
     await user.click(
       await within(menu).findByRole("menuitem", { name: "Show more" }),
     );
@@ -411,7 +432,7 @@ describe("where the bot listens", () => {
     const panel = await screen.findByRole("dialog", {
       name: "Listening in GitHub",
     });
-    const menu = await openRepositories(user, panel, "acme/web");
+    const menu = await openRepositories(user, panel, "web");
     const more = await within(menu).findByRole("menuitem", {
       name: "Show more",
     });

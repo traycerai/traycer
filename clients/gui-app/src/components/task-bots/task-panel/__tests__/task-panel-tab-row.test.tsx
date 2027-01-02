@@ -208,7 +208,7 @@ describe("the phone drawer's tab row", () => {
     expect(rowPanelIds().slice(0, 2)).toEqual(["artifacts", "bots"]);
   });
 
-  it("offers no Bots, folder or sharing panel in the assistant task, as a tab or under More", async () => {
+  it("offers no Bots, Terminals, folder or sharing panel in the assistant task, as a tab or under More", async () => {
     assistant.task = true;
     for (const region of [
       "railSimulators",
@@ -225,6 +225,7 @@ describe("the phone drawer's tab row", () => {
     renderPanel(vi.fn());
     const missing = [
       "bots",
+      "terminals",
       "simulators",
       "git-diff",
       "pull-requests",
@@ -239,6 +240,7 @@ describe("the phone drawer's tab row", () => {
     await screen.findByRole("menuitem", { name: "Browsers" });
     for (const name of [
       "Bots",
+      "Terminals",
       "Mobile simulators",
       "Git Diff",
       "Pull Requests",

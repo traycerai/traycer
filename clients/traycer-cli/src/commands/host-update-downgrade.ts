@@ -227,6 +227,7 @@ export async function installHostDowngradeInSegment(
             postSwapAction: handle.state.postSwapAction,
           },
           postSwapError: handle.state.postSwapError,
+          startEvidence: handle.state.startEvidence,
           postSwapWarning: handle.state.postSwapWarning,
         } satisfies Extract<ApplyHostOutcome, { outcome: "applied" }>;
       },

@@ -26,21 +26,30 @@ function RequestSummary({
   name,
   label,
 }: {
-  readonly name: string;
+  readonly name: string | null;
   readonly label: string;
 }): ReactNode {
   const now = useSampledNow();
   const deadline = requestDay(now + 7 * 86_400_000);
-  return (
-    <div className="space-y-4">
-      <h3 className="text-base font-semibold">If {name} accepts</h3>
-      <dl className="divide-y rounded-[0.625rem] border">
-        {[
+  const terms =
+    name === null
+      ? [
+          ["Owns and pays", "You"],
+          ["Can open it", "Only you"],
+        ]
+      : [
           ["Owns and pays", label],
           ["Can open it", `Only ${name}`],
           ["Bots run on", `A computer ${name} chooses`],
           ["Time to answer", `Until ${deadline}. Work goes on meanwhile.`],
-        ].map(([term, value]) => (
+        ];
+  return (
+    <div className="space-y-4">
+      <h3 className="text-base font-semibold">
+        {name === null ? "After the move" : `If ${name} accepts`}
+      </h3>
+      <dl className="divide-y rounded-[0.625rem] border">
+        {terms.map(([term, value]) => (
           <div
             key={term}
             className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3.5 px-3.5 py-2 @min-[31rem]:grid-cols-[8.25rem_minmax(0,1fr)]"
@@ -112,8 +121,9 @@ function MemberList(
   >,
 ): ReactNode {
   const id = useId();
-  const self = props.members?.find((member) => member.isSelf);
-  const others = props.members?.filter((member) => !member.isSelf) ?? [];
+  const members = props.members?.toSorted(
+    (a, b) => Number(b.isSelf) - Number(a.isSelf),
+  );
   const row =
     "flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left";
   return (
@@ -145,47 +155,30 @@ function MemberList(
           Loading members
         </p>
       ) : null}
-      {props.members === null ? null : (
-        <div className="divide-y rounded-lg border">
-          {self ? (
-            <button
-              type="button"
-              className={row}
-              data-testid="task-move-member"
-              disabled={props.sending}
-              onClick={() => props.onPick(self.userId)}
-            >
-              <MemberName member={self} />
-            </button>
-          ) : null}
-          {others.length > 0 && (
-            <RadioGroup
-              aria-label="Member"
-              value={props.picked ?? ""}
-              onValueChange={props.onPick}
-              disabled={props.sending}
-              loop={false}
-            >
-              <div className="divide-y">
-                {others.map((member) => (
-                  <label
-                    key={member.userId}
-                    htmlFor={id + member.userId}
-                    data-testid="task-move-member"
-                    className={row}
-                  >
-                    <RadioGroupItem
-                      id={id + member.userId}
-                      value={member.userId}
-                    />
-                    <MemberName member={member} />
-                  </label>
-                ))}
-              </div>
-            </RadioGroup>
-          )}
-        </div>
-      )}
+      {members ? (
+        <RadioGroup
+          aria-label="Member"
+          value={props.picked ?? ""}
+          onValueChange={props.onPick}
+          disabled={props.sending}
+          loop={false}
+        >
+          <div className="divide-y rounded-lg border">
+            {members.map((member) => (
+              <label
+                key={member.userId}
+                htmlFor={id + member.userId}
+                data-slot="move-member"
+                data-testid="task-move-member"
+                className={row}
+              >
+                <RadioGroupItem id={id + member.userId} value={member.userId} />
+                <MemberName member={member} />
+              </label>
+            ))}
+          </div>
+        </RadioGroup>
+      ) : null}
     </>
   );
 }
@@ -213,29 +206,35 @@ function requestWarning(props: PickerProps, name: string | null): ReactNode {
   );
 }
 
+function pickerDestination(member: TaskMoveMemberOption | null) {
+  if (!member) return { kind: "personal", name: "A person" } as const;
+  if (member.isSelf) return { kind: "personal", name: "Personal" } as const;
+  return { kind: "person", name: member.label } as const;
+}
+
 export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
   const pickedMember =
     props.members?.find((member) => member.userId === props.picked) ?? null;
+  const self = pickedMember?.isSelf === true;
   const stripId = useId();
   const warningId = useId();
   const name = recipientName(pickedMember);
   const warning = requestWarning(props, name);
   const warn = warning !== null;
+  const description = warn ? `${stripId} ${warningId}` : stripId;
   return (
     <TaskMoveFrame
       title={`Move “${props.taskTitle}”`}
       subtitle={
         <MoveRoute
           from={{ kind: "team", name: props.teamName }}
-          to={
-            pickedMember === null
-              ? { kind: "personal", name: "A person" }
-              : { kind: "person", name: pickedMember.label }
-          }
+          to={pickerDestination(pickedMember)}
         />
       }
       bodyTestId="task-move-request"
-      warnings={warn ? { id: warningId, content: warning } : null}
+      warnings={
+        warn ? { id: warningId, content: warning, stripFirst: true } : null
+      }
       strip={
         <MoveStrip id={stripId} pinned={warn}>
           {name ? (
@@ -258,8 +257,12 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
           </Button>
           <Button
             type="button"
-            disabled={name === null || props.sending || props.checking}
-            aria-describedby={warn ? `${stripId} ${warningId}` : stripId}
+            disabled={
+              pickedMember === null ||
+              props.sending ||
+              (!self && props.checking)
+            }
+            aria-describedby={self ? undefined : description}
             onClick={props.onSend}
             data-testid="task-move-send-request"
           >
@@ -270,7 +273,7 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
                 variant={undefined}
               />
             ) : null}
-            <span>Send request</span>
+            <span>{self ? "Continue" : "Send request"}</span>
           </Button>
         </>
       }
@@ -286,7 +289,7 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
         onPick={props.onPick}
         sending={props.sending}
       />
-      {name && pickedMember ? (
+      {pickedMember ? (
         <RequestSummary name={name} label={pickedMember.label} />
       ) : null}
     </TaskMoveFrame>

@@ -56,6 +56,7 @@ import {
   CALL_HOLD_LINE,
   CALL_SEND_REFUSED_LINE,
   CALL_UNREAD_REPLY_LINE,
+  FIRST_HAND_OVER_DELAY_MS,
   MAX_SHORT_SESSIONS,
   REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS,
   REMINT_BEFORE_EXPIRY_MS,
@@ -636,6 +637,7 @@ export function CallController(): ReactNode {
   const micStreamRef = useRef<MediaStream | null>(null);
   const levelWatchRef = useRef<AudioLevelWatch | null>(null);
   const expiryTimerRef = useRef<number | null>(null);
+  const handOverTimerRef = useRef<number | null>(null);
   const remintWhenClearRef = useRef<(() => void) | null>(null);
   // The re-mint path is declared below `connectEngine`, which the engine's
   // own events reach it from; the refs break the cycle.
@@ -721,6 +723,10 @@ export function CallController(): ReactNode {
     if (expiryTimerRef.current !== null) {
       window.clearTimeout(expiryTimerRef.current);
       expiryTimerRef.current = null;
+    }
+    if (handOverTimerRef.current !== null) {
+      window.clearTimeout(handOverTimerRef.current);
+      handOverTimerRef.current = null;
     }
     remintWhenClearRef.current?.();
     remintWhenClearRef.current = null;
@@ -1249,11 +1255,16 @@ export function CallController(): ReactNode {
         engine: attempt.engine,
       });
       analytics.live();
-      ensureSpeech().setReady(true);
+      // The sound watch reports its health once, and may before the wait ends.
+      ensureSpeech();
       conversationRef.current?.begin();
       cardsRef.current?.begin();
       setShellVoiceLive(true);
       clearTimers();
+      handOverTimerRef.current = window.setTimeout(() => {
+        handOverTimerRef.current = null;
+        if (owns()) ensureSpeech().setReady(true);
+      }, FIRST_HAND_OVER_DELAY_MS);
       const beforeExpiry = (ms: number, run: () => void): void => {
         expiryTimerRef.current = window.setTimeout(
           () => {

@@ -1127,6 +1127,9 @@ describe("task move request acceptance", () => {
       description:
         /Mac mini is off.*Otherwise Dana can take Compare pool sizes as saved on 28 Dec 2026, 14:20. Its newer messages are lost for good/,
     });
+    expect(screen.getByRole("dialog").textContent).toMatch(
+      /If Dana accepts.*lose access.*Mac mini is off/,
+    );
     expect(send).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "Check again" }));
     expect(harness.checkAgain).toHaveBeenCalledOnce();
@@ -1154,8 +1157,16 @@ describe("task move request acceptance", () => {
       name: /Team member Viewer/,
     });
     await user.click(first);
+    const group = screen.getByRole("radiogroup", { name: "Member" });
+    const self = within(group).getByRole("radio", {
+      name: "You Admin · no request needed",
+    });
     await user.keyboard("{ArrowUp}");
+    await waitFor(() => expect(self.getAttribute("aria-checked")).toBe("true"));
+    expect(document.activeElement).toBe(self);
     expect(calls("request")).toHaveLength(0);
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(first));
     expect(first.getAttribute("aria-checked")).toBe("true");
   });
 
@@ -1188,21 +1199,28 @@ describe("task move request acceptance", () => {
     },
   );
 
-  it("opens Personal review on choosing You without a second press", async () => {
+  it("chooses You locally and opens Personal review only on Continue", async () => {
     harness.requesterId = "user-me";
     const user = userEvent.setup();
     mountPicker();
-    await user.click(
-      await screen.findByRole("button", {
-        name: "You Admin · no request needed",
-      }),
+    await user.click(await screen.findByText("Admin · no request needed"));
+    expect(calls("request")).toHaveLength(0);
+    expect(screen.getByText("After the move")).toBeTruthy();
+    expect(screen.getByText("Owns and pays").closest("dl")?.textContent).toBe(
+      "Owns and paysYouCan open itOnly you",
     );
+    expect(screen.queryByText("Send request")).toBeNull();
+    expect(screen.queryByText("Check again")).toBeNull();
+    await user.click(await enabled("Continue"));
     expect(
       await screen.findByRole("button", {
         name: "Move to Personal",
       }),
     ).toBeTruthy();
-    expect(calls("request")).toHaveLength(1);
+    expect(calls("request")).toMatchObject([
+      { body: { recipientUserId: "user-me" } },
+    ]);
+    expect(calls("start")).toHaveLength(0);
   });
 
   it("keeps Decline enabled while Personal computers and preview are still loading", async () => {

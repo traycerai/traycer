@@ -1273,10 +1273,7 @@ function useRequestPicker(props: {
                 INITIAL_MOVE_CHOICES,
               )
         }
-        onPick={(userId) => {
-          if (userId === viewerId) request(userId);
-          else setPicked(userId);
-        }}
+        onPick={setPicked}
         onCancel={onClose}
         onSend={() => {
           if (picked !== null) request(picked);

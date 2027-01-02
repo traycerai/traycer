@@ -74,6 +74,35 @@
   min-height: min(60cqh, 100cqh - 8rem);
 }
 
+/* Keep the sender's access warning above the computer check. In a
+   single scrolling pane it stays between the details and the warning. */
+[data-slot="move-flow"]:has(> [data-slot="task-move-strip"]) {
+  [data-slot="move-details"] {
+    min-height: clamp(4rem, 100cqh - 19rem, 50cqh);
+  }
+  [data-slot="task-move-strip"] {
+    border-top: 1px solid var(--border);
+    padding-block: var(--warning-top) var(--warning-gap);
+  }
+  [data-slot="move-warning-band"] {
+    border: none;
+    padding-top: 0;
+  }
+}
+
+@container move-picker (width < 21rem) {
+  [data-slot="move-warning-band"] {
+    container: inline / inline-size;
+  }
+}
+
+[data-shared-scroll] [data-slot="move-flow"] > [data-slot="task-move-strip"] {
+  position: sticky;
+  inset-block: 0;
+  z-index: 1;
+  background: var(--background);
+}
+
 /* A separate strip also needs one row of Details. Switch the scroll owner
    without replacing any controls when the footer or safe area grows. */
 @container move-review (height < 10.25rem) {

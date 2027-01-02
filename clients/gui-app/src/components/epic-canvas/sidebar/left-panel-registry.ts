@@ -185,9 +185,13 @@ export function getLeftPanelDefinition(
   return PANEL_DEFINITION_BY_ID.get(panelId) ?? LEFT_PANEL_DEFINITIONS[0];
 }
 
-/** The assistant task has one bot, no folders, and is not shared. */
+/**
+ * The assistant task has one bot, no folders and no terminals of its own, and
+ * is not shared.
+ */
 const PANELS_NOT_IN_ASSISTANT_TASK: ReadonlySet<RailPanelId> = new Set([
   "bots",
+  "terminals",
   "simulators",
   "git-diff",
   "pull-requests",
