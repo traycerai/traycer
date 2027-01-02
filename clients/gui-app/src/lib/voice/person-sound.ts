@@ -13,8 +13,8 @@ export const LAST_LEVEL_WITHOUT_WORDS_MS = lastLevelWithin(
   SOUND_WITHOUT_WORDS_MS,
 );
 /**
- * How long after it first waited for a sound a text can wait for one. A
- * television is transcribed too, so no word gives a text more time.
+ * How long after it first waited for a sound a text can wait for one, until the
+ * next hand-over. A television is transcribed too, so no word gives it more time.
  */
 export const LAST_LEVEL_OF_A_WAIT_MS = lastLevelWithin(5_000);
 /**

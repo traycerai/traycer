@@ -40,11 +40,12 @@ import {
  * vendor refuses has nothing after it to be read first, and one that a lost
  * connection cut off is known, with all that follows it.
  *
- * A sound of the person's only holds back what is not handed over yet: a text
- * for {@link LAST_LEVEL_WITHOUT_WORDS_MS} in all, and not once
- * {@link LAST_LEVEL_OF_A_WAIT_MS} have passed since it first did. From then on
- * only words hold the text back, and no word gives it more time. Whether a text
- * in flight was said is judged without the sound.
+ * A sound of the person's only holds back what is not handed over yet: a text,
+ * or the line owed for their words, for {@link LAST_LEVEL_WITHOUT_WORDS_MS} in
+ * all, and not once {@link LAST_LEVEL_OF_A_WAIT_MS} have passed since it first
+ * did after the last hand-over. From then on only words hold it back, and no
+ * word gives it more time. Whether a text in flight was said is judged without
+ * the sound.
  *
  * The voice is done with a text once it has read it through
  * ({@link TextReading}), or has fallen quiet for longer than a reading pauses
@@ -459,7 +460,13 @@ interface QueuedItem {
   appended: boolean;
   /** How long texts had waited for the person's sounds when it was queued. */
   readonly heldBeforeMs: number;
-  /** When it first waited for one; `null` while it has not. */
+  /** When it first waited for one since the last hand-over; `null` while it has not. */
+  firstHeldAt: number | null;
+}
+
+/** A line the voice may have to be given for the person's words. */
+interface OwedLine {
+  /** When it first waited for a sound of theirs; `null` while it has not. */
   firstHeldAt: number | null;
 }
 
@@ -548,7 +555,7 @@ export function createSpeechScheduler(
    * over a reading, or the voice they spoke to was replaced. It outlives the
    * engine, as their words do, and holds only while words of theirs are open.
    */
-  let lineOwed = false;
+  let owed: OwedLine | null = null;
   let owedTimer: unknown = null;
   const personSound = createPersonSound(deps.now);
   let inputLevelDetection = false;
@@ -584,7 +591,7 @@ export function createSpeechScheduler(
   const canHandOver = (): boolean => inFlight === null && nobodySpeaks();
 
   const owedLine = (): string | null =>
-    lineOwed ? deps.owedAcknowledgement() : null;
+    owed === null ? null : deps.owedAcknowledgement();
 
   /** Whether the voice's latest words can still sound. */
   const isAwaitingSound = (): boolean =>
@@ -941,7 +948,7 @@ export function createSpeechScheduler(
   const hasWaitedEnough = ({
     heldBeforeMs,
     firstHeldAt,
-  }: QueuedItem): boolean =>
+  }: Pick<QueuedItem, "heldBeforeMs" | "firstHeldAt">): boolean =>
     isHeldLongEnough(heldBeforeMs) ||
     (firstHeldAt !== null &&
       deps.now() - firstHeldAt >= LAST_LEVEL_OF_A_WAIT_MS);
@@ -963,15 +970,16 @@ export function createSpeechScheduler(
   /**
    * Whether what is due waits for a sound of the person's. It is asked again
    * with each level, so a limit ends a hold at the last one before it. What is
-   * queued waits behind a line, so its limits are the line's too. The line has
-   * its own from the person's last word on, which is when it became owed.
+   * queued waits behind a line, so its limits are the line's too. The line's own
+   * hold adds up from the person's last word on, but no word gives it more time.
    */
-  const isHeldForSound = (line: string | null): boolean => {
-    if (line === null && queue.length === 0) return false;
+  const isHeldForSound = (): boolean => {
+    if (owed === null && queue.length === 0) return false;
     const isOverLimit =
       personSound.isNoSpeech() ||
       queue.some(hasWaitedEnough) ||
-      (line !== null && isHeldLongEnough(heldToLastWordMs));
+      (owed !== null &&
+        hasWaitedEnough({ ...owed, heldBeforeMs: heldToLastWordMs }));
     if (!isOverLimit && personSound.until() !== null) return true;
     if (isOverLimit && heldSince !== null) {
       soundHolds = { ...soundHolds, endedByLimit: soundHolds.endedByLimit + 1 };
@@ -982,6 +990,7 @@ export function createSpeechScheduler(
   /** Takes what the voice is given now, if anything is due and nothing holds it back. */
   const takeDue = (): { next: QueuedItem; acknowledges: boolean } | null => {
     const line = owedLine();
+    if (line === null) owed = null;
     // The voice's own usually comes within the wait, and what is queued goes
     // after it: a text handed over before it would leave the words open.
     const waitMs =
@@ -993,13 +1002,14 @@ export function createSpeechScheduler(
       armOwedLine(waitMs);
       return null;
     }
-    const isHeld = isHeldForSound(line);
-    lineOwed = isHeld && line !== null;
-    if (isHeld) {
+    if (isHeldForSound()) {
       heldSince ??= deps.now();
-      for (const queued of queue) queued.firstHeldAt ??= deps.now();
+      for (const waiting of owed === null ? queue : [owed, ...queue]) {
+        waiting.firstHeldAt ??= deps.now();
+      }
       return null;
     }
+    owed = null;
     endHold();
     const next =
       line === null ? takeNext() : acknowledgementOf(line, heldToLastWordMs);
@@ -1014,6 +1024,7 @@ export function createSpeechScheduler(
     const due = takeDue();
     if (due === null) return;
     const { next, acknowledges } = due;
+    for (const entry of [next, ...queue]) entry.firstHeldAt = null;
     const text = next.texts[0];
     text.attempts += 1;
     if (wasHeldBack(next)) {
@@ -1136,7 +1147,7 @@ export function createSpeechScheduler(
         // A voice quiet for longer than a reading pauses had stopped by itself.
         inFlight.interrupted ||=
           outputPlaying() || deps.now() - spokeAt < READING_PAUSE_MS;
-        lineOwed = true;
+        owed ??= { firstHeldAt: null };
       }
       inputActiveUntil = deps.now() + INPUT_ACTIVE_WINDOW_MS;
       if (inputTimer !== null) deps.clearTimer(inputTimer);
@@ -1252,7 +1263,7 @@ export function createSpeechScheduler(
       const current = takeInFlight();
       // The next voice heard none of what is still open, whatever became of a
       // line the last one was given for it.
-      lineOwed = true;
+      owed ??= { firstHeldAt: null };
       if (current !== null && !current.withdrawn) {
         if (current.queued.item.closing === null) cutOff(current);
         else cutOffWhole(current);
@@ -1305,7 +1316,7 @@ export function createSpeechScheduler(
     if (owedTimer !== null) deps.clearTimer(owedTimer);
     owedTimer = null;
     heardAt = null;
-    lineOwed = false;
+    owed = null;
     queue.length = 0;
     lastAppendedId = null;
     ready = false;
