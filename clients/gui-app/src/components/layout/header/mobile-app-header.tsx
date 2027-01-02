@@ -1,8 +1,11 @@
 import { TaskHomeChip } from "@/components/epics/team-task-chip";
-import { type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
-import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { Link, useRouter } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
+import { returnToNotificationDraft } from "@/components/layout/shell/use-phone-environment-return";
+import { usePhoneNotificationDraft } from "@/stores/home/phone-notification-draft";
+import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
 import { MobileMenuButton } from "@/components/layout/header/mobile-menu-button";
@@ -89,8 +92,43 @@ function MobileHomeChip({ epicId }: { readonly epicId: string }): ReactNode {
   );
 }
 
-function MobileHeaderRow(): ReactNode {
+function NotificationBack(): ReactNode {
+  const router = useRouter();
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() => returnToNotificationDraft(router)}
+    >
+      <ArrowLeft />
+      Back
+    </Button>
+  );
+}
+
+function HeaderNavigation({
+  epicId,
+  showMenu,
+}: {
+  readonly epicId: string | null;
+  readonly showMenu: boolean;
+}): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
+  const returning = usePhoneNotificationDraft(
+    (state) => state.target?.taskId === epicId,
+  );
+  if (returning) return <NotificationBack />;
+  return showMenu ? (
+    <MobileMenuButton
+      label="Open menu"
+      testId="mobile-nav-trigger"
+      onClick={() => setNavOpen(true)}
+    />
+  ) : null;
+}
+
+function MobileHeaderRow(): ReactNode {
   const statusColumn = useStatusColumn() !== null;
   const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
@@ -172,13 +210,10 @@ function MobileHeaderRow(): ReactNode {
         {stripForm === "hidden" ? <MobileSidebarButton /> : null}
         {/* The closed Duo's top left corner is hard to press, so there the edge
           swipe alone opens the menu. */}
-        {stripForm === null && !statusColumn ? (
-          <MobileMenuButton
-            label="Open menu"
-            testId="mobile-nav-trigger"
-            onClick={() => setNavOpen(true)}
-          />
-        ) : null}
+        <HeaderNavigation
+          epicId={epicId}
+          showMenu={stripForm === null && !statusColumn}
+        />
         <MobileHeaderTitleSlot
           title={title}
           settingsSection={settingsSection}

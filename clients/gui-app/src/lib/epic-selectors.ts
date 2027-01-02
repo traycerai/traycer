@@ -1,3 +1,7 @@
+import {
+  taskBlocked,
+  useScopedTaskLoss,
+} from "@/stores/epics/scoped-task-loss";
 /**
  * Canonical selector + hook surface over the per-Epic projected slices
  * owned by `OpenEpicStore`. This is the single import path for component
@@ -1142,10 +1146,13 @@ function useRegistryTitle(
   epicId: string | null,
   source: "registered" | "live",
 ): string | null {
+  const blocked = useScopedTaskLoss(
+    (state) => epicId !== null && state.entries.has(epicId),
+  );
   const registry = getOpenEpicRegistry();
   const handle = useSyncExternalStore(
     (listener) => registry.subscribe(listener),
-    () => (epicId === null ? null : registry.peek(epicId)),
+    () => (blocked || epicId === null ? null : registry.peek(epicId)),
     () => null,
   );
   return useSyncExternalStore(
@@ -1258,7 +1265,7 @@ function noopUnsubscribe(): void {}
 export function liveEpicTitleFromHandle(
   handle: OpenEpicStoreHandle | null,
 ): string | null {
-  if (handle === null) return null;
+  if (handle === null || taskBlocked(handle.epicId)) return null;
   const state = handle.store.getState();
   const title =
     state.epic.title.length > 0

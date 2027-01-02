@@ -1,3 +1,5 @@
+import { observeTaskLoss, useOpenTaskHomes } from "./scoped-task-recovery";
+import { taskBlocked } from "@/stores/epics/scoped-task-loss";
 import { listenForOwnChatDeletions } from "@/hooks/chats/deleted-chat-tile-observer";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { use, useEffect, useRef } from "react";
@@ -134,6 +136,7 @@ import type {
  * caught by the same signals on its next open.
  */
 export function EpicAccessCoordinator() {
+  useOpenTaskHomes();
   const navigate = useNavigate();
   const queryClient = use(QueryClientContext);
   // Track which epic (if any) the user is currently viewing, off the route -
@@ -343,7 +346,11 @@ export function EpicAccessCoordinator() {
     ): void => {
       const currentGeneration = registry.getDisposalGeneration();
       for (const [epicId, entry] of batch) {
-        if (pendingPoolChecks.get(epicId) !== entry || moveOwnsAccess(epicId))
+        if (
+          pendingPoolChecks.get(epicId) !== entry ||
+          taskBlocked(epicId) ||
+          moveOwnsAccess(epicId)
+        )
           continue;
         // No longer about what this window holds: the next flush asks anew.
         if (entry.disposalGeneration !== currentGeneration) {
@@ -483,6 +490,7 @@ export function EpicAccessCoordinator() {
       if (
         disposed ||
         currentPoolChecks.get(epicId) !== entry ||
+        taskBlocked(epicId) ||
         moveOwnsAccess(epicId)
       )
         return;
@@ -974,7 +982,7 @@ export function EpicAccessCoordinator() {
           (missing && !wasEpicCreatedRecentlyThisSession(epicId))
         ) {
           stop();
-          runClose(epicId, { kind: "revoked" }, verdict);
+          settleLoss(epicId, handle, { kind: "revoked" }, verdict);
           return;
         }
         if (!redirected && isFoundTaskContext(result)) {
@@ -1025,6 +1033,63 @@ export function EpicAccessCoordinator() {
       }
       return false;
     };
+
+    const recovery = observeTaskLoss({
+      queryClient,
+      moving: moveOwnsAccess,
+      checking: (id) => {
+        dropPendingPoolCheck(id);
+        checks.get(id)?.();
+      },
+      deleted: (id) =>
+        runClose(
+          id,
+          { kind: "deleted", attribution: null, title: null },
+          undefined,
+        ),
+      denied: (id) => {
+        const userId = useAuthStore.getState().contextMetadata?.userId;
+        if (!userId) return;
+        const generation = registry.getDisposalGeneration();
+        getChatSessionRegistry().forceReleaseWhere(
+          id,
+          (_chat, _host, session) => session.userId === userId,
+        );
+        registry.purgeEpicDrafts(userId, id, generation);
+        queryClient?.removeQueries({
+          predicate: (query) => isEpicChatRecordsKey(query.queryKey, id),
+        });
+      },
+      admitted: (id) => {
+        handled.delete(id);
+        const handle = registry.peek(id);
+        if (!handle) return;
+        const state = handle.store.getState();
+        const reason = deadEpicReason(state);
+        if (
+          reason &&
+          reason.kind !== "deleted" &&
+          !checkTeamRefusal(handle, reason) &&
+          !holdsUnsyncedWork(state)
+        )
+          handle.requestFreshSnapshot();
+      },
+    });
+
+    function settleLoss(
+      epicId: string,
+      current: OpenEpicStoreHandle | null,
+      reason: DeadEpicReason,
+      verdict: PoolVerdict | undefined,
+    ) {
+      if (reason.kind !== "deleted" && recovery.check(epicId)) return;
+      if (
+        verdict === undefined &&
+        deferClose(epicId, current, current?.store.getState() ?? null, reason)
+      )
+        return;
+      runClose(epicId, reason, verdict);
+    }
 
     const ownDeletePending = (epicId: string) =>
       queryClient !== undefined &&
@@ -1108,7 +1173,7 @@ export function EpicAccessCoordinator() {
                 // Re-arm the latch the grace dropped, so `runClose` stays
                 // once-per-epic against the emits its own teardown fires.
                 handled.add(epicId);
-                runClose(epicId, liveReason, undefined);
+                settleLoss(epicId, live, liveReason, undefined);
                 return;
               }
               live.requestFreshSnapshot();
@@ -1117,8 +1182,7 @@ export function EpicAccessCoordinator() {
             return;
           }
         }
-        if (deferClose(epicId, current, currentState, reason)) return;
-        runClose(epicId, reason, undefined);
+        settleLoss(epicId, current, reason, undefined);
       });
     };
 
@@ -1321,6 +1385,7 @@ export function EpicAccessCoordinator() {
       syncSearchesRef.current = () => undefined;
       unsubscribeController();
       for (const epicId of Array.from(searches.keys())) dropSearch(epicId);
+      recovery.dispose();
       unsubscribeAccount();
       unsubscribeRegistry();
       unsubscribeCanvas();

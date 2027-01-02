@@ -17,6 +17,8 @@ import {
   notificationPayloadRequiresOriginHost,
   useNotificationActivation,
 } from "@/hooks/notifications/use-notification-activation";
+import { isMobileApp } from "@/lib/mobile-app";
+import { DeniedTaskLinkNotice } from "@/components/environments/denied-task-link-notice";
 import { useChatLinkOpening } from "@/hooks/notifications/use-chat-link-opening";
 import { useConnectorLinkOpening } from "@/hooks/notifications/use-connector-link-opening";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -79,7 +81,7 @@ import {
  * signed in on this phone. Its tap waits for an account, and opens the center
  * unless that is theirs.
  */
-export function NotificationFocusBridge(): null {
+export function NotificationFocusBridge() {
   const notificationEvent = useNotificationEventsStore(
     (state) => state.notificationEvent,
   );
@@ -102,7 +104,7 @@ export function NotificationFocusBridge(): null {
   const { taskOrChat, connectorLink, parsed } = splitPress(
     isForSignedIn === false ? UNKNOWN_PRESS : press,
   );
-  useChatLinkOpening(notificationEvent, taskOrChat, activate);
+  const showable = useChatLinkOpening(notificationEvent, taskOrChat, activate);
   useConnectorLinkOpening(notificationEvent, connectorLink, activate);
   const candidateOriginHostId =
     parsed?.kind === "v1" ? parsed.envelope.originHostId : null;
@@ -118,7 +120,10 @@ export function NotificationFocusBridge(): null {
     originHostEntry === null &&
     !discoveryConcluded &&
     notificationPayloadRequiresOriginHost(parsed.envelope.route);
-  const isAwaited = isForSignedIn === null || awaitingOrigin;
+  const isAwaited =
+    isForSignedIn === null ||
+    awaitingOrigin ||
+    waitingForPhoneTabs(showable, parsed);
 
   // `activate`'s identity is not guaranteed stable across renders (it closes
   // over the host client/navigate function), so this effect legitimately
@@ -218,7 +223,18 @@ export function NotificationFocusBridge(): null {
     actions,
   ]);
 
-  return null;
+  return <DeniedTaskLinkNotice />;
+}
+
+function waitingForPhoneTabs(
+  showable: boolean,
+  parsed: ParsedNotificationActivationPayload | null,
+): boolean {
+  return (
+    isMobileApp() &&
+    !showable &&
+    (parsed?.kind === "v1" || parsed?.kind === "legacy")
+  );
 }
 
 /** A link opens through its own hook; `parsed` holds any other press. */

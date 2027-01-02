@@ -2020,6 +2020,9 @@ export function activationPayloadFromPushData(data: unknown): unknown {
     coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
   const recipient = readString(record.recipient);
+  // Only older pushes omit the account. A damaged recipient must never
+  // turn an account-bound tap into a legacy route for whoever signs in.
+  if ("recipient" in record && recipient === null) return {};
   return {
     kind: "notificationActivation",
     version: 1,

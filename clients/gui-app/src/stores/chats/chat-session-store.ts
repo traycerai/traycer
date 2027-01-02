@@ -1,4 +1,9 @@
 import {
+  taskBlocked,
+  taskFence,
+  taskTurnBlocked,
+} from "@/stores/epics/scoped-task-loss";
+import {
   composerTurnStatus,
   resolvedHostTurnStatus,
 } from "./chat-run-activity";
@@ -6299,7 +6304,7 @@ function buildChatSessionStore(
   );
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
-    if (disposed) return false;
+    if (disposed || taskTurnBlocked(options.epicId)) return false;
     if (streamClient === null) return false;
     const state = get();
     if (
@@ -6313,7 +6318,10 @@ function buildChatSessionStore(
   // A question opened to members is answerable by a viewer who cannot
   // otherwise act; the host checks the request's responders.
   const canSendResponderAction = (get: () => ChatSessionState): boolean =>
-    !disposed && streamClient !== null && get().connectionStatus === "open";
+    !disposed &&
+    !taskBlocked(options.epicId) &&
+    streamClient !== null &&
+    get().connectionStatus === "open";
 
   const canSendInput = (input: SendActionInput): boolean =>
     input.responderAction === true
@@ -6419,7 +6427,9 @@ function buildChatSessionStore(
     const client = streamClient;
     if (client === null) return null;
     const submissionEpoch = connectionEpoch;
+    const accessEpoch = taskFence(options.epicId);
     const submissionIsCurrent = (): boolean =>
+      taskFence(options.epicId) === accessEpoch &&
       input.transportIsCurrent?.() !== false &&
       (input.requiresConnectionGrant !== true ||
         (streamClient === client &&

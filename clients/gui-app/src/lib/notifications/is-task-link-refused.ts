@@ -13,14 +13,14 @@ const METHOD = "epic.listTaskHosts";
 /**
  * The task's computer list checks the person's current grant even for an
  * empty task. Title/context lookups can answer from a recently cached row.
- * Leave connection failures and older hosts to normal task opening.
+ * Keep a missing verdict distinct from a confirmed loss of access.
  */
-export async function isTaskLinkRefused(
+export async function readTaskLinkAccess(
   queryClient: QueryClient,
   client: HostClient<HostRpcRegistry>,
   taskId: string,
   waitMs: number,
-): Promise<boolean> {
+): Promise<"allowed" | "denied" | "unknown"> {
   const cloud = resolvePoolTierHostClient(client);
   const params = { taskId };
   const queryKey = [
@@ -46,13 +46,13 @@ export async function isTaskLinkRefused(
       retry: false,
       gcTime: 0,
     });
-    return false;
+    return "allowed";
   } catch (error) {
-    return (
-      error instanceof HostRpcError &&
+    return error instanceof HostRpcError &&
       error.code === "FORBIDDEN" &&
       hostRefusalOf(error) === null
-    );
+      ? "denied"
+      : "unknown";
   } finally {
     clearTimeout(limit);
   }

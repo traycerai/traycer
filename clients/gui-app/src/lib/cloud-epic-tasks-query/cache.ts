@@ -34,6 +34,7 @@ import {
   endCloudEpicTasksKeptPagesRead,
   endCloudEpicTasksKeptPagesReadsForScope,
   invalidateCloudEpicTasksPagesForDeletedEpics,
+  resetCloudEpicTasksPagesForScope,
   markCloudEpicTasksNextDispatchKeepsPages,
   markCloudEpicTasksNextDispatchResetsPages,
   patchCloudEpicTasksPages,
@@ -94,17 +95,39 @@ export function removeDeletedEpicsFromCloudTaskCaches(
   scope: CloudEpicTasksCacheScope,
   epicIds: ReadonlyArray<string>,
 ): void {
+  forgetTaskRows(queryClient, scope, epicIds, "gone");
+}
+
+export function hideDeniedTask(
+  queryClient: QueryClient,
+  userId: string,
+  taskId: string,
+) {
+  forgetTaskRows(queryClient, { hostId: null, userId }, [taskId], "denied");
+}
+
+function forgetTaskRows(
+  queryClient: QueryClient,
+  scope: CloudEpicTasksCacheScope,
+  epicIds: readonly string[],
+  reason: "gone" | "denied",
+) {
   const deletedEpicIds = new Set(epicIds);
   if (deletedEpicIds.size === 0) return;
-  // The retained-page store owns both cursor generations and the durable
-  // session tombstones that it applies inside `appendPage`. This one call
-  // removes already-retained rows, rejects requests that started before this
-  // delete, and filters cursor requests that start after it.
-  invalidateCloudEpicTasksPagesForDeletedEpics(
-    scope.hostId,
-    scope.userId,
-    epicIds,
-  );
+  // An access change invalidates pages but must not install a deletion
+  // tombstone. A later authorized fetch can show this task again.
+  if (reason === "denied") {
+    resetCloudEpicTasksPagesForScope(scope.hostId, scope.userId);
+    void queryClient.cancelQueries(
+      { predicate: (q) => holdsTaskIds(q.queryKey, scope) },
+      { revert: false },
+    );
+  } else
+    invalidateCloudEpicTasksPagesForDeletedEpics(
+      scope.hostId,
+      scope.userId,
+      epicIds,
+    );
   for (const [
     queryKey,
     response,
@@ -141,17 +164,21 @@ export function removeDeletedEpicsFromCloudTaskCaches(
     );
     void queryClient.invalidateQueries({ predicate });
   }
-  // Title lookups name the same tasks: the tombstone outlives every cached
-  // answer, so neither one read before the delete nor one still in flight
-  // keeps a deleted task resolvable.
-  recordTaskLoss(scope, epicIds, "gone");
+  // In-flight title lookups cannot supersede a newer loss.
+  recordTaskLoss(scope, epicIds, reason);
   patchMatchingQueries(
     queryClient,
     (query) => epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
     (response: GetTaskContextsResponse) =>
-      replaceTaskContexts(response, deletedEpicIds, {
-        status: "confirmed-absent",
-      }),
+      replaceTaskContexts(
+        response,
+        deletedEpicIds,
+        reason === "gone"
+          ? {
+              status: "confirmed-absent",
+            }
+          : { status: "unknown", reason: "denied" },
+      ),
   );
 }
 
