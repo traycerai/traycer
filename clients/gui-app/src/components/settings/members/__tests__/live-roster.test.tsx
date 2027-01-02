@@ -841,16 +841,24 @@ it("preserves the invite draft and shows seat cost to an Admin in Production onl
 it.each(["production", "default"] as const)(
   "keeps Add a computer and unattended installation on the selected %s team",
   async (mode) => {
-    open(mode, [members], rights, () => ({
-      status: 200,
-      body: [
-        { ...membership, teamRole: mode === "production" ? "admin" : "editor" },
-      ],
-    }));
+    open(
+      mode,
+      [members, "scoped.host.install"],
+      [...rights, "installComputer"],
+      () => ({
+        status: 200,
+        body: [
+          {
+            ...membership,
+            teamRole: mode === "production" ? "admin" : "editor",
+          },
+        ],
+      }),
+    );
     await screen.findByText("Meera · you");
     fireEvent.click(screen.getByRole("button", { name: "Add a computer" }));
     expect(screen.getByTestId("team-computers-add-command").textContent).toBe(
-      "traycer host install --team acme-team",
+      `traycer host install --environment ${environmentId}`,
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Create install token" }),
