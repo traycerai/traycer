@@ -777,6 +777,7 @@ function guardFoldCommit(commit: () => void) {
 }
 
 interface ActivityFold {
+  recheck?: () => void;
   readonly node: HTMLElement;
   readonly end: (transfer: boolean) => void;
   readonly retainClearance: (list: LegendListRef) => void;
@@ -4554,27 +4555,51 @@ export function useChatTimelineFollowLatch(
       let releaseHeight: number | undefined;
       let terminal = false;
       let scheduled: number | null = null;
-      const owns = () =>
-        spaceRef.current === fold &&
-        activeCorrectionRef.current === correction &&
+      const canStillFollow = () =>
         correction.readerGestureGeneration ===
           readerGestureGenerationRef.current &&
         listRef.current === list &&
         list.getScrollableNode() === node &&
         canFoldActivity();
+      const owns = () =>
+        spaceRef.current === fold &&
+        activeCorrectionRef.current === correction &&
+        canStillFollow();
       const wake = () => {
         if (spaceRef.current === fold && scheduled === null)
           scheduled = requestAnimationFrame(frame);
+      };
+      // A late size can describe the closed row. Once the open split
+      // is lost, that size cannot authorize a move through inherited space.
+      let abandoned = false;
+      const observeLoss = () => {
+        if (!carried || abandoned) return abandoned;
+        const waiting = budget.awaitingArrival;
+        if (!arrival && !waiting) return false;
+        const lost =
+          budget.lost ||
+          !exits.has(id) ||
+          !node.contains(steer) ||
+          steer.dataset.rowKey !== budget.steer ||
+          (exit.grid !== null && !node.contains(exit.grid)) ||
+          (terminal && waiting);
+        if (lost && waiting) abandoned = true;
+        return lost;
       };
       const pause = () => {
         if (scheduled !== null) cancelAnimationFrame(scheduled);
         scheduled = null;
         releaseClock.suspend();
         glideClock = new FoldClock();
+        observeLoss();
         reveal();
       };
       const commit = guardFoldCommit(() => {
-        if (!arrival || currentFold() !== fold) return;
+        if (!arrival) {
+          observeLoss();
+          return;
+        }
+        if (currentFold() !== fold) return;
         stage();
         if (scheduled !== null) cancelAnimationFrame(scheduled);
         frame(undefined);
@@ -4605,7 +4630,18 @@ export function useChatTimelineFollowLatch(
           pause();
           for (const controller of exits) controller.abort();
           if (spaceRef.current !== fold) return;
-          list.setRowReserve(reserve);
+          // Track estimates on the replacement surface solely for clearance.
+          // Never let measurements here grant follow or spend the old padding.
+          list.setRowReserve<TranscriptListRow>(
+            reserve,
+            undefined,
+            (...args) => {
+              if (spaceRef.current !== fold || list !== next) return 0;
+              budget.measure(...args);
+              wake();
+              return reserve;
+            },
+          );
           old.setRowReserve(0);
           wake();
         },
@@ -4624,12 +4660,19 @@ export function useChatTimelineFollowLatch(
       };
       correction.fold = spaceRef.current = fold;
 
+      // The virtual suffix may need us to scroll before it can mount.
+      // It contributes neither a target nor clearance until measured.
+      const endWithout = (pixels: number) =>
+        Math.max(0, chatTimelineContentEnd(list, node) - pixels);
+      const measuredEnd = (discount: number) =>
+        endWithout(budget.unmeasuredSuffix + discount);
       const advance = (target: number) => {
-        if (Math.round(target) > node.scrollTop && owns()) {
+        const before = node.scrollTop;
+        if (Math.round(target) > before && owns()) {
           moveChatTimelineScroller(node, target, () => {
             node.scrollTop = target;
           });
-          if (owns()) list.recordRowLanding();
+          if (owns()) list.recordRowLanding(before);
         }
       };
       const release = (now: number | undefined, reduced: boolean) => {
@@ -4646,8 +4689,8 @@ export function useChatTimelineFollowLatch(
           return;
         }
         list.setRowReserve(pixels, owns);
-        if (!owns()) return;
-        advance(chatTimelineEndScrollTop(list, node));
+        if (owns()) advance(measuredEnd(0));
+        // The write itself can exhaust the scroll range.
         wake();
       };
       const glide = (
@@ -4656,7 +4699,7 @@ export function useChatTimelineFollowLatch(
         reduced: boolean,
         gap: number,
       ) => {
-        const end = chatTimelineEndScrollTop(list, node);
+        const end = measuredEnd(0);
         const from = node.scrollTop;
         // New growth shares the remaining budget. It never restarts the glide.
         const last = glideClock.elapsed;
@@ -4672,8 +4715,9 @@ export function useChatTimelineFollowLatch(
           glideClock = new FoldClock();
           return;
         }
-        if (done || end <= node.scrollTop) endFold(false);
-        else wake();
+        if (!done && end > node.scrollTop) wake();
+        else if (!budget.unmeasuredSuffix) endFold(false);
+        else glideClock = new FoldClock();
       };
       const settle = (now: number | undefined, gap: number) => {
         const nextInset = node.style.getPropertyValue("--transcript-end-inset");
@@ -4685,12 +4729,7 @@ export function useChatTimelineFollowLatch(
         ).matches;
 
         if (arrival) {
-          const target = Math.max(
-            0,
-            chatTimelineEndScrollTop(list, node) -
-              budget.spent -
-              budget.provisional,
-          );
+          const target = measuredEnd(budget.spent);
           advance(target);
           if (!owns()) return;
           // The viewport can grow past the paid target during a hold.
@@ -4705,16 +4744,11 @@ export function useChatTimelineFollowLatch(
             return;
           }
           reveal();
-          if (!owns() || budget.pending) return;
+          if (!owns()) return;
         }
         if (fold.exits.size && !resize) return;
         if (terminal && gap > 0) return release(now, reduced);
-        if (
-          gap > 0 &&
-          !resize &&
-          chatTimelineEndScrollTop(list, node) <= node.scrollTop
-        )
-          return;
+        if (gap > 0 && !resize && measuredEnd(0) <= node.scrollTop) return;
         glide(now, resize || gap > 0, reduced, gap);
       };
       // Clearance can disappear on the next frame while a window is
@@ -4724,8 +4758,7 @@ export function useChatTimelineFollowLatch(
         !fingerDownRef.current &&
         !contactHoldersRef.current &&
         !readerTravelPending("clearance") &&
-        chatTimelineContentEnd(list, node) - reserve - budget.provisional >=
-          node.scrollTop;
+        endWithout(budget.provisional + reserve) >= node.scrollTop;
       const yieldToReader = (reserve: number) => {
         if (activeCorrectionRef.current === correction)
           cancelActiveCorrection();
@@ -4766,12 +4799,35 @@ export function useChatTimelineFollowLatch(
           return null;
         return extent;
       };
+      const noOverflow = () =>
+        node.clientHeight > 0 &&
+        node.scrollHeight <= node.clientHeight &&
+        node.scrollTop === 0;
+      // A resize or a lost split can retire the fold before it follows
+      // a measured reply. Clearing zero reserve won't wake the observer.
+      // Explicit cancellation (for example navigation) must never replay it.
+      const retire = () => {
+        const recheck =
+          fold.recheck && owns() && list.getRowExtent().reserve === 0
+            ? fold.recheck
+            : undefined;
+        endFold(false);
+        if (
+          recheck &&
+          !currentFold() &&
+          !activeCorrectionRef.current &&
+          canStillFollow() &&
+          measuredEnd(0) > node.scrollTop
+        )
+          recheck();
+      };
       const frame = (now: number | undefined) => {
         scheduled = null;
         if (currentFold() !== fold) return;
-        if (node.clientWidth !== width) {
-          endFold(false);
-          return;
+        if (node.clientWidth !== width) return retire();
+        if (observeLoss() && arrival) {
+          reveal();
+          if (currentFold() !== fold) return;
         }
         const extent = committedExtent();
         const skipMotion = () => {
@@ -4783,13 +4839,16 @@ export function useChatTimelineFollowLatch(
           wake();
           return;
         }
-        if (budget.lost) reveal();
-        if (currentFold() !== fold) return;
-        if (budget.pending && !(arrival && budget.readyToReveal)) {
-          if (terminal && safeToRemove(extent.reserve)) endFold(false);
+        if (noOverflow()) return endFold(false);
+        if (arrival && budget.awaitingArrival) {
+          // Check again after React finishes the current layout pass.
+          if (now === undefined) wake();
           return skipMotion();
         }
         if (!readyForMotion(extent.reserve) || !owns()) return skipMotion();
+        // A tap may already have revealed the split. Remove inherited
+        // space only against committed geometry, before any follow step.
+        if (abandoned) return retire();
         settle(now, extent.reserve);
       };
       list.setRowReserve<TranscriptListRow>(
@@ -4801,6 +4860,7 @@ export function useChatTimelineFollowLatch(
             wake();
             return 0;
           }
+          observeLoss();
           const amount = budget.measure(...args);
           if (budget.lost && !terminal) fold.close();
           wake();
@@ -6308,7 +6368,10 @@ export function useChatTimelineFollowLatch(
 
   const followEndIfPermitted = useCallback((): void => {
     checkActivityFold();
-    if (!isConcealedFromReader()) maintainFollow();
+    if (!isConcealedFromReader()) {
+      if (spaceRef.current) spaceRef.current.recheck = maintainFollow;
+      maintainFollow();
+    }
     if (!evaluatingHeldReaderRef.current && heldReaderRef.current !== null) {
       schedulePassiveRecheckRef.current?.();
     }
@@ -6352,9 +6415,12 @@ export function useChatTimelineFollowLatch(
       // mutation, would write the interim collapsed end before it.
       if (carryHoldRef.current !== hold) return;
       carryHoldRef.current = null;
-      if (!isLayoutHeld()) owedCorrectionRef.current = false;
+      // A parent layout update can unmount the split before it starts
+      // an exit. Recheck after mutation, once the exit could take ownership.
+      if (!isLayoutHeld() && owedCorrectionRef.current)
+        queueMicrotask(flushOwedCorrection);
     };
-  }, [holdOpened, isLayoutHeld]);
+  }, [flushOwedCorrection, holdOpened, isLayoutHeld]);
 
   const openStructuralHold = useCallback((): void => {
     if (structuralHoldRef.current) return;

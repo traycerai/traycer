@@ -3,6 +3,7 @@ import {
   Suspense,
   startTransition,
   use as usePromise,
+  useLayoutEffect,
   useState,
   type ReactNode,
 } from "react";
@@ -403,6 +404,44 @@ describe("a steered active group's temporary row carry", () => {
     await Promise.resolve();
     await advanceLegendListFrames(2);
     expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  it("lifts a hold if parent layout removes the row before the carried render", () => {
+    setLayoutBoxes(() => 100);
+    const lift = vi.fn();
+    const holdArrival = vi.fn(() => lift);
+    const onExit = vi.fn(() => () => {});
+    function RowContainer({
+      split,
+      onRangeChange,
+    }: {
+      split: boolean;
+      onRangeChange: (visible: boolean) => void;
+    }) {
+      useLayoutEffect(() => {
+        if (split) onRangeChange(false);
+      }, [split, onRangeChange]);
+      return (
+        <Harness
+          rowId={split ? SPLIT_ROW : UNSPLIT_ROW}
+          active={!split}
+          collapsed
+          holdArrival={holdArrival}
+          onExit={onExit}
+        />
+      );
+    }
+    function Parent({ split }: { split: boolean }) {
+      const [visible, setVisible] = useState(true);
+      return visible ? (
+        <RowContainer split={split} onRangeChange={setVisible} />
+      ) : null;
+    }
+    const { rerender } = render(<Parent split={false} />);
+    rerender(<Parent split />);
+    expect(holdArrival).toHaveBeenCalledTimes(1);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(lift).toHaveBeenCalledTimes(1);
   });
 
   it("releases an armed hold when the split unmounts before an exit can start", async () => {

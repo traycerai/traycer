@@ -33,8 +33,9 @@ export class ActivityReserve {
   private opened = false;
   private prefixKey: string | undefined;
   /** Only the open window and its message gate presentation. */
-  get readyToReveal() {
-    return this.opened && this.tail.get(this.steer)?.size !== undefined;
+  get awaitingArrival() {
+    const message = this.tail.get(this.steer);
+    return !!message && (!this.opened || message.size === undefined);
   }
 
   readonly prior: number;
@@ -43,7 +44,8 @@ export class ActivityReserve {
   spent = 0;
   /** Estimated height of rows that are not measured yet. */
   provisional = 0;
-  pending = false;
+  /** Only the estimates below the last measured item reduce the follow target. */
+  unmeasuredSuffix = 0;
   lost = false;
   anchor: string | undefined;
 
@@ -93,7 +95,6 @@ export class ActivityReserve {
         height === undefined ||
         (this.carried && box && Math.abs(box.offsetHeight - height) > 1)
       ) {
-        this.pending = true;
         return this.remaining;
       }
       const current = this.windows.get(row) ?? {
@@ -189,17 +190,20 @@ export class ActivityReserve {
     return !this.carried && height !== undefined && this.exit.paid?.has(key);
   }
 
+  private addEstimate(height: number | undefined) {
+    this.provisional += height ?? 0;
+    this.unmeasuredSuffix += height ?? 0;
+  }
+
   private growth(rows: Rows, at: number, size: Size, estimate: Size) {
-    this.pending = false;
-    this.provisional = 0;
+    this.provisional = this.unmeasuredSuffix = 0;
     let growth = 0;
     for (let i = at; i < rows.length; i++) {
       const item = rows[i];
       // A measured shell can disappear just as an estimated height can.
       // Neither proves payment or clearance for a detached reader.
       if (item.kind === "placeholder") {
-        this.provisional += estimate(item.key) ?? 0;
-        this.pending = true;
+        this.addEstimate(estimate(item.key));
         continue;
       }
       if (item.kind !== "hydrated") continue;
@@ -212,11 +216,10 @@ export class ActivityReserve {
         this.tail.set(key, entry);
       }
       if (height === undefined) {
-        this.provisional += estimate(key) ?? 0;
-        if (key === this.steer || entry.size !== undefined || this.lost)
-          this.pending = true;
+        this.addEstimate(estimate(key));
         continue;
       }
+      this.unmeasuredSuffix = 0;
       const change = height - (entry.size ?? height);
       if (change > 0) entry.spent = true;
       growth += change;

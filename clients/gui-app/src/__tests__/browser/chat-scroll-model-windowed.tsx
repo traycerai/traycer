@@ -894,6 +894,7 @@ class WindowedHostDouble {
   private indexRevision: number | null = null;
   private skeleton: readonly RowSkeletonEntry[] = [];
   private activeTurnId: string | null = null;
+  private steerCount = 0;
   private activeUserMessageId: string | null = null;
   /** The running turn's reply while only its deltas have been sent. */
   private unwritten: AssistantRecord | null = null;
@@ -2078,6 +2079,13 @@ class WindowedHostDouble {
     });
   }
 
+  private nextSteerId(): string {
+    this.steerCount++;
+    return this.steerCount === 1
+      ? STEERED_MESSAGE_ID
+      : `${STEERED_MESSAGE_ID}-${this.steerCount}`;
+  }
+
   /** Submits the person's steer into the currently running turn. */
   steerActiveTurn(text: string): void {
     if (this.activeTurnId === null)
@@ -2086,7 +2094,7 @@ class WindowedHostDouble {
     if (active === null)
       throw new Error("the active turn has no assistant record");
     const timestamp = this.now();
-    const messageId = STEERED_MESSAGE_ID;
+    const messageId = this.nextSteerId();
     const user = userRecord(messageId, promptContent(text), timestamp + 1);
     const event = {
       type: "steer.submitted" as const,
@@ -2140,7 +2148,7 @@ class WindowedHostDouble {
         textCompleted(blockId, timestamp),
       );
     const user: UserRecord = userRecord(
-      STEERED_MESSAGE_ID,
+      this.nextSteerId(),
       promptContent(text),
       timestamp + 1,
     );
@@ -2164,7 +2172,7 @@ class WindowedHostDouble {
           status: "completed" as const,
           timestamp: timestamp + 1,
           queueItemId: `${messageId}:queue`,
-          messageId: STEERED_MESSAGE_ID,
+          messageId: user.messageId,
           content: promptContent(text),
           mode: "safe_point" as const,
           sender: null,

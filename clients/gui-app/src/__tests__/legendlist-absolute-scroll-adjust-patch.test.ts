@@ -475,11 +475,11 @@ function loadPrepareEdgePass(source: string): {
   prepare: (ctx: unknown) => (() => void) | undefined;
   adjustments: number[];
   adjust: (ctx: unknown, mutate: () => void, header: number) => void;
-  record: (ctx: unknown) => void;
+  record: (ctx: unknown, before: number) => void;
   report: (ctx: unknown) => void;
 } {
   const landing = source.slice(
-    source.indexOf("    recordRowLanding: () => {"),
+    source.indexOf("    recordRowLanding: (before) => {"),
     source.indexOf("    setRowReserve: ("),
   );
   const stale = source.includes("function claimStaleEdgeAnchorRow(")
@@ -518,6 +518,7 @@ function loadPrepareEdgePass(source: string): {
     ${sliceFunction(source, "getReaderAnchorScroller")}
     ${sliceFunction(source, "clampScrollOffset")}
     ${sliceFunction(source, "liveSizeAdjustBase")}
+    ${sliceFunction(source, "accountListMove")}
     ${sliceFunction(source, "requestAdjust").replace("function requestAdjust(", "function installedAdjust(")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_TTL_MS")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_QUIET_PASSES_TO_RELEASE")}
@@ -531,10 +532,10 @@ function loadPrepareEdgePass(source: string): {
     ${moduleVar(source, "CROSS_WIDTH_CHANGE_PX")}
     ${stale}
     ${body}
-    return (ctx, mode) => {
+    return (ctx, mode, before) => {
       const state = ctx.state;
       if (mode === "report") return updateScroll(ctx, ctx.scroller.scrollTop, false, {fromNativeScrollEvent:true, preserveDeferredEdge:true});
-      if (mode === "record") return ({${landing}}).recordRowLanding();
+      if (mode === "record") return ({${landing}}).recordRowLanding(before);
       return prepareMVCP(ctx, mode);
     };
   })`,
@@ -549,8 +550,8 @@ function loadPrepareEdgePass(source: string): {
     report: (ctx) => {
       Reflect.apply(prepare, undefined, [ctx, "report"]);
     },
-    record: (ctx) => {
-      Reflect.apply(prepare, undefined, [ctx, "record"]);
+    record: (ctx, before) => {
+      Reflect.apply(prepare, undefined, [ctx, "record", before]);
     },
     adjust: (ctx, mutate, header) => {
       const pass: unknown = Reflect.apply(prepare, undefined, [ctx, true]);
@@ -2572,6 +2573,36 @@ function review(runtime, source, mode) {
   return result;
 }
 
+// Feed the real adjust signal through the installed handler and React writer.
+// The DOM only records the actual scrollTo displacement.
+function installFoldWriter(source: string, ctx: object) {
+  const start = source.indexOf("var ScrollAdjustHandler = class");
+  const end = source.indexOf("\n};", start);
+  if (start < 0 || end < 0) throw new Error("missing adjust handler");
+  runInNewContext(
+    `
+    const React3 = { useRef: current => ({ current }), useCallback: f => f };
+    const React3__namespace = React3;
+    const useStateContext = () => ctx;
+    const listeners = new Map(), values = new Map();
+    const useValueListener$ = (key, listener) => listeners.set(key, listener);
+    const peek$ = (_, key) => values.get(key);
+    const set$ = (_, key, value) => { values.set(key, value); listeners.get(key)?.(); };
+    const getScrollAdjustTarget = () => ({ scrollElement: ctx.scroller });
+    const moveScrollerAnnounced = (_, target, write) => write();
+    ctx.scroller.scrollTo = ({top}) => {
+      ctx.writes.push(top - ctx.scroller.scrollTop);
+      ctx.scroller.scrollTop = top;
+    };
+    ${source.slice(start, end + 3)}
+    ${["shouldAbsorbAdjustInLayout", "getScrollAdjustAxis", "scrollAdjustBy", "liveSizeAdjustBase", "accountListMove", "ScrollAdjust"].map((name) => sliceFunction(source, name)).join("\n")}
+    ctx.state.scrollAdjustHandler = new ScrollAdjustHandler(ctx);
+    ScrollAdjust();
+  `,
+    { ctx },
+  );
+}
+
 function foldAdjustment(top: number, max: number) {
   const scroller = {
     scrollTop: top,
@@ -2659,7 +2690,7 @@ describe("@legendapp/list web patch", () => {
       );
       const ctx = foldAdjustment(15489, 15500);
       ctx.scroller.scrollTop = 15492;
-      record(ctx);
+      record(ctx, 15489);
       ctx.state.rowExtentOwner = () => false;
       for (const delta of [-13380, 40]) {
         adjust(
@@ -2679,6 +2710,134 @@ describe("@legendapp/list web patch", () => {
       expect(ctx.readerTravel).toEqual([1]);
     });
 
+    it.each([-1, 0, 1])(
+      `${file} keeps %i pending reader pixels through a clamp before prepare`,
+      (pending) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { adjust, report } = loadPrepareEdgePass(source);
+        const ctx = foldAdjustment(2079, 2079);
+        installFoldWriter(source, ctx);
+        Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+        Object.assign(ctx.state, {
+          scroll: 2082,
+          listMoveTo: 2082 - pending,
+          liveSizeAdjustGeneration: 0,
+        });
+        adjust(
+          ctx,
+          () => {
+            ctx.contentSize = ctx.scroller.scrollHeight = 16000;
+            ctx.state.positions[1] += 13380;
+            ctx.state.positions[2] += 13380;
+          },
+          0,
+        );
+        expect(ctx.scroller.scrollTop).toBe(15459);
+        expect(ctx.state.listMoveTo).toBe(15459 - pending);
+        report(ctx);
+        report(ctx);
+        expect(ctx.readerTravel).toEqual(pending ? [1] : []);
+      },
+    );
+
+    it(`${file} preserves pending travel across a glide between prefix adjustments`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { adjust, record, report } = loadPrepareEdgePass(source);
+      const ctx = foldAdjustment(15483, 15500);
+      installFoldWriter(source, ctx);
+      Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+      Object.assign(ctx.state, {
+        listMoveTo: 15484,
+        liveSizeAdjustGeneration: 0,
+      });
+      for (const delta of [-13380, 13380]) {
+        adjust(
+          ctx,
+          () => {
+            ctx.contentSize += delta;
+            ctx.scroller.scrollHeight = ctx.contentSize;
+            ctx.state.positions[1] += delta;
+            ctx.state.positions[2] += delta;
+          },
+          0,
+        );
+        expect(ctx.state.listMoveTo).toBe(ctx.scroller.scrollTop + 1);
+        if (delta < 0) {
+          const before = ctx.scroller.scrollTop;
+          ctx.scroller.scrollTop += 3;
+          record(ctx, before);
+          ctx.state.rowExtentOwner = () => false;
+        }
+      }
+      expect(ctx.scroller.scrollTop).toBe(15486);
+      report(ctx);
+      report(ctx);
+      expect(ctx.readerTravel).toEqual([1]);
+    });
+
+    it.each([-1, 0, 1])(
+      `${file} preserves %i px of unreported reader travel across size, glide and prefix changes`,
+      (travel) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { prepare, adjust, record, report } = loadPrepareEdgePass(source);
+        const ctx = foldAdjustment(1000, 1200);
+        installFoldWriter(source, ctx);
+        Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+        const shift = () => {
+          ctx.state.positions[1] += 40;
+          ctx.state.positions[2] += 40;
+        };
+        ctx.scroller.scrollTop += travel;
+        const finish = prepare(ctx);
+        if (!finish) throw new Error("missing size pass");
+        shift();
+        finish();
+        const before = ctx.scroller.scrollTop;
+        expect(before).toBe(1040 + travel);
+        expect(ctx.state.listMoveTo).toBe(1040);
+        ctx.scroller.scrollTop += 3;
+        record(ctx, before);
+        ctx.state.rowExtentOwner = () => false;
+        adjust(ctx, shift, 0);
+        expect(ctx.scroller.scrollTop).toBe(1083 + travel);
+        expect(ctx.state.listMoveTo).toBe(1083);
+        report(ctx);
+        report(ctx);
+        expect(ctx.readerTravel).toEqual(travel ? [1] : []);
+      },
+    );
+
+    it.each([2098, 2104])(
+      `${file} accounts for a native clamp at %i through the real writer`,
+      (max) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        for (const pending of [-1, 0, 1]) {
+          const { adjust, report } = loadPrepareEdgePass(source);
+          const ctx = foldAdjustment(15483, 15500);
+          installFoldWriter(source, ctx);
+          Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+          Object.assign(ctx.state, {
+            listMoveTo: 15483 - pending,
+            liveSizeAdjustGeneration: 0,
+          });
+          adjust(
+            ctx,
+            () => {
+              ctx.scroller.scrollTop = max;
+              ctx.contentSize = ctx.scroller.scrollHeight = max + 400;
+              ctx.state.positions[1] -= 13380;
+              ctx.state.positions[2] -= 13444;
+            },
+            0,
+          );
+          expect(ctx.writes).toEqual(max === 2104 ? [-1] : []);
+          expect(ctx.state.scroll).toBe(ctx.scroller.scrollTop);
+          report(ctx);
+          expect(ctx.readerTravel).toEqual(pending ? [1] : []);
+        }
+      },
+    );
+
     it.each(["matching", "pending", "before read-back", "after read-back"])(
       `${file} accounts for a full native clamp with a reader report %s`,
       (timing) => {
@@ -2687,7 +2846,7 @@ describe("@legendapp/list web patch", () => {
         );
         const ctx = foldAdjustment(15483, 15500);
         Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
-        if (timing !== "pending") record(ctx);
+        if (timing !== "pending") record(ctx, ctx.scroller.scrollTop);
         if (timing === "pending") {
           // An earlier live adjustment has accounted for all but one pixel.
           Object.assign(ctx.state, {

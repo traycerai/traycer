@@ -752,9 +752,18 @@ async function checkAppend(page: Page) {
   expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
     "following-end",
   );
+  const first = page.locator(
+    '[data-message-id="steered-person-message"][data-row-key]',
+  );
+  await expect(first).toHaveCount(1);
+  const original = await first.getAttribute("data-row-key");
   const text = "Check the next command too.";
   await page.evaluate((message) => window.__activityProbe.steer(message), text);
-  await expect(page.getByText(text, { exact: false })).toBeInViewport();
+  const second = page.locator(
+    '[data-message-id="steered-person-message-2"][data-row-key]',
+  );
+  await expect(second).toContainText(text);
+  await expect(second).toBeInViewport();
   await page.waitForFunction(() => {
     const probe = window.__chatScrollProbe;
     const geometry = probe.geometry();
@@ -766,6 +775,8 @@ async function checkAppend(page: Page) {
       ) <= 1
     );
   });
+  expect(await first.getAttribute("data-row-key")).toBe(original);
+  expect(await second.getAttribute("data-row-key")).not.toBe(original);
 }
 
 // Reproduce work on the same main thread as the arrival and CSS transition.
@@ -938,6 +949,7 @@ test("standalone Detailed continues following after a steer", async ({
   await openDetailed(page, 24, true);
   await beginTurn(page);
   await startVisibleTool(page);
+  await steer(page);
   await checkAppend(page);
 });
 

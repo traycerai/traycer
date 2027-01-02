@@ -235,6 +235,10 @@ export function useActivityFold(
   }, [carried]);
   useLayoutEffect(
     () => () => {
+      // The parent can remove this row in the same layout pass that
+      // acquired the hold, before the carried render installs its cleanup.
+      arrival.current?.();
+      arrival.current = undefined;
       const pending = staged.current;
       staged.current = null;
       closing.current?.controller.abort();

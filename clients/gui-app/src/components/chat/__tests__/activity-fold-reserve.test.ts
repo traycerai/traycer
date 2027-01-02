@@ -101,6 +101,29 @@ describe("the measured space after a steer", () => {
     },
   );
 
+  it("discounts only trailing estimates for follow and every provisional row for clearance", () => {
+    const { rows, known, budget } = fixture();
+    rows.push(command("b"), command("c"), command("d"));
+    const read = () =>
+      budget.measure(
+        rows,
+        new Map(rows.map((r, i) => [r.key, i])),
+        (key) => known.get(key),
+        (key) => (key === rows[4].key ? 75 : 120),
+      );
+    read();
+    expect(budget.unmeasuredSuffix).toBe(315);
+    known.set(rows[3].key, 32);
+    read();
+    expect(budget.spent).toBe(32);
+    expect(budget.unmeasuredSuffix).toBe(75);
+    expect(budget.provisional).toBe(195);
+    known.set(rows[4].key, 75);
+    read();
+    expect(budget.unmeasuredSuffix).toBe(0);
+    expect(budget.provisional).toBe(120);
+  });
+
   it("keeps history out of clearance when a replacement removes both original keys", () => {
     const { rows, first, budget, measure } = fixture();
     const history: TranscriptListRow[] = Array.from(
@@ -149,10 +172,10 @@ describe("the measured space after a steer", () => {
       first.close(64);
       rows.push(command("b"));
       expect(measure(estimate, budget)).toBe(64);
-      expect(budget.pending).toBe(true);
+      expect(budget.provisional).toBe(estimate);
       known.set(rows[2].key, 40);
       expect(measure(estimate, budget)).toBe(24);
-      expect(budget.pending).toBe(false);
+      expect(budget.provisional).toBe(0);
       expect(measure(120, budget)).toBe(24);
       known.set(rows[1].key, 68);
       expect(measure(120, budget)).toBe(14);
@@ -173,10 +196,10 @@ describe("the measured space after a steer", () => {
     expect(measure(40, budget)).toBe(64);
     rows[2] = tail;
     expect(measure(40, budget)).toBe(64);
-    expect(budget.pending).toBe(true);
+    expect(budget.provisional).toBe(40);
     known.set(tail.key, 40);
     expect(measure(40, budget)).toBe(24);
-    expect(budget.pending).toBe(false);
+    expect(budget.provisional).toBe(0);
     expect(measure(40, budget)).toBe(24);
   });
 
@@ -191,7 +214,7 @@ describe("the measured space after a steer", () => {
       { prior: 0, previous: undefined },
     );
     measure(120, budget);
-    expect(budget.pending).toBe(true);
+    expect(budget.provisional).toBe(120);
     known.set(rows[2].key, 120);
     first.close(64);
     expect(measure(120, budget)).toBe(0);
@@ -220,7 +243,7 @@ describe("the measured space after a steer", () => {
     const { rows, known, first, budget, measure } = fixture();
     rows.push(command("b"));
     measure(120, budget);
-    expect(budget.pending).toBe(true);
+    expect(budget.provisional).toBe(120);
     known.set(rows[2].key, 40);
     measure(120, budget);
     expect(budget.spent).toBe(40);
@@ -285,7 +308,7 @@ describe("the measured space after a steer", () => {
       expect(budget.provisional).toBe(120);
       known.set(rows[2].key, 30);
       expect(measure(120, budget)).toBe(24);
-      expect(budget.pending).toBe(false);
+      expect(budget.provisional).toBe(0);
     },
   );
   it("credits only each window's remaining loss after an overlapping steer", () => {

@@ -12101,85 +12101,468 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    function measuredSplit() {
+      const view = mountHeldFollowing();
+      const { node, listRef } = view;
+      const container = document.createElement("div");
+      const steer = document.createElement("div");
+      steer.dataset.rowKey = FAKE_LAST_ROW_KEY;
+      container.appendChild(steer);
+      node.appendChild(container);
+      listRef.setRowElement(FAKE_LAST_ROW_KEY, container);
+      const rows: TranscriptListRow[] = [
+        {
+          key: exit.row,
+          kind: "hydrated",
+          ordinal: 0,
+          part: null,
+          model: {
+            ...assistantModel("a", ""),
+            segments: [
+              {
+                id: "check",
+                kind: "text",
+                markdown: "check",
+                isStreaming: false,
+              },
+            ],
+          },
+        },
+        {
+          key: FAKE_LAST_ROW_KEY,
+          kind: "hydrated",
+          ordinal: 1,
+          part: null,
+          model: {
+            ...userModel("u", "continue"),
+            steeredAfterRowId: "a",
+          },
+        },
+        {
+          key: "indicator",
+          kind: "hydrated",
+          ordinal: 2,
+          part: null,
+          model: assistantModel("indicator", ""),
+        },
+      ];
+      const index = new Map(rows.map((item, i) => [item.key, i]));
+      const sizes = new Map([
+        [exit.row, 124],
+        [FAKE_LAST_ROW_KEY, 60],
+        ["indicator", 52],
+      ]);
+      const extent = {
+        natural: 1560,
+        committed: 1560,
+        reserve: 0,
+        adjusting: false,
+      };
+      let commit = () => {};
+      const setRowReserve: typeof listRef.current.setRowReserve<
+        TranscriptListRow
+      > = (value, owns, measure, tracking) => {
+        extent.reserve = value;
+        if (!measure) {
+          if (!owns) commit = () => {};
+          return;
+        }
+        commit = () => {
+          extent.reserve = measure(
+            rows,
+            index,
+            (key) => sizes.get(key),
+            () => 120,
+          );
+          tracking?.committed();
+        };
+        commit();
+      };
+      Object.assign(listRef.current, {
+        getRowExtent: () => extent,
+        setRowReserve,
+      });
+      vi.stubGlobal("matchMedia", () => ({ matches: false }));
+
+      return {
+        ...view,
+        steer,
+        extent,
+        rows,
+        sizes,
+        index,
+        commit: () => commit(),
+      };
+    }
+
+    it("rechecks follow after an aborted carry without writing during mutation", async () => {
+      const { node, result } = mountHeldFollowing();
+      const lift = result.current.holdFoldArrival();
+      shim.setGeometry(node, { scrollHeight: 1580 });
+      result.current.followEndIfPermitted();
+      lift();
+      expect(node.scrollTop).toBe(1000);
+      await Promise.resolve();
+      expect(node.scrollTop).toBe(1080);
+    });
+
+    it.each(["grid", "message", "finish", "terminal", "no overflow"])(
+      "restores the unmeasured split on loss of %s with the keys still present",
+      (mode) => {
+        const { node, result, steer, sizes, commit, extent, listRef } =
+          measuredSplit();
+        const grid = document.createElement("div");
+        node.appendChild(grid);
+        sizes.delete(mode === "message" ? FAKE_LAST_ROW_KEY : exit.row);
+        const reveal = vi.fn();
+        shim.setGeometry(node, { scrollHeight: 1560 });
+        const finish = result.current.beginActivityFold(steer, true, {
+          ...exit,
+          grid,
+          reveal,
+        });
+        expect(steer.style.opacity).toBe("0");
+        if (mode === "grid") grid.remove();
+        if (mode === "message") steer.remove();
+        if (mode === "finish") finish();
+        if (mode === "terminal") result.current.releaseActivityFold(true);
+        if (mode === "no overflow")
+          shim.setGeometry(node, { clientHeight: 1800, scrollTop: 0 });
+        flushAnimationFrame();
+        expect(steer.style.opacity).toBe("");
+        expect(reveal).toHaveBeenCalledTimes(1);
+        // A cancelled, unmeasured exit has no proven height to glide over.
+        // The next size batch may be much later, or may never arrive.
+        const before = performance.now();
+        const clock = vi.spyOn(performance, "now");
+        for (let frame = 1; frame <= 24; frame++) {
+          clock.mockReturnValue(before + frame * 17);
+          flushAnimationFrame();
+          expect(node.scrollTop).toBe(mode === "no overflow" ? 0 : 1000);
+        }
+        expect(animationFrameCallbacks.size).toBe(0);
+        clock.mockRestore();
+        finish();
+        sizes.set(exit.row, 60);
+        sizes.set(FAKE_LAST_ROW_KEY, 60);
+        extent.committed = extent.natural = 1700;
+        shim.setGeometry(node, { clientHeight: 500, scrollHeight: 1700 });
+        commit();
+        result.current.followEndIfPermitted();
+        listRef.settle();
+        const start = performance.now();
+        const now = vi.spyOn(performance, "now");
+        for (let i = 0; i < 30; i++) {
+          now.mockReturnValue(start + i * 17);
+          flushAnimationFrame();
+        }
+        expect(node.scrollTop).toBe(1200);
+        expect(animationFrameCallbacks.size).toBe(0);
+      },
+    );
+
+    it.each([
+      { wait: "none", tap: false, measure: "later" },
+      { wait: "none", tap: true, measure: "later" },
+      { wait: "commit", tap: false, measure: "later" },
+      { wait: "commit", tap: true, measure: "later" },
+      { wait: "commit", tap: false, measure: "during" },
+      { wait: "commit", tap: true, measure: "during" },
+      { wait: "adjust", tap: false, measure: "during" },
+      { wait: "adjust", tap: true, measure: "during" },
+      { wait: "commit", tap: false, measure: "before frame" },
+      { wait: "commit", tap: true, measure: "before frame" },
+    ])(
+      "retires a lost split without moving through inherited space ($wait, tap $tap, size $measure)",
+      ({ wait, tap, measure }) => {
+        const { node, result, steer, sizes, extent, commit, listRef } =
+          measuredSplit();
+        extent.reserve = 8;
+        extent.natural = 1500;
+        extent.committed = wait === "commit" ? 1492 : 1500;
+        extent.adjusting = wait === "adjust";
+        sizes.delete(exit.row);
+        const publish = () => {
+          const scrollHeight = Math.round(extent.committed + extent.reserve);
+          shim.setGeometry(node, {
+            scrollHeight,
+            scrollTop: Math.min(
+              node.scrollTop,
+              scrollHeight - node.clientHeight,
+            ),
+          });
+        };
+        const set = listRef.current.setRowReserve;
+        listRef.current.setRowReserve = (...args) => {
+          set(...args);
+          publish();
+        };
+        publish();
+        const writes = vi.spyOn(node, "scrollTop", "set");
+        const grid = document.createElement("div");
+        node.appendChild(grid);
+        const reveal = vi.fn();
+        const finish = result.current.beginActivityFold(steer, true, {
+          ...exit,
+          grid,
+          reveal,
+        });
+        expect(steer.style.opacity).toBe("0");
+        if (tap) fireTouch(node, "touchstart", 300);
+        grid.remove();
+        finish();
+        if (tap) {
+          result.current.releaseActivityFold(true);
+          fireTouch(node, "touchend", 300);
+        }
+        if (measure === "before frame") {
+          sizes.set(exit.row, 120);
+          commit();
+        }
+        flushAnimationFrame();
+        expect(steer.style.opacity).toBe("");
+        expect(reveal).toHaveBeenCalledTimes(1);
+        expect(node.scrollTop).toBe(1000);
+        if (wait !== "none") {
+          expect(extent.reserve).toBe(8);
+          expect(writes).not.toHaveBeenCalled();
+          if (measure === "during") sizes.set(exit.row, 120);
+          extent.adjusting = false;
+          extent.committed = extent.natural;
+          publish();
+          commit();
+          flushAnimationFrame();
+        }
+        expect(writes).not.toHaveBeenCalled();
+        expect(node.scrollTop).toBe(1000);
+        expect(extent.reserve).toBe(0);
+        expect(animationFrameCallbacks.size).toBe(0);
+
+        sizes.set(exit.row, 120);
+        extent.natural = extent.committed = 1700;
+        publish();
+        commit();
+        result.current.followEndIfPermitted();
+        listRef.settle();
+        expect(node.scrollTop).toBe(1200);
+      },
+    );
+
+    it.each(["before", "after", "departure", "width"])(
+      "hands measured growth back to follow when a resize arrives %s retirement",
+      (order) => {
+        const {
+          node,
+          result,
+          steer,
+          extent,
+          sizes,
+          rows,
+          index,
+          commit,
+          listRef,
+        } = measuredSplit();
+        if (order !== "width") sizes.delete(exit.row);
+        else sizes.set(exit.row, 120);
+        Object.assign(extent, { natural: 1500, committed: 1492, reserve: 8 });
+        const grid = document.createElement("div");
+        node.appendChild(grid);
+        const finish = result.current.beginActivityFold(steer, true, {
+          ...exit,
+          grid,
+        });
+        grid.remove();
+        finish();
+        flushAnimationFrame();
+        expect(steer.style.opacity).toBe("");
+        expect(node.scrollTop).toBe(1000);
+        expect(extent.reserve).toBe(8);
+
+        rows.push({
+          kind: "hydrated",
+          key: "reply",
+          ordinal: 3,
+          part: null,
+          model: {
+            ...assistantModel("reply", "new content"),
+            segments: [
+              {
+                id: "reply",
+                kind: "text",
+                markdown: "new content",
+                isStreaming: false,
+              },
+            ],
+          },
+        });
+        index.set("reply", 3);
+        sizes.set(exit.row, 120);
+        sizes.set("reply", 200);
+        extent.natural = extent.committed = 1700;
+        shim.setGeometry(node, { scrollHeight: 1700 });
+        commit();
+        if (order === "width")
+          Object.defineProperty(node, "clientWidth", { value: 600 });
+        expect(extent.reserve).toBe(0);
+        if (order !== "after") fireResizeObservers();
+        expect(node.scrollTop).toBe(1000);
+        if (order === "departure") {
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+          shim.setGeometry(node, { scrollTop: 980 });
+          fireNativeScroll(node);
+        }
+        flushAnimationFrame();
+        if (order === "after") fireResizeObservers();
+        listRef.settle();
+        expect(node.scrollTop).toBe(order === "departure" ? 980 : 1200);
+        expect(listRef.scrollToEnd).toHaveBeenCalledTimes(
+          order === "departure" ? 0 : 1,
+        );
+      },
+    );
+
+    it.each([17, 34])(
+      "cancels a glide for navigation at %i ms without paying the end first",
+      (elapsed) => {
+        const { node, result, steer, sizes, extent, commit, listRef } =
+          measuredSplit();
+        extent.natural = extent.committed = 1500;
+        const finish = result.current.beginActivityFold(steer, false, exit);
+        sizes.set(exit.row, 60);
+        sizes.set("indicator", 146);
+        extent.natural = extent.committed = 1530;
+        shim.setGeometry(node, { scrollHeight: 1530 });
+        commit();
+        finish();
+        fireResizeObservers();
+        const start = performance.now();
+        const now = vi.spyOn(performance, "now");
+        for (let time = 0; time <= elapsed; time += 17) {
+          now.mockReturnValue(start + time);
+          flushAnimationFrame();
+        }
+        now.mockRestore();
+        expect(extent.reserve).toBe(0);
+        const top = node.scrollTop;
+        expect(top).toBeGreaterThan(1000);
+        expect(top).toBeLessThan(1030);
+        const writes = vi.spyOn(node, "scrollTop", "set").mockClear();
+        result.current.releaseActivityFold(false);
+        expect(writes).not.toHaveBeenCalled();
+        expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+        listRef.settle();
+        expect(node.scrollTop).toBe(top);
+      },
+    );
+
+    it("keeps inherited space after a lost split only until a detached reader has clearance", () => {
+      const { node, result, steer, sizes, extent } = measuredSplit();
+      extent.reserve = 8;
+      extent.natural = extent.committed = 1492;
+      sizes.delete(exit.row);
+      const finish = result.current.beginActivityFold(steer, true, exit);
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: -5 }));
+      const scroll = (top: number) => {
+        shim.setGeometry(node, { scrollTop: top });
+        fireNativeScroll(node);
+        node.dispatchEvent(
+          new CustomEvent("legend-list-scroller-settled", { detail: "scroll" }),
+        );
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(top);
+      };
+      finish();
+      scroll(995);
+      expect(steer.style.opacity).toBe("");
+      expect(extent.reserve).toBe(8);
+      scroll(992);
+      expect(extent.reserve).toBe(0);
+      expect(result.current.canFoldActivity()).toBe(false);
+    });
+
+    it.each([936, 937, 985, 0])(
+      "discounts a live unmounted tail at detached offset %i across a handle swap",
+      (top) => {
+        const {
+          node,
+          steer,
+          extent,
+          rows,
+          sizes,
+          index,
+          commit,
+          result,
+          listRef,
+        } = measuredSplit();
+        const finish = result.current.beginActivityFold(steer, false, exit);
+        sizes.set(exit.row, 60);
+        sizes.set("indicator", 92);
+        rows.push({
+          kind: "hydrated",
+          model: assistantModel("fresh", ""),
+          part: null,
+          key: "fresh",
+          ordinal: 3,
+        });
+        index.set("fresh", 3);
+        extent.natural = extent.committed = 1556;
+        commit();
+        expect(extent.reserve).toBe(24);
+        finish();
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: -15 }));
+        shim.setGeometry(node, { scrollHeight: 1580, scrollTop: top });
+        fireNativeScroll(node);
+        if (!top) shim.setGeometry(node, { clientHeight: 1600 });
+        node.dispatchEvent(
+          new CustomEvent("legend-list-scroller-settled", { detail: "scroll" }),
+        );
+        flushAnimationFrame();
+        expect(extent.reserve).toBe(top > 936 ? 24 : 0);
+        expect(node.scrollTop).toBe(top);
+        if (top !== 985) return;
+        const nextExtent = { ...extent, reserve: 0 };
+        let update = () => {};
+        const setRowReserve: typeof listRef.current.setRowReserve<
+          TranscriptListRow
+        > = (value, _owns, measure) => {
+          update = () => {
+            nextExtent.reserve = measure
+              ? measure(
+                  rows,
+                  index,
+                  (k) => sizes.get(k),
+                  () => 120,
+                )
+              : value;
+          };
+          update();
+        };
+        Object.assign(listRef, {
+          current: {
+            ...listRef.current,
+            setRowReserve,
+            getRowExtent: () => nextExtent,
+          },
+        });
+        result.current.followEndIfPermitted();
+        flushAnimationFrame();
+        expect(nextExtent.reserve).toBe(24);
+        sizes.set("fresh", 70);
+        nextExtent.committed = nextExtent.natural = 1506;
+        shim.setGeometry(node, { scrollHeight: 1530 });
+        update();
+        flushAnimationFrame();
+        expect(nextExtent.reserve).toBe(0);
+        expect(node.scrollTop).toBe(985);
+        expect(result.current.canFoldActivity()).toBe(false);
+      },
+    );
+
     it.each([600, 400, 1700, 500])(
       "reveals a staged arrival without another event at height %i (500 has an unmounted tail)",
       (clientHeight) => {
-        const { node, listRef, result } = mountHeldFollowing();
-        const container = document.createElement("div");
-        const steer = document.createElement("div");
-        steer.dataset.rowKey = FAKE_LAST_ROW_KEY;
-        container.appendChild(steer);
-        node.appendChild(container);
-        listRef.setRowElement(FAKE_LAST_ROW_KEY, container);
-        const rows: TranscriptListRow[] = [
-          {
-            key: exit.row,
-            kind: "hydrated",
-            ordinal: 0,
-            part: null,
-            model: {
-              ...assistantModel("a", ""),
-              segments: [
-                {
-                  id: "check",
-                  kind: "text",
-                  markdown: "check",
-                  isStreaming: false,
-                },
-              ],
-            },
-          },
-          {
-            key: FAKE_LAST_ROW_KEY,
-            kind: "hydrated",
-            ordinal: 1,
-            part: null,
-            model: {
-              ...userModel("u", "continue"),
-              steeredAfterRowId: "a",
-            },
-          },
-          {
-            key: "indicator",
-            kind: "hydrated",
-            ordinal: 2,
-            part: null,
-            model: assistantModel("indicator", ""),
-          },
-        ];
-        const index = new Map(rows.map((item, i) => [item.key, i]));
-        const sizes = new Map([
-          [exit.row, 124],
-          [FAKE_LAST_ROW_KEY, 60],
-          ["indicator", 52],
-        ]);
-        const extent = {
-          natural: 1560,
-          committed: 1560,
-          reserve: 0,
-          adjusting: false,
-        };
-        let commit = () => {};
-        const setRowReserve: typeof listRef.current.setRowReserve<
-          TranscriptListRow
-        > = (_value, _owns, measure, tracking) => {
-          if (!measure || !tracking) return;
-          commit = () => {
-            extent.reserve = measure(
-              rows,
-              index,
-              (key) => sizes.get(key),
-              () => 120,
-            );
-            tracking.committed();
-          };
-          commit();
-        };
-        Object.assign(listRef.current, {
-          getRowExtent: () => extent,
-          setRowReserve,
-        });
-        vi.stubGlobal("matchMedia", () => ({ matches: false }));
+        const { node, steer, result, rows, index, sizes, extent, commit } =
+          measuredSplit();
         const reveal = vi.fn(() => node.scrollTop);
         const writes = vi.spyOn(node, "scrollTop", "set");
         result.current.setWindowInvalidated(true);
@@ -12190,7 +12573,7 @@ describe("useChatTimelineFollowLatch", () => {
         });
         expect(steer.style.opacity).toBe("0");
         sizes.set("indicator", 128);
-        // This command has an estimated box, but never mounts. It cannot
+        // This command initially lies beyond the draw distance. It cannot
         // pay for the arrival or keep the measured steer hidden.
         if (clientHeight === 500) {
           index.set("unmounted", rows.length);
@@ -12240,10 +12623,60 @@ describe("useChatTimelineFollowLatch", () => {
           return;
         }
         finish();
+        if (clientHeight === 500) {
+          let tick = performance.now();
+          const now = vi.spyOn(performance, "now");
+          const settle = () => {
+            for (let frame = 0; frame < 40; frame++) {
+              now.mockReturnValue((tick += 17));
+              flushAnimationFrame();
+            }
+            expect(animationFrameCallbacks.size).toBe(0);
+          };
+          const resize = (total: number) => {
+            extent.committed = extent.natural = total;
+            shim.setGeometry(node, { scrollHeight: total });
+            commit();
+            result.current.followEndIfPermitted();
+            settle();
+          };
+          sizes.set(exit.row, 60);
+          resize(1692);
+          expect(node.scrollTop).toBe(1072);
+          expect(extent.reserve).toBe(0);
+          // A tall measured reply moves the window far enough to draw the next part.
+          sizes.set("indicator", 4128);
+          resize(5692);
+          expect(node.scrollTop).toBe(5072);
+          // A placeholder above a measured row is part of that row's position.
+          // Only the still-undrawn suffix is excluded from the target.
+          rows[1] = {
+            kind: "placeholder",
+            key: FAKE_LAST_ROW_KEY,
+            ordinal: 1,
+            entry: null,
+            provenance: "index",
+          };
+          sizes.delete(FAKE_LAST_ROW_KEY);
+          result.current.releaseActivityFold(true);
+          sizes.set("unmounted", 72);
+          resize(5644);
+          expect(node.scrollTop).toBe(5144);
+          index.set("another", rows.length);
+          rows.push({
+            kind: "hydrated",
+            model: assistantModel("another", ""),
+            part: null,
+            key: "another",
+            ordinal: 4,
+          });
+          sizes.set("another", 100);
+          resize(5744);
+          expect(node.scrollTop).toBe(5244);
+          return;
+        }
         const measuredTarget = Math.max(0, 1636 - clientHeight);
-        expect(node.scrollTop).toBe(
-          clientHeight === 500 ? measuredTarget - 76 : measuredTarget,
-        );
+        expect(node.scrollTop).toBe(measuredTarget);
       },
     );
 
@@ -12369,6 +12802,37 @@ describe("useChatTimelineFollowLatch", () => {
       finish();
       return { ...view, extent, setRowReserve, now };
     }
+
+    it.each([1600, 1490])(
+      "retires terminal space as the viewport loses overflow at height %i",
+      (clientHeight) => {
+        const { node, extent, now, result, setRowReserve } = heldReserve();
+        const layout = () => {
+          const scrollHeight = extent.natural + extent.reserve;
+          shim.setGeometry(node, {
+            clientHeight,
+            scrollHeight,
+            scrollTop: Math.max(0, scrollHeight - clientHeight),
+          });
+        };
+        setRowReserve.mockImplementation((value) => {
+          extent.reserve = value;
+          layout();
+        });
+        layout();
+        result.current.releaseActivityFold(true);
+        for (let i = 0; i < 32; i++) {
+          now.mockReturnValue(17 * i);
+          flushAnimationFrame();
+        }
+        expect(extent.reserve).toBe(0);
+        expect(setRowReserve).toHaveBeenLastCalledWith(0);
+        expect(animationFrameCallbacks.size).toBe(0);
+        shim.setGeometry(node, { clientHeight: 500, scrollHeight: 1800 });
+        result.current.followEndIfPermitted();
+        expect(node.scrollTop).toBe(1300);
+      },
+    );
 
     it("limits a stalled release and progresses through alternating pending commits", () => {
       const { extent, now, result } = heldReserve();
