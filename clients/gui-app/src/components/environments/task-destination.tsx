@@ -106,7 +106,7 @@ export function DestinationReaders({
       <SandboxRefusalNotice
         name={sandbox?.name ?? computer}
         reason="environment-limit"
-        sentence={`${home.name} has reached its spending limit for this month. ${preview.refusal.contacts} can raise it.`}
+        sentence={`${home.name} has reached its spending limit for this month.${preview.refusal.contacts ? ` ${preview.refusal.contacts} can raise it.` : ""}`}
         actions={<DestinationMenu target={target} disabled={false} remedy />}
       />
     );
