@@ -15,11 +15,13 @@ import { isChatGone } from "@/lib/notifications/is-chat-gone";
 import { useAppLinkReady } from "@/hooks/notifications/use-app-link-ready";
 import { markChatLinkRequest } from "@/lib/chat-link-requests";
 import { isMobileApp } from "@/lib/mobile-app";
-import { isTaskLinkRefused } from "@/lib/notifications/is-task-link-refused";
+import { readTaskLinkAccess } from "@/lib/notifications/is-task-link-refused";
+import { chatLinkRefusedToast } from "@/lib/toast/channels";
 import {
-  chatLinkRefusedToast,
-  taskLinkRefusedToast,
-} from "@/lib/toast/channels";
+  showDeniedTaskLink,
+  useDeniedTaskLink,
+} from "@/stores/notifications/denied-task-link";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import {
   useNotificationEventsStore,
   type NotificationClickEvent,
@@ -42,7 +44,7 @@ export function useChatLinkOpening(
   event: NotificationClickEvent | null,
   link: TaskLink | ChatLink | null,
   activate: NotificationActivationController["activate"],
-): void {
+): boolean {
   const binding = useHostBinding();
   const queryClient = use(QueryClientContext);
   const effectiveHostId = useEffectiveHostId();
@@ -52,34 +54,48 @@ export function useChatLinkOpening(
   );
   const showable = useAppLinkReady();
 
+  const ready = showable && client !== null && queryClient !== undefined;
   useEffect(() => {
     if (event === null) return;
     const store = useNotificationEventsStore.getState();
     if (store.notificationEvent !== event) return;
-    const ready = showable && client !== null && queryClient !== undefined;
-    // A new press replaces any invitation still waiting through sign-in.
-    if (isMobileApp() && (ready || link?.kind !== "taskLink")) {
-      try {
-        window.localStorage.removeItem(PENDING_MOBILE_TASK_LINK);
-      } catch {
-        // Storage can be unavailable while the current view is live.
-      }
-    }
+    clearPreviousInvitation(ready, link);
     if (link === null || !ready) return;
     store.consume(event);
     const { epicId } = link;
     const opening = `${link.kind}:${uuidv4()}`;
     const viewerUserId = cloudChatViewerIdSnapshot();
+    const viewer = currentViewerGeneration();
+    useDeniedTaskLink.setState({ link: null });
     if (
-      link.kind === "taskLink" &&
+      (isMobileApp() || link.kind === "taskLink") &&
       event.userId !== null &&
       event.userId !== viewerUserId
     )
       return;
+    // Phone activations check the live grant for every route, including a
+    // direct task link. Do not issue the same lookup twice on that path.
+    if (isMobileApp() && link.kind === "taskLink") {
+      activate({
+        payload: { kind: "epic", epicId },
+        receivedAt: event.receivedAt,
+        feedId: null,
+        originHostId: null,
+        onResult: null,
+      });
+      return;
+    }
     useNotificationOpeningStore.setState({ feedId: opening });
     const refusals =
       link.kind === "taskLink"
-        ? [isTaskLinkRefused(queryClient, client, epicId, APP_LINK_WAIT_MS)]
+        ? [
+            readTaskLinkAccess(
+              queryClient,
+              client,
+              epicId,
+              APP_LINK_WAIT_MS,
+            ).then((answer) => answer === "denied"),
+          ]
         : Array.from(new Set([link.botChatId, link.chatId]), (id) =>
             isChatGone({
               queryClient,
@@ -92,12 +108,16 @@ export function useChatLinkOpening(
     void Promise.all(refusals).then((refused) => {
       if (useNotificationOpeningStore.getState().feedId !== opening) return;
       useNotificationOpeningStore.setState({ feedId: null });
-      if (cloudChatViewerIdSnapshot() !== viewerUserId) return;
+      if (
+        currentViewerGeneration() !== viewer ||
+        cloudChatViewerIdSnapshot() !== viewerUserId
+      )
+        return;
       if (useNotificationEventsStore.getState().notificationEvent !== null)
         return;
       if (refused.includes(true)) {
         if (link.kind === "taskLink") {
-          taskLinkRefusedToast.info("This task isn’t available");
+          showDeniedTaskLink(epicId);
         } else {
           chatLinkRefusedToast.info(
             "This chat was deleted, or you don't have access to it.",
@@ -123,5 +143,20 @@ export function useChatLinkOpening(
         onResult: null,
       });
     });
-  }, [activate, client, event, link, queryClient, showable]);
+  }, [activate, client, event, link, queryClient, ready]);
+  return ready;
+}
+
+function clearPreviousInvitation(
+  ready: boolean,
+  link: TaskLink | ChatLink | null,
+): void {
+  // A new press replaces any invitation still waiting through sign-in.
+  if (isMobileApp() && (ready || link?.kind !== "taskLink")) {
+    try {
+      window.localStorage.removeItem(PENDING_MOBILE_TASK_LINK);
+    } catch {
+      // Storage can be unavailable while the current view is live.
+    }
+  }
 }

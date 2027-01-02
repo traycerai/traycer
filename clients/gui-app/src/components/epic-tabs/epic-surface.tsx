@@ -1,3 +1,5 @@
+import { useScopedTaskLoss } from "@/stores/epics/scoped-task-loss";
+import { BlockedTaskNotice } from "@/components/environments/denied-task-link-notice";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
@@ -43,6 +45,15 @@ export function EpicSurface(props: EpicSurfaceProps) {
   const inTopLevelSplit = useEpicTabInTopLevelSplit(props.tabId);
   const inSideBySide = !isMobile && inTopLevelSplit;
   const sidebarSide = useArrangementValue("sidebarSide");
+  const check = useScopedTaskLoss((state) => state.entries.get(props.epicId));
+  // Keep the session being verified, but remove every protected surface
+  // together, including the sidebar and the phone's retained header actions.
+  if (check)
+    return (
+      <EpicSessionProvider epicId={props.epicId} tabId={props.tabId}>
+        <BlockedTaskNotice check={check} />
+      </EpicSessionProvider>
+    );
   // Phones and side-by-side tasks drop the inline epic sidebar column so the
   // task canvas gets the full pane width. On phones navigation re-homes into
   // the mobile tile switcher; in desktop side-by-side view the same modal

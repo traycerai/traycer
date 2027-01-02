@@ -1,3 +1,4 @@
+import { taskFence, taskTurnBlocked } from "@/stores/epics/scoped-task-loss";
 import { publishChatDeletion } from "@/lib/chats/deleted-chat-tabs";
 import { toast } from "sonner";
 import {
@@ -157,6 +158,7 @@ export function useEpicSendChatDraft(
   userId: string,
 ) {
   const current = (request: SendChatDraftRequest) =>
+    !taskTurnBlocked(request.epicId) &&
     client?.getActiveHostId() === request.hostId &&
     sendsAsQueueOwner(client, userId);
   return useHostMutation<
@@ -181,8 +183,13 @@ export function useEpicSendChatDraft(
         );
       return request;
     },
-    dispatchSignalFor: (request) =>
-      guardHostDispatch(AbortSignal.any([]), () => current(request)),
+    dispatchSignalFor: (request) => {
+      const fence = taskFence(request.epicId);
+      return guardHostDispatch(
+        AbortSignal.any([]),
+        () => fence === taskFence(request.epicId) && current(request),
+      );
+    },
     options: { mutationKey: epicMutationKeys.createChat(), retry: false },
   });
 }
@@ -598,10 +605,15 @@ function useCreateChatForClient<TVariables>(
     // written, for the first send and for the redispatch above. The create
     // carries no signal of its own, so the check rides a fresh one.
     dispatchSignalFor: (variables) => {
-      const { issueCurrent } = dispatchInput(variables);
-      return issueCurrent === null
-        ? undefined
-        : guardHostDispatch(AbortSignal.any([]), () => issueCurrent(client));
+      const { issueCurrent, request } = dispatchInput(variables);
+      const fence = taskFence(request.epicId);
+      return guardHostDispatch(
+        AbortSignal.any([]),
+        () =>
+          fence === taskFence(request.epicId) &&
+          !taskTurnBlocked(request.epicId) &&
+          issueCurrent?.(client) !== false,
+      );
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
@@ -737,7 +749,10 @@ function refuseStaleIssue(
   input: PendingChatMutationInput,
   client: HostClient<HostRpcRegistry>,
 ): void {
-  if (input.issueCurrent?.(client) === false) {
+  if (
+    taskTurnBlocked(input.request.epicId) ||
+    input.issueCurrent?.(client) === false
+  ) {
     throw new HostRequestAbortedError({
       message: "This send is no longer current.",
       requestId: "client-cancelled",

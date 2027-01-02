@@ -1,7 +1,33 @@
 import { openJoinNotification } from "@/lib/notifications/join-notification";
+import {
+  allowTask,
+  type TaskCheck,
+  useScopedTaskLoss,
+} from "@/stores/epics/scoped-task-loss";
+import { collectOpenEpicIds } from "@/stores/epics/canvas/store";
+import {
+  currentTaskLossSequence,
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import { use, useCallback, useMemo } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
+import { v4 as uuidv4 } from "uuid";
 import { useNavigate } from "@tanstack/react-router";
+import { recheckTaskContextAnswers } from "@/lib/cloud-epic-tasks-query/cache";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  showDeniedTaskLink,
+  useDeniedTaskLink,
+} from "@/stores/notifications/denied-task-link";
+import { readTaskLinkAccess } from "@/lib/notifications/is-task-link-refused";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  refreshPhoneEnvironment,
+  phoneEnvironmentReady,
+} from "@/stores/home/phone-environment-return";
+import { rememberNotificationDraft } from "@/stores/home/phone-notification-draft";
 import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -32,6 +58,31 @@ export interface NotificationActivationInput {
   /** Called after routing or a failed access check. A superseded press
    * never acknowledges the occurrence. */
   readonly onResult: ((outcome: NotificationActivationOutcome) => void) | null;
+}
+
+// Closed tabs no longer participate in the coordinator's directory rechecks.
+// Only the denial held at the start of this press can be retired by its grant.
+function acceptTaskGrant(
+  taskId: string,
+  prior: TaskCheck | undefined,
+  sequence: number,
+) {
+  const blocked = useScopedTaskLoss.getState().entries.get(taskId);
+  if (!blocked) return true;
+  if (
+    blocked !== prior ||
+    blocked.status !== "denied" ||
+    collectOpenEpicIds().includes(taskId)
+  )
+    return false;
+  const loss = taskLossFor(
+    useTaskLossRegister.getState(),
+    blocked.userId,
+    null,
+    taskId,
+  );
+  if (loss && (loss.sequence > sequence || loss.loss === "gone")) return false;
+  return allowTask(blocked);
 }
 
 export interface NotificationActivationController {
@@ -71,8 +122,9 @@ function hostFeedStayedOnOrigin(input: {
 /**
  * Opens feed-backed notifications through the default host scope.
  *
- * Join requests and answers first confirm the account and access. The
- * request must still be pending when its Editor opens Members.
+ * Join requests and answers first confirm the account and access. A phone
+ * can resume with cached task names, so refresh the account before checking
+ * the task grant. Desktop also checks the grant for named environments.
  *
  * A chat row with somewhere else to go once its chat is
  * gone (`ChatNotificationPayload.ifGone`) first asks whether it is, for at most
@@ -233,16 +285,91 @@ export function useNotificationActivationWithNavigate(
     },
     [binding, queryClient],
   );
+  const openChecked = useCallback(
+    (input: NotificationActivationInput) => {
+      if (checkJoin(input)) return;
+      const taskId =
+        "epicId" in input.payload ? input.payload.epicId : undefined;
+      if (!taskId) {
+        open(input);
+        return;
+      }
+      const phone = isMobileApp();
+      const prior = useScopedTaskLoss.getState().entries.get(taskId);
+      if (
+        !prior &&
+        !phone &&
+        !useAuthStore.getState().contextMetadata?.directory
+      ) {
+        open(input);
+        return;
+      }
+      const userId = signedInUserId(useAuthStore.getState());
+      if (!binding || !userId || !client || !queryClient) {
+        input.onResult?.("failure");
+        return;
+      }
+      const viewer = currentViewerGeneration();
+      useNotificationOpeningStore.setState({
+        feedId: input.feedId ?? uuidv4(),
+      });
+      // A → B → A is three distinct presses, even when the feed id repeats.
+      const press = useNotificationOpeningStore.getState();
+      const current = () => {
+        if (press !== useNotificationOpeningStore.getState()) return false;
+        if (
+          viewer === currentViewerGeneration() &&
+          userId === signedInUserId(useAuthStore.getState())
+        )
+          return true;
+        useNotificationOpeningStore.setState({ feedId: null });
+        return false;
+      };
+      const sequence = currentTaskLossSequence();
+      const verification =
+        phone || prior
+          ? refreshPhoneEnvironment(binding.auth, queryClient)
+          : Promise.resolve(true);
+      void verification.then(async (verified) => {
+        if (!current()) return;
+        const access = verified
+          ? await readTaskLinkAccess(queryClient, client, taskId, 5_000)
+          : "unknown";
+        if (!current()) return;
+        useNotificationOpeningStore.setState({ feedId: null });
+        if (
+          access !== "allowed" ||
+          !phoneEnvironmentReady() ||
+          !acceptTaskGrant(taskId, prior, sequence)
+        ) {
+          if (
+            access === "denied" ||
+            useScopedTaskLoss.getState().entries.get(taskId)?.status ===
+              "denied"
+          )
+            showDeniedTaskLink(taskId);
+          input.onResult?.("failure");
+          return;
+        }
+        recheckTaskContextAnswers(queryClient, { hostId: null, userId }, [
+          taskId,
+        ]);
+        if (phone) rememberNotificationDraft(taskId);
+        open(input);
+      });
+    },
+    [binding, client, open, queryClient, checkJoin],
+  );
 
   const activate = useCallback(
     (input: NotificationActivationInput) => {
       const { payload, feedId } = input;
+      useDeniedTaskLink.setState({ link: null });
       if (
         feedId !== null &&
         useNotificationOpeningStore.getState().feedId === feedId
       )
         return;
-      if (checkJoin(input)) return;
       if (
         payload.kind !== "chat" ||
         payload.ifGone === undefined ||
@@ -252,12 +379,13 @@ export function useNotificationActivationWithNavigate(
         queryClient === undefined
       ) {
         useNotificationOpeningStore.setState({ feedId: null });
-        open(input);
+        openChecked(input);
         return;
       }
       const { epicId, chatId, ifGone } = payload;
       const viewerUserId = cloudChatViewerIdSnapshot();
       useNotificationOpeningStore.setState({ feedId });
+      const press = useNotificationOpeningStore.getState();
       void isChatGone({
         queryClient,
         client,
@@ -265,13 +393,13 @@ export function useNotificationActivationWithNavigate(
         chatId,
         waitMs: CHAT_GONE_WAIT_MS,
       }).then((gone) => {
-        if (useNotificationOpeningStore.getState().feedId !== feedId) return;
+        if (useNotificationOpeningStore.getState() !== press) return;
         useNotificationOpeningStore.setState({ feedId: null });
         if (cloudChatViewerIdSnapshot() !== viewerUserId) return;
-        open(gone ? { ...input, payload: ifGone } : input);
+        openChecked(gone ? { ...input, payload: ifGone } : input);
       });
     },
-    [checkJoin, client, open, queryClient],
+    [client, openChecked, queryClient],
   );
 
   return { activate };
