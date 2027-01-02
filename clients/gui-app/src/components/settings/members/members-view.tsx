@@ -162,42 +162,37 @@ function pendingInviteCount(members: readonly MembersListMember[]): number {
   return members.filter((member) => member.inviteState === "pending").length;
 }
 
-function refusalFromRemove(
-  teamName: string,
-  outcome: MembersRemoveOutcome,
-): string | null {
-  if (outcome.outcome === "last_admin") return LAST_ADMIN_REFUSAL;
-  if (outcome.outcome === "plan_required")
-    return planRequiredRefusal(teamName, "link");
-  if (outcome.outcome === "forbidden") return REMOVE_FORBIDDEN_REFUSAL;
-  if (outcome.outcome === "failed") return REMOVE_FAILED;
-  return null;
-}
-
-function refusalFromSetRole(
-  teamName: string,
-  outcome: MembersSetRoleOutcome,
-): string | null {
-  if (outcome.outcome === "last_admin") return LAST_ADMIN_REFUSAL;
-  if (outcome.outcome === "plan_required")
-    return planRequiredRefusal(teamName, "link");
-  if (outcome.outcome === "forbidden") return SET_ROLE_FORBIDDEN_REFUSAL;
-  if (outcome.outcome === "failed") return SET_ROLE_FAILED;
-  return null;
-}
-
 /**
- * A kept refusal as this app may say it now: the store can change while it is
- * on screen.
+ * A write that was refused. It is kept as what happened and worded at each
+ * draw: the team's name and the store can change while it is on screen.
  */
-function shownRefusal(
-  refusal: string | null,
+type MembersRefusal =
+  | {
+      readonly write: "remove";
+      readonly outcome: Exclude<MembersRemoveOutcome["outcome"], "removed">;
+    }
+  | {
+      readonly write: "set_role";
+      readonly outcome: Exclude<MembersSetRoleOutcome["outcome"], "changed">;
+    };
+
+function refusalLine(
+  refusal: MembersRefusal | null,
   teamName: string,
   offer: BuyingOffer,
 ): string | null {
-  return refusal === planRequiredRefusal(teamName, "link")
-    ? planRequiredRefusal(teamName, offer)
-    : refusal;
+  if (refusal === null) return null;
+  const removing = refusal.write === "remove";
+  switch (refusal.outcome) {
+    case "last_admin":
+      return LAST_ADMIN_REFUSAL;
+    case "plan_required":
+      return planRequiredRefusal(teamName, offer);
+    case "forbidden":
+      return removing ? REMOVE_FORBIDDEN_REFUSAL : SET_ROLE_FORBIDDEN_REFUSAL;
+    case "failed":
+      return removing ? REMOVE_FAILED : SET_ROLE_FAILED;
+  }
 }
 
 /**
@@ -261,12 +256,12 @@ function removeTargetOfKind(
 
 /** A refusal from the last write, with the dashboard link when it names one. */
 function MembersBanner(props: {
-  readonly banner: string | null;
+  readonly refusal: MembersRefusal | null;
   readonly teamName: string;
   readonly teamHandle: string;
 }): ReactNode {
   const offer = useBuyingOffer();
-  if (props.banner === null) return null;
+  if (props.refusal === null) return null;
   const billingPage = (signInUrl: string): string => {
     return teamBillingUrl(signInUrl, props.teamHandle) ?? signInUrl;
   };
@@ -277,9 +272,9 @@ function MembersBanner(props: {
       data-testid="members-banner"
     >
       <p className="max-w-[72ch] text-ui-sm text-destructive">
-        {shownRefusal(props.banner, props.teamName, offer)}
+        {refusalLine(props.refusal, props.teamName, offer)}
       </p>
-      {props.banner === planRequiredRefusal(props.teamName, "link") &&
+      {props.refusal.outcome === "plan_required" &&
       props.teamHandle.length > 0 ? (
         <DashboardLinkButton
           page={billingPage}
@@ -356,10 +351,18 @@ export function MembersView(props: {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteKey, setInviteKey] = useState(0);
   const [removeTarget, setRemoveTarget] = useState<PendingRemove | null>(null);
-  const [removeRefusal, setRemoveRefusal] = useState<string | null>(null);
+  const [removeRefusal, setRemoveRefusal] = useState<MembersRefusal | null>(
+    null,
+  );
   const [demotion, setDemotion] = useState<PendingDemotion | null>(null);
-  const [demotionRefusal, setDemotionRefusal] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [demotionRefusal, setDemotionRefusal] = useState<MembersRefusal | null>(
+    null,
+  );
+  // With the team it is about: the page stays mounted when another is picked.
+  const [banner, setBanner] = useState<{
+    readonly environmentId: string;
+    readonly refusal: MembersRefusal;
+  } | null>(null);
   const removing = removeTargetOfKind(removeTarget, "accepted");
   const revoking = removeTargetOfKind(removeTarget, "pending-invite");
   const demoting = demotion === null ? null : demotion.member;
@@ -431,17 +434,17 @@ export function MembersView(props: {
    */
   const writeRole = (
     input: { readonly userId: string; readonly role: TeamRole },
-    onRefused: (line: string) => void,
+    onRefused: (refusal: MembersRefusal) => void,
     onWritten: () => void,
   ): void => {
-    void onSetRole(input).then((outcome) => {
-      const refusal = refusalFromSetRole(teamName, outcome);
-      if (refusal === null) {
+    void onSetRole(input).then(({ outcome }) => {
+      if (outcome === "changed") {
         onWritten();
         return;
       }
+      const refusal: MembersRefusal = { write: "set_role", outcome };
       onRefused(refusal);
-      setBanner(refusal);
+      setBanner({ environmentId, refusal });
     });
   };
 
@@ -463,11 +466,11 @@ export function MembersView(props: {
   const confirmRemove = (): void => {
     if (removeTarget === null) return;
     const removed = removeTarget;
-    void onRemove({ userId: removed.member.userId }).then((outcome) => {
-      const refusal = refusalFromRemove(teamName, outcome);
-      if (refusal !== null) {
+    void onRemove({ userId: removed.member.userId }).then(({ outcome }) => {
+      if (outcome !== "removed") {
+        const refusal: MembersRefusal = { write: "remove", outcome };
         setRemoveRefusal(refusal);
-        setBanner(refusal);
+        setBanner({ environmentId, refusal });
         return;
       }
       announceRemoval(removed, teamName);
@@ -523,7 +526,9 @@ export function MembersView(props: {
         ) : null}
       </header>
       <MembersBanner
-        banner={banner}
+        refusal={
+          banner?.environmentId === environmentId ? banner.refusal : null
+        }
         teamName={teamName}
         teamHandle={teamHandle}
       />
@@ -576,7 +581,7 @@ export function MembersView(props: {
         teamName={teamName}
         preview={removePreview}
         busy={removePending}
-        blockedReason={shownRefusal(removeRefusal, teamName, offer)}
+        blockedReason={refusalLine(removeRefusal, teamName, offer)}
         onOpenChange={(open) => {
           if (!open) closeRemove();
         }}
@@ -592,7 +597,7 @@ export function MembersView(props: {
         currentRole={demotionRoleChange.currentRole}
         nextRole={demotionRoleChange.nextRole}
         busy={setRolePending}
-        blockedReason={shownRefusal(demotionRefusal, teamName, offer)}
+        blockedReason={refusalLine(demotionRefusal, teamName, offer)}
         onOpenChange={(open) => {
           if (!open) closeDemotion();
         }}
@@ -603,7 +608,7 @@ export function MembersView(props: {
         teamName={teamName}
         member={revoking}
         busy={removePending}
-        blockedReason={shownRefusal(removeRefusal, teamName, offer)}
+        blockedReason={refusalLine(removeRefusal, teamName, offer)}
         onOpenChange={(open) => {
           if (!open) closeRemove();
         }}

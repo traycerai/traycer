@@ -200,6 +200,8 @@ function renderView(options: {
   readonly onRetryMembers: Mock<() => void>;
   /** The real client the view reads through, for settling assertions. */
   readonly queryClient: QueryClient;
+  /** Draws the same mounted page for a team of this id and name. */
+  readonly showTeam: (environmentId: string, teamName: string) => void;
 } {
   useSelectionAuthorityStore.setState({
     effectiveHostId: mockLocalHostEntry.hostId,
@@ -231,12 +233,12 @@ function renderView(options: {
   const shell = dashboardRunnerHost();
   // The mock shell declares no storefront of its own.
   Object.assign(shell, { appStorefront });
-  render(
+  const page = (environmentId: string, teamName: string): ReactNode => (
     <harness.Wrapper>
       <RunnerHostContext.Provider value={shell}>
         <MembersView
-          environmentId="env-1"
-          teamName="Acme"
+          environmentId={environmentId}
+          teamName={teamName}
           teamHandle="acme"
           currentUserId={options.currentUserId}
           viewerRole={options.viewerRole}
@@ -260,14 +262,17 @@ function renderView(options: {
           onNoticeSeen={onNoticeSeen}
         />
       </RunnerHostContext.Provider>
-    </harness.Wrapper>,
+    </harness.Wrapper>
   );
+  const drawn = render(page("env-1", "Acme"));
   return {
     onSetRole,
     onRemove,
     onNoticeSeen,
     onRetryMembers,
     queryClient: harness.queryClient,
+    showTeam: (environmentId, teamName) =>
+      drawn.rerender(page(environmentId, teamName)),
   };
 }
 
@@ -1109,5 +1114,56 @@ describe("MembersView where buying may not be offered", () => {
 
     act(() => storefront.change("USA"));
     expectWords(withDashboard, true);
+  });
+
+  it("words a refusal on screen with the team's present name", async () => {
+    appStorefront = enterBuyingCase({
+      name: "iPhone, another store",
+      offer: "nothing",
+      platform: "ios",
+      website: false,
+      country: "DEU",
+    });
+    const user = userEvent.setup();
+    const { showTeam } = renderView({
+      ...BASE,
+      viewerRole: "admin",
+      members: [ADMIN, SECOND_ADMIN],
+      removeOutcome: { outcome: "plan_required" },
+    });
+    await user.click(
+      within(rowOf("u-admin2")).getByRole("button", { name: "Remove" }),
+    );
+    await user.click(await screen.findByTestId("members-remove-confirm"));
+    const line = await screen.findByTestId("members-remove-refusal");
+
+    showTeam("env-1", "Globex");
+
+    expect(line.textContent).toBe("Globex has no plan.");
+    expect(
+      screen.getByTestId("members-banner").querySelector("p")?.textContent,
+    ).toBe("Globex has no plan.");
+  });
+});
+
+describe("MembersView refusal banner", () => {
+  it("stays with the team the refused write was about", async () => {
+    const user = userEvent.setup();
+    const { showTeam } = renderView({
+      ...BASE,
+      viewerRole: "admin",
+      members: [ADMIN, SECOND_ADMIN],
+      setRoleOutcome: { outcome: "failed" },
+    });
+    await user.click(screen.getByRole("combobox", { name: "Role for Grace" }));
+    await user.click(await screen.findByRole("option", { name: "Editor" }));
+    await user.click(await screen.findByTestId("members-demotion-confirm"));
+    const said = (await screen.findByTestId("members-banner")).textContent;
+
+    showTeam("env-2", "Globex");
+    expect(screen.queryByTestId("members-banner")).toBeNull();
+
+    showTeam("env-1", "Acme");
+    expect(screen.getByTestId("members-banner").textContent).toBe(said);
   });
 });
