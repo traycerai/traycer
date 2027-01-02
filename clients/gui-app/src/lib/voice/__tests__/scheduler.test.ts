@@ -516,6 +516,25 @@ describe("delivery confirmation", () => {
     expect(scheduler.pendingCount()).toBe(0);
   });
 
+  it("times the transcribed words from when the sound began in silence, if the detector is then lost", () => {
+    const text = `Tracy ${"has checked the build ".repeat(17)}`.trim();
+    // Longer than the words take, so an older start would already be past.
+    clock.advance(30_000);
+    scheduler.enqueue(item("a", { text }));
+    scheduler.enqueue(item("b", {}));
+
+    scheduler.noteOutputLevel(true);
+    clock.advance(200);
+    scheduler.noteOutputTranscript(text);
+    clock.advance(1_000);
+    scheduler.setLevelDetection(false);
+
+    clock.advance(estimateSpeechMs(text) - 1_200 - 1);
+    expect(appended.map((entry) => entry.text)).toEqual([text]);
+    clock.advance(1);
+    expect(appended.map((entry) => entry.text)).toEqual([text, "reply b"]);
+  });
+
   it("runs onDelivered once when the transcript holds a confirm word", () => {
     let delivered = 0;
     scheduler.enqueue(item("a", { onDelivered: () => delivered++ }));

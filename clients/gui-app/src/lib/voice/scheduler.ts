@@ -1059,6 +1059,7 @@ export function createSpeechScheduler(
         unsounded = "";
       }
       if (inFlight !== null) inFlight.soundAt = deps.now();
+      if (!outputPlaying()) outputRun = { began: deps.now(), said: "" };
       outputLevelPlaying = playing;
       if (inFlight !== null) {
         if (playing) inFlight.soundBeganAt = deps.now();
