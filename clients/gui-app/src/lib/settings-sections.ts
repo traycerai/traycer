@@ -52,6 +52,7 @@ export type SettingsSectionId =
   | "environments"
   | "providers"
   | "secrets"
+  | "spend"
   | "sandboxes"
   | "storage"
   | "members"
@@ -401,6 +402,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Cloud,
     group: "personal",
   },
+  { id: "spend", label: "Spend", icon: Coins, group: "personal" },
   // What the picked configuration's hosts keep on disk. Not on a Local row:
   // the switch is an environment item.
   {

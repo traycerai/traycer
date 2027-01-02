@@ -1,3 +1,4 @@
+import { LiveEnvironmentSpend } from "./panels/live-environment-spend";
 import { NamedSettingsProvider } from "./environments/named-settings-provider";
 import {
   SettingsDefaultHost,
@@ -217,6 +218,7 @@ const SETTINGS_PANELS = {
   diagnostics: DiagnosticsSettingsPanel,
   usage: UsageSettingsPanel,
   credits: CreditsSettingsPanel,
+  spend: LiveEnvironmentSpend,
   sandboxes: SandboxesSettingsPanel,
   storage: StorageSettingsPanel,
   members: MembersSettingsPanel,

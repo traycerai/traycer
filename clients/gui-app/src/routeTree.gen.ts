@@ -50,6 +50,7 @@ import { Route as SettingsOpeningBehaviorRouteImport } from "./routes/settings.o
 import { Route as SettingsPermissionsRouteImport } from "./routes/settings.permissions";
 import { Route as SettingsProvidersRouteImport } from "./routes/settings.providers";
 import { Route as SettingsSandboxesRouteImport } from "./routes/settings.sandboxes";
+import { Route as SettingsSpendRouteImport } from "./routes/settings.spend";
 import { Route as SettingsSecretsRouteImport } from "./routes/settings.secrets";
 import { Route as SettingsServiceRouteImport } from "./routes/settings.service";
 import { Route as SettingsShellRouteImport } from "./routes/settings.shell";
@@ -270,6 +271,11 @@ const SettingsSandboxesRoute = SettingsSandboxesRouteImport.update({
   path: "/sandboxes",
   getParentRoute: () => SettingsRoute,
 } as any);
+const SettingsSpendRoute = SettingsSpendRouteImport.update({
+  id: "/spend",
+  path: "/spend",
+  getParentRoute: () => SettingsRoute,
+} as any);
 const SettingsSecretsRoute = SettingsSecretsRouteImport.update({
   id: "/secrets",
   path: "/secrets",
@@ -361,6 +367,7 @@ export interface FileRoutesByFullPath {
   "/settings/permissions": typeof SettingsPermissionsRoute;
   "/settings/providers": typeof SettingsProvidersRoute;
   "/settings/sandboxes": typeof SettingsSandboxesRoute;
+  "/settings/spend": typeof SettingsSpendRoute;
   "/settings/secrets": typeof SettingsSecretsRoute;
   "/settings/service": typeof SettingsServiceRoute;
   "/settings/shell": typeof SettingsShellRoute;
@@ -412,6 +419,7 @@ export interface FileRoutesByTo {
   "/settings/permissions": typeof SettingsPermissionsRoute;
   "/settings/providers": typeof SettingsProvidersRoute;
   "/settings/sandboxes": typeof SettingsSandboxesRoute;
+  "/settings/spend": typeof SettingsSpendRoute;
   "/settings/secrets": typeof SettingsSecretsRoute;
   "/settings/service": typeof SettingsServiceRoute;
   "/settings/shell": typeof SettingsShellRoute;
@@ -466,6 +474,7 @@ export interface FileRoutesById {
   "/settings/permissions": typeof SettingsPermissionsRoute;
   "/settings/providers": typeof SettingsProvidersRoute;
   "/settings/sandboxes": typeof SettingsSandboxesRoute;
+  "/settings/spend": typeof SettingsSpendRoute;
   "/settings/secrets": typeof SettingsSecretsRoute;
   "/settings/service": typeof SettingsServiceRoute;
   "/settings/shell": typeof SettingsShellRoute;
@@ -521,6 +530,7 @@ export interface FileRouteTypes {
     | "/settings/permissions"
     | "/settings/providers"
     | "/settings/sandboxes"
+    | "/settings/spend"
     | "/settings/secrets"
     | "/settings/service"
     | "/settings/shell"
@@ -572,6 +582,7 @@ export interface FileRouteTypes {
     | "/settings/permissions"
     | "/settings/providers"
     | "/settings/sandboxes"
+    | "/settings/spend"
     | "/settings/secrets"
     | "/settings/service"
     | "/settings/shell"
@@ -625,6 +636,7 @@ export interface FileRouteTypes {
     | "/settings/permissions"
     | "/settings/providers"
     | "/settings/sandboxes"
+    | "/settings/spend"
     | "/settings/secrets"
     | "/settings/service"
     | "/settings/shell"
@@ -941,6 +953,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsSandboxesRouteImport;
       parentRoute: typeof SettingsRoute;
     };
+    "/settings/spend": {
+      id: "/settings/spend";
+      path: "/spend";
+      fullPath: "/settings/spend";
+      preLoaderRoute: typeof SettingsSpendRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
     "/settings/secrets": {
       id: "/settings/secrets";
       path: "/secrets";
@@ -1058,6 +1077,7 @@ interface SettingsRouteChildren {
   SettingsPermissionsRoute: typeof SettingsPermissionsRoute;
   SettingsProvidersRoute: typeof SettingsProvidersRoute;
   SettingsSandboxesRoute: typeof SettingsSandboxesRoute;
+  SettingsSpendRoute: typeof SettingsSpendRoute;
   SettingsSecretsRoute: typeof SettingsSecretsRoute;
   SettingsServiceRoute: typeof SettingsServiceRoute;
   SettingsShellRoute: typeof SettingsShellRoute;
@@ -1100,6 +1120,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsPermissionsRoute: SettingsPermissionsRoute,
   SettingsProvidersRoute: SettingsProvidersRoute,
   SettingsSandboxesRoute: SettingsSandboxesRoute,
+  SettingsSpendRoute: SettingsSpendRoute,
   SettingsSecretsRoute: SettingsSecretsRoute,
   SettingsServiceRoute: SettingsServiceRoute,
   SettingsShellRoute: SettingsShellRoute,
