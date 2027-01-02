@@ -88,9 +88,14 @@ function seatsText({ members, empty, billed }: BillingSeats): string | null {
 }
 
 function discountText(discount: BillingDiscount): string {
+  return `${discountSize(discount)} off`;
+}
+
+/** "20%", "$5.00" */
+function discountSize(discount: BillingDiscount): string {
   return discount.kind === "percent"
-    ? `${String(discount.percentOff)}% off`
-    : `${money(discount.amountOff)} off`;
+    ? `${String(discount.percentOff)}%`
+    : money(discount.amountOff);
 }
 
 /** When the plan or its trial ends. */
@@ -101,18 +106,39 @@ export function planEndLine(plan: CurrentBillingPlan): string | null {
     : `Trial ends ${day(plan.trialEndsAt)}`;
 }
 
-/** "Next bill 1 Feb 2027, $19.00 after $5.00 account credit" */
+/** "Next bill 1 Feb 2027, $19.00 with 20% off, after $5.00 account credit" */
 export function nextBillLine(
-  { next }: BillingPlanResponse,
+  { plan, next }: BillingPlanResponse,
   installedApp: boolean,
 ): string | null {
   if (next === null || next.kind === "unknown") return null;
   const date = `Next bill ${day(next.at)}`;
   if (installedApp) return date;
+  const why = [
+    plan.kind === "current"
+      ? discountChange(plan.discount, next.discount)
+      : null,
+    next.accountCredit === null
+      ? null
+      : `after ${money(next.accountCredit)} account credit`,
+  ].filter((reason) => reason !== null);
   const due = `${date}, ${money(next.amountDue)}`;
-  return next.accountCredit === null
-    ? due
-    : `${due} after ${money(next.accountCredit)} account credit`;
+  return why.length === 0 ? due : `${due} ${why.join(", ")}`;
+}
+
+/**
+ * Says it of this bill alone: the server does not say how long a new discount
+ * lasts.
+ */
+function discountChange(
+  now: BillingDiscount | null,
+  next: BillingDiscount | null,
+): string | null {
+  if (next === null)
+    return now === null ? null : `without the ${discountSize(now)} discount`;
+  return now !== null && discountSize(now) === discountSize(next)
+    ? null
+    : `with ${discountText(next)}`;
 }
 
 /** What a planned change makes different, from the day of the next bill. */
