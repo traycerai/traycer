@@ -12,6 +12,7 @@ import {
   cloudChatRowKey,
   cloudRowKeepsChatTileLive,
 } from "@/lib/chats/unified-chat-list";
+import { cancelAndInvalidate } from "@/lib/query/cancel-and-invalidate";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import {
@@ -160,14 +161,20 @@ export function invalidateCloudChatListOnRecordDelta(
   if (args.hostId === null || args.viewerUserId.length === 0) return;
   const { ownerUserId } = delta.kind === "upsert" ? delta.record : delta;
   if (ownerUserId === args.viewerUserId) return;
+  const prefix = cloudChatListQueryKey(args);
   for (const [
     queryKey,
     list,
   ] of queryClient.getQueriesData<CachedCloudChatList>({
-    queryKey: cloudChatListQueryKey(args),
+    queryKey: prefix,
   })) {
-    if (list !== undefined)
+    if (list !== undefined) {
       refreshCloudChatEntryOnRecordDelta(queryClient, queryKey, list, delta);
+    } else if (queryKey.length > prefix.length) {
+      const filters = { queryKey, exact: true };
+      if (queryClient.isFetching(filters) > 0)
+        cancelAndInvalidate(queryClient, filters);
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -563,6 +563,40 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     chats = [...chats, row("shared", false, LOCAL_HOST)];
     expect(apply(harness, upsert("shared", "someone-else", "task"))).toBe(true);
     await waitFor(() => expect(result.current.data?.chats).toEqual(chats));
+  });
+
+  it("replaces Move's first answer when a collaborator shares a chat during the read", async () => {
+    const mine = row("mine", true, LOCAL_HOST);
+    const shared = row("shared", false, OTHER_HOST);
+    const stale = Promise.withResolvers<readonly ListedCloudChatSummary[]>();
+    let answer = 0;
+    const harness = createHarness(() => {
+      answer += 1;
+      if (answer === 1) return [mine];
+      return answer === 2 ? stale.promise : [mine, shared];
+    });
+    await mountList(harness);
+    const dialog = renderHook(
+      () =>
+        useCloudChatList({
+          client: harness.client,
+          taskId: TASK_ID,
+          dialogId: "review",
+          enabled: true,
+        }).data?.chats,
+      { wrapper: wrapperFor(harness.queryClient) },
+    );
+    await waitFor(() => expect(harness.listReads()).toBe(2));
+    expect(apply(harness, upsert("shared", "someone-else", "task"))).toBe(true);
+    await waitFor(() => {
+      expect(harness.listReads()).toBe(4);
+      expect(dialog.result.current).toEqual([mine, shared]);
+    });
+    await act(async () => {
+      stale.resolve([mine]);
+      await stale.promise;
+    });
+    expect(dialog.result.current).toEqual([mine, shared]);
   });
 
   it("reads the list again when a collaborator's listed chat changes kind", async () => {
