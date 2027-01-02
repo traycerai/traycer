@@ -2,6 +2,11 @@ import { EnvironmentListRow } from "./environment-list-row";
 import { environmentLabel } from "@/components/environments/environment-view";
 import { configurationForHome } from "./configuration-for-home";
 import { SettingsDirectoryContext } from "./settings-picker-context";
+import {
+  CreatedEnvironmentRefresh,
+  CreatedEnvironmentRows,
+} from "./created-environment-refresh";
+import { useCreatedPreview } from "@/stores/settings/created-environments";
 import { LiveEnvironmentDirectory } from "./live-environment-directory";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
@@ -614,6 +619,7 @@ export function EnvironmentsPage(): ReactNode {
     searching: searchQuery.trim().length > 0,
   });
 
+  const created = useCreatedPreview();
   // A removed preview must not keep the active team's inventory from loading.
   useEffect(() => {
     const localGone =
@@ -622,6 +628,7 @@ export function EnvironmentsPage(): ReactNode {
       (selectedEnv?.kind === "team" || selectedEnv?.kind === "personal") &&
       selectedEnv.environmentId !== undefined &&
       envListQuery.isSuccess &&
+      !created &&
       !fleet.teamLabelById.has(selectedEnv.environmentId);
     if (!localGone && !teamGone) return;
     if (useEnvironmentsPageStore.getState().selectedEnv !== selectedEnv) return;
@@ -632,6 +639,7 @@ export function EnvironmentsPage(): ReactNode {
       mobileDetailOpen: false,
     });
   }, [
+    created,
     fleet.localById,
     fleet.teamLabelById,
     envListQuery.isSuccess,
@@ -844,6 +852,7 @@ export function EnvironmentsPage(): ReactNode {
 
   return (
     <div data-settings-page="environments" className="h-full">
+      <CreatedEnvironmentRefresh />
       <SettingsPanelShell
         title={ENVIRONMENTS.page.label}
         description={
@@ -1008,6 +1017,7 @@ function EnvironmentsListPane(props: {
       </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 pt-1.5 pb-3">
+        <CreatedEnvironmentRows />
         {props.named ? (
           <LiveEnvironmentDirectory
             computer={
@@ -1598,8 +1608,15 @@ function EnvironmentsDetailPane(props: {
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
   const { detail } = props;
+  const created = useCreatedPreview();
   let body: ReactNode = null;
-  if (detail.kind === "select-result") {
+  if (created) {
+    body = (
+      <h2 className="text-base font-semibold wrap-anywhere">
+        {created.owner} / {created.name}
+      </h2>
+    );
+  } else if (detail.kind === "select-result") {
     body = (
       <div
         data-testid="environments-select-result"

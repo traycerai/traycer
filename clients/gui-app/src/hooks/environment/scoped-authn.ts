@@ -1,3 +1,8 @@
+import type {
+  EnvironmentCreate,
+  EnvironmentCreateDraft,
+  StatusRequest,
+} from "@traycer/protocol/environment/environment-operations";
 import type { z } from "zod";
 import {
   dispatchScoped,
@@ -47,6 +52,21 @@ export function negotiated(
   );
 }
 
+export function operationIdentity(
+  identity: DirectoryIdentity,
+  owner: DirectoryPage["owners"][number],
+) {
+  return {
+    operationId: crypto.randomUUID(),
+    fingerprint: crypto.randomUUID(),
+    actor: {
+      personId: identity.userId,
+      actingAs: identity.actingEnvironmentId ?? null,
+      seatId: owner.seatId,
+    },
+  };
+}
+
 function requireCurrent(
   cloud: EnvironmentCloud,
   identity: DirectoryIdentity,
@@ -73,18 +93,31 @@ export async function scopedAuthn<T>(
   cloud: EnvironmentCloud,
   identity: DirectoryIdentity,
   request: {
-    method: "scoped.environment.counts" | "scoped.host.directory";
     path: string;
     schema: z.ZodType<T>;
-  },
+  } & (
+    | {
+        method:
+          | "scoped.environment.counts"
+          | "scoped.host.directory"
+          | "scoped.environment.members";
+        payload?: never;
+      }
+    | {
+        method: "scoped.environment.previewCreate";
+        payload: EnvironmentCreateDraft;
+      }
+    | { method: "scoped.environment.create"; payload: EnvironmentCreate }
+    | { method: "scoped.operation.status"; payload: StatusRequest }
+  ),
 ): Promise<T> {
   requireCurrent(cloud, identity);
-  const { method, path, schema } = request;
+  const { method, path, schema, payload } = request;
   const sent = dispatchScoped(
     method,
     identity.scopedMethods ?? new Map(),
-    method,
-    () => sendSettings(cloud, "GET", path, null),
+    payload?.operationId ?? method,
+    () => sendSettings(cloud, payload ? "POST" : "GET", path, payload ?? null),
   );
   if ("kind" in sent)
     throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
