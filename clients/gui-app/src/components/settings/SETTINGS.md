@@ -5464,6 +5464,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   person who may change the environment, behind a confirmation ("Bots using
   this sheet go back to the default icon, and it stops being the sheet for new
   bots where it was chosen.").
+  **Default for new bots** marks the current environment choice for everyone.
+  Editors can use **Set as default for new bots** or **Clear default** when
+  the computer supports it. Both leave task overrides and existing bots alone.
+  In an open task or factory, **More → Avatar sheet for new bots** sets
+  the override. **Same as other tasks** restores the environment default.
   **Create avatar sheet** opens a fresh folderless task draft on the computer
   listing the sheets. The prompt is editable and unsent. The user adds the
   result from its preview. **Edit bot → Choose from avatar sheet** selects
