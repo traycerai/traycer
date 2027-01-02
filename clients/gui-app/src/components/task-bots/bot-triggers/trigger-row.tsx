@@ -1,3 +1,4 @@
+import { TriggerOverlap } from "./trigger-overlap";
 import {
   useEffectEvent,
   useLayoutEffect,
@@ -100,6 +101,11 @@ export function UnreadTriggerRow({
   );
 }
 
+function canReadOverlap(props: TriggerRowProps) {
+  // The task server filters overlap names independently of connector editing rights.
+  return props.live && props.shown && !props.projectOff && !props.item.removed;
+}
+
 /** One trigger of a bot, with what a press can do to it. */
 export function TriggerRow(props: TriggerRowProps): ReactNode {
   const { bot, item, service, live, stacked } = props;
@@ -145,6 +151,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
           </span>
         ))}
         <TriggerInstruction text={binding.instruction} removed={removed} />
+        <TriggerOverlap binding={binding} enabled={canReadOverlap(props)} />
         {binding.provider === "pagerduty" && !removed ? (
           <PagerDutyTriggerLines
             binding={binding}
