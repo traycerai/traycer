@@ -137,7 +137,9 @@ export const connectorInventorySchema = lazySchema(() =>
       directoryRevision: revision,
       environmentId: environmentId.nullable(),
       capabilities: capabilitiesSchema,
-      destinations: z.array(destination),
+      destinations: z.array(
+        destination.extend({ singleTargetProviders: z.array(id).optional() }),
+      ),
       installations: z.array(
         installation.extend({
           provider: id,

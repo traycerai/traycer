@@ -196,6 +196,20 @@ describe("environment action contracts", () => {
     ).toBe(false);
   });
 
+  it("accepts a destination with one single-target provider", () => {
+    const inventory = JSON.parse(actionBytes.inventory);
+    const destination = inventory.destinations[0];
+    expect(
+      connectorInventorySchema.parse({
+        ...inventory,
+        destinations: [
+          { ...destination, singleTargetProviders: ["github"] },
+          ...inventory.destinations.slice(1),
+        ],
+      }).destinations[0]?.singleTargetProviders,
+    ).toEqual(["github"]);
+  });
+
   it("allows team only invitations and rejects duplicate destinations", () => {
     const invite = JSON.parse(actionBytes.invite);
     expect(environmentInvitationSchema.parse(invite)).toEqual(invite);

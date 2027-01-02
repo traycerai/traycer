@@ -103,7 +103,9 @@ export type ConnectorInventory = {
   directoryRevision: Revision;
   environmentId: string | null;
   capabilities: Capabilities;
-  destinations: readonly ConnectorDestination[];
+  destinations: readonly (ConnectorDestination & {
+    singleTargetProviders?: string[];
+  })[];
   installations: readonly (InstallationVersion & {
     provider: string;
     name: string;
