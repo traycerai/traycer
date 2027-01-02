@@ -49,6 +49,7 @@ import { Route as SettingsMessageReviewRouteImport } from "./routes/settings.mes
 import { Route as SettingsNotificationsRouteImport } from "./routes/settings.notifications";
 import { Route as SettingsOpeningBehaviorRouteImport } from "./routes/settings.opening-behavior";
 import { Route as SettingsPermissionsRouteImport } from "./routes/settings.permissions";
+import { Route as SettingsProfileRouteImport } from "./routes/settings.profile";
 import { Route as SettingsProvidersRouteImport } from "./routes/settings.providers";
 import { Route as SettingsSandboxesRouteImport } from "./routes/settings.sandboxes";
 import { Route as SettingsSecretsRouteImport } from "./routes/settings.secrets";
@@ -266,6 +267,11 @@ const SettingsPermissionsRoute = SettingsPermissionsRouteImport.update({
   path: "/permissions",
   getParentRoute: () => SettingsRoute,
 } as any);
+const SettingsProfileRoute = SettingsProfileRouteImport.update({
+  id: "/profile",
+  path: "/profile",
+  getParentRoute: () => SettingsRoute,
+} as any);
 const SettingsProvidersRoute = SettingsProvidersRouteImport.update({
   id: "/providers",
   path: "/providers",
@@ -366,6 +372,7 @@ export interface FileRoutesByFullPath {
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
+  "/settings/profile": typeof SettingsProfileRoute;
   "/settings/providers": typeof SettingsProvidersRoute;
   "/settings/sandboxes": typeof SettingsSandboxesRoute;
   "/settings/secrets": typeof SettingsSecretsRoute;
@@ -418,6 +425,7 @@ export interface FileRoutesByTo {
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
+  "/settings/profile": typeof SettingsProfileRoute;
   "/settings/providers": typeof SettingsProvidersRoute;
   "/settings/sandboxes": typeof SettingsSandboxesRoute;
   "/settings/secrets": typeof SettingsSecretsRoute;
@@ -473,6 +481,7 @@ export interface FileRoutesById {
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
+  "/settings/profile": typeof SettingsProfileRoute;
   "/settings/providers": typeof SettingsProvidersRoute;
   "/settings/sandboxes": typeof SettingsSandboxesRoute;
   "/settings/secrets": typeof SettingsSecretsRoute;
@@ -529,6 +538,7 @@ export interface FileRouteTypes {
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
+    | "/settings/profile"
     | "/settings/providers"
     | "/settings/sandboxes"
     | "/settings/secrets"
@@ -581,6 +591,7 @@ export interface FileRouteTypes {
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
+    | "/settings/profile"
     | "/settings/providers"
     | "/settings/sandboxes"
     | "/settings/secrets"
@@ -635,6 +646,7 @@ export interface FileRouteTypes {
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
+    | "/settings/profile"
     | "/settings/providers"
     | "/settings/sandboxes"
     | "/settings/secrets"
@@ -946,6 +958,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsPermissionsRouteImport;
       parentRoute: typeof SettingsRoute;
     };
+    "/settings/profile": {
+      id: "/settings/profile";
+      path: "/profile";
+      fullPath: "/settings/profile";
+      preLoaderRoute: typeof SettingsProfileRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
     "/settings/providers": {
       id: "/settings/providers";
       path: "/providers";
@@ -1076,6 +1095,7 @@ interface SettingsRouteChildren {
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute;
   SettingsOpeningBehaviorRoute: typeof SettingsOpeningBehaviorRoute;
   SettingsPermissionsRoute: typeof SettingsPermissionsRoute;
+  SettingsProfileRoute: typeof SettingsProfileRoute;
   SettingsProvidersRoute: typeof SettingsProvidersRoute;
   SettingsSandboxesRoute: typeof SettingsSandboxesRoute;
   SettingsSecretsRoute: typeof SettingsSecretsRoute;
@@ -1119,6 +1139,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOpeningBehaviorRoute: SettingsOpeningBehaviorRoute,
   SettingsPermissionsRoute: SettingsPermissionsRoute,
+  SettingsProfileRoute: SettingsProfileRoute,
   SettingsProvidersRoute: SettingsProvidersRoute,
   SettingsSandboxesRoute: SettingsSandboxesRoute,
   SettingsSecretsRoute: SettingsSecretsRoute,

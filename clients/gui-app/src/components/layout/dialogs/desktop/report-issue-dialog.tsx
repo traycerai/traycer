@@ -153,6 +153,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/opening-behavior": "Settings - Opening behavior",
   "/settings/message-review": "Settings - Message review",
   "/settings/permissions": "Settings - Permissions",
+  "/settings/profile": "Settings - Profile and sign-in",
   "/settings/providers": "Settings - Providers",
   "/settings/sandboxes": "Settings - Sandboxes",
   "/settings/members": "Settings - Members",

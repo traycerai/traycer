@@ -654,10 +654,10 @@ the offered list: the sidebar, the palette's settings sub-page
 (`navigation.source.ts`), and the leader digits (`keybindings/dispatch.ts`,
 which indexes positionally and must walk the same list the sidebar badges).
 Three more can arrive holding an id and each resolves it: the route, the modal,
-and the palette. Keybindings, Link mobile app, Invite a friend and Delete
-account each redirect in `beforeLoad` to `/settings/general` with `replace`
+and the palette. Keybindings, Link mobile app and Invite a friend each
+redirect in `beforeLoad` to `/settings/general` with `replace`
 (`settings.keybindings.tsx`, `settings.link-phone.tsx`,
-`settings.invite-friend.tsx`, `settings.delete-account.tsx`). Application Diagnostics does not. The phone's
+`settings.invite-friend.tsx`). Application Diagnostics does not. The phone's
 and the website's offered lists drop it (`WEB_SECTIONS`), and `/settings/app-diagnostics` still renders the panel:
 one sentence when this shell has none of the desktop bridges, and only the
 groups whose bridges exist when one does. The modal falls back to General for
@@ -667,14 +667,10 @@ the one entry point that routes around the rest. Only Keybindings needs that
 last one; nothing navigates directly to the others, so none of them gets
 machinery it does not need.
 
-**The list differs in both directions.** `MOBILE_APP_OMITTED_SECTION_IDS` names
-what the phone drops (Keybindings, Link mobile app, Invite a friend, and
-Application Diagnostics); `MOBILE_APP_ONLY_SECTION_IDS` names what only the phone
-has, which today is Delete account (see its entry under § Sections). Both lists
-are applied once at module load, so each build's offered list keeps ONE identity
-for the process's life - consumers memoize on it. That guarantee used to come
-free from returning `SETTINGS_SECTIONS` itself on non-mobile builds; once both
-builds dropped something, each needed a constant of its own.
+`MOBILE_APP_OMITTED_SECTION_IDS` names what the phone drops (Keybindings, Link
+mobile app, Invite a friend, and Application Diagnostics). It is applied once at
+module load, so each build's offered list keeps ONE identity for the process's
+life - consumers memoize on it. No section is the phone's alone.
 
 The gate is by SHELL, not by attached hardware: an iPad running the mobile app
 with a keyboard paired loses the section, which is the accepted cost of
@@ -1080,8 +1076,8 @@ Account; the rest is the app itself.
 - **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
-- **Account** - Sessions, Link mobile app, Invite a friend, and Delete
-  account on mobile. Read through the window's own host, never
+- **Account** - Profile and sign-in, Sessions, Link mobile app and Invite a
+  friend. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
   badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
@@ -7790,20 +7786,26 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   shows a line with **Retry** and no figure at all, and a failed refresh keeps
   the last answer under such a line.
 
-- `Delete account` (`panels/delete-account-settings-panel.tsx`,
-  `/settings/delete-account`, last in the **Account** group) **Installed mobile
-  app only** - listed in `MOBILE_APP_ONLY_SECTION_IDS`, so it is the one entry
-  that inverts the mobile-omission mechanism above; on every other build the
-  row is absent and the route redirects to General. It exists because App Store
-  review guideline 5.1.1(v) requires an app that creates accounts to let
-  someone start deleting theirs from inside the app. Desktop and the web GUI
-  are not under that rule and manage the account on the web, so a second,
-  slower route there would answer a question they can already answer.
+- `Profile and sign-in` (`panels/profile-settings-panel.tsx`, section id
+  `profile`, first in the **Account** group) The person's own name, picture,
+  email and ways in and out of the account, so it ignores the Environment
+  picker and needs no computer. It reads `useAuthUser()`, whose cache belongs
+  to the window: an answer whose user is not the one signed in is not shown.
+  The name and picture come from the way the person signs in and have no
+  editor. The Email row waits for the answer, so **No email** is only ever the
+  server's word. **Ways to sign in** opens the website, which alone can add or
+  remove one. That row and the deletion stay usable when the read fails.
+
+  **Delete account** is the end of this page, in every build
+  (`panels/profile-delete-account.tsx`). The `delete-account` id is retired into
+  `profile`, and `/settings/delete-account` redirects there. App Store review
+  guideline 5.1.1(v) requires an app that creates accounts to let someone start
+  deleting theirs from inside the app.
 
   There is no deletion RPC: the request goes to a Google Form that notifies
-  support, and the team performs the deletion by hand. What the panel owes the
-  reader is therefore honesty about that shape - what is removed, that it
-  cannot be undone, that a PERSON does it within 30 days, and that a
+  support, and the team performs the deletion by hand. What the page owes the
+  reader is therefore honesty about that shape - what goes with the account,
+  that it cannot be undone, that a PERSON does it within 30 days, and that a
   confirmation email follows - and it never claims the account is gone when the
   button is pressed. Two deliberate shapes:
 
@@ -7813,13 +7815,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     control that silently backgrounds the app reads as "it already happened".
     The confirm is where "your account stays active until our team completes the
     deletion" lands, which is the one sentence a reader needs BEFORE the handoff.
-  - **The account's address, shown** under the button (`Signed in as <email>.`),
-    from `useAuthUser()`. The form is pre-filled from it, so this line is what
-    lets someone notice they are about to request deletion of the wrong account
-    before they submit. Omitted rather than faked when the address has not
-    resolved (`User.email` is nullable on the wire); the form still opens with
-    its address questions blank, because it is the only deletion route the app
-    has.
+  - **The account's address, named** in that confirm. The form is pre-filled
+    from it, so this is what lets someone notice they are about to request
+    deletion of the wrong account. Left out when the address has not resolved
+    (`User.email` is nullable on the wire); the form still opens with its
+    address questions blank, because it is the only deletion route there is.
 
   The URL is built in `lib/account/account-deletion-form.ts` -
   `buildAccountDeletionFormUrl(email)`, a pure function with its own unit test.

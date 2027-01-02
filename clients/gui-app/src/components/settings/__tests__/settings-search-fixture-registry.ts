@@ -189,6 +189,19 @@ export const SETTINGS_SEARCH_FIXTURES = [
       },
     ],
   },
+  // Profile and sign-in is an Account page that reads no host, so its anchors
+  // land while one is still connecting. The page reads the runner host for the
+  // website's address, hence the one it is mounted with.
+  {
+    section: "profile",
+    hostScope: "connecting",
+    shells: [
+      {
+        name: "a signed-in person and a host still connecting",
+        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
+      },
+    ],
+  },
   {
     section: "general",
     hostScope: null,

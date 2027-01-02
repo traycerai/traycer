@@ -129,6 +129,7 @@ export type AnalyticsSettingsSection =
   | "app-notifications"
   | "appearance"
   | "delete-account"
+  | "profile"
   | "dev-artifact-proof"
   | "dev-canvas-proof"
   | "devices"
@@ -1559,6 +1560,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "app-notifications": true,
     appearance: true,
     "delete-account": true,
+    profile: true,
     "dev-artifact-proof": true,
     "dev-canvas-proof": true,
     devices: true,

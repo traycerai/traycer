@@ -26,6 +26,7 @@ import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions
 import { LINK_PHONE } from "@/components/settings/panels/link-phone.definitions";
 import { OPENING_BEHAVIOR } from "@/components/settings/panels/opening-behavior.definitions";
 import { PERMISSIONS } from "@/components/settings/panels/permissions-settings.definitions";
+import { PROFILE } from "@/components/settings/panels/profile-settings.definitions";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { AGENT_DEFINITIONS } from "@/components/settings/panels/agent-definitions.definitions";
@@ -78,6 +79,7 @@ export const SETTINGS_SEARCH_COLLECTIONS: ReadonlyArray<AnySettingsSectionCollec
     MEMBERS,
     MACHINE_SETUP,
     HOST_NOTIFICATIONS,
+    PROFILE,
     DEVICES,
     LINK_PHONE,
     INVITE_FRIEND,

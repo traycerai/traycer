@@ -50,7 +50,7 @@ describe("Appearance placement and digit reassignment", () => {
     );
   });
 
-  it("gives Diagnostics 8, Sessions 9 and Link mobile app 0 without Sounds", () => {
+  it("gives Diagnostics 8, Profile 9 and Sessions 0 without Sounds", () => {
     setMobileApp(false);
     soundtrackOfferedMock.value = false;
     const sections = visibleSettingsSections();
@@ -61,28 +61,29 @@ describe("Appearance placement and digit reassignment", () => {
     expect(digitOf("alerts")).toBe("6");
     expect(digitOf("keybindings")).toBe("7");
     expect(digitOf("app-diagnostics")).toBe("8");
-    expect(digitOf("devices")).toBe("9");
-    expect(digitOf("link-phone")).toBe("0");
+    expect(digitOf("profile")).toBe("9");
+    expect(digitOf("devices")).toBe("0");
     expect(sections.find((section) => section.id === "alerts")?.group).toBe(
       "app",
     );
   });
 
-  it("gives Sessions digit 0, and no digit to the sections after the first ten", () => {
+  it("gives Profile digit 0, and no digit to the sections after the first ten", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
-    const devicesIndex = sections.findIndex(
-      (section) => section.id === "devices",
+    const profileIndex = sections.findIndex(
+      (section) => section.id === "profile",
     );
-    expect(devicesIndex).toBe(SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1);
-    expect(singleDigitLeaderDigitFor(devicesIndex)).toBe("0");
+    expect(profileIndex).toBe(SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1);
+    expect(singleDigitLeaderDigitFor(profileIndex)).toBe("0");
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    // Three desktop Account pages, Environments, Billing, Usage, Hosts and
-    // Worktrees sit ahead of Providers.
-    expect(providersIndex).toBe(17);
+    // Four Account pages, Environments, Billing, Usage, Hosts and Worktrees sit
+    // ahead of Providers.
+    expect(providersIndex).toBe(18);
     for (const id of [
+      "devices",
       "link-phone",
       "invite-friend",
       "environments",
@@ -189,11 +190,11 @@ describe("Appearance placement and digit reassignment", () => {
     ).toMatchObject({ label: "Invite a friend", group: "account" });
   });
 
-  it("places Hosts at index 15, immediately after Usage", () => {
+  it("places Hosts at index 16, immediately after Usage", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
-    expect(hostIndex).toBe(15);
+    expect(hostIndex).toBe(16);
     expect(sections[hostIndex - 1]?.id).toBe("usage");
     expect(sections[hostIndex + 1]?.id).toBe("worktrees");
     expect(sections[hostIndex + 2]?.id).toBe("providers");
@@ -218,7 +219,7 @@ describe("Appearance placement and digit reassignment", () => {
       "alerts",
       "keybindings",
       "app-diagnostics",
-      "devices",
+      "profile",
     ]);
   });
 
@@ -227,7 +228,7 @@ describe("Appearance placement and digit reassignment", () => {
     const sections = visibleSettingsSections();
     expect(sections[0]?.id).toBe("getting-started");
     expect(singleDigitLeaderDigitFor(0)).toBe("1");
-    expect(sections[SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1]?.id).toBe("devices");
+    expect(sections[SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1]?.id).toBe("profile");
     const hostIndex = sections.findIndex((section) => section.id === "host");
     expect(hostIndex).toBeGreaterThanOrEqual(SINGLE_DIGIT_LEADER_INDEX_LIMIT);
     for (let index = 0; index < SINGLE_DIGIT_LEADER_INDEX_LIMIT; index += 1) {

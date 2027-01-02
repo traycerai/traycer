@@ -735,6 +735,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["keybindings", "app"],
   ["layout", "app"],
   ["app-diagnostics", "app"],
+  ["profile", "account"],
   ["devices", "account"],
   ["link-phone", "account"],
   ["invite-friend", "account"],
@@ -901,11 +902,11 @@ describe("<SettingsSidebar /> scope groups", () => {
           );
       }
 
-      // Desktop: Delete account is offered by the installed mobile app only.
       // Environments is rendered as the Environment switcher card at the top
       // of the Environment group (`environment-picker-trigger`), not as a
       // `settings-sidebar-item-*` row; Machine setup, Agent definitions,
-      // Browser agent access and Notifications are retired from navigation;
+      // Browser agent access, Notifications and Delete account are retired from
+      // navigation;
       // Members and Message review are team pages. The default pick is Personal.
       const omittedIds = new Set<string>([
         "delete-account",

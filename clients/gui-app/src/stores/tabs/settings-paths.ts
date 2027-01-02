@@ -43,6 +43,7 @@ export const SETTINGS_PATHS = new Set([
   "notifications",
   "opening-behavior",
   "permissions",
+  "profile",
   "providers",
   "sandboxes",
   "secrets",

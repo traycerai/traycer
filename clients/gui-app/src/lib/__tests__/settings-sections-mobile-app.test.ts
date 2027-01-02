@@ -11,11 +11,9 @@
  * every control needs a desktop bridge. Unlike the others, the diagnostics
  * route does not redirect: the panel says so itself.
  *
- * One section ONLY the installed mobile app offers: Delete account, which
- * exists to satisfy App Store review guideline 5.1.1(v). Desktop and the web
- * GUI are not under that rule and manage the account on the web, so the row is
- * theirs to not have - and `/settings/delete-account` redirects there, which is
- * what `isSettingsSectionVisible` is asked in that route's `beforeLoad`.
+ * No section is offered by the installed mobile app alone. App Store review
+ * guideline 5.1.1(v) is met by Profile and sign-in, which every build offers
+ * and which ends in account deletion.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +22,7 @@ import {
   RETIRED_SECTION_REPLACEMENTS,
   SETTINGS_SECTIONS,
   isSettingsSectionVisible,
+  shownSettingsSection,
   visibleSettingsSections,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
@@ -36,6 +35,7 @@ const RETIRED: ReadonlyArray<SettingsSectionId> = [
   "notifications",
   "diagnostics",
   "layout",
+  "delete-account",
 ];
 
 const soundtrackOfferedMock = vi.hoisted(() => ({ value: true }));
@@ -54,17 +54,16 @@ beforeEach(() => {
 });
 
 describe("visibleSettingsSections", () => {
-  it("offers every section but the mobile-only one on other builds", () => {
+  it("offers every section but the retired ones on other builds", () => {
     setMobileApp(false);
     const ids = visibleSettingsSections().map((section) => section.id);
     expect(ids).toEqual(
       SETTINGS_SECTIONS.map((section) => section.id).filter(
-        (id) => id !== "delete-account" && !RETIRED.includes(id),
+        (id) => !RETIRED.includes(id),
       ),
     );
     expect(isSettingsSectionVisible("keybindings")).toBe(true);
     expect(isSettingsSectionVisible("link-phone")).toBe(true);
-    expect(isSettingsSectionVisible("delete-account")).toBe(false);
   });
 
   it("offers Sounds on desktop only where the soundtrack is offered", () => {
@@ -93,9 +92,7 @@ describe("visibleSettingsSections", () => {
   });
 
   // Identity, not just equality: consumers memoize on this list and compare it
-  // by reference. It used to be `SETTINGS_SECTIONS` itself on non-mobile
-  // builds, which gave this for free; now that both builds drop something, the
-  // guarantee comes from each list being resolved once at module load.
+  // by reference, so each list is resolved once at module load.
   it("returns one stable list per build", () => {
     setMobileApp(false);
     expect(visibleSettingsSections()).toBe(visibleSettingsSections());
@@ -137,19 +134,17 @@ describe("visibleSettingsSections", () => {
     );
   });
 
-  it("offers delete-account only in the installed mobile app", () => {
-    setMobileApp(true);
-    const ids = visibleSettingsSections().map((section) => section.id);
-    expect(ids).toContain("delete-account");
-    expect(isSettingsSectionVisible("delete-account")).toBe(true);
-    // In the Account group, and last in it: the group must stay contiguous
-    // (the sidebar renders one heading per run), and this is its one
-    // irreversible action.
-    const account = visibleSettingsSections().filter(
-      (section) => section.group === "account",
-    );
-    expect(account.at(-1)?.id).toBe("delete-account");
-  });
+  it.each([false, true])(
+    "leads the Account group with profile, which delete-account shows (mobile %s)",
+    (mobile) => {
+      setMobileApp(mobile);
+      const account = visibleSettingsSections().filter(
+        (section) => section.group === "account",
+      );
+      expect(account[0]?.id).toBe("profile");
+      expect(shownSettingsSection("delete-account")).toBe("profile");
+    },
+  );
 
   it("drops nothing else in the installed mobile app", () => {
     setMobileApp(true);
@@ -172,8 +167,6 @@ describe("visibleSettingsSections", () => {
     expect(ids).toContain("keybindings");
     expect(ids).toContain("link-phone");
     expect(ids).toContain("app-diagnostics");
-    setMobileApp(false);
-    expect(ids).toContain("delete-account");
   });
 
   it.each(RETIRED)(

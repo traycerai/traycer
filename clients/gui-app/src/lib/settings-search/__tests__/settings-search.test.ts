@@ -373,6 +373,13 @@ describe("settings search", () => {
     expect(landingFor(query, DESKTOP)).toBe("invite-friend#<top>");
   });
 
+  it.each(["close account", "delete account"])(
+    "opens Profile and sign-in's Delete account for %s",
+    (query) => {
+      expect(landingFor(query, DESKTOP)).toBe("profile#profile-delete-account");
+    },
+  );
+
   it.each(["funny", "jokes", "bot messages"])(
     "opens Connectors for %s",
     (query) => {

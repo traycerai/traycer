@@ -7,7 +7,7 @@
  * the deletion by hand. So "in-app deletion" here means the app makes the
  * option easy to find, says what will happen and how long it takes, and hands
  * the form a request that is already filled in - see
- * `delete-account-settings-panel.tsx`.
+ * `profile-delete-account.tsx`.
  *
  * Test the URL separately from the panel. A wrong entry id produces a
  * valid URL but silently drops the answer.

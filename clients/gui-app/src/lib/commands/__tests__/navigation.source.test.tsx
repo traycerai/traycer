@@ -128,15 +128,15 @@ describe("navigationSource", () => {
   });
 
   it("offers no route into a section this build does not have", () => {
-    // Desktop: Delete account exists in the table (its id has to resolve) but
-    // is offered only by the installed mobile app.
+    // Delete account exists in the table (its id has to resolve) but no build
+    // offers it.
     const desktopIds = captureSettingsSubpage("/").map((i) => i.id);
     expect(desktopIds).not.toContain("nav:settings/delete-account");
     expect(desktopIds).toContain("nav:settings/app-diagnostics");
 
     setMobileApp(true);
     const mobileIds = captureSettingsSubpage("/").map((i) => i.id);
-    expect(mobileIds).toContain("nav:settings/delete-account");
+    expect(mobileIds).not.toContain("nav:settings/delete-account");
     // ...and the sections the mobile app drops stay dropped. Application
     // Diagnostics joins Keybindings, Link mobile app and Invite a friend.
     expect(mobileIds).not.toContain("nav:settings/keybindings");
