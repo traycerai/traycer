@@ -405,6 +405,7 @@ export const settingListSchema = lazySchema(() =>
 export const settingPreviewRequestSchema = lazySchema(() =>
   settingKey.extend({
     operation,
+    inverseOf: id.optional(),
     scope: shareScopeSchema,
     action: z.enum([
       "share",
@@ -432,30 +433,35 @@ export const scopedReplacementSchema = lazySchema(() =>
 export const signInAuthorizationSchema = lazySchema(() =>
   z.strictObject({ attemptId: z.uuid(), authorizationId: z.uuid() }),
 ) satisfies z.ZodType<Wire.SignInAuthorization>;
-export const settingCommitRequestSchema = lazySchema(() =>
-  z.union([
-    profileReplacement.extend({
-      previewRef: id,
-      signInAuthorization: signInAuthorizationSchema,
-    }),
-    settingPreviewRequestSchema.extend({
-      kind: id.refine((kind) => kind !== "managed_profile"),
+export const settingCommitRequestSchema = lazySchema(() => {
+  const commit = settingPreviewRequestSchema.extend({ previewRef: id });
+  const ordinaryReplace = commit
+    .omit({ inverseOf: true })
+    .extend({ action: z.literal("replace") });
+  const otherKind = id.refine((kind) => kind !== "managed_profile");
+  const profile = {
+    kind: z.literal("managed_profile"),
+    signInAuthorization: signInAuthorizationSchema,
+  };
+  return z.union([
+    // The server restores the previous value from the checked receipt.
+    commit.extend({ action: z.literal("replace"), inverseOf: id }),
+    ordinaryReplace.extend(profile),
+    ordinaryReplace.extend({ kind: otherKind, value: z.string() }),
+    commit.extend({ ...profile, action: z.literal("onlyHere") }),
+    commit.extend({
+      kind: otherKind,
       action: z.literal("onlyHere"),
-      previewRef: id,
       value: z.string().optional(),
     }),
-    settingPreviewRequestSchema.extend({
-      kind: id.refine((kind) => kind !== "managed_profile"),
-      action: z.enum(["create", "replace"]),
-      previewRef: id,
+    commit.extend({
+      kind: otherKind,
+      action: z.literal("create"),
       value: z.string(),
     }),
-    settingPreviewRequestSchema.extend({
-      action: z.enum(["share", "remove", "follow", "retire"]),
-      previewRef: id,
-    }),
-  ]),
-) satisfies z.ZodType<Wire.SettingCommitRequest>;
+    commit.extend({ action: z.enum(["share", "remove", "follow", "retire"]) }),
+  ]);
+}) satisfies z.ZodType<Wire.SettingCommitRequest>;
 export const settingStatusRequestSchema = lazySchema(() =>
   operation.pick({ operationId: true }),
 ) satisfies z.ZodType<Wire.SettingStatusRequest>;

@@ -261,6 +261,7 @@ export type SettingList = {
 };
 export type SettingPreviewRequest = SettingKey & {
   operation: TargetedOperation;
+  inverseOf?: string;
   scope: ShareScope;
   action:
     | "share"
@@ -293,10 +294,12 @@ export type SettingCommitRequest = SettingPreviewRequest & {
     | (ScopedReplacement["request"] & {
         signInAuthorization: SignInAuthorization;
         value?: never;
-      })
+      } & ({ action: "onlyHere" } | { action: "replace"; inverseOf?: never }))
     | ({ signInAuthorization?: never } & (
         | { action: "onlyHere"; value?: string }
-        | { action: "create" | "replace"; value: string }
+        | { action: "create"; value: string }
+        | { action: "replace"; value: string; inverseOf?: never }
+        | { action: "replace"; inverseOf: string; value?: never }
         | { action: "share" | "remove" | "follow" | "retire"; value?: never }
       ))
   );

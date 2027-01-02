@@ -175,6 +175,7 @@ export const scopedBytes = {
     parent: null,
     execution: receiver,
     payerId: "payer",
+    confirmationRef: "original-preview",
     creationId: null,
     receiverNamespace: "receiver",
     restoreEpoch: "epoch-1",

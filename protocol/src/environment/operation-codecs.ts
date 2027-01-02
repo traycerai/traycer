@@ -549,6 +549,7 @@ const create = lazySchema(() =>
     parent: taskHomeSchema.nullable(),
     execution: bindingSchema.nullable(),
     payerId: id,
+    confirmationRef: id,
     creationId: id.nullable(),
   }),
 );

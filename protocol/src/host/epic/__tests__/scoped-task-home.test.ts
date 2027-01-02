@@ -21,6 +21,24 @@ const home = {
 };
 
 describe("scoped task home contracts", () => {
+  it("requires a nonempty TaskCreate confirmationRef", () => {
+    const withoutConfirmationRef = {
+      ...taskCreate,
+      confirmationRef: undefined,
+    };
+    expect(taskCreateSchema.safeParse(withoutConfirmationRef).success).toBe(
+      false,
+    );
+    expect(
+      taskCreateSchema.safeParse({
+        ...taskCreate,
+        receiverNamespace: null,
+        restoreEpoch: null,
+        confirmationRef: "",
+      }).success,
+    ).toBe(false);
+  });
+
   it("refuses a targeted create before projecting it to an owner-only request", () => {
     const request = {
       epic: {

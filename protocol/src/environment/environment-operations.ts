@@ -408,6 +408,7 @@ export type TaskCreate = {
   parent: TaskHome | null;
   execution: EnvironmentBinding | null;
   payerId: string;
+  confirmationRef: string;
   creationId: string | null;
 } & (
   | { receiverNamespace: null; restoreEpoch: null }
