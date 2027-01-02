@@ -11,6 +11,7 @@ export * from "./chat-backup-status";
 export * from "./record-list-revision";
 export * from "./chat-records";
 export * from "./archived-chat-pages";
+export * from "./chat-title-search";
 export * from "./chat-hydration";
 export * from "./tui-agent-records";
 export * from "./chat-replica-read";
