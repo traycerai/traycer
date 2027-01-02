@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { onReadAfterNow, readNow } from "@/lib/query/read-after-now";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
@@ -58,10 +59,11 @@ function verify(queryClient: QueryClient, reads: Read[], done: () => void) {
     if (event.type === "updated" && event.action.type === "fetch")
       unstarted.delete(event.query.queryHash);
   });
-  const stops = reads.map(({ entryHash: queryHash }) =>
+  const stops = reads.map(({ entryHash: queryHash, refetch }) =>
     onReadAfterNow({
       queryClient,
       queryHash,
+      retryOnce: () => void refetch({ cancelRefetch: false }),
       onAnswer: () => {
         waiting.delete(queryHash);
         if (!waiting.size) done();
@@ -160,12 +162,16 @@ export function useNewBotVerification(input: {
     // An off-screen composer must remember a reconnect without starting
     // reads or drawing the hidden box. Its model cache can be infinite-fresh.
     let refresh: (() => void) | undefined;
+    let account = readHostReadiness(client).requestContextUserId;
     const stop = client.onChange((event) => {
-      if (
-        event.reason !== "availability-recovered" ||
-        event.currentHostId !== hostId
-      )
-        return;
+      if (event.reason === "auth-changed") {
+        const next = readHostReadiness(client).requestContextUserId;
+        if (account === next) return;
+        // Host query keys survive account changes. Discard even partial
+        // answers and resume an outstanding check under the new account.
+        account = next;
+        if (!owed.current) return;
+      } else if (event.currentHostId !== hostId) return;
       owed.current = afterRecovery(owed.current);
       refresh?.();
     });
@@ -173,7 +179,7 @@ export function useNewBotVerification(input: {
       let cancel: (() => void) | undefined;
       function start(cache: QueryClient) {
         cancel?.();
-        if (!owed.current || installing) return;
+        if (!owed.current || installing || account === null) return;
         const reads = [
           { entryHash: harnessKey, refetch: readHarnesses },
           { entryHash: modelKey, refetch: readModels },
