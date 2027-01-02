@@ -1844,6 +1844,12 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 20 * SECOND_MS },
   },
+  // A window session owns refreshes. Different windows and count batches can
+  // be requested together, so only identical requests coalesce.
+  "epic.listArchivedChatRecords": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+  },
   // UNPOLLED, unlike the list above, and for the opposite reason: the list has
   // to notice a chat that appeared elsewhere, while this answers a question
   // whose subject cannot change without a user action. Run settings move when

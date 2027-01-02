@@ -844,6 +844,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
   "epic.listChatPublicationTargets": "target-host",
+  "epic.listArchivedChatRecords": "addressed-peer",
   "epic.listChatRecords": "addressed-peer",
   "epic.listChatsDuringMigration": "target-host",
   "epic.listCloudChatPayloads": "target-host",
