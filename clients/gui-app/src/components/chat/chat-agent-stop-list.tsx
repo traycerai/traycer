@@ -25,6 +25,8 @@ import {
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { useOpenAgentTile } from "@/hooks/agent/use-open-agent-tile";
+import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
+import { keepStopsClearOfChip } from "@/components/chat/chat-dock-stop-column";
 import { cn } from "@/lib/utils";
 
 function ActivityDot(props: {
@@ -150,7 +152,11 @@ function AgentStopRow(props: {
           type="button"
           aria-label={`Open ${agent.title}`}
           onClick={openAgent}
-          className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, cursorClass)}
+          className={cn(
+            CHAT_DOCK_PANEL_ROW_BUTTON,
+            "mr-2 pointer-coarse:mr-6",
+            cursorClass,
+          )}
         >
           <ActivityDot activity={agent.activity} agentId={agent.id} />
           <TaskChatMark
@@ -216,6 +222,7 @@ export function AgentStopList(props: {
   readonly self: AgentRow;
   readonly descendants: ReadonlyArray<AgentRow>;
 }) {
+  const attached = useChatDockSectionAttached("activeAgents");
   const openAgentTile = useOpenAgentTile(props.viewTabId);
   const openAgent = useCallback(
     (agent: AgentRow, event: MouseEvent<HTMLButtonElement>) => {
@@ -224,7 +231,10 @@ export function AgentStopList(props: {
     [openAgentTile],
   );
   return (
-    <ul className={cn("m-0 list-none", CHAT_DOCK_PANEL_LIST)}>
+    <ul
+      ref={attached ? keepStopsClearOfChip : undefined}
+      className={cn("m-0 list-none", CHAT_DOCK_PANEL_LIST)}
+    >
       <AgentStopRow
         epicId={props.epicId}
         viewTabId={props.viewTabId}

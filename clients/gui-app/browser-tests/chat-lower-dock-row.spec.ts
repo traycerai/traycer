@@ -1340,6 +1340,43 @@ for (const width of [1280, 390] as const) {
   }
 }
 
+test("opening Workers keeps every stop clear of the toggle's original position", async ({
+  page,
+}) => {
+  for (const shape of ["compact", "detailed", "bot"] as const) {
+    await open(page, {
+      chat: shape === "bot" ? "bot" : "agent",
+      view: "detailed",
+      preset: shape === "detailed" ? "detailed" : "compact",
+      working: "agents",
+      chips: "none",
+    });
+
+    const toggle =
+      shape === "detailed"
+        ? page.getByRole("button", { name: "Workers, 3 working" })
+        : page.locator(CHIPS);
+    const folded = await boxOf(toggle);
+    if (shape === "detailed") {
+      const stopAll = await boxOf(page.getByTestId("agent-stop-all"));
+      expect.soft(stopAll.x - right(folded)).toBeGreaterThanOrEqual(12);
+    }
+
+    await toggle.click();
+    const list =
+      shape === "bot"
+        ? page.locator('[data-worker-list="working"]')
+        : page.getByTestId("active-agents-list");
+    const stops = list.getByRole("button", { name: /^Stop\b/ });
+    await expect(stops).toHaveCount(4);
+    for (const stop of await stops.all()) {
+      const button = await boxOf(stop);
+      const gap = Math.max(folded.x - right(button), button.x - right(folded));
+      expect.soft(gap).toBeGreaterThanOrEqual(12);
+    }
+  }
+});
+
 test.describe("Stop all in the open working workers list", () => {
   for (const view of ["bots", "detailed"] as const) {
     test(`is visible at the working list's top right in ${view} view`, async ({

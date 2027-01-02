@@ -82,7 +82,11 @@ export function ActiveAgentsPanel(props: {
           midTurn={midTurn}
         />
         {open ? null : (
-          <div className="flex shrink-0 items-center gap-1 pr-1.5">
+          <div className="ml-2 flex shrink-0 items-center gap-2 pr-1.5">
+            <span
+              aria-hidden
+              className="h-4 w-px bg-border pointer-coarse:mx-2"
+            />
             <AgentStopButton
               epicId={props.epicId}
               agentId={props.self.id}

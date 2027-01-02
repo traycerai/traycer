@@ -25,6 +25,7 @@ import {
 } from "@tanstack/react-virtual";
 import { QueryClientContext, type Mutation } from "@tanstack/react-query";
 import { Hourglass } from "lucide-react";
+import { keepStopsClearOfChip } from "@/components/chat/chat-dock-stop-column";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
@@ -1127,6 +1128,11 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
   );
   const hostNames = useOtherHostNames(props.self.hostId);
   const listRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    return list === "working"
+      ? keepStopsClearOfChip(listRef.current)
+      : undefined;
+  }, [list]);
   const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useWorkerListEscape({ listRef, epicId, chatId, listId, list });
