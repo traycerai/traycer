@@ -295,6 +295,60 @@ function blockingOf(
   }).blocking;
 }
 
+describe("per-slot JSON Schema documents", () => {
+  function slots(request: z.ZodType, response: z.ZodType) {
+    return surfaceOfUnary({ "host.echo": unaryV10(request, response) }).unary[
+      "host.echo"
+    ].schemas["1.0"];
+  }
+
+  it("keeps definitions local to each root and preserves standalone key order", () => {
+    const recursive = z.json();
+    const wrapper = z.object({ data: recursive, note: z.string().nullable() });
+    const standalone = slots(wrapper, wrapper).request;
+    const mixed = slots(wrapper, baseResponse);
+    expect(JSON.stringify(mixed.request)).toBe(JSON.stringify(standalone));
+    expect(mixed.response).toEqual(slots(baseResponse, baseResponse).response);
+    const other = z.array(z.json());
+    expect(slots(wrapper, other)).toEqual({
+      request: standalone,
+      response: slots(other, other).response,
+    });
+  });
+
+  it("reads a shared default once per build and again on the next build", () => {
+    let reads = 0;
+    let name = "first";
+    const shared = z.string().default(() => {
+      reads++;
+      return name;
+    });
+    const left = z.object({ name: shared });
+    const right = z.object({ alias: shared });
+    const first = slots(left, right);
+    expect(first.request).toMatchObject({
+      properties: { name: { default: "first" } },
+    });
+    expect(first.response).toMatchObject({
+      properties: { alias: { default: "first" } },
+    });
+    expect(reads).toBe(1);
+    name = "second";
+    expect(slots(left, right).response).toMatchObject({
+      properties: { alias: { default: "second" } },
+    });
+  });
+
+  it("isolates conversion errors to the failing slot", () => {
+    const invalid = z.string().meta({ example: 1n });
+    const mixed = slots(invalid, baseResponse);
+    expect(mixed.request).toEqual({
+      $unavailable: expect.stringContaining("toJSONSchema failed"),
+    });
+    expect(mixed.response).toEqual(slots(baseResponse, baseResponse).response);
+  });
+});
+
 describe("surface self-compatibility", () => {
   // A surface compared with itself diffs every schema against an identical
   // copy, so no schema finding is possible here; what can fail is the

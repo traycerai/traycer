@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { toStreamFieldJsonSchemaText } from "./json-schema-fingerprint";
+import { toStreamFieldJsonSchemaTexts } from "./json-schema-fingerprint";
 
 /**
  * Versioned **streaming RPC** framework - the long-lived-subscription
@@ -274,7 +274,7 @@ function assertStreamMethodStructure(
   }
 }
 
-type FieldMap = Readonly<Record<string, string>>;
+type FieldMap = Readonly<Record<string, z.ZodType>>;
 
 type ContractFieldMaps = {
   readonly openRequest: FieldMap;
@@ -297,30 +297,41 @@ function assertSchemaCompatibility(
   const majors = getSortedNumberKeys(methodRegistry);
   const view: Record<number, Record<number, ContractFieldMaps>> = {};
 
-  for (const major of majors) {
-    const line = methodRegistry[major];
-    const minorView: Record<number, ContractFieldMaps> = {};
+  const fields = new Set<z.ZodType>();
+  try {
+    for (const major of majors) {
+      const line = methodRegistry[major];
+      const minorView: Record<number, ContractFieldMaps> = {};
 
-    for (const minor of getSortedNumberKeys(line.versions)) {
-      const contract = line.versions[minor].contract;
-      minorView[minor] = {
-        openRequest: flattenToFieldMap(
-          contract.openRequestSchema,
-          `${method} ${major}.${minor} openRequest`,
-        ),
-        serverFrame: flattenToFieldMap(
-          contract.serverFrameSchema,
-          `${method} ${major}.${minor} serverFrame`,
-        ),
-        clientFrame: flattenToFieldMap(
-          contract.clientFrameSchema,
-          `${method} ${major}.${minor} clientFrame`,
-        ),
-      };
+      for (const minor of getSortedNumberKeys(line.versions)) {
+        const contract = line.versions[minor].contract;
+        minorView[minor] = {
+          openRequest: flattenToFieldMap(
+            fields,
+            contract.openRequestSchema,
+            `${method} ${major}.${minor} openRequest`,
+          ),
+          serverFrame: flattenToFieldMap(
+            fields,
+            contract.serverFrameSchema,
+            `${method} ${major}.${minor} serverFrame`,
+          ),
+          clientFrame: flattenToFieldMap(
+            fields,
+            contract.clientFrameSchema,
+            `${method} ${major}.${minor} clientFrame`,
+          ),
+        };
+      }
+
+      view[major] = minorView;
     }
-
-    view[major] = minorView;
+  } catch (error) {
+    // Keep the first error if an earlier field cannot be serialized.
+    toStreamFieldJsonSchemaTexts(fields);
+    throw error;
   }
+  const texts = toStreamFieldJsonSchemaTexts(fields);
 
   for (const major of majors) {
     const line = methodRegistry[major];
@@ -357,7 +368,8 @@ function assertSchemaCompatibility(
 
     const hasAnyBreak = SUB_SCHEMA_KEYS.some(
       (schemaKey) =>
-        findBreakingChange(previous[schemaKey], current[schemaKey]) !== null,
+        findBreakingChange(previous[schemaKey], current[schemaKey], texts) !==
+        null,
     );
 
     if (!hasAnyBreak) {
@@ -369,7 +381,7 @@ function assertSchemaCompatibility(
 }
 
 /**
- * Flattens a stream sub-schema to a `Record<path, serialized-field-json-schema>`:
+ * Flattens a stream sub-schema to a `Record<path, field schema>`:
  *
  * - For a plain `z.object({...})`, keys are field names.
  * - For a `z.discriminatedUnion("kind", [z.object(...), ...])`, keys are
@@ -380,14 +392,18 @@ function assertSchemaCompatibility(
  * The comparison uses JSON-Schema serialization of each field, so "field schema
  * changed" is detected by string inequality of the serialized form.
  */
-function flattenToFieldMap(schema: z.ZodType, context: string): FieldMap {
+function flattenToFieldMap(
+  fields: Set<z.ZodType>,
+  schema: z.ZodType,
+  context: string,
+): FieldMap {
   if (schema instanceof z.ZodObject) {
-    return flattenObjectShape(schema, context);
+    return flattenObjectShape(fields, schema, context);
   }
 
   if (schema instanceof z.ZodDiscriminatedUnion) {
     const discriminator = schema.def.discriminator;
-    const out: Record<string, string> = {};
+    const out: Record<string, z.ZodType> = {};
 
     for (const option of schema.def.options) {
       if (!(option instanceof z.ZodObject)) {
@@ -419,8 +435,8 @@ function flattenToFieldMap(schema: z.ZodType, context: string): FieldMap {
       }
 
       for (const [field, fieldSchema] of Object.entries(option.shape)) {
-        out[`${discriminatorValue}.${field}`] =
-          toStreamFieldJsonSchemaText(fieldSchema);
+        fields.add(fieldSchema);
+        out[`${discriminatorValue}.${field}`] = fieldSchema;
       }
     }
 
@@ -432,15 +448,20 @@ function flattenToFieldMap(schema: z.ZodType, context: string): FieldMap {
   );
 }
 
-function flattenObjectShape(schema: z.ZodObject, context: string): FieldMap {
-  const out: Record<string, string> = {};
+function flattenObjectShape(
+  fields: Set<z.ZodType>,
+  schema: z.ZodObject,
+  context: string,
+): FieldMap {
+  const out: Record<string, z.ZodType> = {};
 
   for (const [field, fieldSchema] of Object.entries(schema.shape)) {
     if (!(fieldSchema instanceof z.ZodType)) {
       throw new Error(`${context}: field '${field}' is not a zod schema`);
     }
 
-    out[field] = toStreamFieldJsonSchemaText(fieldSchema);
+    fields.add(fieldSchema);
+    out[field] = fieldSchema;
   }
 
   return out;
@@ -464,13 +485,14 @@ type BreakingChange = {
 function findBreakingChange(
   previous: FieldMap,
   next: FieldMap,
+  texts: ReadonlyMap<z.ZodType, string>,
 ): BreakingChange | null {
   for (const key of Object.keys(previous)) {
     if (!(key in next)) {
       return { field: key, reason: "removed" };
     }
 
-    if (previous[key] !== next[key]) {
+    if (texts.get(previous[key]) !== texts.get(next[key])) {
       return { field: key, reason: "schema-changed" };
     }
   }
