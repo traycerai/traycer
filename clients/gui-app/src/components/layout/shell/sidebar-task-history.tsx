@@ -6,6 +6,9 @@ import {
 import {
   orderSections,
   TASK_LIST_PERSONAL_ID,
+  TASK_LIST_SHARED_KEY,
+  SHARED_HEADING,
+  type TaskListHeading,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { environmentLabel } from "@/components/environments/environment-view";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -727,30 +730,48 @@ function DrawerTaskRows(
   const buckets = new Map<string, HistoryItem[]>(
     directory.joined.map((home) => [home.id, []]),
   );
-  const sections = directory.joined.map((home) => ({
-    key: home.personal && home.isDefault ? TASK_LIST_PERSONAL_ID : home.id,
-    home,
-    heading: {
-      title: environmentLabel(home),
-      kind: home.personal ? ("personal" as const) : ("team" as const),
-      hostId: null,
-    },
-  }));
+  const sections: { key: string; id: string; heading: TaskListHeading }[] =
+    directory.joined.map((home) => ({
+      key: home.personal && home.isDefault ? TASK_LIST_PERSONAL_ID : home.id,
+      id: home.id,
+      heading: {
+        title: environmentLabel(home),
+        kind: home.personal ? ("personal" as const) : ("team" as const),
+        hostId: null,
+      },
+    }));
   const collapsed = new Set(folded);
   const remaining: HistoryItem[] = [];
+  const shared: HistoryItem[] = [];
   for (const item of items) {
     const home = drawerHome(directory, item);
     const bucket = home ? buckets.get(home.id) : undefined;
-    (bucket ?? remaining).push(item);
+    if (
+      !bucket &&
+      !item.isLocalHome &&
+      !item.isPreservedOrphan &&
+      item.permissionAccessType === "direct" &&
+      item.ownerEnvironmentId
+    )
+      shared.push(item);
+    else (bucket ?? remaining).push(item);
+  }
+  if (shared.length) {
+    buckets.set(TASK_LIST_SHARED_KEY, shared);
+    sections.push({
+      key: TASK_LIST_SHARED_KEY,
+      id: TASK_LIST_SHARED_KEY,
+      heading: { title: SHARED_HEADING, kind: "shared", hostId: null },
+    });
   }
   return (
     <>
-      {orderSections(sections, order).map(({ home, key, heading }) => {
-        const rows = buckets.get(home.id) ?? [];
+      {orderSections(sections, order).map(({ id, key, heading }) => {
+        const rows = buckets.get(id) ?? [];
         const closed = collapsed.has(key);
         const Icon = closed ? ChevronRight : ChevronDown;
         return (
-          <Fragment key={home.id}>
+          <Fragment key={id}>
             <Button
               type="button"
               variant="muted"

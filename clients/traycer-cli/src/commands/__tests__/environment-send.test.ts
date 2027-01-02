@@ -1,17 +1,23 @@
 import * as ownership from "@traycer-clients/shared/host-client/host-ownership";
 import * as signIn from "../../internal/sign-in-environments";
 import * as hostRpc from "../../internal/host-rpc";
-import { buildHostUseCommand } from "../host-use";
+import * as survey from "../../host/chat-store-survey-roots";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { buildHostUseCommand, previewInstalledMove } from "../host-use";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
 import {
   taskCreateSchema,
+  taskHomeSchema,
   taskMoveSchema,
   spendSummarySchema,
 } from "@traycer/protocol/environment/operation-codecs";
 import {
   directoryEntrySchema,
+  bindingSchema,
   targetedOperationSchema,
 } from "@traycer/protocol/environment/multi-environment";
 import type { EnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -466,7 +472,16 @@ it("rejects the wrong returned home instead of recording successful delivery", a
   });
 });
 
-it("keeps a spend refusal from send-preview and never starts the agent", async () => {
+it.each([
+  {
+    json: false,
+    contacts: ["Meera", "Ravi"],
+    suffix: " Meera, Ravi can raise it.",
+  },
+  { json: false, contacts: [], suffix: "" },
+  { json: true, contacts: ["Meera", "Ravi"], suffix: null },
+])("spend refusal (json=$json, contacts=$contacts)", async (mode) => {
+  const { json, contacts, suffix } = mode;
   mocks.transport.mockImplementationOnce(async ({ body }) => {
     const { operation } = previewRequest.parse(body);
     return {
@@ -474,15 +489,32 @@ it("keeps a spend refusal from send-preview and never starts the agent", async (
       text: JSON.stringify({
         kind: "spendLimit",
         operationId: operation.operationId,
-        totals,
-        contacts: [],
+        totals: {
+          ...totals,
+          limit: "0",
+          total: "0",
+          sandboxes: "0",
+          models: "0",
+        },
+        contacts,
         remaining: "0",
         overshoot: "0",
       }),
     };
   });
-  await expect(run(makeCtx())).rejects.toMatchObject({
-    details: { kind: "spendLimit", remaining: "0" },
+  const ctx = makeCtx();
+  const summary =
+    "January 2027 UTC\n0 of 0 credits used · 0 left\nSandboxes 0 · Models 0 · Storage 0";
+  await expect(
+    run({ ...ctx, runtime: { ...ctx.runtime, json } }),
+  ).rejects.toMatchObject({
+    code: "E_INVALID_ARGUMENT",
+    exitCode: 1,
+    message:
+      suffix === null
+        ? summary
+        : `Production has reached its spending limit for this month.${suffix}\n${summary}`,
+    details: { kind: "spendLimit", remaining: "0", contacts },
   });
   expect(mocks.rpc).not.toHaveBeenCalled();
 });
@@ -544,9 +576,9 @@ it("stops before a quote when the host registry and placement name different own
 });
 
 function computerPlan(input: {
-  direction: "team_to_team" | "local_to_team";
+  direction: "team_to_team" | "local_to_team" | "local_to_personal";
   targetEnvironmentId: string;
-  targetTeamId: string;
+  targetTeamId: string | null;
   sharingGeneration: number;
   sourceSnapshotHash: string;
 }) {
@@ -578,11 +610,13 @@ function computerPlan(input: {
   };
 }
 
-it("host use by Production ID previews this Local computer without accepting the move", async () => {
+async function localComputer(personal: boolean) {
   const session = await directory.openDirectory();
   const { hostId, sharingGeneration } = execution;
   const teamId = "44444444-4444-4444-8444-444444444444";
-  const owner = { kind: "team" as const, teamId };
+  const owner = personal
+    ? { kind: "personal" as const, userId: session.personId }
+    : { kind: "team" as const, teamId };
   const original = directoryEntrySchema.parse({
     ...entry,
     ...taskMoveSchema.parse(JSON.parse(scopedBytes.move)).source,
@@ -595,15 +629,20 @@ it("host use by Production ID previews this Local computer without accepting the
   const destination = directoryEntrySchema.parse({
     ...entry,
     owner,
+    audience: personal ? "personal" : entry.audience,
     capabilities: ["read", "moveComputerIn"],
   });
   session.rows = [original, destination].map((row) => ({
     ...row,
-    label: (row.isDefault ? "Personal" : "Acme") + " / " + row.name,
+    label: (row.isDefault || personal ? "Personal" : "Acme") + " / " + row.name,
     entry: row,
     discovery: null,
   }));
-  session.owners = session.owners.map((record) => ({ ...record, owner }));
+  session.owners = session.owners.map((record) => ({
+    ...record,
+    owner,
+    seatId: personal ? null : record.seatId,
+  }));
   const methods = new Map(session.methods);
   for (const method of ["plan", "accept", "settle"])
     methods.set("scoped.host." + method, { major: 1, minor: 0 });
@@ -635,7 +674,7 @@ it("host use by Production ID previews this Local computer without accepting the
     },
   });
   mocks.transport.mockReset();
-  respond({
+  const placements = {
     bindings: [
       {
         ...execution,
@@ -646,14 +685,14 @@ it("host use by Production ID previews this Local computer without accepting the
         generation: original.generation,
       },
     ],
-  });
+  };
   const sourceSnapshotHash = "a".repeat(64);
   mocks.inventory.mockResolvedValue([
     {
       hostId,
       displayName: "Acme Linux",
       kind: "personal",
-      status: { appVersion: "1.0.0" },
+      status: { appVersion: null },
     },
   ]);
   mocks.placement.mockResolvedValue({
@@ -662,14 +701,38 @@ it("host use by Production ID previews this Local computer without accepting the
     request: mocks.rpc,
     close: vi.fn(),
   });
+  const snapshot = {
+    hostId,
+    bindingKind: "local",
+    environmentId: null,
+    sharingGeneration,
+    snapshotHash: sourceSnapshotHash,
+  };
+  return {
+    session,
+    hostId,
+    sharingGeneration,
+    sourceSnapshotHash,
+    teamId,
+    destination,
+    placements,
+    snapshot,
+  };
+}
+
+it("host use by Production ID previews this Local computer without accepting the move", async () => {
+  const {
+    hostId,
+    sharingGeneration,
+    sourceSnapshotHash,
+    teamId,
+    destination,
+    placements,
+    snapshot,
+  } = await localComputer(false);
+  respond(placements);
   mocks.rpc
-    .mockResolvedValueOnce({
-      hostId,
-      bindingKind: "local",
-      environmentId: null,
-      sharingGeneration,
-      snapshotHash: sourceSnapshotHash,
-    })
+    .mockResolvedValueOnce(snapshot)
     .mockResolvedValueOnce({ activeTurns: 0, terminals: 0 });
   const target = {
     direction: "local_to_team" as const,
@@ -695,6 +758,164 @@ it("host use by Production ID previews this Local computer without accepting the
     "host.effectiveSettings.read",
     "environment.previewLocalFacts",
   ]);
+});
+
+async function freshPersonal() {
+  const {
+    session,
+    sharingGeneration,
+    sourceSnapshotHash,
+    destination,
+    placements,
+    snapshot,
+  } = await localComputer(true);
+  const plan = computerPlan({
+    direction: "local_to_personal",
+    targetEnvironmentId: destination.environmentId,
+    targetTeamId: null,
+    sharingGeneration,
+    sourceSnapshotHash,
+  });
+  const safe = {
+    ...plan,
+    summary: { ...plan.summary, requiresExecutableWrite: false },
+    disclosure: { additionalReaderCount: 0, stoppedChatCount: 0 },
+  };
+  const facts = { activeTurns: 0, terminals: 0 };
+  respond(placements);
+  respond(safe);
+  mocks.rpc.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(facts);
+  const start = () =>
+    previewInstalledMove(session, destination.environmentId, "production");
+  return { placements, snapshot, facts, plan: safe, start };
+}
+
+it("checks two empty surveys and accepts the latest identical plan using live host status before inventory catches up", async () => {
+  const { placements, snapshot, facts, plan, start } = await freshPersonal();
+  const roots = vi.spyOn(survey, "resolveChatStoreSurveyRoots");
+  const planId = "66666666-6666-4666-8666-666666666666";
+  const acceptanceId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  respond(placements);
+  respond({ ...plan, planId });
+  respond({
+    acceptanceId,
+    expiresAt: "2027-01-02T22:00:00.000Z",
+    planHash: plan.planHash,
+    requiresExecutableWrite: false,
+    commit: null,
+  });
+  respond({
+    state: "consumed",
+    acceptanceId,
+    result: {
+      targetKind: "one_plan",
+      commit: {
+        acceptanceId,
+        direction: plan.direction,
+        sharingGeneration: plan.sharingGeneration + 1,
+        environmentId: plan.targetEnvironmentId,
+        targetEnvironmentId: plan.targetEnvironmentId,
+      },
+    },
+  });
+  mocks.rpc
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce(facts)
+    .mockResolvedValueOnce({ hostVersion: "1.2.3" })
+    .mockRejectedValueOnce(new Error("lost reply"));
+  const result = await start();
+  expect(result.data).toMatchObject({
+    status: "committed",
+    to: { environmentId: plan.targetEnvironmentId },
+  });
+  expect(roots).toHaveBeenCalledTimes(2);
+  expect(mocks.transport.mock.calls[4][0].body).toMatchObject({
+    hostVersion: "1.2.3",
+    expectedPlanHash: plan.planHash,
+  });
+  expect(mocks.rpc).toHaveBeenLastCalledWith(
+    "environment.move.execute",
+    expect.objectContaining({ acceptanceId, planId }),
+    expect.anything(),
+  );
+});
+
+it.each([
+  "terminal",
+  "unknown terminal",
+  "active turn",
+  "new reader",
+  "executable",
+  "displacement",
+  "unknown row",
+  "choice",
+  "changed revision",
+  "missing version",
+  "unreadable survey",
+])("keeps a manual review if the second check finds %s", async (reason) => {
+  const { placements, snapshot, facts, plan, start } = await freshPersonal();
+  if (reason === "unreadable survey") {
+    const roots = await survey.resolveChatStoreSurveyRoots("production");
+    vi.spyOn(survey, "resolveChatStoreSurveyRoots")
+      .mockResolvedValueOnce(roots)
+      .mockResolvedValueOnce({ ...roots, enumerationFailed: true });
+  }
+  const activeTurns = reason === "active turn" ? 1 : 0;
+  respond(placements);
+  respond({
+    ...plan,
+    overrideRevision:
+      reason === "changed revision" ? "4" : plan.overrideRevision,
+    disclosure: {
+      additionalReaderCount: reason === "new reader" ? 1 : 0,
+      stoppedChatCount: activeTurns,
+    },
+    summary: {
+      ...plan.summary,
+      requiresExecutableWrite: reason === "executable",
+      replacedCount: reason === "displacement" ? 1 : 0,
+      gainCount: reason === "unknown row" ? 1 : 0,
+    },
+    rows: reason === "unknown row" ? [{ settingKind: "future-setting" }] : [],
+    choosableRowIds: reason === "choice" ? ["key"] : undefined,
+  });
+  mocks.rpc
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce({
+      ...facts,
+      activeTurns,
+      terminals:
+        reason === "terminal" ? 1 : reason === "unknown terminal" ? null : 0,
+    })
+    .mockResolvedValueOnce({
+      hostVersion: reason === "missing version" ? "" : "1.2.3",
+    });
+  const result = await start();
+  expect(result.human).toContain("Confirm with traycer host move --confirm ");
+  expect(mocks.transport).toHaveBeenCalledTimes(4);
+});
+
+it("checks other identity roots for existing disconnected chats before automatic placement", async () => {
+  const { start } = await freshPersonal();
+  const root = await mkdtemp(join(tmpdir(), "install-chats-"));
+  try {
+    const chat = join(root, "epic-state", "old-task", "chat");
+    await mkdir(chat, { recursive: true });
+    await writeFile(join(chat, "chat.db"), "");
+    vi.spyOn(survey, "resolveChatStoreSurveyRoots").mockResolvedValue({
+      roots: [
+        { label: "new", path: join(root, "empty") },
+        { label: "old", path: root },
+      ],
+      enumerationFailed: false,
+    });
+    expect((await start()).human).toContain(
+      "Confirm with traycer host move --confirm ",
+    );
+    expect(mocks.transport).toHaveBeenCalledTimes(2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("rechecks the computer Move disclosure before recording acceptance", async () => {
@@ -770,6 +991,7 @@ it("rechecks the computer Move disclosure before recording acceptance", async ()
   const prepare = buildEnvironmentCommand({
     kind: "move",
     resource: "host",
+    host: null,
     id: hostId,
     from: origin.environmentId,
     to: destination.environmentId,
@@ -1081,6 +1303,7 @@ it("reclaims an offline computer from a removed giver's exact tenure and waits f
   const result = await buildEnvironmentCommand({
     kind: "move",
     resource: "host",
+    host: null,
     id: hostId,
     from,
     to: personal.environmentId,
@@ -1138,3 +1361,421 @@ it("reclaims an offline computer from a removed giver's exact tenure and waits f
   expect(current.data).toMatchObject({ operationId, status: "committed" });
   expect(mocks.placement).not.toHaveBeenCalled();
 });
+
+async function taskMoveSession() {
+  const fixture = taskMoveSchema.parse(JSON.parse(scopedBytes.move));
+  const session = await directory.openDirectory();
+  const source = directoryEntrySchema.parse({
+    ...entry,
+    ...fixture.source,
+    capabilities: ["read", "moveTaskOut"],
+  });
+  const destination = directoryEntrySchema.parse({
+    ...entry,
+    isDefault: true,
+    name: "Default",
+    capabilities: ["read", "moveTaskIn", "useComputer"],
+  });
+  session.rows = [source, destination].map((row) => ({
+    ...row,
+    label: "Acme / " + row.name,
+    entry: row,
+    discovery: null,
+  }));
+  advertise("scoped.epic.list@1.0, scoped.epic.move@1.0");
+
+  const command = buildEnvironmentCommand({
+    kind: "move",
+    resource: "task",
+    id: fixture.home.taskId,
+    from: source.environmentId,
+    to: destination.environmentId,
+    host: execution.hostId,
+  });
+  return { session, command, source, fixture };
+}
+
+it("requires both Move permissions and server negotiation before looking up a receiver", async () => {
+  const { session, command } = await taskMoveSession();
+  const [source, destination] = session.rows;
+  session.rows = [{ ...source, capabilities: ["read"] }, destination];
+  await expect(command(makeCtx())).rejects.toMatchObject({
+    details: { kind: "denied" },
+  });
+  session.rows = [
+    source,
+    { ...destination, capabilities: ["read", "useComputer"] },
+  ];
+  await expect(command(makeCtx())).rejects.toMatchObject({
+    details: { kind: "denied" },
+  });
+  session.rows = [source, destination];
+  advertise("scoped.epic.list@1.0");
+  await expect(command(makeCtx())).rejects.toMatchObject({
+    details: { kind: "upgradeRequired", capability: "scoped.epic.move" },
+  });
+  expect(mocks.transport).not.toHaveBeenCalled();
+});
+
+function moveInventory() {
+  respond({
+    hosts: [
+      {
+        hostId: execution.hostId,
+        owner: { kind: "team", id: "team", name: "Acme" },
+        displayName: "Acme build server",
+        platform: "linux",
+        kind: "personal",
+        publicKey: "host-key",
+        createdAt: "2027-01-01T00:00:00Z",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "unknown",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: "1.0.0",
+          lastSeenAt: null,
+        },
+        updatePolicy: "manual",
+      },
+    ],
+  });
+}
+async function taskReview(lostReaders: string[]) {
+  const { command, source, fixture, session } = await taskMoveSession();
+  moveInventory();
+  respond({ rows: [], count: 1, facets: {}, nextCursor: "cursor-2" });
+  respond({
+    rows: [
+      {
+        home: fixture.home,
+        origin: "environment",
+        owner: source.owner,
+        name: "Payments",
+        title: "Payments",
+        snippet: null,
+        chatId: null,
+        botId: null,
+        pinned: false,
+        activityAtMs: 1,
+      },
+    ],
+    count: 1,
+    facets: {},
+    nextCursor: null,
+  });
+  const previewSchema = z.strictObject({
+    home: taskHomeSchema,
+    operation: targetedOperationSchema,
+    receiver: bindingSchema,
+    moveId: z.string(),
+  });
+  const review = (body: unknown) => ({
+    ...fixture,
+    ...previewSchema.parse(body),
+    payerId: "team",
+    previousAudienceSize: 3,
+    lostReaders,
+    gainedReaders: ["Ravi", "Mai"],
+    changedReaders: [...["Ravi", "Mai"], ...lostReaders],
+    chats: ["chat-1", "chat-2"],
+    pausedChannels: ["Slack #releases"],
+  });
+  mocks.transport.mockImplementationOnce(async ({ body }) => ({
+    status: 200,
+    text: JSON.stringify(review(body)),
+  }));
+  const preview = await command(makeCtx());
+  const reviewed = review(mocks.transport.mock.calls[4][0].body);
+  return { source, preview, fixture, reviewed, session };
+}
+it("names gained and lost readers separately in the preview and JSON", async () => {
+  const { preview } = await taskReview(["Meera"]);
+  expect(preview.human).toContain(
+    "2 more readers (Ravi, Mai) · 2 chats move · 1 bot pauses in Slack #releases\n1 person loses access (Meera).",
+  );
+  expect(preview.data).toMatchObject({
+    readerCount: 2,
+    lostReaderCount: 1,
+    gainedReaders: ["Ravi", "Mai"],
+    lostReaders: ["Meera"],
+  });
+});
+
+it("confirms exactly the Move preview and checks status without issuing another Move when the reply is lost", async () => {
+  const { source, preview, fixture, reviewed, session } = await taskReview([]);
+  const {
+    operation: { operationId },
+    moveId,
+  } = reviewed;
+  expect(mocks.transport.mock.calls[3][0].body).toMatchObject({
+    cursor: "cursor-2",
+    environmentId: source.environmentId,
+  });
+  expect(preview.human).toBe(
+    [
+      "Acme / Production → Acme / Default · Acme build server",
+      "2 more readers (Ravi, Mai) · 2 chats move · 1 bot pauses in Slack #releases",
+      "Sandboxes stay in Production. Acme pays.",
+      "Confirm with traycer task move --confirm " + operationId,
+    ].join("\n"),
+  );
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  mocks.transport.mockResolvedValueOnce({ status: 404, text: "{}" });
+  respond({ bindings: [{ ...execution, registrationGen: 1 }] });
+  await expect(confirm(makeCtx())).rejects.toMatchObject({
+    details: { kind: "stalePreview" },
+  });
+  mocks.transport.mockResolvedValueOnce({ status: 404, text: "{}" });
+  respond({ bindings: [execution] });
+  mocks.transport.mockRejectedValueOnce(new Error("lost move reply"));
+  const status = {
+    state: "ready",
+    operationId,
+    moveId,
+    receiptId: "receipt",
+    home: {
+      ...fixture.home,
+      homeEnvironmentId: target.environmentId,
+      homeRevision: "8",
+    },
+    receiver: execution,
+    chats: reviewed.chats.map((chatId) => ({
+      chatId,
+      epoch: "2",
+      adopted: true,
+    })),
+  };
+  respond(status);
+  const confirmed = await confirm(makeCtx());
+  expect(confirmed.data).toEqual(status);
+  const [sourceRow, destination] = session.rows;
+  if (!destination.entry) throw new Error("Missing destination");
+  session.rows = [
+    sourceRow,
+    {
+      ...destination,
+      label: "Acme / Renamed",
+      entry: { ...destination.entry, directoryRevision: "99" },
+    },
+  ];
+  respond(status);
+  const result = await confirm(makeCtx());
+  expect(result.human).toBe(
+    operationId +
+      "   Committed · " +
+      fixture.home.taskId +
+      " is in Acme / Renamed on " +
+      execution.hostId,
+  );
+  const read = {
+    path: "/api/tasks/move/scoped/status",
+    body: { operationId, moveId },
+  };
+  expect(
+    mocks.transport.mock.calls
+      .map(([req]) => ({ path: new URL(req.url).pathname, body: req.body }))
+      .filter(
+        ({ path }) => path.endsWith("/confirm") || path.endsWith("/status"),
+      ),
+  ).toEqual([
+    read,
+    read,
+    { path: "/api/tasks/move/scoped/confirm", body: reviewed },
+    read,
+    read,
+  ]);
+});
+
+it("reports a retired receiver as finished at rest on confirm and status", async () => {
+  const { reviewed, fixture } = await taskReview([]);
+  const {
+    operation: { operationId },
+    moveId,
+  } = reviewed;
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  const status = buildEnvironmentCommand({ kind: "status", operationId });
+  const atRest = {
+    state: "ready",
+    operationId,
+    moveId,
+    receiptId: "receipt",
+    receiver: execution,
+    home: {
+      ...fixture.home,
+      homeEnvironmentId: target.environmentId,
+      homeRevision: "8",
+    },
+    chats: reviewed.chats.map((chatId) => ({
+      chatId,
+      epoch: "2",
+      adopted: false,
+    })),
+  };
+  respond(atRest);
+  const completed = await confirm(makeCtx());
+  expect(completed.human).toContain(
+    "is in Acme / Default. No computer is attached.",
+  );
+  respond(atRest);
+  expect((await status(makeCtx())).data).toEqual(atRest);
+  respond({ ...atRest, chats: atRest.chats.slice(1) });
+  await expect(status(makeCtx())).rejects.toMatchObject({
+    details: { kind: "unknown" },
+  });
+});
+
+it("does not start a Move when the prior status is unavailable", async () => {
+  const { reviewed } = await taskReview([]);
+  const { operationId } = reviewed.operation;
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  mocks.transport.mockResolvedValueOnce({ status: 503, text: "{}" });
+  await expect(confirm(makeCtx())).rejects.toThrow();
+  expect(
+    mocks.transport.mock.calls
+      .slice(5)
+      .map(([req]) => new URL(req.url).pathname),
+  ).toEqual(["/api/tasks/move/scoped/status"]);
+});
+
+async function personalReview() {
+  const { command, session, fixture } = await taskMoveSession();
+  const personal = directoryEntrySchema.parse({
+    ...personalDestination(session.personId),
+    capabilities: ["read", "moveTaskOut"],
+  });
+  session.rows = [
+    {
+      ...personal,
+      entry: personal,
+      discovery: null,
+      label: "Personal / Default",
+    },
+    session.rows[1],
+  ];
+  moveInventory();
+  respond({ rows: [], count: 0, facets: {}, nextCursor: null });
+  const taskId = fixture.home.taskId;
+  const task = {
+    ownerEnvironmentId: personal.environmentId,
+    epic: {
+      light: { id: taskId },
+      permission: {
+        accessType: "direct",
+        role: "owner",
+        userId: session.personId,
+      },
+    },
+  };
+  return { command, session, task, taskId };
+}
+
+it("uses released Move only for the caller’s unstamped Personal task and recovers a lost start", async () => {
+  const { command, session, task, taskId } = await personalReview();
+  const preview = {
+    refusals: [],
+    blockingChats: [{ chatId: "private", reason: "no-synced-copy" }],
+    losesAccess: [],
+    stayingChats: 1,
+    bindingImpacts: [],
+  };
+  respond({ task });
+  respond(preview);
+  const reviewed = await command(makeCtx());
+  const { moveId, operationId } = z
+    .object({ moveId: z.uuid(), operationId: z.uuid() })
+    .parse(reviewed.data);
+  expect(mocks.transport.mock.calls.at(-1)?.[0].url).toMatch(
+    /api\/tasks\/move\/preview$/u,
+  );
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  respond({ startsAllowed: true, move: null });
+  respond({ bindings: [execution] });
+  respond({ task });
+  respond(preview);
+  mocks.transport.mockRejectedValueOnce(new Error("reply lost"));
+  const to = { kind: "team", environmentId: target.environmentId };
+  const move = {
+    moveId,
+    from: { kind: "personal", userId: session.personId },
+    to,
+    targetHostId: execution.hostId,
+    state: "done",
+    endReason: "moved",
+    chats: [],
+    requestedByUserId: null,
+    expiresAt: null,
+    pausedThreads: [],
+  };
+  respond({ startsAllowed: true, move });
+  expect((await confirm(makeCtx())).human).toContain(
+    "Committed · " + taskId + " is in Acme / Default",
+  );
+  respond({ startsAllowed: true, move });
+  expect((await confirm(makeCtx())).data).toEqual({ operationId, move });
+  expect(
+    mocks.transport.mock.calls
+      .filter(([req]) => req.url.endsWith("/start"))
+      .map(([req]) => req.body),
+  ).toEqual([
+    {
+      taskId,
+      moveId,
+      plan: {
+        to,
+        targetHostId: execution.hostId,
+        privateChatIds: [],
+        leaveChatIds: [],
+        cloudCopyChatIds: [],
+      },
+    },
+  ]);
+});
+
+it.each(["shared", "stamped"] as const)(
+  "does not use released Move for a %s task absent from the scoped page",
+  async (kind) => {
+    const { command, task, taskId } = await personalReview();
+    respond({
+      task:
+        kind === "shared"
+          ? {
+              ...task,
+              epic: {
+                ...task.epic,
+                permission: { ...task.epic.permission, role: "editor" },
+              },
+            }
+          : {
+              ...task,
+              taskHome: {
+                taskId,
+                homeEnvironmentId: task.ownerEnvironmentId,
+                homeRevision: "1",
+              },
+            },
+    });
+    await expect(command(makeCtx())).rejects.toMatchObject({
+      details: { kind: "notFound" },
+    });
+    expect(mocks.transport.mock.calls.at(-1)?.[0].url).toMatch(
+      /api\/tasks\/context$/u,
+    );
+  },
+);

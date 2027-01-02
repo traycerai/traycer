@@ -755,6 +755,7 @@ export interface MountOptions {
   readonly canEdit?: boolean;
   /** Set for a person without the connector right. */
   readonly noRight?: boolean;
+  readonly rightUnread?: boolean;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
 }
@@ -812,6 +813,7 @@ function Harness(props: MountOptions) {
         bot={props.bot}
         sandboxRemoved={props.sandboxRemoved}
         noRight={props.noRight}
+        rightUnread={props.rightUnread === true}
         shown={props.shown ?? true}
         projectOff={props.projectOff ?? (() => false)}
         startScope={() => null}

@@ -41,7 +41,11 @@ import { placements } from "./environment";
 
 const previewResult = z.union([sendPreviewSchema, operationOutcomeSchema]);
 
-function previewError(result: OperationOutcome, operationId: string) {
+function previewError(
+  result: OperationOutcome,
+  operationId: string,
+  name: string | null,
+) {
   if (result.operationId !== operationId) return unavailable();
   switch (result.kind) {
     case "denied":
@@ -51,13 +55,19 @@ function previewError(result: OperationOutcome, operationId: string) {
     case "totalsUnavailable":
     case "authorityUnavailable":
       return unavailable();
-    case "spendLimit":
+    case "spendLimit": {
+      const totals = formatSpend(result.totals, "refusal").human;
+      const contacts = result.contacts.join(", ");
       return cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-        message: formatSpend(result.totals).human,
+        message:
+          name === null
+            ? totals
+            : `${name} has reached its spending limit for this month.${contacts ? ` ${contacts} can raise it.` : ""}\n${totals}`,
         details: result,
         exitCode: 1,
       });
+    }
     case "stalePreview":
     case "bindingMismatch":
     case "intentConflict":
@@ -93,14 +103,17 @@ export async function hostPlacement(
   return binding;
 }
 
-function matchesInventory(binding: EnvironmentBinding, host: HostListItem) {
+export function matchesInventory(
+  binding: EnvironmentBinding,
+  host: HostListItem,
+) {
   if ((host.kind === "sandbox") !== (binding.kind === "sandbox")) return false;
   return binding.owner.kind === "team"
     ? host.owner?.kind === "team" && host.owner.id === binding.owner.teamId
     : host.owner?.kind === "user" && host.owner.id === binding.owner.userId;
 }
 
-async function requireVisibleTask(
+export async function findVisibleTask(
   server: EnvironmentSession,
   source: EnvironmentRow,
   taskId: string,
@@ -124,7 +137,7 @@ async function requireVisibleTask(
         !sameOwner(row.owner, source.owner)
       )
         throw unavailable();
-      if (row.home.taskId === taskId) return;
+      if (row.home.taskId === taskId) return row.home;
     }
     cursor = page.nextCursor;
     if (cursor !== null) {
@@ -132,7 +145,15 @@ async function requireVisibleTask(
       seen.add(cursor);
     }
   } while (cursor !== null);
-  throw missing();
+  return null;
+}
+
+async function requireVisibleTask(
+  server: EnvironmentSession,
+  source: EnvironmentRow,
+  taskId: string,
+) {
+  if (!(await findVisibleTask(server, source, taskId))) throw missing();
 }
 
 export async function selectTaskEnvironment(
@@ -196,7 +217,12 @@ export async function selectTaskEnvironment(
         current: () => session.cloud.onOriginSignIn(),
       };
     },
-    async preview(taskId: string, agentId: string, inputFingerprint: string) {
+    async preview(
+      taskId: string,
+      agentId: string,
+      inputFingerprint: string,
+      json: boolean,
+    ) {
       requireMethod(server, "scoped.work.createTarget");
       requireMethod(server, "scoped.epic.create");
       const operation = {
@@ -221,7 +247,12 @@ export async function selectTaskEnvironment(
         },
         previewResult,
       );
-      if ("kind" in preview) throw previewError(preview, operation.operationId);
+      if ("kind" in preview)
+        throw previewError(
+          preview,
+          operation.operationId,
+          json ? null : row.name,
+        );
       if (
         !same(preview.operation, operation) ||
         !same(preview.selected, target) ||

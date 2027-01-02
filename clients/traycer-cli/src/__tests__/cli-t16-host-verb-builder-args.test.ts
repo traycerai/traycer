@@ -12,6 +12,7 @@ import {
 } from "vitest";
 import { Command } from "commander";
 import { buildProgram } from "../index";
+import * as environmentModule from "../commands/environment";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import * as hostEnsureModule from "../commands/host-ensure";
 import * as hostInstallModule from "../commands/host-install";
@@ -119,6 +120,46 @@ describe("host verb --if-idle / mode builder arguments", () => {
     exitSpy.mockRestore();
     vi.restoreAllMocks();
   });
+
+  it("keeps the receiving host separate from both environment selectors on task move", async () => {
+    const command = vi
+      .spyOn(environmentModule, "buildEnvironmentCommand")
+      .mockImplementation(stubCommand);
+    await parseCommand(
+      ["task", "move"],
+      [
+        "task_42",
+        "--from",
+        "Acme / Production",
+        "--to",
+        "env_01",
+        "--host",
+        "host_17",
+      ],
+    );
+    expect(command).toHaveBeenCalledWith({
+      kind: "move",
+      resource: "task",
+      id: "task_42",
+      from: "Acme / Production",
+      to: "env_01",
+      host: "host_17",
+    });
+  });
+  it.each(["host", "task"])(
+    "routes %s move confirmation without a second ID or selectors",
+    async (resource) => {
+      const command = vi
+        .spyOn(environmentModule, "buildEnvironmentCommand")
+        .mockImplementation(stubCommand);
+      await parseCommand([resource, "move"], ["--confirm", "op_31"]);
+      expect(command).toHaveBeenCalledWith({
+        kind: "confirmMove",
+        resource,
+        operationId: "op_31",
+      });
+    },
+  );
 
   it("`host stop --if-idle` reaches buildHostStopCommand as { ifIdle: true, force: false }", async () => {
     const spy = vi

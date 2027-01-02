@@ -1925,6 +1925,17 @@ describe("MobileNavDrawer", () => {
             }),
             ownerEnvironmentId: "default",
           },
+          {
+            ...historyItem({
+              id: "shared",
+              title: "Shared work",
+              updatedAtMs: NOW_MS,
+            }),
+            ownerEnvironmentId: "outside",
+            permissionAccessType: "direct",
+            permissionUserId: "user-1",
+            rawPermissionRole: "owner",
+          },
         ];
         renderDrawerWithFeedMode("cloud", {
           joined: [
@@ -1950,6 +1961,9 @@ describe("MobileNavDrawer", () => {
         expect(screen.getByText("Earlier work")).toBeTruthy();
         fireEvent.click(heading);
         expect(screen.queryByText("Earlier work")).toBeNull();
+        expect(screen.getByText("Shared work")).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: /Shared.*1/ }));
+        expect(screen.queryByText("Shared work")).toBeNull();
         await act(() => useSideTabStripStore.setState({ groupBy: "none" }));
         expect(screen.getByText("Earlier work")).toBeTruthy();
         expect(screen.queryByText("Acme / Default")).toBeNull();

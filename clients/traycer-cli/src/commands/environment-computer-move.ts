@@ -1,6 +1,10 @@
+import type { Environment } from "../runner/environment";
+import { chatStoreRootsAreEmpty } from "../host/chat-store-survey";
+import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
 import { cliError, CLI_ERROR_CODES } from "../runner/errors";
 import { z } from "zod";
 import {
+  type OnePlanMovePlan,
   onePlanMovePlanSchema,
   readOnePlanMoveVerdict,
   recordOnePlanMoveAcceptance,
@@ -130,19 +134,58 @@ export async function computerStatus(
   };
 }
 
+function safePersonalPlan(plan: OnePlanMovePlan) {
+  const { summary, rows, disclosure } = plan;
+  // Older readers can omit unknown rows. Account for the full summary
+  // before treating the review as free of replacements and transfers.
+  return (
+    plan.direction === "local_to_personal" &&
+    disclosure?.additionalReaderCount === 0 &&
+    disclosure.stoppedChatCount === 0 &&
+    !summary.requiresExecutableWrite &&
+    !summary.hasRemoteAccessChange &&
+    !summary.offlineWipePending &&
+    !plan.choosableRowIds?.length &&
+    summary.replacedCount === 0 &&
+    summary.departCount === 0 &&
+    summary.moveCount === 0 &&
+    rows.every((row) =>
+      ["same", "keep", "stay", "gain"].includes(row.category),
+    ) &&
+    (["same", "keep", "stay", "gain"] as const).every(
+      (category) =>
+        rows.filter((row) => row.category === category).length ===
+        summary[`${category}Count`],
+    )
+  );
+}
+
+async function emptyChatStores(environment: Environment) {
+  try {
+    return await chatStoreRootsAreEmpty(
+      await resolveChatStoreSurveyRoots(environment),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function computerMove(
   session: EnvironmentSession,
   pair: Endpoints,
   hostId: string,
-  confirm: {
-    identity: {
-      operationId: string;
-      fingerprint: string;
-      actor: EnvironmentActor;
-    };
-    saved: Confirmation;
-  } | null,
+  action:
+    | { install: Environment; reviewed: string | null }
+    | {
+        identity: {
+          operationId: string;
+          fingerprint: string;
+          actor: EnvironmentActor;
+        };
+      }
+    | null,
 ): Promise<CommandResult> {
+  const confirm = action && "identity" in action ? action.identity : null;
   const { source, destination, from, to } = pair;
   requireMethod(session, "scoped.host.plan");
   requireMethod(session, "scoped.host.accept");
@@ -163,8 +206,6 @@ export async function computerMove(
     (row) => row.hostId === hostId,
   );
   if (!host || host.kind === "sandbox") throw missing();
-  const hostVersion = host.status.appVersion;
-  if (!hostVersion) throw unavailable();
   const placement = await openTaskPlacement(taskCloud, host);
   try {
     const snapshot = await placement
@@ -192,7 +233,7 @@ export async function computerMove(
       binding.mode + "_to_" + to.owner.kind,
     );
     if (!direction.success) throw unavailable();
-    const { activeTurns } = await placement
+    const { activeTurns, terminals } = await placement
       .request(
         "environment.previewLocalFacts",
         { environmentId: from.environmentId, subject: { kind: "computer" } },
@@ -251,9 +292,45 @@ export async function computerMove(
       ...activity,
       acceptanceId: null,
     };
-    if (!confirm) {
-      const identity = identify(session, to.owner, saved);
-      await saveOperation(session, to.owner, identity, saved);
+    let auto = false;
+    if (
+      action &&
+      "install" in action &&
+      target.isThisHost &&
+      binding.mode === "local" &&
+      binding.boundEnvironmentId === null &&
+      pair.source.entry?.isDefault &&
+      pair.destination.entry?.isDefault === false &&
+      to.owner.kind === "personal" &&
+      to.owner.userId === session.personId &&
+      sameOwner(from.owner, to.owner) &&
+      activeTurns === 0 &&
+      terminals === 0 &&
+      safePersonalPlan(plan) &&
+      (await emptyChatStores(action.install))
+    ) {
+      // Each preview gets a new plan ID. Re-read placement, local work and
+      // the plan, then accept only the exact content reviewed on both reads.
+      const digest = canonicalJsonSha256({ ...plan, planId: null, saved });
+      if (action.reviewed === null)
+        return computerMove(session, pair, hostId, {
+          install: action.install,
+          reviewed: digest,
+        });
+      auto = action.reviewed === digest;
+    }
+    // The inventory can lag a new host's first heartbeat. Only acceptance
+    // needs its version, and the same placement can supply it directly.
+    let hostVersion = host.status.appVersion;
+    if ((confirm || auto) && !hostVersion) {
+      hostVersion = await placement
+        .request("host.status", {}, PLAIN_DISPATCH)
+        .then((status) => status.hostVersion)
+        .catch(() => null);
+    }
+    const identity = confirm ?? identify(session, to.owner, saved);
+    if (!confirm) await saveOperation(session, to.owner, identity, saved);
+    if (!confirm && (!auto || !hostVersion)) {
       const sourceName = binding.mode === "local" ? "Local" : source.label;
       const human = [
         (host.displayName ?? hostId) +
@@ -287,13 +364,13 @@ export async function computerMove(
         exitCode: 0,
       };
     }
-    const { identity } = confirm;
     if (
       canonicalJsonSha256({ actor: identity.actor, body: saved }) !==
       identity.fingerprint
     )
       throw stalePreview();
     if (!session.cloud.onOriginSignIn()) throw denied();
+    if (!hostVersion) throw unavailable();
     const acceptance = await recordOnePlanMoveAcceptance(
       session.cloud,
       hostId,
