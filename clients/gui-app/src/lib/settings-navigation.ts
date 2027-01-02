@@ -66,7 +66,7 @@ interface SettingsMoveOutcome {
   readonly onRejected: () => void;
 }
 
-function moveSettingsTo(
+export function moveSettingsTo(
   sectionId: SettingsSectionId,
   outcome: SettingsMoveOutcome | null,
 ): boolean {
