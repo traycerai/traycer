@@ -47,6 +47,7 @@ import {
   SandboxRowLayout,
   SandboxRowList,
 } from "@/components/settings/panels/sandbox-row-layout";
+import { MacSetupRow } from "./mac-setup-row";
 import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
 import { SandboxRowQuickLook } from "@/components/settings/panels/sandbox-row-quick-look";
 import {
@@ -1520,6 +1521,8 @@ function useSandboxRowSetup(props: SandboxListRowProps) {
   return {
     summary,
     settingsFailed,
+    episode: settings.episode,
+    episodeNow: settings.episodeNow,
     setupFailed:
       settingsFailed || summary.guestConfigured === false
         ? {
@@ -1537,7 +1540,8 @@ const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps,
 ): ReactNode {
   const { configuration, viewerUserId, credits, now } = props;
-  const { summary, settingsFailed, setupFailed } = useSandboxRowSetup(props);
+  const { summary, settingsFailed, setupFailed, episode, episodeNow } =
+    useSandboxRowSetup(props);
   const pod: SandboxRowPod | null =
     props.podName === null
       ? null
@@ -1572,7 +1576,7 @@ const SandboxListRow = memo(function SandboxListRow(
       viewerUserId,
       now,
     };
-    return (
+    const row = (
       <SandboxRowItem
         ref={rowElement}
         data-sandbox-row={summary.id}
@@ -1611,6 +1615,27 @@ const SandboxListRow = memo(function SandboxListRow(
           />
         ) : null}
       </SandboxRowItem>
+    );
+    if (
+      !props.inUse ||
+      props.listFailed ||
+      summary.state !== "awake" ||
+      summary.os !== "macos" ||
+      summary.setupBuild ||
+      !summary.environmentId
+    )
+      return row;
+    return (
+      <MacSetupRow
+        environmentId={summary.environmentId}
+        episode={episode}
+        episodeNow={episodeNow}
+        hostId={summary.hostId}
+        name={sandboxRowName(summary, pod)}
+        now={now}
+      >
+        {row}
+      </MacSetupRow>
     );
   };
   return (

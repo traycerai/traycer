@@ -2182,3 +2182,46 @@ describe("responseGrowthProjectionGated on the minors that grow a response value
     ).toBe(false);
   });
 });
+
+describe("environment.setup.log", () => {
+  it("accepts an attempt and cursor but never a path", () => {
+    const input = {
+      environmentId: "environment",
+      attemptId: "12345678-1234-4123-8123-123456789abc",
+      before: null,
+    };
+    expect(env.environmentSetupLogRequestSchema.parse(input)).toEqual(input);
+    for (const extra of [
+      { path: "output" },
+      { attemptId: "../output" },
+      { before: "-1" },
+      { before: "0" },
+    ]) {
+      expect(
+        env.environmentSetupLogRequestSchema.safeParse({ ...input, ...extra })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("limits UTF-8 bytes and excludes output from unavailable responses", () => {
+    const page = { text: "é".repeat(128 * 1024), before: "8" };
+    expect(env.environmentSetupLogResponseSchema.parse(page)).toEqual(page);
+    expect(
+      env.environmentSetupLogResponseSchema.safeParse({
+        ...page,
+        text: page.text + "x",
+      }).success,
+    ).toBe(false);
+    const unavailable = { unavailable: true };
+    expect(env.environmentSetupLogResponseSchema.parse(unavailable)).toEqual(
+      unavailable,
+    );
+    expect(
+      env.environmentSetupLogResponseSchema.safeParse({
+        ...unavailable,
+        ...page,
+      }).success,
+    ).toBe(false);
+  });
+});

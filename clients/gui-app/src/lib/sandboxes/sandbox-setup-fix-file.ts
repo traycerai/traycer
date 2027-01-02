@@ -60,7 +60,22 @@ export async function setupFixFileBytes(
       throw new Error("Could not load setup.");
     return result.value;
   };
-  const header = `${JSON.stringify({ versionId: source.versionId, buildId: source.buildId, log: "end" })}\n\n`;
+  return setupLogTail(
+    { versionId: source.versionId, buildId: source.buildId },
+    read,
+  );
+}
+
+/** Keep a UTF-8 suffix, counting the identifying header against the same limit. */
+export async function setupLogTail(
+  identity:
+    | { versionId: string; buildId: string }
+    | { versionId: string; attemptId: string },
+  read: (
+    before: string | null,
+  ) => Promise<{ text: string; before: string | null }>,
+) {
+  const header = `${JSON.stringify({ ...identity, log: "end" })}\n\n`;
   const encoder = new TextEncoder();
   const capacity = maxAttachmentBytes - encoder.encode(header).length;
   if (capacity <= 0) throw new Error("Could not load setup.");

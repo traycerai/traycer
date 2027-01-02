@@ -783,6 +783,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.secrets.undo": "account-wide",
   "environment.secrets.verify": "account-wide",
   "environment.secrets.versions": "account-wide",
+  "environment.setup.log": "target-host",
   "environment.setup.attempts": "target-host",
   "environment.setup.get": "target-host",
   "environment.setup.put": "target-host",

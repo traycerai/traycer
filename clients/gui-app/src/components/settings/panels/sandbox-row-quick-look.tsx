@@ -1,4 +1,5 @@
 import { useCallback, type ReactNode, type RefCallback } from "react";
+import { useMacRowSetup } from "./mac-setup-context";
 import { ArrowRight } from "lucide-react";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { HostSessionsPreview } from "@/components/hosts/sandbox-reported-sessions";
@@ -39,6 +40,7 @@ export function SandboxRowQuickLook(props: {
 }): ReactNode {
   const { need, fix, sessions } = props;
   const passing = usePassingPart(props.focusRow);
+  const setup = useMacRowSetup();
   return (
     <div
       id={props.id}
@@ -46,6 +48,12 @@ export function SandboxRowQuickLook(props: {
       className="col-span-full grid grid-cols-subgrid px-3.5 pb-3 @min-[36rem]/sandboxes:px-4"
     >
       <div className="-col-start-4 -col-end-1 flex min-w-0 flex-col gap-1 @min-[36rem]/sandboxes:-col-start-5">
+        {setup?.detail ? (
+          <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2 text-ui-sm">
+            <dt className="text-muted-foreground">Setup</dt>
+            <dd className="wrap-anywhere">{setup.detail}</dd>
+          </dl>
+        ) : null}
         <HostSessionsPreview
           hostId={props.hostId}
           sessions={sessions.kind === "live" ? sessions.sessions : NO_SESSIONS}

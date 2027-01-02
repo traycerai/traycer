@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef, MouseEvent, ReactNode, Ref } from "react";
+import { useMacRowSetup } from "./mac-setup-context";
 import { SandboxRowDot } from "@/components/hosts/sandbox-row-dot";
 import { SelectionCheckbox } from "@/components/settings/controls/selection-checkbox";
 import type { SandboxRowTick } from "@/components/settings/panels/sandboxes-selection";
@@ -133,7 +134,7 @@ export function SandboxRowLayout(props: {
             )}
           </div>
         )}
-        <SandboxRowDot dot={status.dot} />
+        <RowDot dot={status.dot} />
       </div>
       <div className="contents @min-[36rem]/sandboxes:-col-start-5 @min-[36rem]/sandboxes:row-start-1 @min-[36rem]/sandboxes:block @min-[36rem]/sandboxes:min-w-0">
         <p
@@ -154,40 +155,7 @@ export function SandboxRowLayout(props: {
         </p>
         <RowPurpose {...props.purpose} />
       </div>
-      <div
-        // A new element for each announcement: a live region that only gains
-        // its role with its text is not read out.
-        key={status.role}
-        role={status.role ?? undefined}
-        className="-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[36rem]/sandboxes:-col-end-3 @min-[36rem]/sandboxes:row-start-1 @min-[36rem]/sandboxes:block"
-      >
-        <p
-          className={cn(
-            "max-w-full shrink-0 text-ui-xs text-foreground @min-[36rem]/sandboxes:text-ui-sm",
-            toneClass(status.state),
-          )}
-          data-testid="sandboxes-row-state"
-        >
-          <TruncatedTextWithTooltip
-            text={status.state.text}
-            className="block truncate"
-          />
-        </p>
-        {status.next === null ? null : (
-          <p
-            className={cn(
-              "flex min-w-0 text-ui-xs text-muted-foreground before:mr-1.5 before:content-['·'] @min-[36rem]/sandboxes:before:content-none",
-              toneClass(status.next),
-            )}
-            data-testid="sandboxes-row-next"
-          >
-            <TruncatedTextWithTooltip
-              text={status.next.text}
-              className="min-w-0 truncate"
-            />
-          </p>
-        )}
-      </div>
+      <RowStatus status={status} />
       <p
         className={cn(
           "-col-start-3 row-start-1 min-w-0 truncate text-right text-ui-sm tabular-nums",
@@ -260,5 +228,60 @@ function RowPurpose(props: SandboxRowPurpose): ReactNode {
         />
       )}
     </p>
+  );
+}
+
+function RowDot({ dot }: Pick<SandboxRowStatus, "dot">) {
+  const mac = useMacRowSetup();
+  if (dot === "awake" && mac?.status) {
+    return <SandboxRowDot dot={mac.failed ? "warning" : "moving"} />;
+  }
+  return <SandboxRowDot dot={dot} />;
+}
+
+function RowStatus({ status }: { readonly status: SandboxRowStatus }) {
+  const mac = useMacRowSetup();
+  const macStatus = status.dot === "awake" ? mac?.status : null;
+  return (
+    <div
+      // A new element for each announcement: a live region that only gains
+      // its role with its text is not read out.
+      key={status.role}
+      role={status.role ?? undefined}
+      className={cn(
+        "-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[36rem]/sandboxes:-col-end-3 @min-[36rem]/sandboxes:row-start-1 @min-[36rem]/sandboxes:block",
+        macStatus && "flex-wrap",
+      )}
+    >
+      <p
+        className={cn(
+          "max-w-full shrink-0 text-ui-xs text-foreground @min-[36rem]/sandboxes:text-ui-sm",
+          toneClass(status.state),
+          macStatus && mac?.failed && "text-destructive",
+        )}
+        data-testid="sandboxes-row-state"
+      >
+        <TruncatedTextWithTooltip
+          text={macStatus ?? status.state.text}
+          className="block truncate"
+        />
+      </p>
+      {status.next === null ? null : (
+        <p
+          className={cn(
+            "flex min-w-0 text-ui-xs text-muted-foreground before:mr-1.5 before:content-['·'] @min-[36rem]/sandboxes:before:content-none",
+            toneClass(status.next),
+            macStatus && "basis-full before:content-none",
+          )}
+          data-testid="sandboxes-row-next"
+        >
+          <TruncatedTextWithTooltip
+            text={status.next.text}
+            className="min-w-0 truncate"
+          />
+        </p>
+      )}
+      {mac?.actions}
+    </div>
   );
 }
