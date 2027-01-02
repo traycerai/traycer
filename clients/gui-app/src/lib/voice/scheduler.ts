@@ -95,9 +95,9 @@ export interface SpeechItem {
    * Set where hearing a part of the item is not hearing it: the words its text
    * closes with. It then counts as said only once the voice has said the text
    * whole, across the texts it goes as ({@link aroundWhole}), and has sounded
-   * for as long as that takes, which only a trusted detector can tell. One the
-   * voice is done with short of that goes again from its start, up to
-   * {@link MAX_DELIVERY_ATTEMPTS}, whoever spoke over it.
+   * for as long as that takes and on past its last word, which only a trusted
+   * detector can tell. One the voice is done with short of that goes again from
+   * its start, up to {@link MAX_DELIVERY_ATTEMPTS}, whoever spoke over it.
    */
   readonly closing: string | null;
   /**
@@ -258,6 +258,22 @@ export function estimateSpeechMs(text: string): number {
  * question took 23 to 37, though the transcript could still hold it.
  */
 const WHOLE_SOUND_MS_PER_LETTER = 53;
+/**
+ * The same of a text of at most {@link SHORT_TEXT_LETTERS}. At 53 the probe's
+ * 110 whole readings of such texts counted 87 times at the first try.
+ */
+const SHORT_WHOLE_SOUND_MS_PER_LETTER = 40;
+const SHORT_TEXT_LETTERS = 50;
+/**
+ * How long the sound of what must be heard whole goes on after its last word is
+ * transcribed: words are transcribed before they sound, so where the sound ends
+ * with the transcript, the last words never sounded. With this and the sound a
+ * letter takes, 109 of the probe's 110 short whole readings and 170 of its 186
+ * long ones counted at the first try, and 2 of 187 long ones whose sound was
+ * cut before their closing question. It was chosen on those same recordings,
+ * all from one computer and one connection.
+ */
+const SOUND_AFTER_LAST_WORD_MS = 400;
 /**
  * The sound such a letter takes of what else the voice says, which is no sound
  * of the text: 93 in 100 of the probe's readings took less.
@@ -640,12 +656,14 @@ export function createSpeechScheduler(
 
   /**
    * Whether the voice has said the item whole, up to the end of the text in
-   * flight, and sounded for as long as that text takes. What else it said since
-   * the append, or had not sounded by then, takes its share of the sound first.
+   * flight, and sounded for as long as that text takes and on past its last
+   * word. What else it said since the append, or had not sounded by then, takes
+   * its share of the sound first.
    */
   const isHeardWhole = (current: InFlight): boolean => {
-    const { queued, text, transcript, soundMs, owedMs, unwatched } = current;
-    if (!levelDetection || unwatched) return false;
+    const { queued, text, transcript, arrivals, soundMs, owedMs } = current;
+    const sound = soundOf(current);
+    if (sound === null) return false;
     const soFar = [...queued.done, text].map((part) => part.text).join(" ");
     const said = `${queued.transcript} ${transcript}`;
     const around = aroundWhole(said, soFar, queued.mayPrecede);
@@ -656,9 +674,19 @@ export function createSpeechScheduler(
     const ofText = spokenLength(isFirst ? own : transcript, text.text);
     if (!others.isKnown || !ofText.isKnown) return false;
     const letters = ofText.letters - (isFirst ? 0 : others.letters);
+    const msPerLetter =
+      letters <= SHORT_TEXT_LETTERS
+        ? SHORT_WHOLE_SOUND_MS_PER_LETTER
+        : WHOLE_SOUND_MS_PER_LETTER;
+    const ownMs = soundMs - owedMs - others.letters * OTHER_SOUND_MS_PER_LETTER;
+    if (ownMs < letters * msPerLetter) return false;
+    // By its last letter, as the mark that closes it may be transcribed later.
+    const lastLetterAt = lettersAt(transcript).at(-1 - lettersAt(after).length);
+    if (lastLetterAt === undefined) return false;
+    const lastWord = arrivals.find(({ length }) => length > lastLetterAt);
     return (
-      soundMs - owedMs - others.letters * OTHER_SOUND_MS_PER_LETTER >=
-      letters * WHOLE_SOUND_MS_PER_LETTER
+      lastWord !== undefined &&
+      sound.endedAt - lastWord.at >= SOUND_AFTER_LAST_WORD_MS
     );
   };
 
@@ -1189,6 +1217,11 @@ function wordsSounded(
   const reading = createTextReading(text.text);
   reading.hear(said);
   return reading.wordsRead();
+}
+
+/** Where each letter and digit of a text stands in it. */
+function lettersAt(text: string): ReadonlyArray<number> {
+  return Array.from(text.matchAll(/[\p{L}\p{N}]/gu), ({ index }) => index);
 }
 
 /** The least the detector reports of a text said whole; it misses the quiet edges. */

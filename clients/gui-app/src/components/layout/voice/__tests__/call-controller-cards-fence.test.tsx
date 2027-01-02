@@ -36,6 +36,11 @@ import { estimateSpeechMs } from "@/lib/voice/scheduler";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VOICE_ANSWER_LIMITS } from "@traycer-clients/shared/host-client/voice-sessions";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
 
 beforeEach(setUpCall);
 afterEach(tearDownCall);
@@ -138,8 +143,8 @@ describe("words are after a hearing only by the time on them", () => {
 });
 
 /**
- * The voice's last line is said, its words arriving as its sound ends, each
- * stamped as it arrives. Returns the stamp on the last of them.
+ * The voice's last line is said, its closing arriving just long enough before
+ * the sound ends and stamped with that end. Returns the stamp.
  */
 async function saidWithWordsAtTheEnd(closing: string): Promise<number> {
   const line = appendedTexts().at(-1) ?? "";
@@ -147,15 +152,24 @@ async function saidWithWordsAtTheEnd(closing: string): Promise<number> {
   await advance(estimateSpeechMs(line));
   voiceSays(line.slice(0, -closing.length));
   await advance(300);
-  voiceSays(closing);
-  const stamped = sessionNow();
-  await advance(SPEAKING_HANGOVER_MS);
+  const stamped = sessionNow() + 400;
+  voiceSaysAt(closing, stamped);
+  await advance(400 + SPEAKING_HANGOVER_MS);
   remoteSpeaking(false);
   await advance(3_000);
   return stamped;
 }
 
 describe("the latest stamp on a reading's words holds the fence", () => {
+  // "Which ones?" is taken to last 405 ms, more than the 400 ms of sound after
+  // its words arrive, so the stamp on them is the later. "Which one?" is 360.
+  const ASKS_FOR_SEVERAL = inputRequest(
+    "r1",
+    questionInput(null, [
+      choiceField("field", { type: "multiChoice", pick: null }),
+    ]),
+    {},
+  );
   const PERMISSION = {
     card: "a permission read back",
     reading: awaitingReadBack,
@@ -166,10 +180,10 @@ describe("the latest stamp on a reading's words holds the fence", () => {
   const QUESTION = {
     card: "a question",
     reading: async () => {
-      await raise([question("r1")]);
+      await raise([ASKS_FOR_SEVERAL]);
       await soon();
     },
-    closing: "Which one?",
+    closing: "Which ones?",
     words: "number one",
     outcome: picked(["1"], null, true),
   };
@@ -200,16 +214,17 @@ describe("the latest stamp on a reading's words holds the fence", () => {
   );
 
   it("does not hold back the answer to the next reading, stamped far ahead", async () => {
-    await raise([question("r1")]);
+    await raise([ASKS_FOR_SEVERAL]);
     await soon();
+    const reading = appendedTexts().at(-1) ?? "";
     remoteSpeaking(true);
-    voiceSaysAt(questionReading("r1"), sessionNow() + 600_000);
-    await advance(estimateSpeechMs(questionReading("r1")));
+    voiceSaysAt(reading, sessionNow() + 600_000);
+    await advance(estimateSpeechMs(reading));
     remoteSpeaking(false);
     await quiet();
     await say("say that again");
     await soon();
-    const stamped = await saidWithWordsAtTheEnd("Which one?");
+    const stamped = await saidWithWordsAtTheEnd("Which ones?");
 
     routes(picked(["1"], null, true));
     speakAt("number one", stamped + 2_000);

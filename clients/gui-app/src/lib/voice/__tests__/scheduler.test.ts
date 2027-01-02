@@ -121,6 +121,12 @@ function voiceReads(words: string): void {
   if (pieces.length > 0) clock.advance(2_100);
 }
 
+function replaceEngine(): void {
+  scheduler.handoff();
+  scheduler.setLevelDetection(true);
+  scheduler.setReady(true);
+}
+
 function item(
   id: string,
   overrides: Partial<SpeechItem> & { priority?: SpeechPriority },
@@ -141,7 +147,8 @@ function item(
 
 /** The least sound `text` counts as said whole with. */
 function wholeSoundMs(text: string): number {
-  return (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) * 53;
+  const letters = text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+  return letters * (letters <= 50 ? 40 : 53);
 }
 
 describe("when an item is appended", () => {
@@ -1142,12 +1149,6 @@ describe("recorded readings", () => {
 describe("a handoff during a reading", () => {
   const first = `${"alpha ".repeat(200).trim()}.`;
   const second = `${"bravo ".repeat(200).trim()}.`;
-
-  function replaceEngine(): void {
-    scheduler.handoff();
-    scheduler.setLevelDetection(true);
-    scheduler.setReady(true);
-  }
 
   function longThenShort(onDelivered: () => void): void {
     scheduler.enqueue(item("a", { text: `${first} ${second}`, onDelivered }));
@@ -2527,7 +2528,7 @@ describe("an item with a closing", () => {
     clock.advance(CONFIRM_WINDOW_MS * 3);
     expect(appended).toHaveLength(1);
     scheduler.noteOutputTranscript(" Allow or deny?");
-    clock.advance(OUTPUT_HANGOVER_MS);
+    clock.advance(1_000);
     scheduler.noteOutputLevel(false);
 
     expect(onDelivered).toHaveBeenCalledTimes(1);
@@ -2552,17 +2553,21 @@ describe("an item with a closing", () => {
 });
 
 describe("an item with an ending, and its sound", () => {
-  // 23 letters as it is said, "forty-two" and all, at 53 ms each.
+  // 23 letters as it is said, "forty-two" and all, at 40 ms each.
   const TEXT = "File 42. Allow or deny?";
-  const ENOUGH_MS = 23 * 53;
+  const ENOUGH_MS = 23 * 40;
+  // 59 letters, more than the 50 up to which a letter takes 40 ms and not 53.
+  const LONG_TEXT =
+    "File 42 of the release notes is ready to publish now. Allow or deny?";
+  const LONG_ENOUGH_MS = 59 * 53;
   /** How long after its sound ends a detector says so. */
   const HANGOVER_MS = 500;
 
-  function reading(): Mock {
+  function give(text: string): Mock {
     const onDelivered = vi.fn();
     scheduler.enqueue(
       item("a", {
-        text: TEXT,
+        text,
         confirmWords: ["file"],
         closing: "Allow or deny?",
         onDelivered,
@@ -2571,9 +2576,21 @@ describe("an item with an ending, and its sound", () => {
     return onDelivered;
   }
 
+  function reading(): Mock {
+    return give(TEXT);
+  }
+
   /** One stretch of `ms` of sound, as the detector reports it. */
   function sounds(ms: number): void {
     scheduler.noteOutputLevel(true);
+    clock.advance(ms + HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+  }
+
+  /** One stretch of `ms` of sound, the words transcribed as it begins. */
+  function readsOut(words: string, ms: number): void {
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript(words);
     clock.advance(ms + HANGOVER_MS);
     scheduler.noteOutputLevel(false);
   }
@@ -2587,9 +2604,8 @@ describe("an item with an ending, and its sound", () => {
   it("gives it again three seconds after it sounded too short to have been said", () => {
     const onDelivered = reading();
 
-    sounds(300);
-    transcribed();
-    clock.advance(READING_PAUSE_MS - OUTPUT_HANGOVER_MS - 1);
+    readsOut(TEXT, 600);
+    clock.advance(READING_PAUSE_MS - 1);
     expect(appended).toHaveLength(1);
     clock.advance(1);
 
@@ -2649,8 +2665,10 @@ describe("an item with an ending, and its sound", () => {
     ({ stretches, delivered }) => {
       const onDelivered = reading();
 
-      for (const stretch of stretches) sounds(stretch);
-      transcribed();
+      const [first, ...rest] = stretches;
+      readsOut(TEXT, first);
+      for (const stretch of rest) sounds(stretch);
+      clock.advance(OUTPUT_HANGOVER_MS);
 
       expect(onDelivered).toHaveBeenCalledTimes(delivered);
     },
@@ -2731,8 +2749,7 @@ describe("an item with an ending, and its sound", () => {
       clock.advance(OUTPUT_HANGOVER_MS);
       expect(appended).toHaveLength(1);
 
-      sounds(sounded);
-      transcribed();
+      readsOut(TEXT, sounded);
 
       expect(onDelivered).toHaveBeenCalledTimes(delivered);
     },
@@ -2771,8 +2788,7 @@ describe("an item with an ending, and its sound", () => {
     const onDelivered = reading();
     expect(appended).toHaveLength(1);
 
-    sounds(ENOUGH_MS);
-    transcribed();
+    readsOut(TEXT, ENOUGH_MS);
 
     expect(onDelivered).toHaveBeenCalledTimes(1);
   });
@@ -2812,8 +2828,7 @@ describe("an item with an ending, and its sound", () => {
     const onDelivered = reading();
 
     scheduler.setLevelDetection(true);
-    sounds(ENOUGH_MS);
-    transcribed();
+    readsOut(TEXT, ENOUGH_MS);
 
     expect(onDelivered).toHaveBeenCalledTimes(1);
     expect(appended).toHaveLength(1);
@@ -2828,8 +2843,7 @@ describe("an item with an ending, and its sound", () => {
     scheduler.setLevelDetection(true);
     expect(onDelivered).not.toHaveBeenCalled();
     expect(appended).toHaveLength(2);
-    sounds(ENOUGH_MS);
-    transcribed();
+    readsOut(TEXT, ENOUGH_MS);
 
     expect(onDelivered).toHaveBeenCalledTimes(1);
   });
@@ -2856,8 +2870,7 @@ describe("an item with an ending, and its sound", () => {
         scheduler.noteOutputLevel(false);
         const onDelivered = reading();
         clock.advance(gap - HANGOVER_MS);
-        sounds(sounded);
-        transcribed();
+        readsOut(TEXT, sounded);
         expect(onDelivered).toHaveBeenCalledTimes(delivered);
       }
     },
@@ -2877,14 +2890,13 @@ describe("an item with an ending, and its sound", () => {
       sounds(100);
       const onDelivered = reading();
       clock.advance(1_000);
-      sounds(sounded);
-      transcribed();
+      readsOut(TEXT, sounded);
       expect(onDelivered).toHaveBeenCalledTimes(delivered);
     }
   });
 
   /** Between the 45 ms a letter a reply takes and the 53 a card does. */
-  const PART_MS = 23 * 49;
+  const PART_MS = 59 * 49;
 
   it.each([
     { how: "left alone", during: () => {} },
@@ -2892,15 +2904,15 @@ describe("an item with an ending, and its sound", () => {
   ])(
     "waits for the rest of a sound too short for a card, $how",
     ({ during }) => {
-      const onDelivered = reading();
+      const onDelivered = give(LONG_TEXT);
       scheduler.noteOutputLevel(true);
+      scheduler.noteOutputTranscript(LONG_TEXT);
       during();
       clock.advance(PART_MS + HANGOVER_MS);
       scheduler.noteOutputLevel(false);
-      transcribed();
-      clock.advance(INPUT_ACTIVE_WINDOW_MS);
+      clock.advance(OUTPUT_HANGOVER_MS + INPUT_ACTIVE_WINDOW_MS);
 
-      sounds(ENOUGH_MS - PART_MS);
+      sounds(LONG_ENOUGH_MS - PART_MS);
       clock.advance(CONFIRM_WINDOW_MS);
 
       expect(onDelivered).toHaveBeenCalledTimes(1);
@@ -2909,16 +2921,14 @@ describe("an item with an ending, and its sound", () => {
   );
 
   it("gives it again when the connection is lost after a sound too short for a card", () => {
-    const onDelivered = reading();
-    scheduler.noteOutputTranscript(TEXT);
-    clock.advance(500);
-    sounds(PART_MS);
+    const onDelivered = give(LONG_TEXT);
+    readsOut(LONG_TEXT, PART_MS);
 
     scheduler.handoff();
     scheduler.setLevelDetection(true);
     scheduler.setReady(true);
 
-    expect(appended.map(({ text }) => text)).toEqual([TEXT, TEXT]);
+    expect(appended.map(({ text }) => text)).toEqual([LONG_TEXT, LONG_TEXT]);
     expect(onDelivered).not.toHaveBeenCalled();
   });
 
@@ -2928,10 +2938,310 @@ describe("an item with an ending, and its sound", () => {
 
     scheduler.setLevelDetection(false);
     scheduler.setLevelDetection(true);
-    sounds(300);
-    transcribed();
+    readsOut(TEXT, 600);
 
     expect(onDelivered).not.toHaveBeenCalled();
+  });
+});
+
+describe("an item with a closing, and where its sound ends", () => {
+  const SHORT = "Staging. Is that right?";
+  // 50 and 51 letters.
+  const FIFTY =
+    "The report about the staging server is waiting. Allow or deny?";
+  const FIFTY_ONE =
+    "The report about the staging servers is waiting. Allow or deny?";
+
+  function card(text: string, closing: string): Mock {
+    const onDelivered = vi.fn();
+    scheduler.enqueue(item("a", { text, closing, onDelivered }));
+    return onDelivered;
+  }
+
+  /**
+   * The voice sounds from `begins` to `ends` and says each piece at its time,
+   * all in ms from the same start. The detector reports the end late.
+   */
+  function plays(
+    pieces: ReadonlyArray<readonly [at: number, words: string]>,
+    begins: number,
+    ends: number,
+  ): void {
+    const events = [
+      { at: begins, happen: () => scheduler.noteOutputLevel(true) },
+      ...pieces.map(([at, words]) => ({
+        at,
+        happen: () => scheduler.noteOutputTranscript(words),
+      })),
+      {
+        at: ends + SPEAKING_HANGOVER_MS,
+        happen: () => scheduler.noteOutputLevel(false),
+      },
+    ].sort((a, b) => a.at - b.at);
+    let passed = 0;
+    for (const { at, happen } of events) {
+      clock.advance(at - passed);
+      passed = at;
+      happen();
+    }
+    clock.advance(OUTPUT_HANGOVER_MS);
+  }
+
+  it.each<{
+    text: string;
+    closing: string;
+    soundMs: number;
+    pieces: ReadonlyArray<readonly [number, string]>;
+  }>([
+    {
+      text: SHORT,
+      closing: "Is that right?",
+      soundMs: 900,
+      pieces: [
+        [0, "Staging"],
+        [200, "."],
+        [420, " Is that"],
+        [620, " right?"],
+      ],
+    },
+    {
+      text: "What should the release be called? What's your answer?",
+      closing: "What's your answer?",
+      soundMs: 2_000,
+      pieces: [
+        [0, "What should the release"],
+        [500, " be called?"],
+        [1_000, " What's your answer?"],
+      ],
+    },
+    {
+      text: "Permission needed: Edit the meeting notes. Allow or deny?",
+      closing: "Allow or deny?",
+      soundMs: 2_200,
+      pieces: [
+        [0, "Permission needed:"],
+        [500, " Edit the meeting notes."],
+        [1_100, " Allow or deny?"],
+      ],
+    },
+  ])(
+    "counts $text at its first reading, from $soundMs ms of sound",
+    ({ text, closing, soundMs, pieces }) => {
+      const onDelivered = card(text, closing);
+
+      plays(pieces, 430, 430 + soundMs);
+
+      expect(onDelivered).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { text: FIFTY, soundMs: 50 * 40 - 1, delivered: 0 },
+    { text: FIFTY, soundMs: 50 * 40, delivered: 1 },
+    { text: FIFTY_ONE, soundMs: 51 * 53 - 1, delivered: 0 },
+    { text: FIFTY_ONE, soundMs: 51 * 53, delivered: 1 },
+  ])(
+    "takes $soundMs ms of sound for $text as heard: $delivered",
+    ({ text, soundMs, delivered }) => {
+      const onDelivered = card(text, "Allow or deny?");
+
+      plays([[0, text]], 0, soundMs);
+
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  it.each([
+    { after: 400, delivered: 1 },
+    { after: 399, delivered: 0 },
+  ])(
+    "takes a sound that ends $after ms after the last word as heard: $delivered",
+    ({ after, delivered }) => {
+      const onDelivered = card(SHORT, "Is that right?");
+
+      plays([[1_500, SHORT]], 0, 1_500 + after);
+
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  it.each([
+    { text: SHORT, closing: "Is that right?" },
+    { text: FIFTY_ONE, closing: "Allow or deny?" },
+  ])(
+    "goes again when the sound of $text ends before its closing words could sound",
+    ({ text, closing }) => {
+      const onDelivered = card(text, closing);
+
+      plays(
+        [
+          [0, text.slice(0, -closing.length)],
+          [4_800, closing],
+        ],
+        0,
+        5_000,
+      );
+      clock.advance(READING_PAUSE_MS);
+
+      expect(appended.map((entry) => entry.text)).toEqual([text, text]);
+      expect(onDelivered).not.toHaveBeenCalled();
+    },
+  );
+
+  // The sound ends at 2000 ms.
+  it.each<{
+    then: string;
+    pieces: ReadonlyArray<readonly [number, string]>;
+    delivered: number;
+  }>([
+    {
+      then: "an Okay. after a last word long enough before the end",
+      pieces: [
+        [1_600, " Is that right?"],
+        [1_900, " Okay."],
+      ],
+      delivered: 1,
+    },
+    {
+      then: "a question mark of its own after such a word",
+      pieces: [
+        [1_600, " Is that right"],
+        [1_900, "?"],
+      ],
+      delivered: 1,
+    },
+    {
+      then: "an Okay. before the end, after a last word too near it",
+      pieces: [
+        [1_800, " Is that right?"],
+        [1_900, " Okay."],
+      ],
+      delivered: 0,
+    },
+    {
+      then: "an Okay. past the end, after a last word too near it",
+      pieces: [
+        [1_800, " Is that right?"],
+        [2_100, " Okay."],
+      ],
+      delivered: 0,
+    },
+  ])(
+    "judges by the last word of the text, with $then: $delivered",
+    ({ pieces, delivered }) => {
+      const onDelivered = card(SHORT, "Is that right?");
+
+      plays([[0, "Staging."], ...pieces], 0, 2_000);
+
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  it.each([
+    { after: 400, delivered: 1 },
+    { after: 399, delivered: 0 },
+  ])(
+    "times a last word written as a number, $after ms before the end: $delivered",
+    ({ after, delivered }) => {
+      const onDelivered = card(
+        "The limit is now ten. Is it ten?",
+        "Is it ten?",
+      );
+
+      plays(
+        [
+          [0, "The limit is now 10."],
+          [1_000, " Is it"],
+          [1_200, " 10?"],
+        ],
+        0,
+        1_200 + after,
+      );
+
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  it.each([
+    { after: 400, delivered: 1 },
+    { after: 200, delivered: 0 },
+  ])(
+    "judges by its own last word, $after ms before the end, with late words of the reply before it: $delivered",
+    ({ after, delivered }) => {
+      const reply = "The build has finished.";
+      scheduler.enqueue(
+        item("before", { text: reply, confirmWords: ["build"] }),
+      );
+      plays([[0, "The build"]], 0, 1_000);
+      clock.advance(READING_PAUSE_MS);
+      const onDelivered = card(SHORT, "Is that right?");
+      expect(appended.map(({ text }) => text)).toEqual([reply, SHORT]);
+
+      plays(
+        [
+          [0, " has finished."],
+          [300, " Staging."],
+          [2_000, " Is that right?"],
+        ],
+        100,
+        2_000 + after,
+      );
+
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  it("is not heard when the sound ends too soon after its last word, its amounts transcribed with commas", () => {
+    const amounts = "Pay 1,200,000, 1,300,000 and 1,400,000.";
+    const onDelivered = card(`${amounts} Allow or deny?`, "Allow or deny?");
+
+    plays(
+      [
+        [0, amounts],
+        [1_000, " Allow or"],
+        [19_800, " deny?"],
+      ],
+      0,
+      20_000,
+    );
+
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it("goes again when the connection is lost while its sound goes on, too soon after its last word", () => {
+    const onDelivered = card(SHORT, "Is that right?");
+    // A first stretch long enough for all its letters, before the last words.
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript("Staging.");
+    clock.advance(1_000 + SPEAKING_HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript(" Is that right?");
+    clock.advance(300);
+
+    replaceEngine();
+
+    expect(appended.map(({ text }) => text)).toEqual([SHORT, SHORT]);
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it("is heard once when the connection is lost after its sound ended long enough after its last word", () => {
+    const onDelivered = card(SHORT, "Is that right?");
+    scheduler.noteOutputLevel(true);
+    clock.advance(600);
+    scheduler.noteOutputTranscript(SHORT);
+    clock.advance(600);
+    // A mark keeps the transcript from being quiet when the detector is.
+    scheduler.noteOutputTranscript("?");
+    clock.advance(300);
+    scheduler.noteOutputLevel(false);
+    expect(onDelivered).not.toHaveBeenCalled();
+
+    replaceEngine();
+    clock.advance(CONFIRM_WINDOW_MS);
+
+    expect(appended.map(({ text }) => text)).toEqual([SHORT]);
+    expect(onDelivered).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -3363,12 +3673,6 @@ describe("an item with a closing, piece by piece", () => {
     clock.advance(READING_PAUSE_MS);
   }
 
-  function replaceEngine(): void {
-    scheduler.handoff();
-    scheduler.setLevelDetection(true);
-    scheduler.setReady(true);
-  }
-
   const texts = (): ReadonlyArray<string> => appended.map(({ text }) => text);
 
   it("is heard only after its last piece, and once", () => {
@@ -3404,6 +3708,40 @@ describe("an item with a closing, piece by piece", () => {
 
     expect(texts()).toEqual([FIRST, FIRST]);
   });
+
+  it.each([
+    {
+      piece: "first",
+      before: () => {},
+      text: FIRST,
+      last: " alpha.",
+      given: [FIRST, FIRST],
+    },
+    {
+      piece: "second",
+      before: () => read(FIRST),
+      text: SECOND,
+      last: ` ${CLOSING}`,
+      given: [FIRST, SECOND, FIRST],
+    },
+  ])(
+    "goes again from its first piece when the sound of its $piece piece ends 200 ms after its last word",
+    ({ before, text, last, given }) => {
+      const { onDelivered } = longReading();
+      before();
+
+      scheduler.noteOutputLevel(true);
+      scheduler.noteOutputTranscript(text.slice(0, -last.length));
+      clock.advance(wholeSoundMs(text));
+      scheduler.noteOutputTranscript(last);
+      clock.advance(200 + 500);
+      scheduler.noteOutputLevel(false);
+      clock.advance(READING_PAUSE_MS);
+
+      expect(texts()).toEqual(given);
+      expect(onDelivered).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     {
@@ -3559,9 +3897,12 @@ describe("an item with a closing, piece by piece", () => {
     const { onDelivered } = longReading();
     read(FIRST);
     scheduler.noteOutputLevel(true);
-    clock.advance(wholeSoundMs(SECOND));
+    clock.advance(wholeSoundMs(SECOND) - 400);
     scheduler.noteOutputTranscript(SECOND);
-    clock.advance(500);
+    clock.advance(600);
+    // A mark keeps the transcript from being quiet when the detector is.
+    scheduler.noteOutputTranscript("?");
+    clock.advance(300);
     scheduler.noteOutputLevel(false);
     expect(onDelivered).not.toHaveBeenCalled();
 
@@ -3676,12 +4017,6 @@ describe("lastAppended", () => {
 });
 
 describe("a text with marks that add nothing to its words", () => {
-  function replaceEngine(): void {
-    scheduler.handoff();
-    scheduler.setLevelDetection(true);
-    scheduler.setReady(true);
-  }
-
   const texts = (): ReadonlyArray<string> => appended.map(({ text }) => text);
 
   it("is not said again after a lost connection once its words were read", () => {
