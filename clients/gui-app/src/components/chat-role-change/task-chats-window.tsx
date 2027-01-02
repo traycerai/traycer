@@ -12,6 +12,7 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   archivedChats,
   beforeNowPairs,
+  withoutArchivedWorkerCounts,
   chatsOfGroups,
   nowCounts,
   type BeforeNowChat,
@@ -30,6 +31,8 @@ import {
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import { useSearch } from "@/components/migration-lesson/use-search";
+import { useChatTitleSearchSupport } from "@/hooks/chats/use-chat-title-search";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
@@ -131,13 +134,15 @@ function Content(props: {
 }): ReactNode {
   const { epicId, onClose } = props;
   const { rows, areWhole } = useLessonRows();
+  const searchesTitles = useChatTitleSearchSupport(useMaybeOpenEpicHandle());
   const order = useTaskBotOrder(epicId);
   const chats = useStableItems(
     useMemo(() => lessonChats(rows, 0), [rows]),
     isSameChat,
   );
   const { pairs, groups, archived } = useMemo(() => {
-    const all = beforeNowPairs(chats);
+    const full = beforeNowPairs(chats);
+    const all = searchesTitles ? withoutArchivedWorkerCounts(full) : full;
     const inOrder = ownBotsInOrder(
       all.flatMap((pair) => pair.now),
       ({ top }) => top.id,
@@ -151,9 +156,9 @@ function Content(props: {
         movedUnder: null,
       })),
       groups: inOrder,
-      archived: archivedChats(chats, all).now,
+      archived: searchesTitles ? 0 : archivedChats(chats, all).now,
     };
-  }, [chats, order]);
+  }, [chats, order, searchesTitles]);
   const hostIds = useMemo(
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
@@ -182,6 +187,8 @@ function Content(props: {
   });
   const { text, onTextChange, found } = useSearch({
     pairs,
+    chats,
+    showBefore: false,
     view,
     onViewChange: setView,
   });

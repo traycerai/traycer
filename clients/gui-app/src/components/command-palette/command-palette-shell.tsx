@@ -1,3 +1,8 @@
+import { ArchivedPaletteResults } from "@/components/command-palette/archived-palette-results";
+import {
+  showsArchivedSearch,
+  type ArchivedPaletteSearch,
+} from "@/components/command-palette/use-archived-palette-search";
 /**
  * Modal command palette (⌘K). Presentational shell - dialog, input, grouped
  * list, sub-page stack, dispatch wiring. Items + context come in as props so
@@ -250,6 +255,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
 // ---------------------------------------------------------------------------
 
 export interface RootViewProps extends PaletteRootListProps {
+  readonly archivedSearch?: ArchivedPaletteSearch;
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly loading: boolean;
 }
@@ -258,6 +264,7 @@ export function RootView(props: RootViewProps) {
   const {
     items,
     loading,
+    archivedSearch,
     effectiveQuery,
     effectiveScope,
     pinnedIds,
@@ -334,7 +341,8 @@ export function RootView(props: RootViewProps) {
 
   return (
     <>
-      {loading && items.length === 0 ? null : (
+      {(loading && items.length === 0) ||
+      showsArchivedSearch(archivedSearch) ? null : (
         <CommandEmpty>No commands match.</CommandEmpty>
       )}
       {orderedBuckets.map((bucket, index) => (
@@ -347,6 +355,9 @@ export function RootView(props: RootViewProps) {
           withLeadingSeparator={index > 0}
         />
       ))}
+      {archivedSearch === undefined ? null : (
+        <ArchivedPaletteResults search={archivedSearch} onSelect={onSelect} />
+      )}
     </>
   );
 }

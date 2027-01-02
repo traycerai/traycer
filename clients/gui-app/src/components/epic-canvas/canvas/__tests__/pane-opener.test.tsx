@@ -19,11 +19,11 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { Command, CommandInput, CommandList } from "@/components/ui/command";
 import { SubpageView } from "@/components/command-palette/palette-cmdk";
 import type {

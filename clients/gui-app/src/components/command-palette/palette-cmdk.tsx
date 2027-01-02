@@ -57,6 +57,15 @@ import {
   useOpenerFileTreeStore,
 } from "@/stores/file-tree/opener-file-tree-store";
 import { CommandEmpty, CommandGroup } from "@/components/ui/command";
+import { ArchivedPaletteResults } from "@/components/command-palette/archived-palette-results";
+import {
+  BOT_TITLE_ROLES,
+  OPENER_TITLE_ROLES,
+  showsArchivedSearch,
+  THREAD_TITLE_ROLES,
+  useArchivedPaletteSearch,
+  type ArchivedPaletteSearch,
+} from "@/components/command-palette/use-archived-palette-search";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import {
   buildCmdkValue,
@@ -477,17 +486,29 @@ function rankForOpener<T>(
 }
 
 function OpenerChatSubpageView(props: {
+  readonly ctx: CommandContext;
+  readonly page: "open:bots" | "open:threads";
   readonly heading: string;
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
 }) {
   const openerRows = useOpenerRows();
   const filtering = useFlatResults(openerRows);
+  const liveQuery = usePaletteLiveQuery();
+  const search = useArchivedPaletteSearch({
+    ctx: props.ctx,
+    text: openerFilterQuery(openerRows) ?? liveQuery,
+    roles: props.page === "open:bots" ? BOT_TITLE_ROLES : THREAD_TITLE_ROLES,
+  });
+  const matchingIds = new Set(search.hits.map(({ chatId }) => chatId));
   const statusItem = props.items.find(
     (item) => item.statusNotice !== undefined,
   );
   const selectable = props.items.filter(
-    (item) => item.statusNotice === undefined,
+    (item) =>
+      item.statusNotice === undefined &&
+      (item.openerChatRow === undefined ||
+        !matchingIds.has(item.openerChatRow.chatId)),
   );
   const activeItems = selectable.filter(
     (item) => item.openerChatRow?.archived !== true,
@@ -537,7 +558,7 @@ function OpenerChatSubpageView(props: {
     );
   };
 
-  if (filtering) {
+  if (filtering || showsArchivedSearch(search)) {
     const results = rankForOpener(
       openerRows,
       [...activeItems, ...archivedItems],
@@ -550,7 +571,11 @@ function OpenerChatSubpageView(props: {
             {results.map((item) => renderRow(item, true))}
           </CommandGroup>
         ) : null}
-        <FilteredEmptyState statusItem={statusItem} />
+        {showsArchivedSearch(search) ? (
+          <ArchivedPaletteResults search={search} onSelect={props.onSelect} />
+        ) : (
+          <FilteredEmptyState statusItem={statusItem} />
+        )}
       </>
     );
   }
@@ -1063,6 +1088,8 @@ export function SubpageView(props: SubpageViewProps) {
   if (subpage.id === "open:bots" || subpage.id === "open:threads") {
     return (
       <OpenerChatSubpageView
+        ctx={ctx}
+        page={subpage.id}
         heading={subpage.title}
         items={items}
         onSelect={onSelect}
@@ -1584,14 +1611,21 @@ function OpenerRootSearchResults(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly store: OpenerDeepRowStore;
   readonly onSelect: (item: CommandItemShape) => void;
+  readonly archivedSearch: ArchivedPaletteSearch;
 }) {
-  const { items, store, onSelect } = props;
+  const { items, store, onSelect, archivedSearch } = props;
   const deepRows = useSyncExternalStore(store.subscribe, store.snapshot);
   const query = openerFilterQuery(useOpenerRows()) ?? "";
+  const matchingIds = new Set(archivedSearch.hits.map(({ chatId }) => chatId));
   const results = rankRows<OpenerSearchResult>(
     [
       ...items.map((item) => ({ kind: "root" as const, item })),
-      ...deepRows.map((row) => ({ kind: "deep" as const, row })),
+      ...deepRows.flatMap((row) =>
+        row.item.openerChatRow !== undefined &&
+        matchingIds.has(row.item.openerChatRow.chatId)
+          ? []
+          : [{ kind: "deep" as const, row }],
+      ),
     ],
     query,
     (result) =>
@@ -1599,7 +1633,9 @@ function OpenerRootSearchResults(props: {
   );
   return (
     <>
-      <CommandEmpty>No matches</CommandEmpty>
+      {showsArchivedSearch(archivedSearch) ? null : (
+        <CommandEmpty>No matches</CommandEmpty>
+      )}
       {results.length > 0 ? (
         <CommandGroup data-opener-results-group="true">
           {results.map((result) =>
@@ -1621,6 +1657,7 @@ function OpenerRootSearchResults(props: {
           )}
         </CommandGroup>
       ) : null}
+      <ArchivedPaletteResults search={archivedSearch} onSelect={onSelect} />
     </>
   );
 }
@@ -1634,6 +1671,11 @@ function OpenerRootSearchResults(props: {
 export function OpenerRootSearchView(props: OpenerRootSearchViewProps) {
   const { items, ctx, onSelect } = props;
   const [store] = useState(createOpenerDeepRowStore);
+  const archivedSearch = useArchivedPaletteSearch({
+    ctx,
+    text: openerFilterQuery(useOpenerRows()) ?? "",
+    roles: OPENER_TITLE_ROLES,
+  });
   return (
     <>
       <OpenerDeepSources items={items} ctx={ctx} store={store} />
@@ -1641,6 +1683,7 @@ export function OpenerRootSearchView(props: OpenerRootSearchViewProps) {
         items={items}
         store={store}
         onSelect={onSelect}
+        archivedSearch={archivedSearch}
       />
     </>
   );

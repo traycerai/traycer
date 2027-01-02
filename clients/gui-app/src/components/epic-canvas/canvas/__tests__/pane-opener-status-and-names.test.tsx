@@ -3,7 +3,8 @@ import {
   beginChatLiveMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { readSyncItems } from "@/lib/commands/__tests__/source-test-utils";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import { resetOpenerFixture, searchInput } from "./pane-opener-test-fixture";

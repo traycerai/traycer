@@ -137,6 +137,9 @@ export function paletteFilter(
   search: string,
   keywords: string[] | undefined,
 ): number {
+  // Archived title rows arrive in server rank order. A shared score keeps it
+  // when cmdk sorts the rows that are already mounted.
+  if (value.startsWith("open:chats:archived:")) return 1;
   // Strip the leading scope prefix (`>`, `#`, `@`, `?`) before handing the
   // query to cmdk's fuzzy scorer so the prefix char doesn't leak into the
   // item's haystack. Empty query already returns 1 from `defaultFilter`.

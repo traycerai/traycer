@@ -51,6 +51,7 @@ import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate
 import { useCloudChatHasCloudAuthorization } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
+import { useChatTitleSearchSupport } from "@/hooks/chats/use-chat-title-search";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useDrawnIndexAnswer } from "@/hooks/epic/use-drawn-index-answer";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -275,6 +276,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   // composer renders. While the menu is open, `useTeamBots` renders it again
   // when a chat is added or removed, which samples the task again.
   const handle = useMaybeOpenEpicHandle();
+  const excludeArchived = useChatTitleSearchSupport(handle);
   const task = useStore(pickerStore, (picker) =>
     picker.open &&
     picker.kind === "mention" &&
@@ -294,8 +296,16 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicTitle: taskMentionTitle(task.epic.title),
       currentChatId,
       cloudOnly: { bots: teamBots.bots, threads: teamBots.threads },
+      excludeArchived,
     });
-  }, [task, currentEpicId, currentChatId, teamBots.bots, teamBots.threads]);
+  }, [
+    task,
+    currentEpicId,
+    currentChatId,
+    teamBots.bots,
+    teamBots.threads,
+    excludeArchived,
+  ]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and

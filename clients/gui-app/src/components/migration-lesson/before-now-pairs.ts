@@ -22,6 +22,7 @@ export interface BeforeNowChat {
    * place. It is in no number of its own.
    */
   readonly isArchived: boolean;
+  readonly searchOnly?: boolean;
 }
 
 export interface BeforeNowRow {
@@ -104,6 +105,17 @@ export function beforeNowPairs(
     movedUnder: null,
   }));
   return [...pairs, ...others];
+}
+
+export function withoutArchivedWorkerCounts(
+  pairs: readonly BeforeNowPair[],
+): readonly BeforeNowPair[] {
+  return pairs.map((pair) => ({
+    ...pair,
+    now: pair.now.map((group) =>
+      group.archivedWorkers === 0 ? group : { ...group, archivedWorkers: 0 },
+    ),
+  }));
 }
 
 function byId(list: readonly BeforeNowChat[]): Chats {

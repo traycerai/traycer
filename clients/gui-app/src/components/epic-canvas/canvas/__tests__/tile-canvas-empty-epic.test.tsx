@@ -10,7 +10,8 @@ import {
   group,
   pane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";
