@@ -1,16 +1,16 @@
 import {
-  harness,
-  signInSource,
   TaskMoveDialogHost,
+  calls,
+  enabled,
+  harness,
+  mountAccept,
+  mountPicker,
+  observeTask,
+  outgoing,
+  pickerTarget,
   queryClient,
   request,
-  observeTask,
-  mountAccept,
-  calls,
-  mountPicker,
-  pickerTarget,
-  outgoing,
-  enabled,
+  signInSource,
 } from "./task-move-request-rig";
 import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -21,11 +21,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { MOVE_ID } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
-import userEvent from "@testing-library/user-event";
 
 describe("task move request acceptance", () => {
   function openRequestState(state: string) {

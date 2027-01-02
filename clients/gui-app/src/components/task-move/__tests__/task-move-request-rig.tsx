@@ -1,4 +1,3 @@
-import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -18,6 +17,7 @@ import {
   MINI,
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
@@ -53,7 +53,7 @@ const harness = vi.hoisted(() => ({
       ) => void
     >(),
 }));
-const signInSource = signalSource("user-me");
+export const signInSource = signalSource("user-me");
 const auth = {
   ...signInSource.auth,
   taskMove: harness.taskMove,
@@ -218,8 +218,8 @@ vi.mock("@/hooks/task-move/use-task-move-navigation", () => ({
   useTaskMoveNavigation: () => vi.fn(),
 }));
 export const { TaskMoveDialogHost } = await import("../task-move-dialog");
-let queryClient: QueryClient;
-function request(): TaskMove {
+export let queryClient: QueryClient;
+export function request(): TaskMove {
   return baseMove({
     from: { kind: "team", environmentId: "env-acme" },
     to: { kind: "personal", userId: "user-me" },
@@ -229,7 +229,7 @@ function request(): TaskMove {
     expiresAt: harness.expiresAt,
   });
 }
-function mountAccept() {
+export function mountAccept() {
   const tree = () => (
     <QueryClientProvider client={queryClient}>
       <TaskMoveDialogHost />
@@ -243,7 +243,7 @@ function mountAccept() {
   });
   return () => view.rerender(tree());
 }
-function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
+export function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
   return harness.taskMove.mock.calls
     .map(([call]) => call)
     .filter((call) => call.op === op);
@@ -342,7 +342,7 @@ afterEach(() => {
   useTaskMoveDialogStore.getState().reset();
 });
 
-function mountPicker() {
+export function mountPicker() {
   if (harness.current === undefined) harness.current = null;
   render(
     <QueryClientProvider client={queryClient}>
@@ -352,13 +352,13 @@ function mountPicker() {
   useTaskMoveDialogStore.getState().openRequest(pickerTarget);
 }
 
-const pickerTarget = {
+export const pickerTarget = {
   taskId: "task-1",
   taskTitle: "Checkout latency",
   environmentId: "env-acme",
   teamName: "Acme Platform",
 };
-function outgoing(): TaskMove {
+export function outgoing(): TaskMove {
   return {
     ...request(),
     requestedByUserId: "user-me",
@@ -367,7 +367,7 @@ function outgoing(): TaskMove {
   };
 }
 
-async function enabled(name: string) {
+export async function enabled(name: string) {
   await screen.findByRole("button", { name });
   await waitFor(() =>
     expect(screen.getByRole("button", { name })).toHaveProperty(
@@ -378,7 +378,7 @@ async function enabled(name: string) {
   return screen.getByRole("button", { name });
 }
 
-function observeTask(invitations: string) {
+export function observeTask(invitations: string) {
   return renderHook(
     (ids: string) =>
       useTaskMoveQuery("task-1", ids ? { invitations: ids } : "while-moving"),
@@ -393,16 +393,4 @@ function observeTask(invitations: string) {
   );
 }
 
-export {
-  observeTask,
-  harness,
-  signInSource,
-  queryClient,
-  request,
-  mountAccept,
-  calls,
-  mountPicker,
-  pickerTarget,
-  outgoing,
-  enabled,
-};
+export { harness };
