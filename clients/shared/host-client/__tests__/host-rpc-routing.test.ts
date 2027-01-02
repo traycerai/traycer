@@ -749,6 +749,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.index.resolvePaths",
       "epic.index.searchTitles",
       "epic.index.summarizeSubtrees",
+      "epic.listArchivedChatRecords",
       "epic.listChatRecords",
       "epic.listCloudChats",
       "epic.listCollaborators",
