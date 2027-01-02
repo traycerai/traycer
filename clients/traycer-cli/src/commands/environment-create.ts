@@ -293,7 +293,10 @@ async function create(
 
 export async function creationCommand(
   session: EnvironmentSession,
-  input: Create | Status,
+  input:
+    | Create
+    | Status
+    | Extract<EnvironmentCommand, { kind: "confirmScope" }>,
 ): Promise<CommandResult> {
   if (session.actingAs !== null) throw denied();
   if (input.kind === "create") {
@@ -301,6 +304,17 @@ export async function creationCommand(
     return create(session, input);
   }
   const saved = await readSaved(session, input.operationId);
+  if (
+    input.kind === "confirmScope" ||
+    z.object({ kind: z.literal("scope") }).safeParse(saved.continuation).success
+  ) {
+    const { resumeScope } = await import("./environment-settings");
+    return resumeScope(
+      session,
+      saved,
+      input.kind === "confirmScope" ? input.revision : null,
+    );
+  }
   if (saved.continuation !== undefined) {
     const { moveStatus } = await import("./environment-move");
     return moveStatus(session, saved);

@@ -2,6 +2,7 @@ import type { TaskAppearance } from "@traycer/protocol/host/epic/task-kind";
 import type {
   AccessType,
   ListTaskLight,
+  ListTasksResponse,
   WirePermissionRole,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -42,7 +43,7 @@ export function computerGroupName(
   );
 }
 
-const SHARED_HEADING = "Shared";
+export const SHARED_HEADING = "Shared";
 /** The key of the "Shared" section; no environment's id. */
 export const TASK_LIST_SHARED_KEY = "shared";
 /** The key of the "Factories" section under Group by Task / Factory. */
@@ -994,6 +995,15 @@ function groupInputFromPhase(
   };
 }
 
+// A directly shared Personal task can have only the revisioned home stamp.
+// A foreign id places the row in Shared even when the grant is owner.
+export function listedOwnerId(task: ListTasksResponse["tasks"][number]) {
+  return (
+    nonEmpty(task.ownerEnvironmentId) ??
+    nonEmpty(task.taskHome?.homeEnvironmentId)
+  );
+}
+
 /** The row as the app reads it; a colour the app has no tile for draws as none. */
 function rowFields(task: ListTaskLight): {
   readonly badgeColor: TaskListBadgeColor | null;
@@ -1004,7 +1014,7 @@ function rowFields(task: ListTaskLight): {
 } {
   return {
     badgeColor: taskBadgeColor(task.appearance),
-    ownerEnvironmentId: task.ownerEnvironmentId,
+    ownerEnvironmentId: listedOwnerId(task) ?? undefined,
     homeLocal: task.home === "local",
     // A listing does not say which computer; the task's own host does.
     localHostId: null,

@@ -1,4 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import {
+  scopePreviewSchema,
+  settingCommitRequestSchema,
+  settingPreviewRequestSchema,
+} from "@traycer/protocol/environment/settings-codecs";
+import { runCommandWithExit } from "../../runner/runner";
+import * as stdWrite from "../../runner/std-write";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as paths from "../../store/paths";
@@ -55,6 +63,29 @@ const auth: HostAuth = {
   token: "test-token",
   authnBaseUrl: AUTHN_BASE_URL,
   userId: PERSON_ID,
+};
+
+const teamHost = {
+  hostId: "host_12",
+  displayName: "Acme Linux",
+  platform: "linux",
+  kind: "personal",
+  publicKey: "host-key",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  status: {
+    connectivity: "connectable",
+    viewerReachability: "unknown",
+    clientCloud: "ok",
+    updateState: "current",
+    appVersion: "1.0.0",
+    lastSeenAt: "2026-01-01T00:00:00.000Z",
+  },
+  commandInterpreter: null,
+  sandboxState: null,
+  sandboxFrozen: null,
+  profile: null,
+  owner: { kind: "team", id: TEAM_ID, name: "Acme" },
+  updatePolicy: "manual",
 };
 
 function signedInUser(options: {
@@ -587,28 +618,6 @@ describe("traycer environment commands", () => {
         movingAcceptanceId: null,
       })),
     });
-    const teamHost = {
-      hostId: "host_12",
-      displayName: "Acme Linux",
-      platform: "linux",
-      kind: "personal",
-      publicKey: "host-key",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      status: {
-        connectivity: "connectable",
-        viewerReachability: "unknown",
-        clientCloud: "ok",
-        updateState: "current",
-        appVersion: "1.0.0",
-        lastSeenAt: "2026-01-01T00:00:00.000Z",
-      },
-      commandInterpreter: null,
-      sandboxState: null,
-      sandboxFrozen: null,
-      profile: null,
-      owner: { kind: "team", id: TEAM_ID, name: "Acme" },
-      updatePolicy: "manual",
-    };
     mocks.transport.mockImplementationOnce(({ url }) => {
       const includes = new URL(url).searchParams
         .getAll("include")
@@ -1754,6 +1763,21 @@ describe("environment spend and limit", () => {
     );
     expect(result.data).toMatchObject({ remaining: "0", overshoot: "1" });
   });
+  it("shows the revision needed to set the first limit", async () => {
+    const uncapped = { ...totals, limit: null };
+    respondWith(uncapped);
+    const result = await buildEnvironmentCommand({
+      kind: "spend",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toContain("500 credits used · no limit · revision 12");
+    expect(result.data).toEqual({
+      environmentId: PRODUCTION_ID,
+      totals: uncapped,
+      remaining: null,
+      overshoot: "0",
+    });
+  });
   it("prints the UTC spend totals from the environment spend command", async () => {
     respondWith(totals);
 
@@ -1764,7 +1788,7 @@ describe("environment spend and limit", () => {
 
     expect(result.human).toBe(
       "Acme / Production · January 2027 UTC\n" +
-        "500 of 500 credits used · 0 left\n" +
+        "500 of 500 credits used · 0 left · revision 12\n" +
         "Sandboxes 370 · Models 106 · Storage 24",
     );
     expect(result.data).toMatchObject({
@@ -1778,5 +1802,674 @@ describe("environment spend and limit", () => {
         url: `${AUTHN_BASE_URL}/api/environments/${PRODUCTION_ID}/spend/month`,
       }),
     );
+  });
+});
+
+const ITEM_PATH =
+  AUTHN_BASE_URL + "/api/v3/environments/" + PRODUCTION_ID + "/settings";
+const SETTINGS_METHODS = [
+  "scoped.item.list",
+  "scoped.item.preview",
+  "scoped.item.commit",
+  "scoped.item.status",
+];
+const EDIT_RIGHTS = [
+  "read",
+  "readSettings",
+  "shareFrom",
+  "shareInto",
+  "changeSettings",
+];
+const sample = scopePreviewSchema.parse(JSON.parse(scopedBytes.scope));
+const key = "DATABASE_URL";
+const fixed = { kind: "fixed", environmentIds: [DEFAULT_ID, PRODUCTION_ID] };
+const secret = {
+  kind: "secret",
+  os: "any",
+  key,
+  itemRevision: "7",
+  state: "following",
+  source: { ...sample.source, scope: fixed },
+};
+const REVIEW = {
+  kind: "scope",
+  environment: PRODUCTION_ID,
+  key,
+  revision: "7",
+} as const;
+
+function settingsIdentity() {
+  const user = signedInUser({ productionCapabilities: EDIT_RIGHTS });
+  const directory = user.environments.directory;
+  if (!directory) throw new Error("Missing fixture directory");
+  const [other, here] = directory.authorized;
+  other.role = "editor";
+  other.capabilities.push(
+    "readSettings",
+    "shareInto",
+    "shareFrom",
+    "changeSettings",
+  );
+  const scopedMethods = new Map(METHODS);
+  for (const method of SETTINGS_METHODS)
+    scopedMethods.set(method, { major: 1, minor: 0 });
+  mocks.storedSignInAsAuthnTakesIt.mockResolvedValue({
+    kind: "valid",
+    user,
+    auth,
+    scopedMethods,
+  });
+  return { other, here, scopedMethods, directory };
+}
+
+async function reviewScope(which: "fixed" | "here") {
+  const shared = which === "fixed";
+  const scope = shared ? fixed : { kind: "here", environmentId: PRODUCTION_ID };
+  const source = {
+    ...secret.source,
+    scope,
+    scopeGeneration: shared ? "2" : "3",
+  };
+  // Another edit has advanced the setting before the second, no-op review.
+  const revision = shared ? "7" : "12";
+  const previewRef = "review-" + revision;
+  respondWith({ items: [{ ...secret, source, itemRevision: revision }] });
+  const index = mocks.transport.mock.calls.length + 1;
+  mocks.transport.mockImplementationOnce(async ({ body }) => {
+    const { operation } = settingPreviewRequestSchema.parse(body);
+    const here = {
+      ...sample.after[0],
+      key,
+      target: operation.target,
+      itemRevision: revision,
+      environmentRevision: revision,
+      computers: [],
+      capabilities: EDIT_RIGHTS,
+    };
+    const other = {
+      ...here,
+      target: { ...here.target, environmentId: DEFAULT_ID },
+      environmentRevision: "15",
+      computers: [teamHost.hostId],
+    };
+    return {
+      status: 200,
+      text: JSON.stringify({
+        previewRef,
+        preview: {
+          ...sample,
+          operation,
+          source,
+          previousScope: scope,
+          capabilities: EDIT_RIGHTS,
+          before: shared ? [other, here] : [here],
+          after: shared
+            ? [
+                {
+                  ...other,
+                  state: "absent",
+                  itemRevision: "16",
+                  environmentRevision: "16",
+                },
+                { ...here, itemRevision: "8", environmentRevision: "8" },
+              ]
+            : [here],
+        },
+      }),
+    };
+  });
+  if (shared)
+    respondWith({ hosts: [{ ...teamHost, displayName: "Acme build server" }] });
+  const result = await buildEnvironmentCommand({ ...REVIEW, revision })(
+    makeCtx(),
+  );
+  const sent = settingPreviewRequestSchema.parse(
+    mocks.transport.mock.calls[index][0].body,
+  );
+  const { operationId } = sent.operation;
+  const receipt = {
+    operationId,
+    kind: "applied",
+    effectIds: [source.sourceId],
+    receiptId: "receipt-" + revision,
+  };
+  const confirm = { kind: "confirmScope", operationId, revision } as const;
+  const status = { kind: "status", operationId } as const;
+  return { result, receipt, confirm, status, commit: { ...sent, previewRef } };
+}
+
+describe("traycer settings", () => {
+  beforeEach(privateHome);
+
+  it("lists the authorized destinations and permits no scope change for a Viewer", async () => {
+    const { here } = settingsIdentity();
+    here.role = "viewer";
+    here.capabilities = ["read", "readSettings"];
+    respondWith({
+      items: [secret, { ...secret, key: "OLD", state: "absent" }],
+    });
+    const list = await buildEnvironmentCommand({
+      kind: "settings",
+      environment: "Acme / Production",
+    })(makeCtx());
+    expect(list).toEqual({
+      human: "DATABASE_URL   Shared with Production and Default · revision 7",
+      data: {
+        environmentId: PRODUCTION_ID,
+        items: [
+          {
+            key,
+            kind: "secret",
+            os: "any",
+            revision: "7",
+            scope: "fixed",
+            destinations: [
+              { environmentId: PRODUCTION_ID, name: "Production" },
+              { environmentId: DEFAULT_ID, name: "Default" },
+            ],
+          },
+        ],
+      },
+      exitCode: 0,
+    });
+    await expect(
+      buildEnvironmentCommand(REVIEW)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(mocks.transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirms only the reviewed revision and retains the first receipt after a second, no-op share", async () => {
+    settingsIdentity();
+    const first = await reviewScope("fixed");
+    const { operationId } = first.confirm;
+    expect(first.commit).toMatchObject({
+      action: "share",
+      scope: { kind: "here", environmentId: PRODUCTION_ID },
+      operation: {
+        actor: { personId: PERSON_ID, seatId: "seat", actingAs: null },
+        target: { owner: TEAM_OWNER, environmentId: PRODUCTION_ID },
+      },
+    });
+    expect(first.result).toEqual({
+      exitCode: 0,
+      human:
+        "Keep in Production. Remove from Default on Acme build server.\nReview " +
+        operationId +
+        " before confirming.",
+      data: {
+        operationId,
+        environmentId: PRODUCTION_ID,
+        key,
+        revision: "7",
+        removed: [
+          {
+            environmentId: DEFAULT_ID,
+            name: "Default",
+            computers: [teamHost.hostId],
+          },
+        ],
+      },
+    });
+    await expect(
+      buildEnvironmentCommand({ ...first.confirm, revision: "6" })(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "stalePreview" } });
+    expect(
+      mocks.transport.mock.calls.map(([call]) => [call.method, call.url]),
+    ).toEqual([
+      ["GET", ITEM_PATH],
+      ["POST", ITEM_PATH + "/preview"],
+      ["GET", AUTHN_BASE_URL + "/api/v3/hosts?include=sandboxState,owner"],
+    ]);
+    respondWith(first.receipt);
+    const updated = await buildEnvironmentCommand(first.confirm)(makeCtx());
+    expect(updated).toEqual({
+      exitCode: 0,
+      data: { environmentId: PRODUCTION_ID, key, operationId, revision: "8" },
+      human: "Updated DATABASE_URL · revision 8 · " + operationId,
+    });
+    const second = await reviewScope("here");
+    expect(second.confirm.operationId).not.toBe(operationId);
+    respondWith(second.receipt);
+    expect(
+      (await buildEnvironmentCommand(second.confirm)(makeCtx())).human,
+    ).toBe(
+      "Updated DATABASE_URL · revision 12 · " + second.confirm.operationId,
+    );
+    respondWith(first.receipt);
+    expect(await buildEnvironmentCommand(first.confirm)(makeCtx())).toEqual(
+      updated,
+    );
+    const commits = mocks.transport.mock.calls
+      .filter(([call]) => call.url === ITEM_PATH + "/commit")
+      .map(([call]) => settingCommitRequestSchema.parse(call.body));
+    expect(commits).toEqual([first.commit, second.commit, first.commit]);
+    for (const original of [second, first]) {
+      respondWith(original.receipt);
+      expect(await buildEnvironmentCommand(original.status)(makeCtx())).toEqual(
+        {
+          data: original.receipt,
+          human: original.confirm.operationId + "   applied",
+          exitCode: 0,
+        },
+      );
+      expect(mocks.transport.mock.calls.at(-1)?.[0]).toMatchObject({
+        method: "POST",
+        url: ITEM_PATH + "/status",
+        body: { operationId: original.confirm.operationId },
+      });
+    }
+  });
+
+  it("prints one permission refusal and saves no confirmation when narrowing would affect a private environment", async () => {
+    const { directory } = settingsIdentity();
+    directory.authorized.pop();
+    const owner = directory.owners[0];
+    owner.total = 1;
+    owner.capabilities.push("shareWithFuture");
+    respondWith({
+      items: [
+        {
+          ...secret,
+          kind: "variable",
+          key: "REGION",
+          source: { ...sample.source, kind: "variable" },
+        },
+      ],
+    });
+    mocks.transport.mockResolvedValueOnce({
+      status: 403,
+      text: JSON.stringify({
+        statusCode: 403,
+        code: "environment_action_forbidden",
+        error: "write is not allowed here environment=" + DEFAULT_ID,
+      }),
+    });
+    const errors: string[] = [];
+    const stderr = vi
+      .spyOn(stdWrite, "writeStderr")
+      .mockImplementation((text) => {
+        errors.push(text);
+      });
+    const stdout = vi
+      .spyOn(stdWrite, "writeStdout")
+      .mockImplementation(() => undefined);
+    const exits: number[] = [];
+    try {
+      await runCommandWithExit(
+        buildEnvironmentCommand({
+          ...REVIEW,
+          key: "REGION",
+          environment: DEFAULT_ID,
+        }),
+        { json: false, quiet: false, noProgress: true, noBootstrap: false },
+        async (code) => {
+          exits.push(code);
+        },
+      );
+      expect(stdout).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+    }
+    expect(exits).toEqual([1]);
+    expect(errors).toEqual([
+      process.stderr.isTTY
+        ? "error: This change needs permission.\n"
+        : "error: This change needs permission. [code=E_FORBIDDEN]\n",
+    ]);
+    const url =
+      AUTHN_BASE_URL + "/api/v3/environments/" + DEFAULT_ID + "/settings";
+    expect(
+      mocks.transport.mock.calls.map(([call]) => [call.method, call.url]),
+    ).toEqual([
+      ["GET", url],
+      ["POST", url + "/preview"],
+    ]);
+    expect(await readdir(paths.cliHomeDir(undefined))).not.toContain(
+      "environment-operations",
+    );
+  });
+
+  it("leaves a native variable in the sole Personal Default without creating a source or confirmation", async () => {
+    const { scopedMethods } = settingsIdentity();
+    const user = signedInUser({ includePersonalDefault: true });
+    const here = user.environments.directory?.authorized.find(
+      (item) => item.environmentId === PERSONAL_DEFAULT_ID,
+    );
+    if (!here) throw new Error("Missing Personal fixture");
+    here.capabilities.push(
+      "readSettings",
+      "changeSettings",
+      "shareFrom",
+      "shareInto",
+    );
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValue({
+      kind: "valid",
+      user,
+      auth,
+      scopedMethods,
+    });
+    const variable = {
+      ...secret,
+      kind: "variable",
+      key: "REGION",
+      source: null,
+    };
+    respondWith({ items: [variable] });
+    const input = {
+      ...REVIEW,
+      environment: PERSONAL_DEFAULT_ID,
+      key: variable.key,
+    };
+    expect(await buildEnvironmentCommand(input)(makeCtx())).toEqual({
+      data: {
+        environmentId: PERSONAL_DEFAULT_ID,
+        key: variable.key,
+        revision: "7",
+        changed: false,
+      },
+      human: "REGION is already limited to Default.",
+      exitCode: 0,
+    });
+    expect(
+      mocks.transport.mock.calls.map(([call]) => [call.method, call.url]),
+    ).toEqual([
+      [
+        "GET",
+        AUTHN_BASE_URL +
+          "/api/v3/environments/" +
+          PERSONAL_DEFAULT_ID +
+          "/settings",
+      ],
+    ]);
+    expect(await readdir(paths.cliHomeDir(undefined))).not.toContain(
+      "environment-operations",
+    );
+    respondWith({ items: [variable] });
+    await expect(
+      buildEnvironmentCommand({ ...input, revision: "6" })(makeCtx()),
+    ).rejects.toMatchObject({
+      details: { kind: "stalePreview" },
+    });
+  });
+
+  it("uses item status alone after a lost commit response and refuses a receipt for another source", async () => {
+    settingsIdentity();
+    const { confirm, receipt, status } = await reviewScope("fixed");
+    mocks.transport.mockRejectedValueOnce(new Error("reply lost"));
+    respondWith(receipt);
+    expect((await buildEnvironmentCommand(confirm)(makeCtx())).data).toEqual({
+      key,
+      environmentId: PRODUCTION_ID,
+      operationId: confirm.operationId,
+      revision: "8",
+    });
+    expect(
+      mocks.transport.mock.calls.slice(3).map(([call]) => call.url),
+    ).toEqual([ITEM_PATH + "/commit", ITEM_PATH + "/status"]);
+    respondWith({ ...receipt, effectIds: ["other-source"] });
+    await expect(
+      buildEnvironmentCommand(status)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_HOST_REQUEST_OUTCOME_UNKNOWN" });
+  });
+
+  it("requires the current destination right again but allows receipt lookup with readSettings alone", async () => {
+    const { other, here } = settingsIdentity();
+    const { confirm, status } = await reviewScope("fixed");
+    other.capabilities = ["read", "readSettings"];
+    await expect(
+      buildEnvironmentCommand(confirm)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    here.capabilities = ["read", "readSettings"];
+    respondWith({ operationId: status.operationId, kind: "unknown" });
+    expect((await buildEnvironmentCommand(status)(makeCtx())).data).toEqual({
+      operationId: status.operationId,
+      kind: "unknown",
+    });
+    here.capabilities = ["read"];
+    await expect(
+      buildEnvironmentCommand(status)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(
+      mocks.transport.mock.calls.slice(3).map(([call]) => call.url),
+    ).toEqual([ITEM_PATH + "/status"]);
+  });
+
+  it("does not share a local exception or narrow an all-future share without the owner capability", async () => {
+    settingsIdentity();
+    respondWith({ items: [{ ...secret, state: "exception" }] });
+    await expect(
+      buildEnvironmentCommand(REVIEW)(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "stalePreview" } });
+    respondWith({ items: [{ ...secret, source: sample.source }] });
+    await expect(
+      buildEnvironmentCommand(REVIEW)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(mocks.transport.mock.calls.map(([call]) => call.url)).toEqual([
+      ITEM_PATH,
+      ITEM_PATH,
+    ]);
+  });
+
+  it.each(SETTINGS_METHODS)(
+    "requires %s before starting a review",
+    async (method) => {
+      settingsIdentity().scopedMethods.delete(method);
+      await expect(
+        buildEnvironmentCommand(REVIEW)(makeCtx()),
+      ).rejects.toMatchObject({
+        details: { kind: "upgradeRequired", capability: method },
+      });
+      expect(mocks.transport).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a terminal stale preview separate from an unknown response", async () => {
+    settingsIdentity();
+    const { confirm, status } = await reviewScope("fixed");
+    const stale = {
+      operationId: confirm.operationId,
+      kind: "stalePreview",
+      changed: ["settings"],
+    };
+    respondWith(stale);
+    await expect(
+      buildEnvironmentCommand(confirm)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_INVALID_ARGUMENT", details: stale });
+    expect(
+      mocks.transport.mock.calls.slice(3).map(([call]) => call.url),
+    ).toEqual([ITEM_PATH + "/commit"]);
+    respondWith(stale);
+    await expect(
+      buildEnvironmentCommand(status)(makeCtx()),
+    ).rejects.toMatchObject({
+      code: "E_INVALID_ARGUMENT",
+      message: "Review the changes and try again.",
+      details: stale,
+    });
+  });
+
+  it("propagates a denied commit without retrying or accepting an earlier receipt", async () => {
+    settingsIdentity();
+    const { confirm } = await reviewScope("fixed");
+    mocks.transport.mockResolvedValueOnce({ status: 403, text: null });
+    await expect(
+      buildEnvironmentCommand(confirm)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(
+      mocks.transport.mock.calls.slice(3).map(([call]) => call.url),
+    ).toEqual([ITEM_PATH + "/commit"]);
+  });
+});
+
+describe("environment history", () => {
+  function historyIdentity(rights: string[]) {
+    mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce({
+      auth,
+      user: signedInUser({ productionCapabilities: rights }),
+      scopedMethods: new Map(METHODS).set("scoped.directory.history", {
+        major: 1,
+        minor: 0,
+      }),
+    });
+  }
+  it("prints History through the negotiated method for a qualified environment", async () => {
+    historyIdentity(["read", "readHistory"]);
+    respondWith([
+      {
+        eventId: "evt_14",
+        itemId: "secret_8",
+        operationId: "op_52",
+        actorRef: "user_meera",
+        action: "scope.changed",
+        atMs: Date.parse("2027-01-01T13:12:00Z"),
+        visibleChanges: [
+          {
+            environmentId: PRODUCTION_ID,
+            before: "7",
+            after: "8",
+          },
+        ],
+      },
+    ]);
+
+    const result = await buildEnvironmentCommand({
+      kind: "history",
+      environment: "Acme / Production",
+    })(makeCtx());
+
+    expect(result.data).toMatchObject({
+      environmentId: PRODUCTION_ID,
+      entries: [
+        {
+          id: "evt_14",
+          operationId: "op_52",
+          actorId: "user_meera",
+          action: "scope.changed",
+          itemId: "secret_8",
+          beforeRevision: 7,
+          afterRevision: 8,
+          at: "2027-01-01T13:12:00Z",
+        },
+      ],
+      nextCursor: null,
+    });
+    expect(mocks.transport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        url: `${AUTHN_BASE_URL}/api/v3/environments/${PRODUCTION_ID}/activity`,
+      }),
+    );
+  });
+
+  it("shows the recorded limit change separately from policy revisions", async () => {
+    historyIdentity(["read", "readHistory"]);
+    const event = {
+      eventId: "evt_13",
+      operationId: "op_13",
+      actorRef: null,
+      action: "setSpendLimit",
+      atMs: Date.parse("2027-01-01T13:12:00Z"),
+      visibleChanges: [
+        { environmentId: PRODUCTION_ID, before: "5", after: "6" },
+      ],
+    };
+    const title = "Monthly spending limit changed";
+    const detail = "50 credits → 20 credits";
+    respondWith([
+      { ...event, title, detail },
+      {
+        ...event,
+        eventId: "evt_12",
+        operationId: "op_12",
+        visibleChanges: [
+          { environmentId: PRODUCTION_ID, before: "4", after: "5" },
+        ],
+      },
+    ]);
+    const result = await buildEnvironmentCommand({
+      kind: "history",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toBe(
+      [
+        "2027-01-01T13:12:00Z   " + title + "   " + detail + "   op_13",
+        "2027-01-01T13:12:00Z   setSpendLimit   op_12",
+      ].join("\n"),
+    );
+    expect(result.data).toMatchObject({
+      entries: [
+        { title, detail, beforeRevision: 5, afterRevision: 6 },
+        { beforeRevision: 4, afterRevision: 5 },
+      ],
+    });
+  });
+
+  it("withholds actor and item details and private events without readHistory", async () => {
+    historyIdentity(["read"]);
+    const event = {
+      eventId: "evt_9",
+      operationId: "op_5",
+      actorRef: "user_meera",
+      itemId: "item_1",
+      action: "environment.rename",
+      atMs: Date.parse("2027-01-01T13:12:00Z"),
+      visibleChanges: [
+        { environmentId: PRODUCTION_ID, before: "7", after: "8" },
+      ],
+    };
+    respondWith([
+      event,
+      { ...event, action: "scope.changed", eventId: "evt_10" },
+      {
+        ...event,
+        action: "setSpendLimit",
+        eventId: "evt_11",
+        title: "Monthly spending limit changed",
+        detail: "0 credits → No limit",
+      },
+    ]);
+    const result = await buildEnvironmentCommand({
+      kind: "history",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    expect(result.human).toBe(
+      "2027-01-01T13:12:00Z   environment.rename   op_5",
+    );
+    expect(result.data).toEqual({
+      environmentId: PRODUCTION_ID,
+      entries: [
+        {
+          id: "evt_9",
+          operationId: "op_5",
+          actorId: null,
+          action: event.action,
+          beforeRevision: 7,
+          afterRevision: 8,
+          at: "2027-01-01T13:12:00Z",
+        },
+      ],
+      nextCursor: null,
+    });
+  });
+  it("rejects changes for a different environment", async () => {
+    historyIdentity(["read", "readHistory"]);
+    respondWith([
+      {
+        eventId: "evt_9",
+        operationId: "op_5",
+        actorRef: null,
+        action: "environment.rename",
+        atMs: 1,
+        visibleChanges: [
+          { environmentId: DEFAULT_ID, before: "7", after: "8" },
+        ],
+      },
+    ]);
+    await expect(
+      buildEnvironmentCommand({ kind: "history", environment: PRODUCTION_ID })(
+        makeCtx(),
+      ),
+    ).rejects.toMatchObject({ details: { kind: "unavailable" } });
   });
 });

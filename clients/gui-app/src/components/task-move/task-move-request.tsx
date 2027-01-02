@@ -86,7 +86,7 @@ export function TaskMoveRequestPickerView(props: {
           </Button>
           <Button
             type="button"
-            disabled={props.picked === null || props.sending}
+            disabled={pickedMember === null || props.sending}
             onClick={props.onSend}
             data-testid="task-move-send-request"
           >
@@ -97,7 +97,7 @@ export function TaskMoveRequestPickerView(props: {
                 variant={undefined}
               />
             ) : null}
-            <span>Send request</span>
+            <span>{pickedMember?.isSelf ? "Move" : "Send request"}</span>
           </Button>
         </>
       }
@@ -169,12 +169,18 @@ export function TaskMoveRequestDialog(props: {
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
   const list = useEnvironmentMembersList(target.environmentId, true);
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(
+    target.preselectSelf ? viewerId : null,
+  );
   const members =
     list.isError || (list.isPending && list.members.length === 0)
       ? null
       : list.members
-          .filter((member) => member.inviteState !== "pending")
+          .filter(
+            (member) =>
+              member.inviteState !== "pending" &&
+              (!target.sourceEnvironmentId || member.userId !== viewerId),
+          )
           .map((member): TaskMoveMemberOption => {
             const isSelf = member.userId === viewerId;
             const safeName = displayPersonName(member.displayName);

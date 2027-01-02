@@ -126,7 +126,12 @@ type DirectoryMethod =
   | "scoped.host.settle"
   | "scoped.credit.usage"
   | "scoped.credit.policy"
+  | "scoped.item.list"
+  | "scoped.item.preview"
+  | "scoped.item.commit"
+  | "scoped.item.status"
   | "scoped.directory.discovery"
+  | "scoped.directory.history"
   | "scoped.environment.previewCreate"
   | "scoped.environment.create"
   | "scoped.environment.request"
@@ -134,7 +139,8 @@ type DirectoryMethod =
   | "scoped.operation.status"
   | "scoped.work.createTarget"
   | "scoped.epic.create"
-  | "scoped.epic.list";
+  | "scoped.epic.list"
+  | "scoped.epic.move";
 
 export function requireMethod(
   session: EnvironmentSession,

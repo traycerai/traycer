@@ -20,6 +20,15 @@ export interface HistoryRowEvidence {
   readonly listedByPeerId: string;
 }
 
+// The task grant is independent of membership in the environment that owns it.
+export function directlyGrantedTask(
+  row: ListTaskLight,
+  viewerId: string | null,
+) {
+  const grant = row.epic?.permission ?? row.phase?.permission;
+  return grant?.accessType === "direct" && grant.userId === viewerId;
+}
+
 export function historyRowEvidence(
   item: Pick<HistoryItem, "home" | "isLocalHome" | "listedByPeerId">,
 ): HistoryRowEvidence {

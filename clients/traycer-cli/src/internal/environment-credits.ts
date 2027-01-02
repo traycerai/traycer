@@ -9,7 +9,10 @@ export function used(totals: MonthlyTotals): string {
   const limit = totals.limit === null ? "" : " of " + credits(totals.limit);
   return credits(totals.total) + limit + " credits used";
 }
-export function formatSpend(totals: MonthlyTotals) {
+export function formatSpend(
+  totals: MonthlyTotals,
+  context: "spend" | "refusal",
+) {
   const month = new Date(totals.monthUtc + "-01T00:00:00Z").toLocaleDateString(
     "en-US",
     { month: "long", year: "numeric", timeZone: "UTC" },
@@ -24,6 +27,10 @@ export function formatSpend(totals: MonthlyTotals) {
       : overshoot !== "0"
         ? " · " + credits(overshoot) + " over"
         : " · " + credits(remaining) + " left";
+  const policy =
+    context === "spend"
+      ? ` · ${totals.limit === null ? "no limit · " : ""}revision ${totals.spendPolicyRevision}`
+      : "";
   return {
     remaining,
     overshoot,
@@ -36,7 +43,7 @@ export function formatSpend(totals: MonthlyTotals) {
           ) +
           " (UTC)"
         : month + " UTC",
-      used(totals) + suffix,
+      used(totals) + suffix + policy,
       "Sandboxes " +
         credits(totals.sandboxes) +
         " · Models " +
