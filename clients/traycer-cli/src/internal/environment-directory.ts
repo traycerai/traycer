@@ -124,6 +124,8 @@ type DirectoryMethod =
   | "scoped.host.plan"
   | "scoped.host.accept"
   | "scoped.host.settle"
+  | "scoped.credit.usage"
+  | "scoped.credit.policy"
   | "scoped.directory.discovery"
   | "scoped.environment.previewCreate"
   | "scoped.environment.create"
