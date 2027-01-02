@@ -43,8 +43,8 @@ import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { toast } from "sonner";
 
-// `traycer login` can authorize a running host. Follow it with
-// `traycer host ensure` to install and start the host if needed.
+// For Personal Default, `traycer login` can authorize a running host.
+// Other destinations need their environment ID at install time.
 //
 // `host ensure` rather than `host install`: it resolves the archive packaged
 // beside the CLI before the registry, so the host matches the CLI just
@@ -332,12 +332,14 @@ function AddHostDialogBody(): ReactNode {
               </StepNote>
             </Step>
             <Step index={3} title="Install and start the host">
-              {target && !target.personal ? (
+              {target && (!target.personal || !target.isDefault) ? (
                 <>
                   <CommandBlock
                     command={`traycer host install --environment '${target.id.replaceAll("'", "'\\''")}'`}
                   />
-                  <StepNote>The team will own this computer.</StepNote>
+                  {!target.personal ? (
+                    <StepNote>The team will own this computer.</StepNote>
+                  ) : null}
                 </>
               ) : (
                 <>
