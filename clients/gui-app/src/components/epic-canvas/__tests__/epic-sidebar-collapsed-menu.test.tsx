@@ -72,6 +72,23 @@ const statusMock = vi.hoisted(() => {
   };
 });
 
+// "Move to…" looks the task up, which here never answers: no move is offered.
+vi.mock(
+  "@/hooks/epic/use-epic-get-task-contexts-query",
+  async (importOriginal) => {
+    const support =
+      await import("@/components/layout/tabs/__tests__/task-menu-test-support");
+    return {
+      ...(await importOriginal<
+        typeof import("@/hooks/epic/use-epic-get-task-contexts-query")
+      >()),
+      useEpicGetTaskContexts: support.taskContextsHookFrom(
+        () => new Promise(() => undefined),
+      ),
+    };
+  },
+);
+
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar", () => ({
   EpicLeftPanelHost: () => <div data-testid="epic-sidebar-host-stub" />,
   EpicLeftPanelLoadingHost: () => (
