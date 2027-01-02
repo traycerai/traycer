@@ -87,6 +87,7 @@ import {
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
 import {
+  watchKeyReview,
   directoryLogin,
   readDesktopDirectory,
   registeredHostList,
@@ -1492,10 +1493,11 @@ export function registerAuthIpc(
         bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
           null;
       if (!current()) return false;
+      const review = watchKeyReview(login, hostId, code);
       return verifyDesktopHostKey({
         hostId,
         code,
-        isCurrent: current,
+        isCurrent: () => current() && review.current(),
         readHost: async () => {
           // A number first seen during confirmation must enter the same
           // ordered history as a background refresh, even if review stops.
@@ -1532,7 +1534,7 @@ export function registerAuthIpc(
           const matches = rows.filter((row) => row.hostId === hostId);
           return matches.length === 1 ? (matches[0] ?? null) : null;
         },
-      });
+      }).finally(review.dispose);
     },
   );
 

@@ -776,6 +776,44 @@ it("gives each arriving window its own answer", async () => {
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+const pause = vi.hoisted(() => ({
+  read: null as null | (() => Promise<void>),
+  stage: null as null | (() => Promise<void>),
+}));
+vi.mock("../../app/json-file-store", async (orig) => {
+  const real = await orig<typeof import("../../app/json-file-store")>();
+  return {
+    ...real,
+    createJsonFileStore: <T>(
+      path: string,
+      fallback: T,
+      parse: (value: unknown) => T,
+    ) => {
+      const file = real.createJsonFileStore(path, fallback, parse);
+      return {
+        ...file,
+        loadStrict: async () => {
+          const value = await file.loadStrict();
+          if (path.endsWith("host-key-pins.json")) await pause.read?.();
+          return value;
+        },
+      };
+    },
+  };
+});
+vi.mock("../../app/durable-file-write", async (orig) => {
+  const real = await orig<typeof import("../../app/durable-file-write")>();
+  return {
+    ...real,
+    writeFileDurably: async (
+      ...args: Parameters<typeof real.writeFileDurably>
+    ) => {
+      await real.writeFileDurably(...args);
+      if (args[0].includes("host-key-pins.json")) await pause.stage?.();
+    },
+  };
+});
+
 describe("reviewing a changed computer key", () => {
   const old = {
     ...PINNED,
@@ -787,12 +825,14 @@ describe("reviewing a changed computer key", () => {
     publicKey: staticKeyHex("second"),
     pqPublicKey: pqKeyWire("second"),
   };
-  async function read(row: HostListItem) {
+  async function read(row: HostListItem | null) {
     const list = electronState.handlers.get(
       RunnerHostInvoke.listRegisteredHosts,
     );
     if (!list) throw Error("missing list");
-    vi.stubGlobal("fetch", async () => Response.json({ hosts: [row] }));
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ hosts: row ? [row] : [] }),
+    );
     return list(RENDERER, "token-1", "registry-query:timer", "hostRecovery.v1");
   }
   function review() {
@@ -874,6 +914,59 @@ describe("reviewing a changed computer key", () => {
       expect(await read(next)).toMatchObject({ response: { hosts: [] } });
       expect(await review()).toBe(false);
       expect(electronState.confirm).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["absent", "team", "other pair", "unchanged"])(
+    "checks the directory again during the approval save (%s)",
+    async (kind) => {
+      await read(next);
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const step = kind === "absent" ? "stage" : "read";
+      pause[step] = () => {
+        pause[step] = null;
+        entered.resolve();
+        return resume.promise;
+      };
+      const pending = review();
+      const team = {
+        ...next,
+        owner: { kind: "team" as const, id: "team-a", name: "Team A" },
+      };
+      const rows: Record<string, HostListItem | null> = {
+        absent: null,
+        team,
+        "other pair": { ...next, publicKey: staticKeyHex("third") },
+        unchanged: next,
+      };
+      try {
+        await entered.promise;
+        expect(electronState.confirm).toHaveBeenCalledOnce();
+        const result = await read(rows[kind] ?? null);
+        expect(result).toMatchObject(
+          kind === "absent"
+            ? { kind: "ok", directory: { complete: true } }
+            : {
+                kind: "ok",
+                response: { blockedHosts: [{ canVerify: kind !== "team" }] },
+              },
+        );
+      } finally {
+        pause[step] = null;
+        resume.resolve();
+      }
+      expect(await pending).toBe(kind === "unchanged");
+      clearHostKeyPinStore();
+      installDesktopHostKeyPins();
+      if (kind === "team")
+        expect(await read(team)).toMatchObject({ response: { hosts: [] } });
+      else {
+        const pinned = kind === "unchanged" ? next : old;
+        expect(await read(pinned)).toMatchObject({
+          response: { hosts: [pinned] },
+        });
+      }
     },
   );
 });
