@@ -18,6 +18,8 @@ type ChatCode = TaskMovePreviewResponse["blockingChats"][number]["reason"];
 type Tree = MoveFacts["trees"][number];
 type ReasonCode = TaskMoveRefusalCode | ChatCode | "no-target" | "check-failed";
 export type MoveRemedy =
+  | "Which bots go"
+  | { readonly label: "Keep with me"; readonly chatId: string }
   | "Contact support"
   | "Open team members"
   | "Open Sharing"
@@ -48,6 +50,7 @@ export interface BlockedMove {
   readonly ways: readonly Way[];
   readonly retry: boolean;
   readonly excess?: string;
+  readonly canChoose?: boolean;
 }
 
 export type MoveReason =
@@ -230,9 +233,9 @@ function tooMany(facts: MoveFacts): MoveReason {
       ? `${count.toLocaleString("en-US")} chats would move: ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many`
       : "";
   const required = trees
-    .filter((tree) => !tree.canStay)
+    .filter((tree) => !tree.canExclude)
     .reduce((sum, tree) => sum + tree.members.length, 0);
-  if (count > TASK_MOVE_MAX_ITEMS && required <= TASK_MOVE_MAX_ITEMS)
+  if (facts.selection?.editing && required <= TASK_MOVE_MAX_ITEMS)
     return {
       kind: "inline",
       error: `A move can take ${limit} chats. Leave more bots behind to continue.`,
@@ -244,6 +247,8 @@ function tooMany(facts: MoveFacts): MoveReason {
       `A move can take ${limit} chats.`,
     ),
     excess: total,
+    canChoose:
+      required <= TASK_MOVE_MAX_ITEMS && trees.some((t) => t.canExclude),
     ways: trees.map(({ root, members }) =>
       way(
         label(root.title, root.chatId) ?? "A bot",
@@ -462,6 +467,36 @@ function deleteWay(
 }
 
 function chatReason(
+  facts: MoveFacts,
+  tree: Tree,
+  problem: Tree["problems"][number],
+  context: Context,
+): MoveReason {
+  const reason = chatBlocker(facts, tree, problem, context);
+  if (
+    reason.kind !== "blocked" ||
+    tree.owner !== "viewer" ||
+    !tree.canExclude ||
+    tree.root.isPrivate ||
+    tree.clash
+  )
+    return reason;
+  const { root } = tree;
+  const computer =
+    facts.work.find((c) => c.hostId === root.hostId)?.label ?? "its computer";
+  const keep = way(
+    `Keep ${root.title} with you`,
+    `It becomes private to you and stays on ${computer}.`,
+    { label: "Keep with me", chatId: root.chatId },
+  );
+  const ways =
+    reason.code === "too-large"
+      ? [keep, ...reason.ways]
+      : [...reason.ways, keep];
+  return { ...reason, ways };
+}
+
+function chatBlocker(
   facts: MoveFacts,
   tree: Tree,
   problem: Tree["problems"][number],

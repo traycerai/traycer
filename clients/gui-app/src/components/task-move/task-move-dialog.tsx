@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 import type {
   TaskMovePlan,
+  TaskMovePreviewResponse,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { teamBillingUrl } from "@/components/settings/members/dashboard-urls";
@@ -64,12 +65,16 @@ import {
   navigateToSettingsSection,
   navigateToSettingsAnchor,
 } from "@/lib/settings-navigation";
+import {
+  changeBotChoice,
+  reconcileCopies,
+} from "@/lib/task-move/task-move-questions";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
-  type OfflineAnswer,
   moveChatKey,
+  type MoveFacts,
   buildMoveOverview as buildMoveFacts,
 } from "@/lib/task-move/task-move-facts";
 import {
@@ -90,6 +95,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
 import {
+  acceptDraftKey,
   taskMoveInstanceKey,
   moveDraftKey,
   useTaskMoveDialogStore,
@@ -419,10 +425,11 @@ function startablePlan(
     !current.isFetching &&
     current.data?.kind === "move" &&
     current.data.startsAllowed &&
+    query.data?.kind === "preview" &&
     !query.isError &&
     !query.isPlaceholderData &&
     !query.isFetching &&
-    asked?.targetHostId === shown?.targetHostId
+    JSON.stringify(asked) === JSON.stringify(shown)
     ? shown
     : null;
 }
@@ -458,25 +465,6 @@ function reviewModeOf(
     teamName,
     source,
   };
-}
-
-function changeBotChoice(
-  current: MoveChoices,
-  chatId: string,
-  action: OfflineAnswer | "toggle" | "undo",
-): MoveChoices {
-  const key = moveChatKey(chatId);
-  const privateTicked = new Set(current.privateTicked);
-  const tick = [...privateTicked].find((id) => moveChatKey(id) === key);
-  const offline = { ...current.offline };
-  const prior = Object.keys(offline).find((id) => moveChatKey(id) === key);
-  if (prior !== undefined) delete offline[prior];
-  if (typeof action === "object" || action === "leave")
-    offline[chatId] = action;
-  if (typeof action === "string" && tick !== undefined)
-    privateTicked.delete(tick);
-  else if (action === "toggle") privateTicked.add(chatId);
-  return { ...current, offline, privateTicked };
 }
 
 function stillRefusedLeaves(
@@ -550,6 +538,82 @@ function callRefusals(
   return refusals;
 }
 
+function currentPreview(query: UseQueryResult<TaskMovePreviewRead>) {
+  if (query.isPlaceholderData || query.isError) return undefined;
+  const answer = query.data;
+  if (
+    query.isFetching &&
+    answer?.kind === "preview" &&
+    answer.preview.blockingChats.length > 0
+  )
+    return undefined;
+  return answer;
+}
+
+function missingCopies(facts: MoveFacts) {
+  return new Map(
+    facts.trees
+      .filter((tree) => tree.offline?.disabledBy)
+      .map((tree) => [tree.root.chatId, tree.offline?.disabledBy]),
+  );
+}
+
+interface ConfirmedAccess {
+  readonly source: TaskMovePreviewResponse["losesAccess"];
+  readonly updatedAt: number;
+  readonly access: MoveFacts["access"];
+}
+
+function confirmedAccess(
+  query: UseQueryResult<TaskMovePreviewRead>,
+  facts: MoveFacts,
+  earlier: ConfirmedAccess | null,
+): ConfirmedAccess | null {
+  if (
+    query.isFetching ||
+    query.isPlaceholderData ||
+    query.isError ||
+    query.data?.kind !== "preview" ||
+    facts.access.losses === null ||
+    (earlier && earlier.updatedAt > query.dataUpdatedAt)
+  )
+    return earlier;
+  return {
+    source: query.data.preview.losesAccess,
+    updatedAt: query.dataUpdatedAt,
+    access: facts.access,
+  };
+}
+
+// Keep access warnings across edits, never the previous plan or its approval.
+function useConfirmedAccess(
+  viewer: string,
+  confirmed: ConfirmedAccess | null,
+  facts: MoveFacts,
+): MoveFacts {
+  const [last, setLast] = useState<
+    (ConfirmedAccess & { viewer: string }) | null
+  >(null);
+  const previous = last?.viewer === viewer ? last : null;
+  if (confirmed && (!previous || confirmed.updatedAt >= previous.updatedAt)) {
+    if (
+      previous?.source !== confirmed.source ||
+      previous.updatedAt !== confirmed.updatedAt
+    )
+      setLast({ viewer, ...confirmed });
+    return { ...facts, access: confirmed.access };
+  }
+  return {
+    ...facts,
+    access: {
+      ...facts.access,
+      losses: previous?.access.losses ?? null,
+      lossTeam: previous?.access.lossTeam ?? null,
+      shareLinkStops: previous?.access.shareLinkStops ?? null,
+    },
+  };
+}
+
 function usePreviewedFacts(
   inputs: MoveInputs,
   choices: MoveChoices,
@@ -557,17 +621,78 @@ function usePreviewedFacts(
   taskId: string,
 ) {
   const draft = buildMoveFacts({ ...inputs, preview: null }, choices);
-  const draftPlan = pendingPersonal ? null : draft.draftPlan;
-  const previewQuery = useTaskMovePreviewQuery(taskId, draftPlan);
-  const answer =
-    draftPlan && !previewQuery.isPlaceholderData
-      ? previewQuery.data
-      : undefined;
+  const candidate = pendingPersonal ? null : draft.draftPlan;
+  const probe = useTaskMovePreviewQuery(taskId, candidate);
+  const result = candidate ? currentPreview(probe) : undefined;
+  // A capped blocker list can reveal another unavailable copy each time
+  // we omit a tree. Carry these findings only until the next full check.
+  const [extra, setExtra] = useState<{
+    probe: TaskMovePreviewRead;
+    updatedAt: number;
+    missing: MoveInputs["unavailableCopies"];
+  } | null>(null);
+  const checked =
+    result?.kind === "preview"
+      ? buildMoveFacts(
+          {
+            ...inputs,
+            preview: result.preview,
+            unavailableCopies:
+              extra?.probe === result && extra.updatedAt === probe.dataUpdatedAt
+                ? extra.missing
+                : undefined,
+          },
+          choices,
+        )
+      : draft;
+  // A preview that leaves a bot behind cannot tell us if its copy has
+  // appeared. Keep checking the original selection as well as the actual plan.
+  const changed =
+    candidate &&
+    JSON.stringify(checked.draftPlan) !== JSON.stringify(candidate);
+  const final = useTaskMovePreviewQuery(
+    taskId,
+    changed ? checked.draftPlan : null,
+  );
+  const confirmed = confirmedAccess(probe, checked, null);
+  if (!result || !changed || probe.isFetching)
+    return {
+      draftPlan: candidate,
+      previewQuery: probe,
+      confirmed,
+      answer: result,
+      facts: checked,
+    };
+  const answer = currentPreview(final);
+  const unavailableCopies = missingCopies(checked);
   const facts =
     answer?.kind === "preview"
-      ? buildMoveFacts({ ...inputs, preview: answer.preview }, choices)
-      : draft;
-  return { draftPlan, previewQuery, answer, facts };
+      ? buildMoveFacts(
+          { ...inputs, preview: answer.preview, unavailableCopies },
+          choices,
+        )
+      : checked;
+  if (
+    facts.trees.some(
+      ({ root, offline }) =>
+        offline?.answer === "leave" &&
+        offline.disabledBy &&
+        !unavailableCopies.has(root.chatId),
+    )
+  ) {
+    setExtra({
+      probe: result,
+      updatedAt: probe.dataUpdatedAt,
+      missing: missingCopies(facts),
+    });
+  }
+  return {
+    draftPlan: checked.draftPlan,
+    previewQuery: final,
+    confirmed: confirmedAccess(final, facts, confirmed),
+    answer,
+    facts,
+  };
 }
 
 function useChangedMoveNotice(
@@ -650,12 +775,19 @@ function useReviewedMove(
   const reads = useTaskMoveReads(target, accept !== null);
   const { inputs } = reads;
   const pendingPersonal = accept !== null && !target.environmentId;
-  const { draftPlan, previewQuery, answer, facts } = usePreviewedFacts(
+  const {
+    draftPlan,
+    previewQuery,
+    answer,
+    confirmed,
+    facts: previewed,
+  } = usePreviewedFacts(
     { ...inputs, refusedLeaves },
     choices,
     pendingPersonal,
     target.taskId,
   );
+  const facts = useConfirmedAccess(inputs.viewerUserId, confirmed, previewed);
   const current = useTaskMoveQuery(
     pendingPersonal ? null : target.taskId,
     true,
@@ -697,14 +829,15 @@ function useReviewedMove(
     asked: draftPlan,
     shown: facts.ready.plan,
   });
-  const checking =
-    pendingPersonal ||
-    (!failed &&
-      stillChecking(
-        [reads.loading, current.isLoading].some(Boolean),
-        draftPlan,
-        previewQuery,
-      ));
+  const checking = stillChecking(
+    {
+      pendingPersonal,
+      failed,
+      readsLoading: reads.loading || current.isLoading,
+    },
+    draftPlan,
+    previewQuery,
+  );
   return {
     pendingPersonal,
     reads,
@@ -714,6 +847,7 @@ function useReviewedMove(
     reason,
     plan,
     polling: current.isRefetching,
+    previewPending: plan === null && !current.isRefetching,
     refetchMove: current.refetch,
     move,
     send,
@@ -757,7 +891,9 @@ function TaskMoveOverviewDialog(props: {
   const viewerId = useCloudChatViewerId();
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = moveTaskTitle(target.taskId, target.taskTitle, openTitle);
-  const draftKey = moveDraftKey(target.taskId, target.environmentId);
+  const draftKey = acceptContext
+    ? acceptDraftKey(acceptContext.acceptTarget)
+    : moveDraftKey(target.taskId, target.environmentId);
 
   const resumeOnDetails = useTaskMoveDialogStore(
     (state) => state.resumeOnDetails,
@@ -788,6 +924,7 @@ function TaskMoveOverviewDialog(props: {
     reason,
     plan,
     polling,
+    previewPending,
     refetchMove,
     move,
     checking,
@@ -802,26 +939,25 @@ function TaskMoveOverviewDialog(props: {
 
   // A copy that vanished must not regain consent if it later reappears.
   useEffect(() => {
-    if (pendingPersonal || reads.loading || reads.failed) return;
-    const active = new Set(
-      facts.trees.flatMap((tree) =>
-        tree.offline?.answer === "sync" ? [tree.copyKey] : [],
-      ),
-    );
-    const expired = Object.entries(choices.offline).filter(
-      ([, answer]) =>
-        answer && answer !== "leave" && !active.has(answer.copyKey),
-    );
-    if (!expired.length) return;
-    updateChoices((current) => {
-      const offline = { ...current.offline };
-      for (const [id, answer] of expired) {
-        if (offline[id] === answer) delete offline[id];
-      }
-      return { ...current, offline };
-    });
+    if (
+      pendingPersonal ||
+      reads.loading ||
+      reads.failed ||
+      checking ||
+      previewQuery.isFetching ||
+      previewQuery.isError ||
+      previewAnswer?.kind !== "preview"
+    )
+      return;
+    const next = reconcileCopies(choices, facts.trees);
+    if (next !== choices)
+      updateChoices((current) => (current === choices ? next : current));
   }, [
-    choices.offline,
+    choices,
+    checking,
+    previewQuery.isFetching,
+    previewQuery.isError,
+    previewAnswer,
     pendingPersonal,
     reads.failed,
     reads.loading,
@@ -1029,12 +1165,21 @@ function TaskMoveOverviewDialog(props: {
               .setMoveHidden(target.taskId, move.moveId, false);
         }}
         onCancelRequest={(id) => void cancelRequest(id)}
+        onChooseBots={(chatId) => {
+          send.reset();
+          updateChoices((current) =>
+            chatId === null
+              ? { ...current, editingSize: true }
+              : {
+                  ...current,
+                  answers: { ...current.answers, [chatId]: "leave" },
+                },
+          );
+        }}
         onTakeBack={(chatId) => {
           const key = moveChatKey(chatId);
           if (
-            Object.entries(choices.offline).some(
-              ([id, answer]) => answer === "leave" && moveChatKey(id) === key,
-            )
+            facts.draftPlan?.leaveChatIds.some((id) => moveChatKey(id) === key)
           ) {
             setRefusedLeaves(new Set(refusedLeaves).add(key));
           }
@@ -1052,7 +1197,7 @@ function TaskMoveOverviewDialog(props: {
       taskId={target.taskId}
       setupOpen={setupOpen}
       resumedCopies={resumeOnDetails ? choices.confirmedCopies : undefined}
-      previewPending={plan === null && !polling}
+      previewPending={previewPending}
       polling={polling}
       reviewError={reason?.kind === "inline" ? reason.error : null}
       computerError={reason?.kind === "computer" ? reason.error : null}
@@ -1069,12 +1214,10 @@ function TaskMoveOverviewDialog(props: {
           send.reset();
           updateChoices((current) => ({ ...current, targetHostId: hostId }));
         },
-        onOfflineAnswer: (chatId, answer) => {
+        onChoices: (change) => {
           if (send.isPending) return;
           send.reset();
-          updateChoices((current) =>
-            changeBotChoice(current, chatId, answer ?? "undo"),
-          );
+          updateChoices(change);
         },
         onTogglePrivate: (chatId) => {
           if (send.isPending) return;
@@ -1094,10 +1237,20 @@ function TaskMoveOverviewDialog(props: {
 }
 
 function stillChecking(
-  readsLoading: boolean,
+  {
+    pendingPersonal,
+    failed,
+    readsLoading,
+  }: {
+    readonly pendingPersonal: boolean;
+    readonly failed: boolean;
+    readonly readsLoading: boolean;
+  },
   draftPlan: TaskMovePlan | null,
   preview: { readonly data: unknown; readonly isError: boolean },
 ): boolean {
+  if (pendingPersonal) return true;
+  if (failed) return false;
   if (readsLoading) return true;
   return draftPlan !== null && preview.data === undefined && !preview.isError;
 }
@@ -1283,6 +1436,14 @@ function useRequestPicker(props: {
   };
 }
 
+// The recipient chooses the computer and which shared bots fit.
+function canPickRecipient(reason: MoveReason, facts: MoveFacts): boolean {
+  return (
+    (reason.kind === "inline" && facts.selection?.editing === true) ||
+    (reason.kind === "blocked" && reason.code === "no-target")
+  );
+}
+
 function TaskMoveRequestDialog(props: {
   readonly target: TaskMoveDialogTarget;
   readonly onClose: () => void;
@@ -1335,9 +1496,7 @@ function TaskMoveRequestDialog(props: {
   );
   if (late) return status("The deadline has passed.");
   if (current.isLoading || resume) return status(null);
-  // Only the recipient can choose the destination computer.
-  if (!reason || (reason.kind === "blocked" && reason.code === "no-target"))
-    return picker;
+  if (!reason || canPickRecipient(reason, facts)) return picker;
   if (reason.kind !== "blocked")
     return status(reason.kind === "changed" ? reason.line : reason.error);
   const checkAgain = () => {
@@ -1372,6 +1531,7 @@ function TaskMoveRequestDialog(props: {
         send.reset();
         void cancelRequest(moveId);
       }}
+      onChooseBots={checkAgain}
       onTakeBack={checkAgain}
     />
   );
@@ -1388,6 +1548,7 @@ function BlockedDialog(props: {
   >;
   readonly onShowMove: () => void;
   readonly onCancelRequest: (moveId: string) => void;
+  readonly onChooseBots: (chatId: string | null) => void;
   readonly onTakeBack: (chatId: string) => void;
 }): ReactNode {
   const { target, mode, review } = props;
@@ -1403,6 +1564,9 @@ function BlockedDialog(props: {
     switch (action.label) {
       case "Cancel request":
         props.onCancelRequest(action.moveId);
+        return;
+      case "Keep with me":
+        props.onChooseBots(action.chatId);
         return;
       case "Take it back":
         props.onTakeBack(action.chatId);
@@ -1466,6 +1630,9 @@ function BlockedDialog(props: {
   const remedy = (action: MoveRemedy) => {
     if (typeof action !== "string") return namedAction(action);
     switch (action) {
+      case "Which bots go":
+        props.onChooseBots(null);
+        return;
       case "Contact support":
         void link("https://traycer.ai/contact-us", "app", null);
         return;

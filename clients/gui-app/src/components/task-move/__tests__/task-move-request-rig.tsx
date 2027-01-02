@@ -13,6 +13,8 @@ import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import {
   baseMove,
   INPUTS,
+  LARGE_MOVE,
+  MINI,
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
@@ -22,6 +24,7 @@ import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store"
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  large: false,
   generation: 1,
   loading: false,
   personalAvailable: true,
@@ -176,20 +179,27 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
           ],
       sourceEnvironmentId: "env-acme",
       teamName: "Personal",
-      chats: INPUTS.chats
-        .filter(
-          (c) =>
-            !c.isPrivate &&
-            (mode === "request" || c.hostId === INPUTS.chats[0].hostId),
-        )
-        .map((c) => ({
-          ...c,
-          ownerUserId: "env-acme",
-          publishedAt:
-            harness.warning === "unsynced"
-              ? null
-              : new Date(2026, 11, 28, 14, 20).getTime(),
-        })),
+      chats: harness.large
+        ? LARGE_MOVE.chats.map((chat) => ({
+            ...chat,
+            hostId: MINI,
+            publishedAt: new Date(2026, 11, 28, 14, 20).getTime(),
+            ownerUserId: chat.chatId === "c-pool" ? "user-dana" : "env-acme",
+          }))
+        : INPUTS.chats
+            .filter(
+              (c) =>
+                !c.isPrivate &&
+                (mode === "request" || c.hostId === INPUTS.chats[0].hostId),
+            )
+            .map((c) => ({
+              ...c,
+              ownerUserId: "env-acme",
+              publishedAt:
+                harness.warning === "unsynced"
+                  ? null
+                  : new Date(2026, 11, 28, 14, 20).getTime(),
+            })),
       environmentId: "env-personal",
 
       preview: null,
@@ -240,6 +250,7 @@ export function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 }
 beforeEach(() => {
   queryClient = new QueryClient();
+  harness.large = false;
   harness.generation = 1;
   harness.loading = false;
   harness.personalAvailable = true;

@@ -334,6 +334,34 @@ it("keeps live paused triggers added after the review", () => {
   );
   expect(screen.queryByRole("button", { name: "Bot Settings" })).toBeTruthy();
 });
+it("says Stayed behind when a member keeps a bot from a team task", () => {
+  const f = buildMoveOverview(
+    {
+      ...INPUTS,
+      direction: "team-to-person",
+      sourceEnvironmentId: "source",
+      chats: [{ ...INPUTS.chats[0], ownerUserId: "other" }],
+    },
+    { ...INITIAL_MOVE_CHOICES, answers: { "c-api": "excluded" } },
+  );
+  render(
+    movedView({
+      facts: f,
+      move: {
+        ...completedMove(),
+        from: { kind: "team", environmentId: "source" },
+        to: { kind: "personal", userId: "user-me" },
+      },
+      route: {
+        from: { kind: "team", name: "Source" },
+        to: { kind: "personal", name: "Personal" },
+      },
+    }),
+  );
+  expect(
+    screen.getByText("Stayed behind").nextElementSibling?.textContent,
+  ).toContain("Find the p99");
+});
 it.each(["Actual team", null])(
   "uses the resolved source for what stayed with %s",
   (name) => {

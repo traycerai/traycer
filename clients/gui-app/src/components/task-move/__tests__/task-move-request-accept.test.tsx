@@ -3,6 +3,8 @@ import {
   calls,
   harness,
   mountAccept,
+  mountPicker,
+  enabled,
   queryClient,
   request,
 } from "./task-move-request-rig";
@@ -31,12 +33,29 @@ import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
 import {
-  moveDraftKey,
+  acceptDraftKey,
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
 import { TaskMoveSubmenu } from "../task-move-submenu";
 
 describe("task move request acceptance", () => {
+  it.each([
+    ["user-me", "Cancel"],
+    ["user-dana", "Decline"],
+  ])(
+    "lets %s end a large request from the first question",
+    async (id, label) => {
+      const user = userEvent.setup();
+      harness.large = true;
+      harness.requesterId = id;
+      mountAccept();
+      await screen.findByText(/Only 1,000 chats/);
+      await user.click(screen.getByRole("button", { name: label }));
+      await waitFor(() => expect(calls("decline")).toHaveLength(1));
+      expect(calls("start")).toHaveLength(0);
+    },
+  );
+
   it("cancels a move back to the viewer and says nothing was moved", async () => {
     const user = userEvent.setup();
     harness.requesterId = "user-me";
@@ -257,6 +276,50 @@ describe("task move request acceptance", () => {
     expect(document.body.textContent).not.toContain("dana@acme.com");
     expect(document.body.textContent).not.toContain("me@acme.com");
   });
+
+  it.each([
+    ["user-me", "Cancel", "Move to Personal"],
+    ["user-dana", "Decline", "Accept and move"],
+  ])(
+    "reviews the saved team copy after %s asks to move over 1,000 chats",
+    async (id, cancel, start) => {
+      const user = userEvent.setup();
+      harness.requesterId = id;
+      harness.large = true;
+      if (id === "user-me") {
+        mountPicker();
+        await user.click(
+          await screen.findByRole("radio", { name: /You Admin/ }),
+        );
+        await user.click(await enabled("Continue"));
+      } else mountAccept();
+
+      await screen.findByText(/Only 1,000 chats/);
+      expect(await enabled(cancel)).toBeTruthy();
+      await user.click(
+        screen.getByRole("checkbox", { name: /Compare pool sizes/ }),
+      );
+      await user.click(await enabled("Continue"));
+      const copy = await screen.findByRole("checkbox", {
+        name: /Move Find the p99 regression as saved/,
+      });
+      expect(screen.getByRole("button", { name: start })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      await user.click(copy);
+      await user.click(await enabled(start));
+      await waitFor(() =>
+        expect(calls("start")).toMatchObject([
+          {
+            body: {
+              plan: { leaveChatIds: ["c-pool"], cloudCopyChatIds: ["c-api"] },
+            },
+          },
+        ]),
+      );
+    },
+  );
 
   it("keeps Decline enabled while Personal computers and preview are still loading", async () => {
     harness.loading = true;
@@ -538,7 +601,10 @@ describe("task move request acceptance", () => {
         name: "Move “Deploy staging”",
       });
       expect(document.activeElement).toBe(heading);
-      const key = moveDraftKey(targetB.taskId, "env-personal");
+      const key = acceptDraftKey({
+        taskId: targetB.taskId,
+        moveId: moveB.moveId,
+      });
       const choices = { ...INITIAL_MOVE_CHOICES, targetHostId: "host-box" };
       act(() =>
         useTaskMoveDialogStore.getState().setDraftChoices(key, choices),

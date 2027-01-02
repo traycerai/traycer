@@ -287,7 +287,9 @@ export function MoveComparison(
   },
 ): ReactNode {
   const { facts, route } = props;
-  const computer = facts && (facts.trees.some(inMovePreview) || props.error);
+  const none = facts?.selection?.count === 0;
+  const computer =
+    facts && !none && (facts.trees.some(inMovePreview) || props.error);
   const hosts =
     facts?.now.computers.map((c) => c.label ?? "Another computer") ?? [];
   const currentHosts = (
@@ -296,14 +298,17 @@ export function MoveComparison(
       <Names names={hosts} count={`${String(hosts.length)} computers`} />
     </>
   );
-  const destination =
-    facts && computer ? (
-      <Computer {...props} facts={facts} />
-    ) : (
-      listWords(
-        facts?.after.computers.map((c) => c.label ?? "Another computer") ?? [],
-      )
-    );
+  let destination: ReactNode = "No bots move";
+  if (!none)
+    destination =
+      facts && computer ? (
+        <Computer {...props} facts={facts} />
+      ) : (
+        listWords(
+          facts?.after.computers.map((c) => c.label ?? "Another computer") ??
+            [],
+        )
+      );
   return (
     <table
       aria-label="What changes"
@@ -335,7 +340,13 @@ export function MoveComparison(
       <tbody className="contents">
         {rows.map(([field, label, before, after]) => {
           const computers = field === "computers";
-          if (computers && facts && !computer && !facts.after.computers.length)
+          if (
+            computers &&
+            facts &&
+            !none &&
+            !computer &&
+            !facts.after.computers.length
+          )
             return null;
           const now =
             facts && !computers ? (

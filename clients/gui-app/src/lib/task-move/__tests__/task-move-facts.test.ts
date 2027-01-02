@@ -128,7 +128,7 @@ describe("task move facts", () => {
       },
       {
         ...INITIAL_MOVE_CHOICES,
-        offline: { "c-pool": "leave" },
+        answers: { "c-pool": "leave" },
       },
     );
     expect(facts.runningShells.map((chat) => chat.chatId)).toEqual([
@@ -146,7 +146,7 @@ describe("task move facts", () => {
     };
     const facts = buildMoveOverview(inputs, {
       ...INITIAL_MOVE_CHOICES,
-      offline: { "c-pool": "leave" },
+      answers: { "c-pool": "leave" },
     });
     expect(facts.ready.plan).toBeNull();
     expect(facts.ready.missing).toContainEqual({
@@ -178,7 +178,7 @@ describe("task move facts", () => {
 
     const left = buildMoveOverview(INPUTS, {
       ...INITIAL_MOVE_CHOICES,
-      offline: { "c-pool": "leave" },
+      answers: { "c-pool": "leave" },
     });
     expect(
       left.trees.find((tree) => tree.root.chatId === "c-pool")?.fate,
@@ -495,7 +495,7 @@ describe("task move facts", () => {
       };
       const leave = {
         ...choices,
-        offline: { [root.chatId]: "leave" as const },
+        answers: { [root.chatId]: "leave" as const },
       };
       const left = buildMoveOverview(inputs, leave);
       expect(left.draftPlan).toMatchObject({
@@ -515,7 +515,7 @@ describe("task move facts", () => {
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
         ...choices,
-        offline: { [root.chatId]: { copyKey: left.trees[0].copyKey } },
+        answers: { [root.chatId]: { copyKey: left.trees[0].copyKey } },
       });
       expect(synced.trees.map((tree) => tree.fate.kind)).toEqual([
         "saved",
@@ -577,7 +577,7 @@ describe("task move facts", () => {
     };
     const choices = {
       ...INITIAL_MOVE_CHOICES,
-      offline: { "chat-twin": "leave" as const },
+      answers: { "chat-twin": "leave" as const },
     };
     const model = buildMoveOverview(inputs, choices);
     expect(model.draftPlan?.leaveChatIds).toEqual(["CHAT-TWIN"]);
@@ -731,7 +731,7 @@ describe("task move facts", () => {
       };
       const sync = buildMoveOverview(inputs, {
         ...INITIAL_MOVE_CHOICES,
-        offline: {
+        answers: {
           [root.chatId]: {
             copyKey: buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees[0]
               .copyKey,
@@ -746,7 +746,7 @@ describe("task move facts", () => {
       expect(sync.ready.plan).toBeNull();
       const leaveChoices = {
         ...INITIAL_MOVE_CHOICES,
-        offline: { [root.chatId]: "leave" as const },
+        answers: { [root.chatId]: "leave" as const },
       };
       const leave = buildMoveOverview(
         { ...inputs, preview: null },
@@ -834,7 +834,7 @@ describe("task move facts", () => {
       if (!key) throw new Error("expected a saved copy");
       const sync = buildMoveOverview(inputs, {
         ...INITIAL_MOVE_CHOICES,
-        offline: { "c-pool": { copyKey: key } },
+        answers: { "c-pool": { copyKey: key } },
       });
       expect(
         sync.trees.find((t) => t.root.chatId === "c-pool")?.offline,
@@ -842,7 +842,7 @@ describe("task move facts", () => {
       expect(sync.ready.plan).toBeNull();
       const leave = buildMoveOverview(inputs, {
         ...INITIAL_MOVE_CHOICES,
-        offline: { "c-pool": "leave" },
+        answers: { "c-pool": "leave" },
       });
       expect(leave.ready.plan?.leaveChatIds).toContain("c-pool");
     },
@@ -858,7 +858,7 @@ describe("task move facts", () => {
     const inputs = { ...INPUTS, chats: [root, member] };
     const choices = {
       ...INITIAL_MOVE_CHOICES,
-      offline: {
+      answers: {
         [root.chatId]: {
           copyKey: buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees[0]
             .copyKey,
@@ -879,7 +879,7 @@ describe("task move facts", () => {
     expect(changed.fate).toEqual({ kind: "awaiting-choice" });
     const confirmed = buildMoveOverview(unknownDate, {
       ...choices,
-      offline: { [root.chatId]: { copyKey: changed.copyKey } },
+      answers: { [root.chatId]: { copyKey: changed.copyKey } },
     });
     expect(confirmed.trees[0].fate).toEqual({
       kind: "saved",
@@ -899,7 +899,7 @@ describe("task move facts", () => {
     const choices = {
       ...INITIAL_MOVE_CHOICES,
       targetHostId: "other",
-      offline: { [root.chatId]: { copyKey: initial.trees[0].copyKey } },
+      answers: { [root.chatId]: { copyKey: initial.trees[0].copyKey } },
     };
     expect(buildMoveOverview(inputs, choices).trees[0].offline?.answer).toBe(
       "sync",
@@ -1058,7 +1058,7 @@ describe("task move facts", () => {
     const model = buildMoveOverview(INPUTS, {
       ...INITIAL_MOVE_CHOICES,
       privateTicked: new Set(["c-scratch"]),
-      offline: { "c-pool": "leave" },
+      answers: { "c-pool": "leave" },
     });
     expect(model.ready.plan).toMatchObject({
       privateChatIds: ["c-scratch"],

@@ -151,11 +151,11 @@ function Stayed({
   readonly route: TaskMoveRoute;
   readonly bots: readonly MoveTree[];
 }) {
-  const { title, folders, privateCount } = staySummary(facts);
+  const { title, folders, privateCount, peopleKeepBots } = staySummary(facts);
   let heading = title.replace(/^Stays/, "Stayed");
   if (move.from.kind === "team")
     heading =
-      route.from?.kind === "team"
+      !peopleKeepBots && route.from?.kind === "team"
         ? "Stayed in " + route.from.name
         : "Stayed behind";
   const moved = new Set(bots);

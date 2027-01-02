@@ -127,15 +127,27 @@ export function dirty(
   return folder.uncommittedFiles > 0 || folder.unpushedCommits > 0;
 }
 
+export function onlyViewerBots(facts: MoveFacts): boolean {
+  return (
+    facts.otherPrivateChats === 0 &&
+    facts.trees.every((tree) => tree.owner === "viewer")
+  );
+}
+
 export function staySummary(facts: MoveFacts) {
   const source = facts.now.owners?.[0];
   const others = facts.otherPrivateChats ?? 0;
   const shared = others > 0 || facts.trees.some((t) => t.owner === "other");
   const fallback = shared ? "Stays behind" : "Stays with you";
-  const title =
-    source?.kind === "team" && source.name
-      ? `Stays in ${source.name}`
-      : fallback;
+  const peopleKeepBots = facts.trees.some(
+    (tree) =>
+      tree.owner !== "source-team" &&
+      tree.fate.kind === "stays" &&
+      tree.fate.reason === "choice",
+  );
+  let title = fallback;
+  if (source?.kind === "team" && source.name)
+    title = peopleKeepBots ? "Stays" : `Stays in ${source.name}`;
   const folders = facts.work.flatMap((c) => c.folders).filter(dirty);
   const computers = facts.work.map((c) => c.label ?? "another computer");
   const files = computers.length
@@ -149,5 +161,5 @@ export function staySummary(facts: MoveFacts) {
           "private chats stay with their owners",
         )
       : null;
-  return { title, folders, files, privateCount, others };
+  return { title, folders, files, privateCount, others, peopleKeepBots };
 }

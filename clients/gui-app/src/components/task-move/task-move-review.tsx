@@ -1,25 +1,24 @@
 import { ArrowRight, GitBranch, House, LockKeyhole } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Checkbox } from "@/components/ui/checkbox";
-import { RadioGroup } from "@/components/ui/radio-group";
 import { plural } from "@/lib/task-move/task-move-dependencies";
 import {
   inMovePreview,
   type MoveFacts,
   type MoveTree,
-  type OfflineAnswer,
+  type MoveChoices,
 } from "@/lib/task-move/task-move-facts";
 import {
   listWords,
-  savedOn,
+  savedDate,
   dirty,
   staySummary,
+  onlyViewerBots,
 } from "@/lib/task-move/task-move-overview";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
   CheckAgain,
-  LabelledControl,
   ReviewRow,
   WarningLine,
   type RecheckProps,
@@ -28,10 +27,7 @@ import { ReviewSetup } from "./task-move-review-setup";
 
 export interface ReviewActions {
   readonly onPickTarget: (hostId: string) => void;
-  readonly onOfflineAnswer: (
-    chatId: string,
-    answer: OfflineAnswer | undefined,
-  ) => void;
+  readonly onChoices: (change: (choices: MoveChoices) => MoveChoices) => void;
   readonly onTogglePrivate: (chatId: string) => void;
   readonly onCheckAgain: () => void;
   readonly onSetupOpenChange: (open: boolean) => void;
@@ -109,81 +105,24 @@ function blockedCopy(tree: MoveTree, facts: MoveFacts): string | null {
   }
 }
 
-function radioValue(tree: MoveTree): string {
-  if (tree.offline?.answer === "sync") return "move";
-  return tree.canStay && tree.offline?.answer === "leave" ? "leave" : "";
+function goesSummary(facts: MoveFacts, moving: readonly MoveTree[]): ReactNode {
+  if (facts.selection?.count === 0) return "Only the task and its artifacts";
+  const workers = moving.reduce((sum, t) => sum + t.members.length - 1, 0);
+  const total = facts.selection
+    ? ` (${(workers + moving.length).toLocaleString("en-US")} chats)`
+    : "";
+  return [
+    moving.length > 0 && plural(moving.length, "bot", "bots"),
+    workers > 0 && plural(workers, "worker chat", "worker chats") + total,
+    moving.length > 0 ? "all artifacts" : "All artifacts",
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
-function OfflineChoice(props: {
-  readonly tree: MoveTree;
-  readonly facts: MoveFacts;
-  readonly locked: boolean;
-  readonly onAnswer: ReviewActions["onOfflineAnswer"];
-}): ReactNode {
-  const { tree, facts } = props;
-  const { root, offline, owner, ownerName } = tree;
-  const id = useId();
-  if (!offline) return null;
-  const off = offline.hostId !== null;
-  const computer =
-    facts.work.find((c) => c.hostId === (offline.hostId ?? root.hostId))
-      ?.label ?? "a computer";
-  const reason = blockedCopy(tree, facts);
-  const who = owner === "viewer" ? "me" : (ownerName ?? "its owner");
-  return (
-    <div
-      data-testid="task-move-offline-choice"
-      className="space-y-2 rounded-lg border p-3"
-    >
-      <p id={id} className="font-medium">
-        {root.title}
-        {off ? ` · ${computer} is off` : null}
-      </p>
-      <RadioGroup
-        disabled={props.locked}
-        aria-labelledby={id}
-        value={radioValue(tree)}
-        onValueChange={(value) => {
-          if (value === "leave") props.onAnswer(root.chatId, value);
-          if (value === "move")
-            props.onAnswer(
-              root.chatId,
-              off ? { copyKey: tree.copyKey } : undefined,
-            );
-        }}
-      >
-        <LabelledControl
-          label={
-            off
-              ? `Move ${root.title} ${savedOn(offline.publishedAt)}`
-              : `Move ${root.title}`
-          }
-          sub={reason ?? (off ? "Newer messages are lost for good." : null)}
-          testId={undefined}
-          control={{
-            kind: "radio",
-            value: "move",
-            disabled: props.locked || reason !== null,
-          }}
-        />
-        <LabelledControl
-          label={`Leave with ${who}`}
-          sub={
-            tree.canStay
-              ? `Stays private on ${computer}.`
-              : "This bot can’t be left behind."
-          }
-          testId={undefined}
-          control={{
-            kind: "radio",
-            value: "leave",
-            disabled: props.locked || !tree.canStay,
-          }}
-        />
-      </RadioGroup>
-    </div>
-  );
-}
+const copyGroup =
+  "grid gap-x-2.5 gap-y-1 @min-[31rem]:grid-cols-[7.5rem_minmax(0,1fr)]";
+const copyLabel = "text-[0.8125rem] font-semibold text-muted-foreground";
 
 function Goes(
   props: ReviewProps & {
@@ -191,22 +130,15 @@ function Goes(
     readonly defaultOpen: boolean;
   },
 ): ReactNode {
-  const { facts, moving, taskId, actions } = props;
-  const workers = moving.reduce((sum, t) => sum + t.members.length - 1, 0);
+  const { facts, moving, taskId } = props;
   const current = moving.filter((t) => t.fate.kind === "current");
   const saved = moving.filter((t) => t.fate.kind === "saved");
-  const counts = [
-    moving.length > 0 && plural(moving.length, "bot", "bots"),
-    workers > 0 && plural(workers, "worker chat", "worker chats"),
-    moving.length > 0 ? "all artifacts" : "All artifacts",
-  ].filter(Boolean);
   const title =
     facts.direction === "team-to-person"
       ? "Comes to you"
       : `Goes to ${facts.teamName}`;
-  const offline = facts.trees.filter((tree) => tree.offline);
   const here = facts.trees.filter((t) => t.fate.kind === "already-at-target");
-  const left = facts.ready.missing.filter((m) => m.kind === "choice").length;
+  const copies = saved.filter((t) => t.offline).length;
   return (
     <ReviewRow
       title={title}
@@ -214,57 +146,56 @@ function Goes(
       defaultOpen={props.defaultOpen}
       summary={
         <>
-          {counts.join(", ")}
-          {left > 0 && (
+          {goesSummary(facts, moving)}
+          {copies > 0 && (
             <WarningLine>
-              {plural(left, "choice left", "choices left")}
+              {plural(copies, "saved copy. Its", "saved copies. Their")} newer
+              messages are lost for good.
             </WarningLine>
           )}
         </>
       }
     >
-      {offline.map((tree) => (
-        <OfflineChoice
-          key={botKey(tree)}
-          tree={tree}
-          facts={facts}
-          locked={props.locked}
-          onAnswer={actions.onOfflineAnswer}
-        />
-      ))}
       {current.length > 0 && (
-        <ul className="flex flex-wrap gap-x-3.5 gap-y-1.5">
-          {current.map((tree) => (
-            <li
-              key={botKey(tree)}
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              <BotName taskId={taskId} tree={tree} />
-              {tree.owner === "other" && (
-                <span className="text-ui-xs text-muted-foreground">
-                  Owned by {tree.ownerName ?? "another person"}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+        <div className={saved.length ? copyGroup : undefined}>
+          {saved.length > 0 && <p className={copyLabel}>As they are now</p>}
+          <ul className="flex flex-wrap gap-x-3.5 gap-y-1.5">
+            {current.map((tree) => (
+              <li
+                key={botKey(tree)}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <BotName taskId={taskId} tree={tree} />
+                {tree.owner === "other" && (
+                  <span className="text-ui-xs text-muted-foreground">
+                    Owned by {tree.ownerName ?? "another person"}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {saved.length > 0 && (
-        <div>
-          <p className="font-medium">Saved copies</p>
-          {saved.map((tree) => (
-            <div
-              key={botKey(tree)}
-              className="flex flex-wrap items-center gap-2"
-            >
-              <BotName tree={tree} taskId={taskId} />
-              <span className="text-ui-xs text-muted-foreground">
-                {tree.fate.kind === "saved" && savedOn(tree.fate.publishedAt)}
-                {tree.owner === "other" &&
-                  ` · Owned by ${tree.ownerName ?? "another person"}`}
-              </span>
-            </div>
-          ))}
+        <div className={copyGroup}>
+          <p className={copyLabel}>Saved copies</p>
+          <div className="space-y-1.5">
+            {saved.map((tree) => (
+              <div
+                key={botKey(tree)}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <BotName tree={tree} taskId={taskId} />
+                <span className="text-ui-xs text-muted-foreground">
+                  {tree.fate.kind === "saved" && tree.fate.publishedAt !== null
+                    ? "Saved " + savedDate(tree.fate.publishedAt)
+                    : "Saved copy"}
+                  {tree.owner === "other" &&
+                    ` · Owned by ${tree.ownerName ?? "another person"}`}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {here.map((tree) => {
@@ -290,8 +221,12 @@ function Goes(
           </p>
         );
       })}
-      {!offline.length && !moving.length && !here.length && (
-        <p>No bots move.</p>
+      {!moving.length && !here.length && (
+        <p className="text-[0.8125rem] leading-4.5 text-muted-foreground">
+          {facts.selection?.count === 0 && onlyViewerBots(facts)
+            ? "Every bot stays with you, private."
+            : "No bots move."}
+        </p>
       )}
       {facts.activeTurns.length > 0 && (
         <p>Active answers need to finish or be stopped.</p>
@@ -301,6 +236,7 @@ function Goes(
 }
 
 type Work = MoveFacts["work"][number];
+
 function WorkList({
   work,
   ...check
@@ -354,6 +290,19 @@ function WorkList({
   );
 }
 
+function privacy(staying: readonly MoveTree[]): string {
+  if (staying.every((t) => t.owner === "viewer" && !t.root.isPrivate))
+    return "now private";
+  const first = staying[0];
+  if (
+    first.owner === "other" &&
+    first.ownerName &&
+    staying.every((t) => t.root.ownerUserId === first.root.ownerUserId)
+  )
+    return `private to ${first.ownerName.split(" ")[0]}`;
+  return "private";
+}
+
 function Stays(
   props: ReviewProps & { readonly staying: readonly MoveTree[] },
 ): ReactNode {
@@ -367,10 +316,12 @@ function Stays(
       summary={
         <>
           {staying.length > 0 && (
-            <span className="block">{botNames(staying)}, private</span>
+            <span className="block">
+              {botNames(staying)}, {privacy(staying)}
+            </span>
           )}
           {privateCount ? <span className="block">{privateCount}</span> : null}
-          {files ? (
+          {files && facts.selection?.count !== 0 ? (
             <span
               className={
                 staying.length || others
@@ -437,13 +388,6 @@ function Stays(
   );
 }
 
-function selected(tree: MoveTree): boolean {
-  return (
-    inMovePreview(tree) ||
-    (tree.fate.kind === "stays" && tree.fate.reason === "choice")
-  );
-}
-
 function PrivateBots(
   props: ReviewProps & { readonly available: readonly MoveTree[] },
 ): ReactNode {
@@ -472,11 +416,10 @@ function PrivateBots(
       <p className="font-semibold">{visibility} what you add</p>
       <div className="divide-y rounded-lg border">
         {available.map((tree) => {
-          const checked = selected(tree);
-          const destination =
-            checked && tree.offline?.answer !== "leave"
-              ? `Goes to ${facts.teamName}`
-              : "Stays with you, private";
+          const checked = inMovePreview(tree);
+          const destination = checked
+            ? `Goes to ${facts.teamName}`
+            : "Stays with you, private";
           const reason = blockedCopy(tree, facts);
           return (
             <label
@@ -494,10 +437,7 @@ function PrivateBots(
               <span className="text-ui-xs text-muted-foreground">
                 {tree.members.length > 1 &&
                   `${plural(tree.members.length - 1, "worker chat", "worker chats")} · `}
-                {reason ??
-                  (checked && tree.offline?.answer === null
-                    ? "Choose in Goes"
-                    : destination)}
+                {reason ?? destination}
               </span>
             </label>
           );
@@ -522,10 +462,16 @@ export function ReviewRows(
       t.root.isPrivate &&
       t.owner === "viewer" &&
       t.fate.kind !== "already-at-target" &&
-      (selected(t) || !blockedCopy(t, facts)),
+      (inMovePreview(t) || !blockedCopy(t, facts)),
   );
   const open =
-    facts.trees.some((tree) => tree.offline !== null) ||
+    facts.selection !== null ||
+    (moving.length > 0 &&
+      facts.trees.some(
+        (tree) =>
+          tree.offline !== null ||
+          (tree.fate.kind === "stays" && tree.fate.reason === "choice"),
+      )) ||
     (!props.setupOpen &&
       !available.length &&
       !staying.length &&

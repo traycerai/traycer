@@ -1,11 +1,5 @@
-import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
-import type {
-  TaskMovePlan,
-  TaskMovePreviewResponse,
-} from "@traycer/protocol/host/epic/task-move-cloud";
-import type { TaskMovePreviewRead } from "@/hooks/task-move/use-task-move-calls";
 import type { MoveChat } from "@/lib/task-move/task-move-facts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
@@ -29,61 +23,10 @@ import {
   openReview,
   queryClient,
   startMove,
+  continueMove,
+  controlPreviews,
+  clashPreview,
 } from "./task-move-dialog-rig";
-
-// These inventories have at most one worker level. Match options before
-// checking visibility, then check identities of the chats that would move.
-function clashPreview(
-  chats: readonly MoveChat[],
-  plan: TaskMovePlan,
-  held: ReadonlySet<string>,
-): TaskMovePreviewResponse {
-  const base = INPUTS.preview;
-  if (!base) throw new Error("expected preview");
-  const key = (id: string) => foldUnicodeCi(id, "collapse");
-  const rows = chats.filter(
-    (chat) => chat.ownerUserId !== INPUTS.environmentId,
-  );
-  const options = [
-    ...plan.privateChatIds,
-    ...plan.leaveChatIds,
-    ...plan.cloudCopyChatIds,
-  ];
-  const clash = (chatId: string) => ({
-    chatId,
-    reason: "owner-clash" as const,
-  });
-  const ambiguous = options.filter(
-    (id) => rows.filter((row) => key(row.chatId) === key(id)).length > 1,
-  );
-  if (ambiguous.length) return { ...base, blockingChats: ambiguous.map(clash) };
-  const destinationIds = chats
-    .filter((row) => row.ownerUserId === INPUTS.environmentId)
-    .map((row) => row.chatId);
-  const taken = new Set([...held, ...destinationIds].map(key));
-  const ticked = new Set(plan.privateChatIds.map(key));
-  const left = new Set(plan.leaveChatIds.map(key));
-  const moving = new Set<string>();
-  const blockingChats = [];
-  for (const chat of rows) {
-    const root =
-      rows.find(
-        (row) =>
-          row.ownerUserId === chat.ownerUserId &&
-          chat.parentChatId !== null &&
-          key(row.chatId) === key(chat.parentChatId),
-      ) ?? chat;
-    const tickable = root.isPrivate && root.ownerUserId === INPUTS.viewerUserId;
-    const moves =
-      !left.has(key(root.chatId)) &&
-      (!root.isPrivate || (tickable && ticked.has(key(root.chatId))));
-    const id = key(chat.chatId);
-    if (((moves || tickable) && taken.has(id)) || (moves && moving.has(id)))
-      blockingChats.push(clash(chat.chatId));
-    if (moves) moving.add(id);
-  }
-  return { ...base, blockingChats };
-}
 
 describe("task move bot clashes and private choices", () => {
   const clashCases = [
@@ -105,7 +48,7 @@ describe("task move bot clashes and private choices", () => {
     inputs: MoveInputs,
     mine: MoveChat,
     answer: "sync" | "leave" | null,
-  ): MoveChoices["offline"] {
+  ): MoveChoices["answers"] {
     if (!answer) return {};
     if (answer === "leave") return { [mine.chatId]: answer };
     const original = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees.find(
@@ -183,7 +126,7 @@ describe("task move bot clashes and private choices", () => {
       .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
         ...INITIAL_MOVE_CHOICES,
         privateTicked,
-        offline: clashAnswer(harness.inputs, mine, answer),
+        answers: clashAnswer(harness.inputs, mine, answer),
       });
     mount();
     return { mine, other, hidden, held };
@@ -212,9 +155,8 @@ describe("task move bot clashes and private choices", () => {
       await user.click(screen.getByRole("button", { name: "Check again" }));
       await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     };
-    await user.click(
-      await screen.findByRole("radio", { name: /Leave with me/ }),
-    );
+    await screen.findByText(/Another bot has the same ID/);
+    await continueMove(user);
     await user.click(
       await screen.findByRole("button", { name: "Take it back" }),
     );
@@ -243,16 +185,12 @@ describe("task move bot clashes and private choices", () => {
       act(openReview);
     } else {
       await check();
-      await screen.findByRole("radio", { name: /Leave with me/ });
+      await screen.findByRole("radio", { name: /Keep them with me/ });
       held.add(mine.chatId);
-      await user.click(screen.getByRole("button", { name: /Stays/ }));
-      const group = screen.getByRole("group", { name: "Mac mini" });
-      await user.click(
-        within(group).getByRole("button", { name: "Check again" }),
-      );
+      await check();
     }
-    await screen.findAllByText(/Another bot has the same ID/);
-    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    await screen.findByText(/Another bot has the same ID/);
+    await continueMove(user);
     expect(await startMove(user)).toMatchObject({
       leaveChatIds: [mine.chatId],
       privateChatIds: ["c-scratch"],
@@ -267,9 +205,8 @@ describe("task move bot clashes and private choices", () => {
       const { mine } = mountClash(kind, order, answer);
       if ((kind === "root" && answer) || kind === "hidden") {
         if (kind === "hidden") {
-          await user.click(
-            await screen.findByRole("radio", { name: /Leave with me/ }),
-          );
+          await screen.findByText(/Another bot has the same ID/);
+          await continueMove(user);
         }
         const takeBack = await screen.findByRole("button", {
           name: "Take it back",
@@ -290,19 +227,9 @@ describe("task move bot clashes and private choices", () => {
         await user.click(screen.getByRole("button", { name: "Open bot" }));
         reopenAfterMakingPrivate(mine);
       } else {
-        await screen.findAllByText(/Another bot has the same ID/);
-        expect(
-          screen.getByRole("radio", { name: /Move My bot/ }),
-        ).toHaveProperty("disabled", true);
-        if (kind === "private worker") {
-          await user.click(
-            screen.getByRole("button", { name: /Add private bots/ }),
-          );
-          await user.click(screen.getByRole("checkbox", { name: /My bot/ }));
-        } else
-          await user.click(
-            screen.getByRole("radio", { name: /Leave with me/ }),
-          );
+        await screen.findByText(/Another bot has the same ID/);
+        expect(screen.queryByRole("radio")).toBeNull();
+        await continueMove(user);
       }
       if (kind === "at target leftover tick") {
         const draft = useTaskMoveDialogStore
@@ -324,27 +251,13 @@ describe("task move bot clashes and private choices", () => {
     },
   );
 
-  function controlPreviews() {
-    const respond = harness.taskMove.getMockImplementation();
-    if (!respond) throw new Error("missing move handler");
-    const plans: TaskMovePlan[] = [];
-    const queue: Promise<TaskMovePreviewRead>[] = [];
-    harness.taskMove.mockImplementation((call) => {
-      if (call.op !== "preview") return respond(call);
-      plans.push(call.body.plan);
-      return queue.shift() ?? respond(call);
-    });
-    const hold = () => {
-      const reply = Promise.withResolvers<TaskMovePreviewRead>();
-      queue.push(reply.promise);
-      return reply;
-    };
-    return { plans, hold };
-  }
-
   it("checks the plan again after Take it back even with an earlier clean preview pending", async () => {
     const user = userEvent.setup();
-    const { hidden, other } = mountClash("late twin", "mine-first", null);
+    const { hidden, other, mine } = mountClash(
+      "late twin",
+      "mine-first",
+      "sync",
+    );
     await user.click(
       await screen.findByRole("button", { name: /Add private bots/ }),
     );
@@ -359,7 +272,16 @@ describe("task move bot clashes and private choices", () => {
       expect(plans[0]?.privateChatIds).toEqual(["c-scratch"]),
     );
     hidden.push(other);
-    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    // Restore a different draft while the older preview is still outstanding.
+    act(() =>
+      useTaskMoveDialogStore
+        .getState()
+        .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
+          ...INITIAL_MOVE_CHOICES,
+          privateTicked: new Set(["c-scratch"]),
+          answers: { [mine.chatId]: "leave" },
+        }),
+    );
     await user.click(
       await screen.findByRole("button", { name: "Take it back" }),
     );
@@ -399,6 +321,11 @@ describe("task move bot clashes and private choices", () => {
       expect(screen.getByRole("combobox", { name: "Computer" })).toBeTruthy();
       expect(screen.queryByTestId("task-move-blocker")).toBeNull();
       expect(start()).toHaveProperty("disabled", true);
+      expect(screen.getByText(/Priya Shah loses access/)).toBeTruthy();
+      expect(screen.getByText("The share link stops working")).toBeTruthy();
+      expect(
+        screen.getByText(/Moving it back won’t restore access and links/),
+      ).toBeTruthy();
     };
     const { plans, hold } = controlPreviews();
     const first = hold();

@@ -367,17 +367,51 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-test("a missing offline answer keeps Move disabled until the person chooses", async ({
+test("the offline question and review keep the same box, focus and answers on Back", async ({
   page,
 }) => {
   const dialog = await open(page, "choices");
-  const move = dialog.getByTestId("task-move-start");
-  await expect(move).toBeDisabled();
+  const box = await dialog.boundingBox();
+  const next = dialog.getByRole("button", { name: "Continue" });
+  await expect(next).toBeDisabled();
   await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
-  await dialog
-    .getByRole("radio", { name: /Move .*Newer messages are lost for good/ })
-    .click();
-  await expect(move).toBeEnabled();
+  const saved = dialog.getByRole("radio", {
+    name: /Move .*Newer messages are lost for good/,
+  });
+  await saved.click();
+  await next.press("Enter");
+  await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
+  await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+  expect(await dialog.boundingBox()).toEqual(box);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await expect(saved).toBeChecked();
+  await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
+});
+
+test("the chat limit fits between the offline question and review on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const dialog = await open(page, "size");
+  const box = await dialog.boundingBox();
+  const next = dialog.getByRole("button", { name: "Continue" });
+  await dialog.getByRole("radio", { name: /Move the saved copies/ }).click();
+  await next.click();
+  await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
+  await expect(next).toBeDisabled();
+  const root = dialog.getByRole("checkbox", { name: /Find the p99/ });
+  await root.press("Space");
+  await expect(root).not.toBeChecked();
+  await next.click();
+  await expect(dialog.getByText("Last step")).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(box);
+  const back = dialog.getByRole("button", { name: "Back" });
+  await back.click();
+  await expect(root).not.toBeChecked();
+  await back.click();
+  await expect(
+    dialog.getByRole("radio", { name: /Move the saved copies/ }),
+  ).toBeChecked();
 });
 
 test("simple and full reviews show different supported facts", async ({
@@ -411,7 +445,7 @@ test("simple and full reviews show different supported facts", async ({
   await expect(full.getByTestId("task-move-start")).toHaveAccessibleDescription(
     /1 private chat of Checkout Architect.*Running commands stop for Checkout Architect.*Cancelling won’t restart them.*access and links/,
   );
-  await expect(full).toContainText("Newer messages");
+  await expect(full).toContainText("Its newer messages are lost for good.");
   await expect(full.getByRole("button", { name: /Stays/ })).toBeVisible();
 });
 
@@ -838,6 +872,7 @@ const boxStates = [
   "review-host-conflict",
   "review-request",
   "choices",
+  "size",
   "blocker",
   "checking",
   "person-local",
@@ -965,7 +1000,7 @@ for (const state of boxStates) {
   }) => {
     const content = await open(page, state);
     await expectDialogState(content, state);
-    if (state.startsWith("review-") || state === "choices") {
+    if (state.startsWith("review-")) {
       await expect(
         content.getByRole("table", { name: "What changes" }),
       ).toBeVisible();
@@ -1260,7 +1295,7 @@ test("keeps the Computer selector and setup disclosure fitted at large text size
     els.map((el) => el.getBoundingClientRect().width),
   );
   expect(Math.abs((widths[0] ?? 0) - (widths[1] ?? 0))).toBeLessThanOrEqual(1);
-  await expect(overviewButtons.first()).toHaveText("Cancel");
+  await expect(overviewButtons.first()).toHaveText("Back");
   const label = overviewButtons.last().locator("span").last();
   await expect(label).toHaveCSS("text-overflow", "ellipsis");
   expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(

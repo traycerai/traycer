@@ -46,6 +46,7 @@ import {
 } from "@/lib/task-move/task-move-progress";
 import {
   baseMove,
+  LARGE_MOVE,
   LAPTOP,
   MINI,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
@@ -719,7 +720,7 @@ function endScenario() {
     saved && savedRoot
       ? buildMoveOverview(inputs, {
           ...INITIAL_MOVE_CHOICES,
-          offline: { a3: { copyKey: savedRoot.copyKey } },
+          answers: { a3: { copyKey: savedRoot.copyKey } },
         })
       : initialFacts;
   const move = baseMove({
@@ -1020,7 +1021,7 @@ function WalkFixture(): ReactElement {
               setupOpen={false}
               actions={{
                 onPickTarget: NO_OP,
-                onOfflineAnswer: NO_OP,
+                onChoices: NO_OP,
                 onTogglePrivate: NO_OP,
                 onCheckAgain: NO_OP,
                 onSetupOpenChange: NO_OP,
@@ -1228,11 +1229,7 @@ function RequestFixture(): ReactElement {
               ...current,
               targetHostId: hostId,
             })),
-          onOfflineAnswer: (chatId, answer) =>
-            setAcceptChoices((current) => ({
-              ...current,
-              offline: { ...current.offline, [chatId]: answer },
-            })),
+          onChoices: setAcceptChoices,
           onTogglePrivate: NO_OP,
           onCheckAgain: NO_OP,
           onSetupOpenChange: setSetupOpen,
@@ -1286,6 +1283,7 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
       },
     },
   ],
+  ["size", LARGE_MOVE],
   ["review-left", SUB_AGENT_INPUTS],
   ["review-setup", SUB_AGENT_INPUTS],
   ["review-shared", SHARED_INPUTS],
@@ -1331,11 +1329,11 @@ function OverviewFixture(): ReactElement {
   const pending = STATE === "blocked-request";
   const inputs = overviewInputs(recheckStep);
   const [choices, setChoices] = useState<MoveChoices>(() => {
-    if (STATE === "choices") return INITIAL_MOVE_CHOICES;
+    if (STATE === "choices" || STATE === "size") return INITIAL_MOVE_CHOICES;
     const { trees } = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
     return {
       targetHostId: "host-box",
-      offline: Object.fromEntries(
+      answers: Object.fromEntries(
         trees
           .filter((tree) => tree.offline)
           .map((tree) => [tree.root.chatId, { copyKey: tree.copyKey }]),
@@ -1471,11 +1469,7 @@ function OverviewFixture(): ReactElement {
                   ...current,
                   targetHostId: hostId,
                 })),
-              onOfflineAnswer: (chatId, answer) =>
-                setChoices((current) => ({
-                  ...current,
-                  offline: { ...current.offline, [chatId]: answer },
-                })),
+              onChoices: setChoices,
               onTogglePrivate: (chatId) =>
                 setChoices((current) => {
                   const ticked = new Set(current.privateTicked);

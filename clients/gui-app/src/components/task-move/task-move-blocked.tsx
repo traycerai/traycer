@@ -203,6 +203,17 @@ function Ways({
   if (reason.code === "TOO_MANY_CHATS")
     return (
       <>
+        {reason.canChoose ? (
+          <Button
+            type="button"
+            className="self-start"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onRemedy("Which bots go")}
+          >
+            Which bots go
+          </Button>
+        ) : null}
         {reason.excess ? (
           <div className="flex flex-col gap-2 text-[0.8125rem] leading-4.5 text-warning-foreground">
             <div aria-hidden className="h-1.25 rounded-full bg-warning" />

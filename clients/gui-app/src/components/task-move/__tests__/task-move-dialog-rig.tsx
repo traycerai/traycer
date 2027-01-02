@@ -1,4 +1,10 @@
-import type { TaskMovePlan } from "@traycer/protocol/host/epic/task-move-cloud";
+import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
+import type {
+  TaskMovePlan,
+  TaskMovePreviewResponse,
+} from "@traycer/protocol/host/epic/task-move-cloud";
+import type { TaskMovePreviewRead } from "@/hooks/task-move/use-task-move-calls";
+import type { MoveChat } from "@/lib/task-move/task-move-facts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -110,6 +116,26 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
   }),
 }));
 
+vi.mock("../task-move-setup-strip", async (original) => {
+  const module = await original<typeof import("../task-move-setup-strip")>();
+  return {
+    ...module,
+    TaskMoveSetup: ({ render }: Parameters<typeof module.TaskMoveSetup>[0]) =>
+      render(
+        { items: [], unavailableNote: null, summaryText: "" },
+        {
+          onOpenSecrets: vi.fn(),
+          onOpenConnectors: vi.fn(),
+          onOpenBot: vi.fn(),
+          onOpenBotSettings: vi.fn(),
+          onDismiss: vi.fn(),
+        },
+        INPUTS.teamName,
+      ),
+  };
+});
+export const { TaskMoveEnd } = await import("../task-move-end");
+export const { TaskMoveSurfaceLayer } = await import("../task-move-moving");
 export const { TaskMoveDialogHost } = await import("../task-move-dialog");
 export let queryClient: QueryClient;
 
@@ -194,6 +220,74 @@ afterEach(() => {
   });
 });
 
+export async function continueMove(user: UserEvent) {
+  const button = screen.getByRole("button", { name: "Continue" });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  await user.click(button);
+}
+
+// These inventories have at most one worker level. Match options before
+// checking visibility, then check identities of the chats that would move.
+export function clashPreview(
+  chats: readonly MoveChat[],
+  plan: TaskMovePlan,
+  held: ReadonlySet<string>,
+): TaskMovePreviewResponse {
+  const base = INPUTS.preview;
+  if (!base) throw new Error("expected preview");
+  const key = (id: string) => foldUnicodeCi(id, "collapse");
+  const rows = chats.filter(
+    (chat) => chat.ownerUserId !== INPUTS.environmentId,
+  );
+  const options = [
+    ...plan.privateChatIds,
+    ...plan.leaveChatIds,
+    ...plan.cloudCopyChatIds,
+  ];
+  const clash = (chatId: string) => ({
+    chatId,
+    reason: "owner-clash" as const,
+  });
+  const ambiguous = options.filter(
+    (id) => rows.filter((row) => key(row.chatId) === key(id)).length > 1,
+  );
+  if (ambiguous.length) return { ...base, blockingChats: ambiguous.map(clash) };
+  const destinationIds = chats
+    .filter((row) => row.ownerUserId === INPUTS.environmentId)
+    .map((row) => row.chatId);
+  const taken = new Set([...held, ...destinationIds].map(key));
+  const ticked = new Set(plan.privateChatIds.map(key));
+
+  const moving = new Set<string>();
+  const byId = new Map(
+    rows.map((row) => [row.ownerUserId + "\n" + key(row.chatId), row]),
+  );
+  function rootOf(chat: MoveChat) {
+    return chat.parentChatId === null
+      ? chat
+      : (byId.get(chat.ownerUserId + "\n" + key(chat.parentChatId)) ?? chat);
+  }
+  const left = new Set(
+    plan.leaveChatIds.map((id) => {
+      const chat = rows.find((row) => key(row.chatId) === key(id));
+      return chat ? key(rootOf(chat).chatId) : key(id);
+    }),
+  );
+  const blockingChats = [];
+  for (const chat of rows) {
+    const root = rootOf(chat);
+    const tickable = root.isPrivate && root.ownerUserId === INPUTS.viewerUserId;
+    const moves =
+      !left.has(key(root.chatId)) &&
+      (!root.isPrivate || (tickable && ticked.has(key(root.chatId))));
+    const id = key(chat.chatId);
+    if (((moves || tickable) && taken.has(id)) || (moves && moving.has(id)))
+      blockingChats.push(clash(chat.chatId));
+    if (moves) moving.add(id);
+  }
+  return { ...base, blockingChats };
+}
+
 export function outdatedTeamInputs(): MoveInputs {
   const current = harness.inputs;
   if (current === null) throw new Error("expected loaded move inputs");
@@ -232,6 +326,24 @@ export async function startMove(user: UserEvent): Promise<TaskMovePlan> {
     [];
   if (call?.op !== "start") throw new Error("move did not start");
   return call.body.plan;
+}
+
+export function controlPreviews() {
+  const respond = harness.taskMove.getMockImplementation();
+  if (!respond) throw new Error("missing move handler");
+  const plans: TaskMovePlan[] = [];
+  const queue: Promise<TaskMovePreviewRead>[] = [];
+  harness.taskMove.mockImplementation((call) => {
+    if (call.op !== "preview") return respond(call);
+    plans.push(call.body.plan);
+    return queue.shift() ?? respond(call);
+  });
+  const hold = () => {
+    const reply = Promise.withResolvers<TaskMovePreviewRead>();
+    queue.push(reply.promise);
+    return reply;
+  };
+  return { plans, hold };
 }
 
 export { harness };

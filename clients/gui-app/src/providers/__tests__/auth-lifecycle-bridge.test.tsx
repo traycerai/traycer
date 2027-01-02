@@ -818,7 +818,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     });
     useTaskMoveDialogStore.getState().setDraftChoices("task-1\nenv-acme", {
       targetHostId: "host-a",
-      offline: {},
+      answers: {},
       privateTicked: new Set(["chat-private"]),
     });
     render(

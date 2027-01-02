@@ -496,6 +496,22 @@ describe("useTaskMoveReads for a team's task", () => {
     });
   });
 
+  it("checks another person's computer only when listed in the directory", async () => {
+    harness.collaborators = {
+      data: { directUsers: [], ownerTeam: null },
+      isError: false,
+    };
+    harness.directory = [
+      { hostId: "host-dana", label: "Notebook", kind: "remote" },
+    ];
+    const { result } = openReads(newClient());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(harness.asked).toEqual(["host-dana"]);
+    expect(result.current.inputs.sources.map((source) => source.label)).toEqual(
+      ["Notebook"],
+    );
+  });
+
   it("plans nothing until the owner and the owning team's computers are known", () => {
     const previous = useAuthStore.getState().status;
     onTestFinished(() => useAuthStore.setState({ status: previous }));

@@ -218,3 +218,18 @@ export const INPUTS: MoveInputs = {
     servers: { status: "ok", servers: [] },
   },
 };
+
+/** One thousand chats in one tree, and one bot on a second computer. */
+export const LARGE_MOVE: MoveInputs = {
+  ...INPUTS,
+  chats: [
+    INPUTS.chats[0],
+    ...Array.from({ length: 999 }, (_, i) => ({
+      ...INPUTS.chats[0],
+      chatId: `worker-${String(i)}`,
+      chatKind: "agent" as const,
+      parentChatId: INPUTS.chats[0].chatId,
+    })),
+    INPUTS.chats[2],
+  ],
+};
