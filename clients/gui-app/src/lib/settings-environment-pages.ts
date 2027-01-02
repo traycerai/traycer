@@ -16,6 +16,7 @@ export type EnvironmentPageId =
   | "model-routing"
   | "variables"
   | "secrets"
+  | "spend"
   | "sandboxes"
   | "storage"
   | "members";
@@ -99,6 +100,7 @@ const PAGE_SECTIONS: Readonly<Record<EnvironmentPageId, SettingsSectionId>> = {
   "model-routing": "fallback",
   variables: "shell",
   secrets: "secrets",
+  spend: "spend",
   sandboxes: "sandboxes",
   storage: "storage",
   members: "members",
@@ -140,6 +142,7 @@ const PAGES_HIDDEN_BY_PICK: Readonly<
     "message-review",
     "mcp-servers",
     "secrets",
+    "spend",
     "sandboxes",
     "storage",
   ]),

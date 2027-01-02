@@ -108,28 +108,66 @@ async function showRequest(
   const file = requestFile(session, row.owner, requestId);
   await ensurePrivateDir(dirname(file));
   await writeFileAtomic(file, environmentId);
-  return requestResult(row, { requestId, state: status }, operationId);
+  const decision =
+    status === "approved"
+      ? await readOwnRequest(session, row, requestId)
+      : { requestId, state: status };
+  return requestResult(row, decision, operationId);
+}
+
+async function readOwnRequest(
+  session: EnvironmentSession,
+  row: EnvironmentRow,
+  requestId: string,
+): Promise<JoinRequest> {
+  const { environmentId } = row;
+  const result = await request(
+    session,
+    "scoped.environment.request",
+    environmentPath(environmentId) +
+      "/requests/" +
+      encodeURIComponent(requestId),
+    joinRequestSchema,
+  );
+  if (
+    result.environmentId !== environmentId ||
+    result.requestId !== requestId ||
+    result.seatId !== actor(session, row.owner).seatId
+  )
+    throw unavailable();
+  return result;
+}
+
+function roleWithArticle(role: "viewer" | "editor") {
+  return role === "editor" ? "an Editor" : "a Viewer";
 }
 
 function requestResult(
   row: EnvironmentRow,
-  { requestId, state: status }: Pick<JoinRequest, "requestId" | "state">,
+  decision:
+    | JoinRequest
+    | { requestId: string; state: Exclude<JoinRequest["state"], "approved"> },
   operationId: string | null,
 ): CommandResult {
-  const { environmentId } = row;
+  const { requestId, state: status } = decision;
+  const role = decision.state === "approved" ? decision.role : null;
+  if (role !== null && role !== "viewer" && role !== "editor")
+    throw unavailable();
+  const label =
+    role !== null
+      ? "Approved as " + roleWithArticle(role)
+      : status === "pending"
+        ? "Waiting for an Editor"
+        : labelForRole(status);
   return {
     data: {
-      environmentId,
+      environmentId: row.environmentId,
       requestId,
       status,
+      ...(role !== null ? { role } : {}),
       ...(operationId ? { operationId } : {}),
     },
-    human:
-      requestId +
-      "   " +
-      row.label +
-      "    " +
-      (status === "pending" ? "Waiting for an Editor" : labelForRole(status)),
+    human: requestId + "   " + row.label + "    " + label,
     exitCode: 0,
   };
 }
@@ -143,7 +181,7 @@ async function requestStatus(
   );
   if (rows.length === 1) return showRequest(session, rows[0], null);
   if (rows.length > 1) throw unavailable();
-  for (const { owner, seatId } of session.owners) {
+  for (const { owner } of session.owners) {
     if (owner.kind !== "team") continue;
     const environmentId = await readFile(
       requestFile(session, owner, requestId),
@@ -155,20 +193,7 @@ async function requestStatus(
         item.environmentId === environmentId && sameOwner(owner, item.owner),
     );
     if (!row) throw missing();
-    const result = await request(
-      session,
-      "scoped.environment.request",
-      environmentPath(environmentId) +
-        "/requests/" +
-        encodeURIComponent(requestId),
-      joinRequestSchema,
-    );
-    if (
-      result.environmentId !== environmentId ||
-      result.requestId !== requestId ||
-      result.seatId !== seatId
-    )
-      throw unavailable();
+    const result = await readOwnRequest(session, row, requestId);
     return requestResult(row, result, null);
   }
   throw missing();
@@ -305,7 +330,7 @@ async function approve(
       " joined " +
       now.label +
       " as " +
-      (role === "editor" ? "an Editor" : "a Viewer") +
+      roleWithArticle(role) +
       ". Revision " +
       next +
       ".",

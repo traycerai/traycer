@@ -155,6 +155,7 @@ export async function scopedAuthn<T>(
         method:
           | "scoped.environment.counts"
           | "scoped.host.directory"
+          | "scoped.credit.usage"
           | PeopleReadMethod;
         payload?: never;
       }
@@ -163,6 +164,10 @@ export async function scopedAuthn<T>(
         payload: EnvironmentCreateDraft;
       }
     | { method: "scoped.environment.create"; payload: EnvironmentCreate }
+    | {
+        method: "scoped.credit.policy";
+        payload: Extract<DiscoveryAction, { kind: "setSpendLimit" }>;
+      }
     | { method: "scoped.operation.status"; payload: StatusRequest }
   ),
 ): Promise<T> {

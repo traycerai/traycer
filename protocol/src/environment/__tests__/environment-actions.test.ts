@@ -74,6 +74,38 @@ describe("environment action contracts", () => {
     ).toBe(false);
   });
 
+  it.each(["create", "replace", "onlyHere"])(
+    "keeps Unset distinct from empty and omitted values on variable %s",
+    (action) => {
+      const { request, previewRef } = scopedReplacementSchema.parse(
+        JSON.parse(actionBytes.replacement),
+      );
+      const base = { ...request, kind: "variable", action, previewRef };
+      const unset = { ...base, value: null };
+      const empty = { ...base, value: "" };
+      expect(settingCommitRequestSchema.parse(unset)).toStrictEqual(unset);
+      expect(settingCommitRequestSchema.parse(empty)).toStrictEqual(empty);
+      if (action === "onlyHere") {
+        expect(settingCommitRequestSchema.parse(base)).toStrictEqual(base);
+      } else {
+        expect(settingCommitRequestSchema.safeParse(base).success).toBe(false);
+      }
+      for (const kind of ["secret", "managed_profile", "env_override"]) {
+        expect(
+          settingCommitRequestSchema.safeParse({ ...unset, kind }).success,
+        ).toBe(false);
+      }
+      if (action === "replace") {
+        expect(
+          settingCommitRequestSchema.safeParse({
+            ...unset,
+            inverseOf: "prior-operation",
+          }).success,
+        ).toBe(false);
+      }
+    },
+  );
+
   it("binds a task-owned turn to its home and host without granting other operations", () => {
     const start = workStartSchema.parse(JSON.parse(scopedBytes.start));
     const {
