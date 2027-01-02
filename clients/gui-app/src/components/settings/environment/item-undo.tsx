@@ -5,6 +5,9 @@ import {
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import type { SharedVariableEdit } from "./use-scoped-variable-save";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,6 +21,7 @@ import { ItemFailure, ReachPreview } from "./item-sharing";
 import { ItemUndoContext } from "./item-undo-context";
 import { useLiveFlag } from "./configuration-source";
 import {
+  canShare,
   canWriteItems,
   itemVisit,
   prepareItem,
@@ -27,7 +31,7 @@ import {
   type ItemContext,
   type Reviewed,
 } from "./scoped-items";
-import type { Item } from "./scoped-item-intent";
+import { itemScope, type Item } from "./scoped-item-intent";
 
 interface Restoration {
   ctx: ItemContext;
@@ -40,7 +44,19 @@ function previousScope(change: Reviewed): ShareScope | null {
   if (request.inverseOf || request.kind === "managed_profile") return null;
   if (
     request.action !== "share" &&
-    !(request.action === "replace" && request.kind === "variable")
+    !(
+      (request.action === "replace" || request.action === "onlyHere") &&
+      (request.kind === "variable" || request.kind === "env_override")
+    )
+  )
+    return null;
+  if (
+    request.action === "onlyHere" &&
+    !result.preview.before.some(
+      (row) =>
+        row.target.environmentId === request.operation.target.environmentId &&
+        row.state === "following",
+    )
   )
     return null;
   const prior = result.preview.previousScope;
@@ -73,41 +89,67 @@ async function prepareUndo(
       row.key === request.key &&
       row.os === request.os,
   );
-  if (!item || item.state !== "following" || !item.source) return null;
+  const rejoin = request.action === "onlyHere";
+  if (!item?.source || item.state !== (rejoin ? "exception" : "following"))
+    return null;
   // Only a fresh preview can prove that a reversible receipt still exists.
   const review = await prepareItem(cloud, ctx, item, {
-    action: change.action,
+    action: rejoin ? "follow" : change.action,
     scope,
     inverseOf: request.operation.operationId,
   });
   return { ctx, item, review };
 }
 
-function UndoReview({
-  restoration,
-  close,
-}: {
-  restoration: Restoration;
-  close: () => void;
-}) {
-  const { ctx, item, review } = restoration;
+function useCurrentVisit(ctx: ItemContext) {
   const current = useItemContext();
-  const valid = Boolean(
+  return Boolean(
     current &&
     current !== "blocked" &&
     itemVisit(current) === itemVisit(ctx) &&
     current.identity.directory === ctx.identity.directory &&
     current.identity.scopedMethods === ctx.identity.scopedMethods,
   );
+}
+
+type VariableEdit = SharedVariableEdit & { finish: (saved: boolean) => void };
+
+type ReviewProps = VariableEdit | (Restoration & { finish: () => void });
+
+function useReview(props: ReviewProps) {
+  const { ctx, item, finish } = props;
+  const value = "value" in props ? props.value : undefined;
+  const valid = useCurrentVisit(ctx);
   const write = useItemWrite(ctx, item);
+  const review = "review" in props ? props.review : write.review;
+  const choosing = !review && !write.retry;
+  const locked = !valid || write.locked;
   const apply = async () => {
-    if (valid && (await write.save(review, undefined))) close();
+    if (valid && (await write.save(review, value))) finish(true);
+  };
+  return { write, valid, review, choosing, locked, apply };
+}
+
+export function ItemReview(props: ReviewProps) {
+  const { ctx, item, finish } = props;
+  const { write, valid, review, choosing, locked, apply } = useReview(props);
+  const [choice, choose] = useState("");
+  const scope = itemScope(item, ctx.home.id);
+  const sharedAllowed = canShare(ctx, scope);
+  const preview = () => {
+    if (!valid) return;
+    if (choice === "shared") write.reviewChange({ action: "replace", scope });
+    if (choice === "here")
+      write.reviewChange({
+        action: "onlyHere",
+        scope: { kind: "here", environmentId: ctx.home.id },
+      });
   };
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !write.busy) close();
+        if (!open && !write.busy) finish(false);
       }}
     >
       <DialogContent>
@@ -117,20 +159,48 @@ function UndoReview({
             {valid ? item.key : SETTINGS_REFUSED_MESSAGE}
           </DialogDescription>
         </DialogHeader>
-        {valid ? <ReachPreview ctx={ctx} review={review} /> : null}
+        {valid && choosing ? (
+          <RadioGroup
+            aria-label="Where should the new value apply?"
+            value={choice}
+            onValueChange={choose}
+            disabled={write.busy}
+          >
+            <strong>Where should the new value apply?</strong>
+            <Label variant="option">
+              <RadioGroupItem value="shared" disabled={!sharedAllowed} />
+              Change everywhere it is shared
+            </Label>
+            <Label variant="option">
+              <RadioGroupItem value="here" />
+              Only in {ctx.home.name}
+            </Label>
+          </RadioGroup>
+        ) : null}
+        {valid && review ? <ReachPreview ctx={ctx} review={review} /> : null}
         {valid && write.error ? (
           <ItemFailure retry={write.retry ? () => void apply() : null} />
         ) : null}
         <DialogFooter>
-          <Button variant="outline" onClick={close} disabled={write.busy}>
+          <Button
+            variant="outline"
+            onClick={() => finish(false)}
+            disabled={write.busy}
+          >
             Cancel
           </Button>
-          <Button
-            disabled={!valid || write.locked || write.error}
-            onClick={() => void apply()}
-          >
-            Apply
-          </Button>
+          {choosing ? (
+            <Button disabled={locked || !choice} onClick={preview}>
+              Review
+            </Button>
+          ) : (
+            <Button
+              disabled={locked || write.error}
+              onClick={() => void apply()}
+            >
+              Apply
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -186,7 +256,7 @@ export function ItemUndoProvider({ children }: { children: ReactNode }) {
     <ItemUndoContext.Provider value={offer}>
       {children}
       {review ? (
-        <UndoReview restoration={review} close={() => setReview(null)} />
+        <ItemReview {...review} finish={() => setReview(null)} />
       ) : null}
     </ItemUndoContext.Provider>
   );

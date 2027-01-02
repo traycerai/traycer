@@ -12,7 +12,11 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Toaster } from "sonner";
+import { ConfigurationVariableEditor } from "../configuration-variable-editor";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -24,7 +28,10 @@ import { ConfigurationSourceContext } from "../configuration-source";
 import { VariableSharing } from "../scoped-variable";
 import { ItemUndoProvider } from "../item-undo";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import {
+  configurationItemsQueryKey,
+  type ConfigurationItem,
+} from "@/hooks/environment/team/use-configuration-items-query";
 import { useConfigurationItemWrites } from "../configuration-item-writes";
 import { ScopedProviderSignIn } from "../scoped-provider-sign-in";
 import { teamProviderProfile } from "./team-providers-test-support";
@@ -46,6 +53,8 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (original) => ({
   >()),
   useEnvironmentCloud: vi.fn(),
 }));
+vi.mock("../team-pick-label", () => ({ useConfigurationName: () => "Acme" }));
+const sibling = "env_00000000000000000000000002";
 const nativePut = vi
   .fn()
   .mockResolvedValue({ outcome: "saved", revision: 5, refusedAt: null });
@@ -64,8 +73,10 @@ afterEach(() => {
 
 function setup(
   kind: "variable" | "managed_profile" | "secret",
-  mode: "native" | "viewer" | "fixed" | "exception" | "here",
+  mode: "native" | "viewer" | "fixed" | "restricted" | "exception" | "here",
 ) {
+  let material: string | null = "April";
+  const shared = mode === "fixed" || mode === "restricted";
   const source = poolSource("editor");
   if (source.kind !== "pool") throw new Error("Expected a pool");
   const current = { ...source, environmentId: HOME_ID };
@@ -98,8 +109,56 @@ function setup(
             scope:
               mode === "here"
                 ? { kind: "here", environmentId: HOME_ID }
-                : { kind: "fixed", environmentIds: [HOME_ID] },
+                : { kind: "fixed", environmentIds: [HOME_ID, sibling] },
           },
+  };
+  const preview = (body: unknown) => {
+    const { operation, scope, action, inverseOf } =
+      settingPreviewRequestSchema.parse(body);
+    const destinations = action === "replace" ? [HOME_ID, sibling] : [HOME_ID];
+    const after = destinations.map((environmentId) => ({
+      target: { ...operation.target, environmentId },
+      capabilities,
+      key: item.key,
+      os: null,
+      state: action === "onlyHere" ? "exception" : "following",
+      itemRevision: String(Number(item.itemRevision) + 1),
+      sourceRevision: "1",
+      environmentRevision: "5",
+      secretVersion: null,
+      grantRevision: "0",
+      policyRevision: "1",
+      rotationId: null,
+      denyFloor: "0",
+      computers: [],
+      domains: [],
+      sandboxes: [],
+    }));
+    return {
+      previewRef: "bound",
+      preview: {
+        operation,
+        source: item.source ?? {
+          sourceId: "source",
+          kind: kind === "managed_profile" ? "profile" : kind,
+          version: "1",
+          scopeGeneration: "1",
+          scope,
+        },
+        previousScope: item.source?.scope ?? null,
+        capabilities,
+        before: shared
+          ? after.map((row) => ({
+              ...row,
+              itemRevision: item.itemRevision,
+              state: item.state,
+            }))
+          : [],
+        after: shared ? after : [],
+        conflicts: [],
+        inverseOf: inverseOf ?? null,
+      },
+    };
   };
   const { ctx, requests } = scopedSession(
     capabilities,
@@ -111,31 +170,23 @@ function setup(
     ],
     (request) => {
       if (request.url.endsWith("/settings")) return { items: [item] };
-      if (request.url.endsWith("/preview")) {
-        const { operation, scope } = settingPreviewRequestSchema.parse(
-          request.body,
-        );
+      if (request.url.endsWith("/preview")) return preview(request.body);
+      if (request.url.endsWith("/commit")) {
+        if (!shared) return {};
+        const commit = settingCommitRequestSchema.parse(request.body);
+        material =
+          "value" in commit && commit.value !== undefined
+            ? commit.value
+            : "April";
+        item.state = commit.action === "onlyHere" ? "exception" : "following";
+        item.itemRevision = String(Number(item.itemRevision) + 1);
         return {
-          previewRef: "bound",
-          preview: {
-            operation,
-            source: item.source ?? {
-              sourceId: "source",
-              kind: kind === "managed_profile" ? "profile" : kind,
-              version: "1",
-              scopeGeneration: "1",
-              scope,
-            },
-            previousScope: null,
-            capabilities,
-            before: [],
-            after: [],
-            conflicts: [],
-            inverseOf: null,
-          },
+          kind: "applied",
+          operationId: commit.operation.operationId,
+          receiptId: "applied",
+          effectIds: [],
         };
       }
-      if (request.url.endsWith("/commit")) return {};
       const body = settingCommitRequestSchema.parse(
         requests.find((r) => r.url.endsWith("/commit"))?.body,
       );
@@ -147,6 +198,32 @@ function setup(
       };
     },
   );
+  if (shared) {
+    const { directory } = ctx.identity;
+    const home = directory.authorized[0];
+    useAuthStore.setState({
+      contextMetadata: {
+        ...ctx.identity,
+        directory: {
+          ...directory,
+          authorized: [
+            { ...home, name: "Production", role: "editor", isDefault: false },
+            {
+              ...home,
+              environmentId: sibling,
+              role: mode === "restricted" ? "viewer" : "editor",
+              isDefault: true,
+              orderKey: "b",
+              capabilities:
+                mode === "restricted"
+                  ? ["read", "readSettings"]
+                  : home.capabilities,
+            },
+          ],
+        },
+      },
+    });
+  }
   useAuthStore.setState({
     shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
   });
@@ -160,7 +237,7 @@ function setup(
       </QueryClientProvider>
     );
   }
-  return { ctx, item, requests, Wrapper };
+  return { ctx, item, requests, Wrapper, value: () => material };
 }
 
 it("shares the stored provider variable after review and checks a lost commit without replaying its value", async () => {
@@ -236,10 +313,8 @@ it.each(["secret", "managed_profile"] as const)(
 
 it.each([
   ["native", "put", "updated"],
-  ["fixed", "onlyHere", "updated"],
   ["exception", "onlyHere", "updated"],
   ["here", "replace", "updated"],
-  ["fixed", "onlyHere", null],
   ["here", "replace", null],
 ] as const)(
   "saves a %s variable with %s and value %j without touching sibling values",
@@ -345,3 +420,169 @@ it.each(["viewer", "native"] as const)(
     ).toBe(mode === "native");
   },
 );
+
+function renderSharedVariable(mode: "fixed" | "restricted") {
+  const { Wrapper, requests, item, value } = setup("variable", mode);
+  function Editor() {
+    const row = () =>
+      configurationItem({
+        kind: "variable",
+        key: item.key,
+        os: "any",
+        revision: Number(item.itemRevision),
+        value: { value: value() },
+      });
+    const query = useQuery(
+      queryOptions<readonly ConfigurationItem[], HostRpcError>({
+        queryKey: configurationItemsQueryKey(
+          { name: "variables-and-shells", kinds: ["variable", "shell"] },
+          HOME_ID,
+          "person",
+        ),
+        initialData: [row()],
+        staleTime: Infinity,
+        queryFn: () => [row()],
+      }),
+    );
+    const writes = useConfigurationItemWrites(query, () => undefined);
+    return (
+      <ConfigurationVariableEditor
+        items={query.data}
+        kind="variable"
+        os="any"
+        providerId={null}
+        writes={writes}
+        renderDetails={() => null}
+      />
+    );
+  }
+  render(
+    <>
+      <Editor />
+      <Toaster />
+    </>,
+    { wrapper: Wrapper },
+  );
+  return requests;
+}
+function editSharedVariable(mode: "fixed" | "restricted") {
+  const requests = renderSharedVariable(mode);
+  const field = screen.getByRole("textbox", { name: "Value for stored" });
+  fireEvent.change(field, { target: { value: "May" } });
+  fireEvent.blur(field);
+  return requests;
+}
+
+it.each([
+  ["Change everywhere it is shared", "replace", "replace"],
+  ["Only in Production", "onlyHere", "follow"],
+] as const)(
+  "reviews a blurred shared variable before %s and previews Undo",
+  async (label, action, inverse) => {
+    const requests = editSharedVariable(
+      action === "replace" ? "fixed" : "restricted",
+    );
+    const commits = () =>
+      requests
+        .filter((r) => r.url.endsWith("/commit"))
+        .map((r) => settingCommitRequestSchema.parse(r.body));
+    const choice = await screen.findByRole("radio", { name: label });
+    expect(commits()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Review" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    if (action === "onlyHere")
+      expect(
+        screen.getByRole("radio", { name: "Change everywhere it is shared" }),
+      ).toHaveProperty("disabled", true);
+    fireEvent.click(choice);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    const apply = await screen.findByRole("button", { name: "Apply" });
+    expect(
+      screen.getByText(
+        action === "replace"
+          ? "Default · Shared value"
+          : "Production · Uses a different value",
+      ),
+    ).toBeTruthy();
+    expect(commits()).toEqual([]);
+    expect(nativePut).not.toHaveBeenCalled();
+    fireEvent.click(apply);
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    expect(screen.getByText("Saved")).toBeTruthy();
+    expect(commits()).toEqual([
+      expect.objectContaining({
+        action,
+        value: "May",
+        itemRevision: "4",
+        scope:
+          action === "replace"
+            ? { kind: "fixed", environmentIds: [HOME_ID, sibling] }
+            : { kind: "here", environmentId: HOME_ID },
+      }),
+    ]);
+    await screen.findByDisplayValue("May");
+    await screen.findByRole("button", { name: "Who gets it" });
+    if (action === "onlyHere")
+      expect(screen.getByText("Uses a different value here")).toBeTruthy();
+    fireEvent.click(undo);
+    const restore = await screen.findByRole("button", { name: "Apply" });
+    const affected = within(screen.getByRole("dialog"));
+    expect(affected.getByText("Production")).toBeTruthy();
+    expect(Boolean(affected.queryByText("Default"))).toBe(action === "replace");
+    expect(commits()).toHaveLength(1);
+    fireEvent.click(restore);
+    await waitFor(() => expect(commits()).toHaveLength(2));
+    expect(commits()[1]).toMatchObject({
+      action: inverse,
+      inverseOf: commits()[0].operation.operationId,
+      itemRevision: "5",
+    });
+    expect(commits()[1]).not.toHaveProperty("value");
+    expect(commits()[1].scope).toEqual({
+      kind: "fixed",
+      environmentIds: [HOME_ID, sibling],
+    });
+    await screen.findByDisplayValue("April");
+  },
+);
+
+it("discards a cancelled shared edit without writing on blur or unmount", async () => {
+  const requests = editSharedVariable("fixed");
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  await screen.findByDisplayValue("April");
+  cleanup();
+  expect(requests.some((r) => r.method === "POST")).toBe(false);
+  expect(nativePut).not.toHaveBeenCalled();
+});
+
+it("reviews an explicit Unset and lets an exception rejoin through Who gets it", async () => {
+  const requests = renderSharedVariable("restricted");
+  const action = screen.getByRole("combobox", {
+    name: "Value for stored action",
+  });
+  await userEvent.click(action);
+  await userEvent.click(await screen.findByRole("option", { name: "Unset" }));
+  fireEvent.blur(action);
+  fireEvent.click(
+    await screen.findByRole("radio", { name: "Only in Production" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+  await screen.findByText("Uses a different value here");
+  fireEvent.click(screen.getByRole("button", { name: "Who gets it" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Use shared value" }),
+  );
+  await screen.findByDisplayValue("April");
+  expect(
+    requests.filter((r) => r.url.endsWith("/commit")).map((r) => r.body),
+  ).toEqual([
+    expect.objectContaining({ action: "onlyHere", value: null }),
+    expect.objectContaining({
+      action: "follow",
+      scope: { kind: "here", environmentId: HOME_ID },
+    }),
+  ]);
+});

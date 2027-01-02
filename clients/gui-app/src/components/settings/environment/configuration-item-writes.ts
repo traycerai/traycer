@@ -17,7 +17,10 @@ import {
   configurationShellValueSchema,
   configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
-import { useScopedVariableSave } from "./use-scoped-variable-save";
+import {
+  type SharedVariableEdit,
+  useScopedVariableSave,
+} from "./use-scoped-variable-save";
 import { useConfigurationSource } from "./configuration-source";
 
 export interface ConfigurationItemWrite {
@@ -45,6 +48,7 @@ interface AcceptedWrite {
 export interface PendingItemWrite {
   readonly write: ConfigurationItemWrite;
   readonly accepted: AcceptedWrite | null;
+  readonly review?: SharedVariableEdit & { finish: (saved: boolean) => void };
 }
 
 interface ItemWriteState {
@@ -318,7 +322,8 @@ function useSubmitItem() {
     key: string,
     origin: EnvironmentCloud | null,
   ): Promise<
-    EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal
+    | (EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal)
+    | { outcome: "review"; edit: SharedVariableEdit }
   > => {
     const request = {
       environmentId,
@@ -334,6 +339,8 @@ function useSubmitItem() {
       write.original
         ? await saveVariable(write, key, revision, origin)
         : null;
+    if (route?.kind === "review")
+      return { outcome: "review", edit: route.edit };
     // A scoped receipt identifies the operation. The editor reconciles it
     // against a newer configuration read without guessing a row revision.
     if (route?.kind === "saved")
@@ -515,15 +522,69 @@ export function useConfigurationItemWrites(
       failure: null,
       drafts: submitDraft(current.drafts, write, revision),
     }));
+    const accepted = (savedRevision: number | null) => {
+      setState((current) => ({
+        ...current,
+        scope,
+        pending: {
+          write,
+          accepted: {
+            revision: savedRevision,
+            sentKey: requestKey,
+            checking: true,
+            readSucceeded: false,
+          },
+        },
+        changedAgain: null,
+        failure: null,
+        drafts: withoutHeld(current.drafts, write),
+      }));
+      void readLatest(write, false);
+    };
+    const finish = (saved: boolean) => {
+      if (active.current !== write) return;
+      if (saved) {
+        onOutcome({ outcome: "saved", revision: null });
+        accepted(null);
+        return;
+      }
+      active.current = null;
+      setState((current) =>
+        current.pending?.write !== write
+          ? current
+          : {
+              ...current,
+              pending: null,
+              drafts: withoutHeld(current.drafts, write),
+            },
+      );
+    };
     let result: EnvironmentConfigurationItemWriteResponse &
       ConfigurationItemPutRefusal;
     try {
-      result = await submit(
+      const submitted = await submit(
         source.environmentId,
         basis,
         requestKey,
         trigger === "unmount" ? typedOn : null,
       );
+      if (submitted.outcome === "review") {
+        if (trigger === "unmount") return finish(false);
+        setState((current) =>
+          current.pending?.write !== write
+            ? current
+            : {
+                ...current,
+                pending: {
+                  write,
+                  accepted: null,
+                  review: { ...submitted.edit, finish },
+                },
+              },
+        );
+        return;
+      }
+      result = submitted;
     } catch (error) {
       const failure = writeFailure(write, error);
       setState((current) =>
@@ -553,23 +614,7 @@ export function useConfigurationItemWrites(
       });
       return;
     }
-    setState((current) => ({
-      ...current,
-      scope,
-      pending: {
-        write,
-        accepted: {
-          revision: result.revision,
-          sentKey: requestKey,
-          checking: true,
-          readSucceeded: false,
-        },
-      },
-      changedAgain: null,
-      failure: null,
-      drafts: withoutHeld(current.drafts, write),
-    }));
-    void readLatest(write, false);
+    accepted(result.revision);
   };
   const drafts = useMemo(
     () => state.drafts.map((held) => held.write),
