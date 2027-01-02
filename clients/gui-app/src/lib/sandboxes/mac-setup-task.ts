@@ -81,6 +81,7 @@ function earliestOffer(
       return undefined;
   }
   let best: ReuseOffer | null = null;
+  let withoutMatch: null | undefined = null;
   let cutoff = Infinity;
   for (const booking of bookings) {
     if (
@@ -91,8 +92,12 @@ function earliestOffer(
       continue;
     const offer =
       booking.operation?.retryOffer ?? current.get(booking.bookingId);
+    if (!offer) {
+      // One booking can be ineligible for reuse while another is offered.
+      withoutMatch = undefined;
+      continue;
+    }
     if (
-      !offer ||
       offer.generation !== booking.generation ||
       !samePayer(offer.payer, payer) ||
       offer.bookingId !== booking.bookingId
@@ -103,7 +108,7 @@ function earliestOffer(
       cutoff = booking.workCutoffAt;
     }
   }
-  return best;
+  return best ?? withoutMatch;
 }
 
 /** Choose only the destination of the button. Both sheet paths need confirmation. */

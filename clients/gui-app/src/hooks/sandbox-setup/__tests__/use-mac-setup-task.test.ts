@@ -248,6 +248,30 @@ describe("the Setup button's Mac destination", () => {
     expect(sheet()?.choice).toEqual({ kind: "reuse", offer });
     expect(auth.getSandboxBookingOffers).toHaveBeenCalledTimes(3);
   });
+  it.each(["first", "last"])(
+    "hands the sheet the confirmed free Mac when the booking without an offer is %s",
+    async (order) => {
+      fixture.list = { sandboxes: [] };
+      const later = {
+        ...EMPTY_BOOKING,
+        bookingId: "later",
+        paidUntil: EMPTY_BOOKING.paidUntil + 60_000,
+        workCutoffAt: EMPTY_BOOKING.workCutoffAt + 60_000,
+      };
+      fixture.bookings =
+        order === "first" ? [later, EMPTY_BOOKING] : [EMPTY_BOOKING, later];
+      fixture.offers = [REUSE_OFFER];
+      const { result } = renderHook(() =>
+        useMacSetupTask(environmentId, true, vi.fn()),
+      );
+      const choice = { kind: "reuse", offer: REUSE_OFFER };
+      await waitFor(() => expect(result.current?.target).toEqual(choice));
+      await press(result.current?.open);
+      expect(auth.getSandboxBookingOffers).toHaveBeenCalledTimes(2);
+      expect(sheet()?.choice).toEqual(choice);
+      expect(REUSE_OFFER.amountMc).toBe(0);
+    },
+  );
   it("does not stage a Mac whose booking changed generation during the gesture", async () => {
     const { result } = renderHook(() =>
       useMacSetupTask(environmentId, true, vi.fn()),
