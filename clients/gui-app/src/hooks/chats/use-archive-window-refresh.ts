@@ -1,14 +1,14 @@
-import type { Query, QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   useHostQuery,
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 import { cancelAndInvalidate } from "@/lib/query/cancel-and-invalidate";
+import { invalidateAfterRead } from "@/lib/query/invalidate-after-read";
 import { hostQueryKeys } from "@/lib/query-keys";
 
 const METHOD = "epic.listArchivedChatRecords";
-const queuedArchiveReads = new WeakSet<Query>();
 
 export function useArchiveWindowRefresh(
   args: Omit<UseHostQueryOptions<HostRpcRegistry, typeof METHOD>, "method">,
@@ -35,22 +35,8 @@ export function invalidateArchivedChatRecordsOnHost(
   hostId: string,
 ): void {
   const queryKey = hostQueryKeys.methodScope(hostId, METHOD);
-  const cache = queryClient.getQueryCache();
-  // An unreadable frame cannot name its task. Let each in-flight read finish
-  // and owe it one later read, however many unreadable frames arrive meanwhile.
-  for (const query of cache.findAll({ queryKey, fetchStatus: "fetching" })) {
-    const pending = query.promise;
-    if (pending === undefined || queuedArchiveReads.has(query)) continue;
-    queuedArchiveReads.add(query);
-    const refresh = (): void => {
-      queuedArchiveReads.delete(query);
-      if (cache.get(query.queryHash) !== query) return;
-      void queryClient.invalidateQueries(
-        { queryKey: query.queryKey, exact: true },
-        { cancelRefetch: false },
-      );
-    };
-    void pending.then(refresh, refresh);
-  }
-  void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+  // An unreadable frame cannot name its task. Owe each affected read one
+  // follow-up for the whole burst.
+  for (const query of queryClient.getQueryCache().findAll({ queryKey }))
+    void invalidateAfterRead(queryClient, query.queryKey);
 }

@@ -12,7 +12,7 @@ import {
   cloudChatRowKey,
   cloudRowKeepsChatTileLive,
 } from "@/lib/chats/unified-chat-list";
-import { cancelAndInvalidate } from "@/lib/query/cancel-and-invalidate";
+import { invalidateAfterRead } from "@/lib/query/invalidate-after-read";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import {
@@ -168,21 +168,32 @@ export function invalidateCloudChatListOnRecordDelta(
   ] of queryClient.getQueriesData<CachedCloudChatList>({
     queryKey: prefix,
   })) {
+    const privateReview = queryKey.length > prefix.length;
+    const refresh = () =>
+      privateReview
+        ? invalidateAfterRead(queryClient, queryKey)
+        : queryClient.invalidateQueries({ queryKey, exact: true });
     if (list !== undefined) {
-      refreshCloudChatEntryOnRecordDelta(queryClient, queryKey, list, delta);
-    } else if (queryKey.length > prefix.length) {
-      const filters = { queryKey, exact: true };
-      if (queryClient.isFetching(filters) > 0)
-        cancelAndInvalidate(queryClient, filters);
+      refreshCloudChatEntryOnRecordDelta(
+        queryClient,
+        { queryKey, list },
+        delta,
+        refresh,
+      );
+    } else if (privateReview) {
+      void refresh();
     }
   }
 }
 
 function refreshCloudChatEntryOnRecordDelta(
   queryClient: QueryClient,
-  queryKey: QueryKey,
-  list: CachedCloudChatList,
+  {
+    queryKey,
+    list,
+  }: { readonly queryKey: QueryKey; readonly list: CachedCloudChatList },
   delta: ChatRecordDelta,
+  refresh: () => Promise<void>,
 ): void {
   const { ownerUserId, chatId } =
     delta.kind === "upsert" ? delta.record : delta;
@@ -192,7 +203,7 @@ function refreshCloudChatEntryOnRecordDelta(
       chat.identity.chatId === chatId,
   );
   if (rowMissesRecordDelta(row, delta)) {
-    void queryClient.invalidateQueries({ queryKey, exact: true });
+    void refresh();
     return;
   }
   if (row === undefined || delta.kind !== "upsert") return;
@@ -210,7 +221,7 @@ function refreshCloudChatEntryOnRecordDelta(
   // A read on its way can still bring the place from before it went back.
   const isBeingRead = queryClient.isFetching({ queryKey, exact: true }) > 0;
   if (stated !== placeOf(row) || isBeingRead)
-    readForPlaces(queryClient, queryKey, statedPlaces);
+    readForPlaces(queryClient, queryKey, statedPlaces, refresh);
 }
 
 function rowMissesRecordDelta(
@@ -227,6 +238,7 @@ function readForPlaces(
   queryClient: QueryClient,
   queryKey: QueryKey,
   statedPlaces: Map<string, string>,
+  refresh: () => Promise<void>,
 ): void {
   // The entry that is read, never one put in its place meanwhile.
   const query = queryClient
@@ -246,7 +258,7 @@ function readForPlaces(
       query.setState({ data: { ...list, statedPlaces } });
   };
   keep();
-  void queryClient.invalidateQueries({ queryKey, exact: true }).then(keep);
+  void refresh().then(keep);
 }
 
 /**
