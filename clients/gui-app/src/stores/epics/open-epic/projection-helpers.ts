@@ -205,6 +205,7 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.chatKind === b.chatKind &&
     a.parentKind === b.parentKind &&
     externalFactsEq(a.external, b.external) &&
+    a.externalThread === b.externalThread &&
     chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory) &&
     a.description === b.description &&
     a.firstMessageAt === b.firstMessageAt
@@ -482,6 +483,7 @@ export function chatProjectionFromRecord(
         ? record.parentChatId
         : null,
     external: record.external,
+    ...(record.externalThread ? { externalThread: true } : {}),
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,
     chatKind: record.chatKind,

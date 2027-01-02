@@ -1416,6 +1416,7 @@ describe("pending chat creations", () => {
       },
     ]);
     store.getState().beginPendingChatCreation({
+      confirmedHere: true,
       chatId: "c",
       hostId: "host-1",
       parentChatId: null,

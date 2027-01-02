@@ -90,6 +90,8 @@ const ACTS: Readonly<Record<string, string>> = {
     "the selector reads artifact mode and the chat write routes against the task's own rows",
   "components/epic-canvas/mobile/switcher-row-actions.tsx":
     "drawn where the task alone is read",
+  "components/epic-canvas/renderers/bot-move-dialog.tsx":
+    "each move checks the task's own row again after waking the destination",
   "components/epic-canvas/renderers/chat-draft-tile.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/renderers/chat-tile.tsx":
@@ -118,7 +120,7 @@ const READS =
 const READS_THROUGH_THE_TASK = [
   /\buse(?:Maybe)?EpicStore\(/,
   /\bchats\b|\b(?:chatRow|taskChatRole|threadParentId|selectChat\w*)\(/,
-  /\b(?:use\w*Mutation(?:ForClient)?|begin\w*Mutation|sendAction)\(|\buseMutation\b|\.(?:mutate|mutateAsync|request)\(|\bmarkThreadSeen\b/,
+  /\b(?:use\w*Mutation(?:ForClient)?|begin\w*Mutation|sendAction|useChatMove)\(|\buseMutation\b|\.(?:mutate|mutateAsync|request)\(|\bmarkThreadSeen\b/,
 ];
 
 function filesWith(...all: readonly RegExp[]): readonly string[] {

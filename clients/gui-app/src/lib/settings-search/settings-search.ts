@@ -51,6 +51,7 @@ interface SettingsSearchDocument {
 }
 
 interface SettingsSearchContext extends SettingsAvailabilityContext {
+  readonly sectionShown?: (section: SettingsSectionId) => boolean;
   /** Null when the picked configuration cannot show Connectors. */
   readonly connectorEntries?: readonly SettingsSearchEntry[] | null | undefined;
 }
@@ -120,7 +121,9 @@ function buildSearchDocuments(
   context: SettingsSearchContext,
 ): ReadonlyArray<SettingsSearchDocument> {
   const connectors = context.connectorEntries;
-  const sections = visibleSettingsSections();
+  const sections = visibleSettingsSections().filter(
+    ({ id }) => context.sectionShown?.(id) !== false,
+  );
   const scopeLabelByGroupId = new Map(
     SETTINGS_SECTION_GROUPS.map((group) => [group.id, group.label]),
   );

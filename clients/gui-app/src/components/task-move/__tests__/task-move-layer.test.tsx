@@ -262,6 +262,33 @@ describe("task move progress layer", () => {
     ).toBeTruthy();
   });
 
+  it("keeps progress behind the same task's open review until the review closes", async () => {
+    vi.useFakeTimers();
+    const target = {
+      taskId: "task-1",
+      taskTitle: "this task",
+      environmentId: "env-acme",
+      teamName: "Acme",
+    };
+    const dialogs = useTaskMoveDialogStore.getState();
+    dialogs.openOverview(target);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    harness.move = { ...moveIn("preparing", null), moveId: "another-move" };
+    view.rerender(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      useTaskMoveDialogStore.getState().frozenTasks.has(target.taskId),
+    ).toBe(true);
+
+    act(() => dialogs.closeOverview(target));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(
+      screen.getByRole("dialog", { name: "Moving “this task”" }),
+    ).toBeTruthy();
+  });
+
   it("lets Escape hide the undo screen, whose only footer action is Hide", async () => {
     vi.useFakeTimers();
     harness.move = moveIn("rolling_back", null);

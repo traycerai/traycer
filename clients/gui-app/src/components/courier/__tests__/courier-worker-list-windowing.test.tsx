@@ -102,6 +102,7 @@ const [VIEWPORT_PX, THRESHOLD] = [360, 64];
 const MODELS: Readonly<Record<string, string>> = {
   "gpt-6.3-astra": "GPT-6.3-Astra",
   opus: "Claude Opus 5.5",
+  default: "Default (Sonnet 4.6)",
   "kimi-k3": "Kimi K3",
   "grok-4.7": "Grok 4.7",
   "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
@@ -238,7 +239,8 @@ function createHarness(
             defaultServiceTier: null,
             supportedServiceTiers: [],
             deprecationNotice: null,
-            metadata: {},
+            metadata:
+              slug === "default" ? { resolvedModel: "claude-opus-5-6" } : {},
           })),
         }),
       },
@@ -758,6 +760,13 @@ describe("WorkerModelsReader lazy chunking and scope reset", () => {
     scrollList(reopened, endScroll);
     await expectModel(reopened, "b-005", "DeepSeek V4.1 Flash");
     expect(h.batchCalls(HOST_B)).toHaveLength(2);
+  });
+
+  it("names no model for a worker on Claude's default, whose folder it cannot tell", async () => {
+    const h = createHarness([HOST_A], () => settings("claude", "default"));
+    const working = makeWorkers("d", 1, { harnessId: "claude" });
+    h.renderLine({ working, failed: [] }, "working");
+    await expectModel(listEl("working"), "d-000", "Default");
   });
 
   it("activates only remaining direct-mode chunks when an open list shrinks", async () => {

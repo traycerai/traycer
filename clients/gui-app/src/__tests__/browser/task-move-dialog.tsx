@@ -1,4 +1,7 @@
+import { TaskMoveBlockedView } from "@/components/task-move/task-move-blocked";
+import { taskMoveReason } from "@/lib/task-move/task-move-reason";
 import { useEffect, useState, type ReactElement } from "react";
+import { taskMoveRequestRefusalSentence } from "@/lib/task-move/task-move-overview";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
@@ -15,7 +18,7 @@ import {
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
 import {
   TaskMoveOverviewView,
-  TaskMoveSetupDetailsView,
+  type TaskMoveReviewMode,
 } from "@/components/task-move/task-move-views";
 import {
   TaskMoveDialogContent,
@@ -28,10 +31,9 @@ import { buildPostMoveSetup } from "@/lib/task-move/task-move-dependencies";
 import {
   buildMoveOverview,
   INITIAL_MOVE_CHOICES,
-  taskMoveRequestRefusalSentence,
   type MoveChoices,
   type MoveInputs,
-} from "@/lib/task-move/task-move-overview";
+} from "@/lib/task-move/task-move-facts";
 import {
   buildTaskMoveMovingModel,
   taskMoveEndedLine,
@@ -49,13 +51,6 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
-/**
- * Browser visual fixture for the v2 Task Move screens:
- * `?state=` is `clean`, `choices`, `details`, `checking`, `blocker`, `outdated`,
- * `team-source`, `sub-agents`, `person`, `waiting`, `accept`, `request-ended`,
- * `person-local`, `moving`, `stop`, `undoing`, `undo-long`, `stuck`,
- * `finish-long`, `hidden`, `finishing`, `landed`, `cancelled`, or `walk`.
- */
 const params = new URLSearchParams(window.location.search);
 const THEME = params.get("theme");
 if (THEME === "dark" || THEME === "light") {
@@ -82,7 +77,25 @@ const NOW = Date.now();
 const REQUEST_EXPIRES_AT = NOW + 6 * 24 * 60 * 60 * 1000;
 
 const INPUTS: MoveInputs = {
-  collaborators: undefined,
+  collaborators: {
+    directUsers: [
+      {
+        key: "me",
+        userId: "user-me",
+        displayName: "Jordan",
+        email: "",
+        handle: "",
+        avatarUrl: null,
+        role: "owner",
+        accessSource: "direct-user",
+        teamId: null,
+        teamName: null,
+      },
+    ],
+    teams: [],
+    ownerTeam: null,
+    flatRows: [],
+  },
   targetTeamId: null,
   sourceEnvironmentId: null,
   direction: "personal-to-team",
@@ -306,6 +319,8 @@ const CLEAN_INPUTS: MoveInputs = {
 const PERSON_INPUTS: MoveInputs = {
   ...INPUTS,
   direction: "team-to-person",
+  sourceEnvironmentId: "env-acme",
+  collaborators: undefined,
   teamName: "Personal",
   environmentId: "env-me",
   chats: INPUTS.chats
@@ -374,7 +389,10 @@ const PERSON_INPUTS: MoveInputs = {
 const TEAM_INPUTS: MoveInputs = {
   ...INPUTS,
   direction: "team-to-team",
-  teamName: "Northwind Labs",
+  sourceEnvironmentId: "env-acme",
+  collaborators: undefined,
+  chats: PERSON_INPUTS.chats,
+  teamName: "Meridian Labs",
   environmentId: "env-north",
   sources: INPUTS.sources.map((source) =>
     source.hostId === LAPTOP ? source : { ...source, label: "Dana Whitfield" },
@@ -395,10 +413,97 @@ const TEAM_INPUTS: MoveInputs = {
   ]),
 };
 
-const SUB_AGENT_INPUTS: MoveInputs = {
-  ...TEAM_INPUTS,
+const SHARED_INPUTS: MoveInputs = {
+  ...INPUTS,
   chats: [
-    ...TEAM_INPUTS.chats,
+    ...CLEAN_INPUTS.chats,
+    {
+      ...INPUTS.chats[0],
+      chatId: "team-bot",
+      title: "Deploy guide",
+      ownerUserId: "env-acme",
+      hostId: "host-box",
+    },
+  ],
+  preview: CLEAN_INPUTS.preview,
+  sources: CLEAN_INPUTS.sources,
+  targetTeamId: "team-acme",
+  collaborators: {
+    directUsers: INPUTS.collaborators?.directUsers ?? [],
+    teams: [
+      {
+        key: "team-acme",
+        teamId: "team-acme",
+        teamName: "Acme Platform",
+        role: "editor",
+        members: [],
+        teamMembersAvailable: false,
+      },
+    ],
+    ownerTeam: null,
+    flatRows: [],
+  },
+};
+
+const OLD_INPUTS: MoveInputs = {
+  ...TEAM_INPUTS,
+  sources: TEAM_INPUTS.sources.map((source) =>
+    source.hostId === MINI ? { ...source, state: "outdated" } : source,
+  ),
+};
+
+const SLACK_INPUTS: MoveInputs = {
+  ...INPUTS,
+  chats: CLEAN_INPUTS.chats,
+  sources: INPUTS.sources.filter((s) => s.hostId === LAPTOP),
+  preview: INPUTS.preview && {
+    ...INPUTS.preview,
+    bindingImpacts: [
+      {
+        chatId: "a1",
+        provider: "slack",
+        scopeLabel: "#checkout-alerts",
+        outcome: "may_pause",
+        canConnectToPrevent: true,
+      },
+    ],
+  },
+};
+
+const CONNECTED_INPUTS: MoveInputs = {
+  ...SLACK_INPUTS,
+  preview: SLACK_INPUTS.preview && {
+    ...SLACK_INPUTS.preview,
+    bindingImpacts: SLACK_INPUTS.preview.bindingImpacts.map((impact) => ({
+      ...impact,
+      keepsRunning: true,
+      canConnectToPrevent: false,
+    })),
+  },
+};
+
+const CLASH_INPUTS: MoveInputs = {
+  ...CLEAN_INPUTS,
+  targets: [
+    {
+      hostId: LAPTOP,
+      label: "Work MacBook Pro",
+      sandbox: false,
+      off: false,
+      sandboxState: null,
+      providerIds: new Set(["claude-code"]),
+    },
+  ],
+  preview: INPUTS.preview && {
+    ...INPUTS.preview,
+    blockingChats: [{ chatId: "a1", reason: "on-target-computer" }],
+  },
+};
+
+const SUB_AGENT_INPUTS: MoveInputs = {
+  ...INPUTS,
+  chats: [
+    ...INPUTS.chats,
     {
       chatId: "a9",
       title: "Scratch notes on the cart query",
@@ -430,12 +535,6 @@ const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
   { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
   { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
 ];
-
-const ANSWERED: MoveChoices = {
-  ...INITIAL_MOVE_CHOICES,
-  targetHostId: "host-sandbox",
-  offline: { a3: "sync" },
-};
 
 const NO_OP = () => undefined;
 
@@ -721,6 +820,7 @@ function WalkFixture(): ReactElement {
         <Dialog open>
           <TaskMoveDialogContent closeDisabled={false}>
             <TaskMoveOverviewView
+              taskId="task-1"
               taskTitle="Checkout Flow Redesign"
               mode={{
                 kind: "direct",
@@ -728,14 +828,20 @@ function WalkFixture(): ReactElement {
                 source: { kind: "personal", name: "Personal" },
               }}
               overview={buildMoveOverview(CLEAN_INPUTS, INITIAL_MOVE_CHOICES)}
+              previewPending={false}
+              polling={false}
+              reviewError={null}
               rechecking={false}
               starting={false}
+              computerError={null}
+              setupOpen={false}
               actions={{
                 onPickTarget: NO_OP,
                 onOfflineAnswer: NO_OP,
                 onTogglePrivate: NO_OP,
                 onCheckAgain: NO_OP,
-                onOpenDetails: NO_OP,
+                onSetupOpenChange: NO_OP,
+                onOpenConnectors: NO_OP,
                 onCancel: NO_OP,
                 onStart: () => setStep(0),
               }}
@@ -747,10 +853,7 @@ function WalkFixture(): ReactElement {
   }
   const at = WALK_STEPS[step] ?? WALK_STEPS[0];
   const move = sampleMove(at.state, at.chats);
-  const surroundings = {
-    ...SURROUNDINGS,
-    busyChatIds: new Set<string>(),
-  };
+  const surroundings = { ...SURROUNDINGS, busyChatIds: new Set<string>() };
   const done = at.state === "done";
   return (
     <SampleTask top={null} composer={done ? OPEN_COMPOSER : MOVING_COMPOSER}>
@@ -780,17 +883,18 @@ const REQUEST_MOVE: TaskMove = {
   from: { kind: "team", environmentId: "env-acme" },
   to: { kind: "personal", userId: "user-alex" },
   targetHostId: null,
-  requestedByUserId: "user-jordan",
+  requestedByUserId:
+    STATE === "review-return" || STATE === "review-return-off"
+      ? "user-alex"
+      : "user-jordan",
   expiresAt: REQUEST_EXPIRES_AT,
 };
 
 function RequestFixture(): ReactElement {
+  const [setupOpen, setSetupOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>("user-alex");
   const [acceptChoices, setAcceptChoices] =
     useState<MoveChoices>(INITIAL_MOVE_CHOICES);
-  const [acceptScreen, setAcceptScreen] = useState<"overview" | "details">(
-    "overview",
-  );
   if (STATE === "waiting") {
     const waiting = taskMoveRequestLine(
       REQUEST_MOVE,
@@ -864,54 +968,58 @@ function RequestFixture(): ReactElement {
       />
     );
   } else {
-    const acceptOverview = buildMoveOverview(PERSON_INPUTS, acceptChoices);
-    dialogContent =
-      acceptScreen === "details" ? (
-        <TaskMoveSetupDetailsView
-          taskId="task-1"
-          breadcrumbLabel="Move to Personal"
-          destinationLabel="Personal"
-          setup={acceptOverview.setup}
-          rechecking={false}
-          taskTitle="Checkout Flow Redesign"
-          onBack={() => setAcceptScreen("overview")}
-          onCheckAgain={NO_OP}
-          onOpenConnectors={NO_OP}
-        />
-      ) : (
-        <TaskMoveOverviewView
-          taskTitle="Checkout Flow Redesign"
-          mode={{
-            kind: "accept",
-            fromTeamName: "Acme Platform",
-            askedBy: "Jordan Lee",
-            expiresAt: REQUEST_EXPIRES_AT,
-            declining: false,
-            onDecline: NO_OP,
-            retryPersonal: null,
-          }}
-          overview={acceptOverview}
-          rechecking={false}
-          starting={false}
-          actions={{
-            onPickTarget: (hostId) =>
-              setAcceptChoices((current) => ({
-                ...current,
-                targetHostId: hostId,
-              })),
-            onOfflineAnswer: (chatId, answer) =>
-              setAcceptChoices((current) => ({
-                ...current,
-                offline: { ...current.offline, [chatId]: answer },
-              })),
-            onTogglePrivate: NO_OP,
-            onCheckAgain: NO_OP,
-            onOpenDetails: () => setAcceptScreen("details"),
-            onCancel: NO_OP,
-            onStart: NO_OP,
-          }}
-        />
-      );
+    const acceptOverview = buildMoveOverview(
+      STATE === "review-return-off"
+        ? PERSON_INPUTS
+        : {
+            ...PERSON_INPUTS,
+            chats: PERSON_INPUTS.chats.filter((c) => c.hostId === LAPTOP),
+          },
+      acceptChoices,
+    );
+    dialogContent = (
+      <TaskMoveOverviewView
+        taskId="task-1"
+        taskTitle="Checkout Flow Redesign"
+        mode={{
+          kind: "accept",
+          selfRequest:
+            STATE === "review-return" || STATE === "review-return-off",
+          fromTeamName: "Acme Platform",
+          askedBy: "Jordan Lee",
+          expiresAt: REQUEST_EXPIRES_AT,
+          declining: false,
+          onDecline: NO_OP,
+          retryPersonal: null,
+        }}
+        overview={acceptOverview}
+        previewPending={false}
+        polling={false}
+        reviewError={null}
+        rechecking={false}
+        starting={false}
+        computerError={null}
+        setupOpen={setupOpen}
+        actions={{
+          onPickTarget: (hostId) =>
+            setAcceptChoices((current) => ({
+              ...current,
+              targetHostId: hostId,
+            })),
+          onOfflineAnswer: (chatId, answer) =>
+            setAcceptChoices((current) => ({
+              ...current,
+              offline: { ...current.offline, [chatId]: answer },
+            })),
+          onTogglePrivate: NO_OP,
+          onCheckAgain: NO_OP,
+          onSetupOpenChange: setSetupOpen,
+          onOpenConnectors: NO_OP,
+          onCancel: NO_OP,
+          onStart: NO_OP,
+        }}
+      />
+    );
   }
   return (
     <SampleTask top={null} composer={OPEN_COMPOSER}>
@@ -925,93 +1033,229 @@ function RequestFixture(): ReactElement {
 }
 
 const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
-  ["clean", CLEAN_INPUTS],
+  ["review-small", CLEAN_INPUTS],
+  [
+    "review-rich",
+    {
+      ...SUB_AGENT_INPUTS,
+      runningShellChatIds: new Set(["a2"]),
+      preview: SUB_AGENT_INPUTS.preview && {
+        ...SUB_AGENT_INPUTS.preview,
+        losesAccess: [
+          ...SUB_AGENT_INPUTS.preview.losesAccess,
+          { kind: "person", userId: "user-kai" },
+          { kind: "person", userId: "user-belle" },
+        ],
+      },
+      names: new Map([
+        ...SUB_AGENT_INPUTS.names,
+        ["user-kai", "Kai Li"],
+        ["user-belle", "Belle Roy"],
+      ]),
+    },
+  ],
+  [
+    "review-private",
+    {
+      ...SUB_AGENT_INPUTS,
+      preview: SUB_AGENT_INPUTS.preview && {
+        ...SUB_AGENT_INPUTS.preview,
+        stayingChats: 0,
+      },
+    },
+  ],
+  ["review-left", SUB_AGENT_INPUTS],
+  ["review-setup", SUB_AGENT_INPUTS],
+  ["review-shared", SHARED_INPUTS],
+  [
+    "review-teams",
+    {
+      ...TEAM_INPUTS,
+      chats: TEAM_INPUTS.chats.filter((c) => c.hostId === LAPTOP),
+    },
+  ],
+  ["review-outdated", OLD_INPUTS],
+  ["review-connector", SLACK_INPUTS],
+  ["review-connector-ready", CONNECTED_INPUTS],
+  ["review-host-conflict", CLASH_INPUTS],
   ["team-source", TEAM_INPUTS],
   ["sub-agents", SUB_AGENT_INPUTS],
   ["person-local", PERSON_LOCAL_INPUTS],
+  ["self-request", PERSON_LOCAL_INPUTS],
 ]);
 
+function overviewInputs(recheckStep: number): MoveInputs {
+  if (STATE === "keyboard-recheck")
+    return recheckStep >= 3 ? CLEAN_INPUTS : PERSON_LOCAL_INPUTS;
+  if (STATE === "layout-crumb" || STATE === "layout-overview")
+    return {
+      ...INPUTS,
+      teamName: "Meridian Platform Infrastructure and Reliability Group",
+    };
+  return OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
+}
+
 function OverviewFixture(): ReactElement {
-  const [choices, setChoices] = useState<MoveChoices>(
-    STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
+  const [recheckStep, setRecheckStep] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const inputs = overviewInputs(recheckStep);
+  const [choices, setChoices] = useState<MoveChoices>(() => {
+    if (STATE === "choices") return INITIAL_MOVE_CHOICES;
+    const { trees } = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    return {
+      targetHostId: "host-box",
+      offline: Object.fromEntries(
+        trees
+          .filter((tree) => tree.offline)
+          .map((tree) => [tree.root.chatId, { copyKey: tree.copyKey }]),
+      ),
+      privateTicked: new Set(STATE === "review-private" ? ["a4"] : []),
+    };
+  });
+  const [setupOpen, setSetupOpen] = useState(
+    [
+      "review-setup",
+      "setup-open",
+      "layout-crumb",
+      "review-connector",
+      "review-connector-ready",
+    ].includes(STATE),
   );
-  const [screen, setScreen] = useState<"overview" | "details">(
-    STATE === "details" || STATE === "layout-crumb" ? "details" : "overview",
-  );
-  const inputs =
-    STATE === "layout-crumb" || STATE === "layout-overview"
+  const mode: TaskMoveReviewMode =
+    inputs.direction === "team-to-person"
       ? {
-          ...INPUTS,
-          teamName: "Northwind Platform Infrastructure and Reliability Group",
+          kind: "accept",
+          selfRequest: STATE === "self-request",
+          fromTeamName: "Acme Platform",
+          askedBy: "Jordan Lee",
+          expiresAt: REQUEST_EXPIRES_AT,
+          declining: false,
+          onDecline: NO_OP,
+          retryPersonal: null,
         }
-      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
-  const overview = buildMoveOverview(inputs, choices);
+      : {
+          kind: "direct",
+          teamName: inputs.teamName,
+          source:
+            inputs.direction === "team-to-team"
+              ? { kind: "team", name: "Acme Platform" }
+              : { kind: "personal", name: "Personal" },
+        };
+  const facts = buildMoveOverview(inputs, choices);
+  const reason = taskMoveReason(facts, {
+    viewerUserId: inputs.viewerUserId,
+    names: inputs.names,
+    sourceAdmin: false,
+    planHandle: null,
+    failed: false,
+    move: null,
+    refusals:
+      STATE === "keyboard-recheck" && recheckStep === 2
+        ? ["TASK_LOCAL_ONLY"]
+        : [],
+    localNotInPersonal: true,
+    targetCanEdit: true,
+  });
+
+  const checkAgain = () => {
+    setChecking(true);
+    const finish = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      window.removeEventListener("keyup", finish);
+      setRecheckStep((step) => step + 1);
+      setChecking(false);
+    };
+    window.addEventListener("keyup", finish);
+  };
+  if (reason?.kind === "blocked")
+    return (
+      <TooltipProvider>
+        <Dialog open>
+          <TaskMoveDialogContent closeDisabled={false}>
+            <TaskMoveBlockedView
+              taskTitle="Checkout Flow Redesign"
+              mode={mode}
+              viewer={inputs.viewerUserId}
+              now={
+                STATE === "person-local"
+                  ? {
+                      ...facts.now,
+                      readers: [
+                        {
+                          kind: "person",
+                          viewer: true,
+                          userId: inputs.viewerUserId,
+                          name: null,
+                        },
+                        {
+                          kind: "team",
+                          sharedAsEditor: false,
+                          memberCount: 1,
+                          name: "Acme Platform",
+                          members: [
+                            {
+                              kind: "person",
+                              viewer: true,
+                              userId: inputs.viewerUserId,
+                              name: null,
+                            },
+                          ],
+                        },
+                      ],
+                    }
+                  : facts.now
+              }
+              reason={reason}
+              busy={checking}
+              checking={checking}
+              onClose={NO_OP}
+              onCheckAgain={STATE === "keyboard-recheck" ? checkAgain : NO_OP}
+              onRemedy={NO_OP}
+            />
+          </TaskMoveDialogContent>
+        </Dialog>
+      </TooltipProvider>
+    );
   return (
     <TooltipProvider>
       <Dialog open>
         <TaskMoveDialogContent closeDisabled={false}>
-          {screen === "details" ? (
-            <TaskMoveSetupDetailsView
-              taskId="task-1"
-              breadcrumbLabel={`Move to ${inputs.teamName}`}
-              destinationLabel={inputs.teamName}
-              setup={overview.setup}
-              rechecking={false}
-              taskTitle="Checkout Flow Redesign"
-              onBack={() => setScreen("overview")}
-              onCheckAgain={NO_OP}
-              onOpenConnectors={NO_OP}
-            />
-          ) : (
-            <TaskMoveOverviewView
-              taskTitle="Checkout Flow Redesign"
-              mode={
-                inputs.direction === "team-to-person"
-                  ? {
-                      kind: "accept",
-                      fromTeamName: "Acme Platform",
-                      askedBy: "Jordan Lee",
-                      expiresAt: REQUEST_EXPIRES_AT,
-                      declining: false,
-                      onDecline: NO_OP,
-                      retryPersonal: null,
-                    }
-                  : {
-                      kind: "direct",
-                      teamName: inputs.teamName,
-                      source:
-                        inputs.direction === "team-to-team"
-                          ? { kind: "team", name: "Acme Platform" }
-                          : { kind: "personal", name: "Personal" },
-                    }
-              }
-              overview={STATE === "checking" ? null : overview}
-              rechecking={false}
-              starting={false}
-              actions={{
-                onPickTarget: (hostId) =>
-                  setChoices((current) => ({
-                    ...current,
-                    targetHostId: hostId,
-                  })),
-                onOfflineAnswer: (chatId, answer) =>
-                  setChoices((current) => ({
-                    ...current,
-                    offline: { ...current.offline, [chatId]: answer },
-                  })),
-                onTogglePrivate: (chatId) =>
-                  setChoices((current) => {
-                    const ticked = new Set(current.privateTicked);
-                    if (!ticked.delete(chatId)) ticked.add(chatId);
-                    return { ...current, privateTicked: ticked };
-                  }),
-                onCheckAgain: NO_OP,
-                onOpenDetails: () => setScreen("details"),
-                onCancel: NO_OP,
-                onStart: NO_OP,
-              }}
-            />
-          )}
+          <TaskMoveOverviewView
+            taskId="task-1"
+            taskTitle="Checkout Flow Redesign"
+            mode={mode}
+            overview={STATE === "checking" ? null : facts}
+            previewPending={false}
+            polling={false}
+            rechecking={false}
+            starting={false}
+            computerError={reason?.kind === "computer" ? reason.error : null}
+            reviewError={reason?.kind === "inline" ? reason.error : null}
+            setupOpen={setupOpen}
+            actions={{
+              onPickTarget: (hostId) =>
+                setChoices((current) => ({
+                  ...current,
+                  targetHostId: hostId,
+                })),
+              onOfflineAnswer: (chatId, answer) =>
+                setChoices((current) => ({
+                  ...current,
+                  offline: { ...current.offline, [chatId]: answer },
+                })),
+              onTogglePrivate: (chatId) =>
+                setChoices((current) => {
+                  const ticked = new Set(current.privateTicked);
+                  if (!ticked.delete(chatId)) ticked.add(chatId);
+                  return { ...current, privateTicked: ticked };
+                }),
+              onCheckAgain: NO_OP,
+              onSetupOpenChange: setSetupOpen,
+              onOpenConnectors: NO_OP,
+              onCancel: NO_OP,
+              onStart: NO_OP,
+            }}
+          />
         </TaskMoveDialogContent>
       </Dialog>
     </TooltipProvider>
@@ -1024,6 +1268,9 @@ export function Fixture(): ReactElement {
     STATE === "person" ||
     STATE === "waiting" ||
     STATE === "accept" ||
+    STATE === "review-return-off" ||
+    STATE === "review-return" ||
+    STATE === "review-request" ||
     STATE === "request-ended"
   ) {
     return (
