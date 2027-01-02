@@ -194,8 +194,10 @@ function hasSingleEntry(context: ToJSONSchemaContext): boolean {
     });
     z.core.processSchema(definition, isolated);
     for (const [child, entry] of isolated.seen) {
+      if (child === definition) continue;
       if (
-        child !== definition &&
+        !Number.isSafeInteger(entry.count) ||
+        entry.count < 1 ||
         entry.count !== context.seen.get(child)?.count
       ) {
         return false;
@@ -278,13 +280,18 @@ export function batchJsonSchemas(
     )
       return null;
     const references = new Map<object, boolean>();
+    // Only Zod's own schema nodes can refer to the definition. A default
+    // value can contain the very same $ref string as ordinary data.
+    if (defs) {
+      for (const { schema } of traversal.seen.values()) {
+        if (schema.$ref === "#/$defs/__schema0") references.set(schema, true);
+      }
+    }
     function usesDefinition(value: unknown): boolean {
       if (!value || typeof value !== "object") return false;
       const known = references.get(value);
       if (known !== undefined) return known;
-      const uses =
-        asRecord(value)?.["$ref"] === "#/$defs/__schema0" ||
-        Object.values(value).some(usesDefinition);
+      const uses = Object.values(value).some(usesDefinition);
       references.set(value, uses);
       return uses;
     }

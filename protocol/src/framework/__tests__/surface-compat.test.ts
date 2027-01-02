@@ -308,6 +308,9 @@ describe("per-slot JSON Schema documents", () => {
       get child(): z.ZodOptional<typeof b> {
         return b.optional();
       },
+      get sibling(): z.ZodOptional<typeof b> {
+        return b.optional();
+      },
     });
     const b = z.object({
       get a(): z.ZodOptional<typeof a> {
@@ -336,6 +339,18 @@ describe("per-slot JSON Schema documents", () => {
     expect(result.blocking.map(({ payload, path }) => [payload, path])).toEqual(
       [["response", "properties.a"]],
     );
+  });
+
+  it("distinguishes a recursive field named default from a literal $ref in default data", () => {
+    const request = z.object({ default: z.json() });
+    const response = z.union([
+      z.object({ schema: z.unknown().default({ $ref: "#/$defs/__schema0" }) }),
+      z.object({ error: z.string() }),
+    ]);
+    expect(slots(request, response)).toEqual({
+      request: slots(request, request).request,
+      response: slots(response, response).response,
+    });
   });
 
   it("keeps definitions local to each root and preserves standalone key order", () => {
