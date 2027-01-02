@@ -1,5 +1,5 @@
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
-import type { HostNotificationsCloudFeedRowV117 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV118 } from "@traycer/protocol/host/notifications/contracts";
 import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import { environmentQueryKeys } from "@/lib/query-keys";
 import { invalidateConfigurationReads } from "./environment-host-list-key";
@@ -54,7 +54,7 @@ export async function rereadGithub(
 export function rereadEndedGithubRequests(
   client: QueryClient,
   viewerId: string,
-  notices: readonly HostNotificationsCloudFeedRowV117[],
+  notices: readonly HostNotificationsCloudFeedRowV118[],
 ): void {
   const ended = notices.flatMap(({ entry }) => {
     const payload = knownFeedPayload(entry);

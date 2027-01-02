@@ -1,3 +1,5 @@
+import type { Discovery } from "@traycer/protocol/environment/environment-operations";
+import { SettingsDirectoryRefresh } from "./settings-directory-refresh";
 import { useState } from "react";
 import { ChevronDown, ChevronsUpDown, Cloud, Users } from "lucide-react";
 import {
@@ -30,7 +32,9 @@ import { EnvironmentListRow } from "./environment-list-row";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 
 export interface SettingsPickerProps {
-  readonly selected: JoinedEnvironment;
+  readonly selected: Omit<JoinedEnvironment, "role"> & {
+    readonly role: JoinedEnvironment["role"] | null;
+  };
   readonly computer: string | null;
   readonly groups: readonly {
     readonly id: string;
@@ -38,6 +42,7 @@ export interface SettingsPickerProps {
     readonly name: string;
     readonly directoryRevision: string;
     readonly choices: readonly JoinedEnvironment[];
+    readonly outside?: readonly Discovery[];
   }[];
   readonly onSelect: (id: string) => ConfigurationPick | null;
 }
@@ -46,7 +51,7 @@ function PhoneEnvironmentLabel({
   home,
   computer,
 }: {
-  home: JoinedEnvironment;
+  home: SettingsPickerProps["selected"];
   computer: string | null;
 }) {
   const label = environmentLabel(home);
@@ -82,6 +87,7 @@ export function PhoneEnvironmentPicker(props: SettingsPickerProps) {
         </Button>
       </SheetTrigger>
       <SheetContent side="bottom">
+        <SettingsDirectoryRefresh />
         <div className="flex max-h-[85dvh] flex-col gap-2 overflow-auto px-3 pb-6">
           <SheetHeader>
             <SheetTitle>Environments</SheetTitle>
@@ -143,6 +149,7 @@ export function SettingsEnvironmentPicker(props: SettingsPickerProps) {
         className="w-[min(92vw,20rem)]"
         aria-label="Switch environment"
       >
+        <SettingsDirectoryRefresh />
         <Command variant="embedded" selection="flat" label="Switch environment">
           <CommandInput placeholder="Find an environment" />
           <CommandList className="max-h-[60vh]">
