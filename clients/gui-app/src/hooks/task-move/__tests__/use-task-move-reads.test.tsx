@@ -541,7 +541,31 @@ describe("useTaskMoveReads for a team's task", () => {
     expect(result.current.loading).toBe(false);
   });
 
-  it("asks the team's computers that are on and names a member's computer it cannot reach by the member", async () => {
+  it("preserves the privacy of another person's root on a team task", async () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.hostLists.set("env-acme", []);
+    harness.extraChats = [
+      {
+        identity: {
+          taskId: "task-1",
+          chatId: "personal",
+          ownerUserId: "user-dana",
+        },
+        ownerHostId: "host-dana",
+        visibility: "private",
+        isOwnedByViewer: false,
+        parentChatId: null,
+      },
+    ];
+    const { result } = openReads(newClient());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(
+      result.current.inputs.chats.find((c) => c.chatId === "personal")
+        ?.isPrivate,
+    ).toBe(true);
+  });
+
+  it("asks the team's reachable computers without using the owner's name for a missing computer", async () => {
     harness.collaborators = TEAM_OWNED;
     harness.hostLists = new Map([
       ["env-north", []],
@@ -558,7 +582,7 @@ describe("useTaskMoveReads for a team's task", () => {
       result.current.inputs.sources.find(
         (source) => source.hostId === "host-dana",
       ),
-    ).toEqual({ hostId: "host-dana", label: "Dana Whitfield", state: "off" });
+    ).toEqual({ hostId: "host-dana", label: "", state: "unlisted" });
   });
 });
 
@@ -603,6 +627,7 @@ describe("useTaskMoveReads for a person's task", () => {
       teamName: "Acme Platform",
     });
     await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.inputs.targetMemberCount).toBe(3);
     expect(result.current.inputs.direction).toBe("personal-to-team");
     expect(harness.asked).toEqual(["host-box"]);
   });

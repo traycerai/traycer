@@ -428,6 +428,23 @@ test("a narrow desktop composer keeps Ultracode beside the harness glyph", async
   expect(await inside(text, chip)).toBe(true);
 });
 
+test("a narrow desktop composer shows all of a name whose version is in brackets", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  // The narrowest composer that still names the model.
+  await open(
+    page,
+    "?offered=false&display=responsive&label=bracketed&composer=320",
+  );
+  const chip = page.getByRole("button", { name: /^Default \(Opus 5\.6\)/ });
+  const name = chip.getByText("Default (Opus 5.6)", { exact: true });
+
+  await expect(name).toBeVisible();
+  expect(await unclipped(name)).toBe(true);
+  expect(await inside(name, chip)).toBe(true);
+});
+
 for (const [style, display, width] of [
   ["icon-text", "", 320],
   ["icon-text", "&display=responsive", 400],

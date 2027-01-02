@@ -54,6 +54,9 @@ export async function publishHostStartAdoption(
     origin,
   );
   return {
+    get waitPauses() {
+      return lease.waitPauses;
+    },
     get hostSpawned() {
       return lease.hostSpawned === true;
     },

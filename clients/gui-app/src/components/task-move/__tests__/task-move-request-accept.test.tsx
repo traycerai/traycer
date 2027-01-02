@@ -1,3 +1,5 @@
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
+import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -150,6 +152,11 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
     inputs: {
       ...INPUTS,
       direction: "team-to-person",
+      sourceEnvironmentId: "env-acme",
+      teamName: "Personal",
+      chats: INPUTS.chats
+        .filter((c) => !c.isPrivate && c.hostId === INPUTS.chats[0].hostId)
+        .map((c) => ({ ...c, ownerUserId: "env-acme" })),
       environmentId: "env-personal",
       targets: harness.noPersonalComputer ? [] : INPUTS.targets,
       preview: null,
@@ -208,8 +215,8 @@ beforeEach(() => {
   harness.directoryFailed = false;
   harness.retry.mockClear();
   harness.declineGate = null;
-  harness.toast.mockReset();
   harness.toastError.mockReset();
+  harness.toast.mockReset();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -258,6 +265,22 @@ afterEach(() => {
 });
 
 describe("task move request acceptance", () => {
+  it("cancels a move back to the viewer and says nothing was moved", async () => {
+    const user = userEvent.setup();
+    harness.requesterId = "user-me";
+    mountAccept();
+    expect(
+      await screen.findByRole("button", { name: "Move to Personal" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Asked by/)).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    await waitFor(() =>
+      expect(harness.toast).toHaveBeenCalledWith("Nothing was moved."),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("shows the requesting team and Personal, with Decline in place of Cancel", async () => {
     mountAccept();
     const decline = await screen.findByRole("button", { name: "Decline" });
@@ -357,14 +380,10 @@ describe("task move request acceptance", () => {
       await screen.findByRole("combobox", { name: "Computer" }),
     ).toBeTruthy();
     expect(screen.getByText(/Asked by Dana/)).toBeTruthy();
-    expect(
-      screen.getByText(
-        /All team chats in the task move with it, and Acme Platform loses access/,
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/Priya Shah loses access.*share link stops working/),
-    ).toBeTruthy();
+    const table = screen.getByRole("table");
+    expect(table.textContent).toContain("Only you");
+    expect(table.textContent).toContain("Priya Shah loses access");
+    expect(table.textContent).toContain("The share link stops working");
     expect(
       screen.getByRole("button", { name: "Accept and move" }),
     ).toBeTruthy();
@@ -373,6 +392,7 @@ describe("task move request acceptance", () => {
   });
 
   it("shows display names and roles and sends a self-request straight to Personal review", async () => {
+    harness.requesterId = "user-me";
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={queryClient}>
@@ -399,7 +419,7 @@ describe("task move request acceptance", () => {
     await user.click(screen.getByTestId("task-move-send-request"));
     expect(
       await screen.findByRole("button", {
-        name: "Accept and move",
+        name: "Move to Personal",
       }),
     ).toBeTruthy();
     expect(calls("request")).toHaveLength(1);
@@ -503,7 +523,7 @@ describe("task move request acceptance", () => {
   it("uses Cancel for a self-request review", async () => {
     harness.requesterId = "user-me";
     mountAccept();
-    await screen.findByRole("button", { name: "Accept and move" });
+    await screen.findByRole("button", { name: "Move to Personal" });
     expect(screen.getByRole("button", { name: "Cancel" }).dataset.variant).toBe(
       "ghost",
     );
@@ -716,6 +736,65 @@ describe("task move request acceptance", () => {
           taskId: "task-1",
           moveId: MOVE_ID,
         });
+      if (action === "start")
+        expect(state.reviews.get("task-1")).toMatchObject({
+          viewerId: "user-me",
+          taskId: "task-1",
+          moveId: MOVE_ID,
+          taskTitle: "Checkout latency",
+          facts: { direction: "team-to-person" },
+        });
     },
   );
+});
+
+it("clears a lost acceptance when a later read still shows the request", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let offline = false;
+  harness.taskMove.mockImplementation((call) => {
+    if (call.op === "preview")
+      return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
+    if (call.op === "start") return pending.promise;
+    if (offline) return Promise.reject(new Error("offline"));
+    return Promise.resolve({
+      kind: "move",
+      move: request(),
+      startsAllowed: true,
+    });
+  });
+  const user = userEvent.setup();
+  mountAccept();
+  const btn = await screen.findByRole("button", { name: "Accept and move" });
+  await waitFor(() => expect(btn).toHaveProperty("disabled", false));
+  await user.click(btn);
+  offline = true;
+  pending.reject(new Error("no network"));
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  offline = false;
+  const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey });
+  });
+  expect(queryClient.getQueryData(queryKey)).toMatchObject({
+    kind: "move",
+    move: { state: "requested" },
+  });
+  expect(harness.toastError).not.toHaveBeenCalled();
+  expect(rememberedMove("user-me", "task-1")).toBe(MOVE_ID);
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey });
+  });
+  clock.mockRestore();
+  await waitFor(() =>
+    expect(harness.toastError).toHaveBeenCalledWith(
+      "Couldn't start the move. Try again.",
+    ),
+  );
+  expect(harness.toastError).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(useTaskMoveDialogStore.getState().reviews.size).toBe(0);
+  expect(rememberedMove("user-me", "task-1")).toBeNull();
 });

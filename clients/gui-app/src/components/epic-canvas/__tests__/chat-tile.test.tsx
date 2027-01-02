@@ -11569,8 +11569,8 @@ describe("<ChatTile />", () => {
         onTestFinished(() => errors.mockRestore());
         if (where === "elsewhere") {
           const transfer = vi
-            .spyOn(servingWitness, "useChatLiveTransferCatchingUp")
-            .mockReturnValue(true);
+            .spyOn(servingWitness, "useChatLiveTransferTargetHostId")
+            .mockReturnValue(HOST_ID);
           onTestFinished(() => transfer.mockRestore());
           chatHarness.installDeferred();
           renderChatTile();

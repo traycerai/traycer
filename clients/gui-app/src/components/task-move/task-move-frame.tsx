@@ -86,14 +86,42 @@ export function MoveRoute(props: TaskMoveRoute): ReactNode {
   );
 }
 
-function observeMiddle(body: HTMLDivElement) {
-  const inner = body.firstElementChild;
-  if (!inner) return;
-  const sibling = body.parentElement?.nextElementSibling;
-  const strip =
-    sibling instanceof HTMLElement && sibling.hasAttribute("aria-live")
-      ? sibling
-      : null;
+function setScrollTabIndex(element: HTMLElement, enabled: boolean) {
+  element.tabIndex =
+    enabled && element.scrollHeight > element.clientHeight ? 0 : -1;
+}
+
+// A warning's control and consequence share a row. Prefer the control when
+// the entire row cannot fit, and leave a fully visible row where it is.
+function revealControl(
+  viewport: HTMLElement,
+  control: Element,
+  rowElement: Element | null,
+) {
+  const bounds = viewport.getBoundingClientRect();
+  const row = rowElement?.getBoundingClientRect();
+  const item =
+    row && row.height <= bounds.height ? row : control.getBoundingClientRect();
+  if (item.top < bounds.top)
+    viewport.scrollTop += Math.floor(item.top - bounds.top);
+  else if (item.bottom > bounds.bottom)
+    viewport.scrollTop += Math.ceil(item.bottom - bounds.bottom);
+}
+
+function observeMiddle(area: HTMLDivElement) {
+  const body = area.querySelector<HTMLElement>(
+    '[data-slot="task-move-middle"]',
+  );
+  const flow = area.querySelector<HTMLElement>('[data-slot="move-flow"]');
+  const warnings = area.querySelector<HTMLElement>(
+    '[data-slot="move-warning-scroll"]',
+  );
+  const inner = body?.firstElementChild;
+  if (!body || !inner || !flow || !warnings) return;
+  const strip = area.querySelector<HTMLElement>(
+    '[data-slot="task-move-strip"]',
+  );
+  const shared = () => area.hasAttribute("data-shared-scroll");
   const pane = body.closest<HTMLElement>('[data-overlay-scope="task"]');
   let visible: Element | null = null;
   // Intersection updates follow resize delivery. Use the previous intersection
@@ -101,27 +129,46 @@ function observeMiddle(body: HTMLDivElement) {
   const visibility =
     typeof IntersectionObserver === "undefined"
       ? null
-      : new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (entry.target === document.activeElement) {
-                visible = entry.isIntersecting ? entry.target : null;
-              }
+      : new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.target === document.activeElement) {
+              visible = entry.isIntersecting ? entry.target : null;
             }
-          },
-          { root: body },
-        );
+          }
+        });
+  const revealWarning = (active: Element | null) => {
+    if (active && active !== warnings && warnings.contains(active))
+      revealControl(shared() ? flow : warnings, active, active.parentElement);
+  };
   const trackFocus = () => {
     visibility?.disconnect();
     visible = null;
     const active = document.activeElement;
-    if (active && inner.contains(active)) visibility?.observe(active);
+    if (!active) return;
+    if (inner.contains(active) || warnings.contains(active))
+      visibility?.observe(active);
+    if (active.matches(":focus-visible")) revealWarning(active);
   };
-  body.addEventListener("focusin", trackFocus);
+  area.addEventListener("focusin", trackFocus);
   const resize = new ResizeObserver(() => {
-    body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1;
-    if (strip)
-      strip.tabIndex = strip.scrollHeight > strip.clientHeight ? 0 : -1;
+    const together =
+      getComputedStyle(flow).getPropertyValue("--move-scroll").trim() ===
+      "shared";
+    const scroller = together ? flow : body;
+    const switched = together !== shared();
+    if (switched) {
+      const previous = together ? body : flow;
+      const offset = previous.scrollTop;
+      const active = document.activeElement;
+      area.toggleAttribute("data-shared-scroll", together);
+      scroller.scrollTop = offset;
+      if (active === previous || (together && active === warnings))
+        scroller.focus({ preventScroll: true });
+    }
+    setScrollTabIndex(flow, together);
+    setScrollTabIndex(body, !together);
+    setScrollTabIndex(warnings, !together);
+    if (strip) setScrollTabIndex(strip, true);
     if (pane) {
       const gap = Math.max(
         0,
@@ -129,13 +176,15 @@ function observeMiddle(body: HTMLDivElement) {
       );
       pane.style.setProperty("--move-bottom-gap", String(gap) + "px");
     }
-    if (!visible || visible !== document.activeElement) return;
-    const bounds = body.getBoundingClientRect();
-    const item = visible.getBoundingClientRect();
-    if (item.top < bounds.top) body.scrollTop += item.top - bounds.top;
-    else if (item.bottom > bounds.bottom)
-      body.scrollTop += item.bottom - bounds.bottom;
+    const active = document.activeElement;
+    if (visible && visible === active && inner.contains(visible))
+      revealControl(scroller, visible, null);
+    // On a handoff the warning wins over the restored Details offset.
+    if (switched || active === visible) revealWarning(active);
   });
+  resize.observe(area);
+  resize.observe(flow);
+  resize.observe(warnings);
   resize.observe(body);
   resize.observe(inner);
   if (strip) {
@@ -144,13 +193,17 @@ function observeMiddle(body: HTMLDivElement) {
   }
   if (pane) resize.observe(pane);
   return () => {
-    body.removeEventListener("focusin", trackFocus);
+    area.removeEventListener("focusin", trackFocus);
     visibility?.disconnect();
     resize.disconnect();
   };
 }
 
 export function TaskMoveFrame(props: {
+  readonly warnings?: {
+    readonly id: string;
+    readonly content: ReactNode;
+  } | null;
   readonly title: string;
   readonly subtitle: ReactNode;
   readonly bodyTestId: string;
@@ -174,8 +227,9 @@ export function TaskMoveFrame(props: {
     if (
       (previousStep !== undefined && previousStep !== step) ||
       (previous &&
-        !previous.isConnected &&
-        document.activeElement === document.body)
+        (!previous.isConnected || previous.matches(":disabled")) &&
+        (document.activeElement === document.body ||
+          document.activeElement === previous))
     ) {
       heading.focus();
     }
@@ -230,25 +284,50 @@ export function TaskMoveFrame(props: {
           {props.subtitle}
         </div>
       </div>
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={observeMiddle}
-          role="group"
-          aria-label="Details"
-          data-testid={props.bodyTestId}
-          data-slot="task-move-middle"
-          className="h-full overflow-y-auto overscroll-contain"
-        >
-          <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere @min-[31rem]:px-6">
-            {props.children}
+      <div
+        ref={observeMiddle}
+        data-move-review={props.warnings ? "" : undefined}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <div className="relative min-h-0 flex-1">
+          <div
+            data-slot="move-flow"
+            className="flex h-full flex-col overscroll-contain"
+          >
+            <div data-slot="move-details" className="relative min-h-0 flex-1">
+              <div
+                role="group"
+                aria-label="Details"
+                data-testid={props.bodyTestId}
+                data-slot="task-move-middle"
+                className="h-full overflow-y-auto overscroll-contain"
+              >
+                <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere has-[[data-slot=move-result]]:min-h-full @min-[31rem]:px-6">
+                  {props.children}
+                </div>
+              </div>
+              <ChevronDown
+                aria-hidden
+                className="pointer-events-none invisible absolute right-2 bottom-1.5 size-3.5 text-muted-foreground"
+              />
+            </div>
+            <div
+              data-slot="move-warning-band"
+              className="flex min-h-0 flex-col px-5 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground @min-[31rem]:px-6 @max-[18rem]:px-2"
+            >
+              <div
+                data-slot="move-warning-scroll"
+                aria-live={props.warnings ? "polite" : undefined}
+                id={props.warnings?.id}
+                className="overflow-y-auto overscroll-contain empty:hidden"
+              >
+                {props.warnings?.content}
+              </div>
+            </div>
           </div>
         </div>
-        <ChevronDown
-          aria-hidden
-          className="pointer-events-none invisible absolute right-2 bottom-1.5 size-3.5 text-muted-foreground"
-        />
+        {props.strip}
       </div>
-      {props.strip}
       <div
         data-slot="dialog-footer"
         className="flex h-[calc(4rem+var(--move-inset,0px))] shrink-0 items-center justify-end gap-2 border-t bg-foreground/3 px-5 pb-[var(--move-inset,0px)] @min-[31rem]:px-6 @max-[19rem]:px-3 @max-[19rem]:*:px-1.5 @max-[31rem]:*:flex-1 @max-[31rem]:*:min-h-10"
@@ -260,6 +339,8 @@ export function TaskMoveFrame(props: {
 }
 
 export function MoveStrip(props: {
+  readonly pinned?: boolean;
+  readonly id?: string;
   readonly children: ReactNode;
   readonly testId?: string;
 }): ReactNode {
@@ -268,11 +349,21 @@ export function MoveStrip(props: {
       data-testid={props.testId}
       aria-live="polite"
       data-slot="task-move-strip"
-      className="max-h-[calc((100%-8.75rem-var(--move-inset,0px))*0.4)] shrink-0 overflow-y-auto overscroll-contain text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground"
+      id={props.id}
+      className={cn(
+        "shrink-0 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground",
+        props.pinned
+          ? "px-5 @min-[31rem]:px-6 @max-[18rem]:px-2"
+          : "overflow-y-auto overscroll-contain",
+      )}
     >
-      <div className="border-t px-5 pt-2.5 pb-3 empty:hidden @min-[31rem]:px-6">
-        {props.children}
-      </div>
+      {props.pinned ? (
+        props.children
+      ) : (
+        <div className="border-t px-5 pt-2.5 pb-3 empty:hidden @min-[31rem]:px-6">
+          {props.children}
+        </div>
+      )}
     </div>
   );
 }

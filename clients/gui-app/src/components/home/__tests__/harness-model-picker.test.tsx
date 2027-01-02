@@ -1,3 +1,4 @@
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
 import {
   afterEach,
   beforeEach,
@@ -1206,6 +1207,8 @@ interface RenderPickerInput {
   readonly maxModeContext?: MaxModeContext;
   readonly terminalLoginSurface?: ProviderTerminalLoginSurface | null;
   readonly runTargetHostId?: string | null;
+  /** See `RunFolderContext`; a surface that cannot tell by default. */
+  readonly runFolder?: string | null;
 }
 
 interface PickerHarness {
@@ -1296,28 +1299,30 @@ function pickerHarnessWith(
     <SurfaceActivityProvider
       active={activityEnabled ?? resolvedInput.activityEnabled ?? true}
     >
-      <TooltipProvider delayDuration={0}>
-        <HarnessModelPicker
-          withUltracode={surface.withUltracode}
-          openForHarnessRef={resolvedInput.openForHarnessRef}
-          labelDisplay="responsive"
-          store={store}
-          maxModeContext={resolvedInput.maxModeContext ?? { kind: "none" }}
-          withServiceTier={resolvedInput.withServiceTier ?? false}
-          withReasoning={resolvedInput.withReasoning ?? true}
-          disabled={disabled}
-          registerActivation={false}
-          createProfileHostId={resolvedInput.createProfileHostId ?? null}
-          runTargetHostId={
-            resolvedInput.runTargetHostId === undefined
-              ? (resolvedInput.createProfileHostId ?? null)
-              : resolvedInput.runTargetHostId
-          }
-          profileAdmission={resolvedInput.profileAdmission ?? null}
-          terminalLoginSurface={resolvedInput.terminalLoginSurface ?? null}
-          embedding={embedding}
-        />
-      </TooltipProvider>
+      <RunFolderContext value={resolvedInput.runFolder}>
+        <TooltipProvider delayDuration={0}>
+          <HarnessModelPicker
+            withUltracode={surface.withUltracode}
+            openForHarnessRef={resolvedInput.openForHarnessRef}
+            labelDisplay="responsive"
+            store={store}
+            maxModeContext={resolvedInput.maxModeContext ?? { kind: "none" }}
+            withServiceTier={resolvedInput.withServiceTier ?? false}
+            withReasoning={resolvedInput.withReasoning ?? true}
+            disabled={disabled}
+            registerActivation={false}
+            createProfileHostId={resolvedInput.createProfileHostId ?? null}
+            runTargetHostId={
+              resolvedInput.runTargetHostId === undefined
+                ? (resolvedInput.createProfileHostId ?? null)
+                : resolvedInput.runTargetHostId
+            }
+            profileAdmission={resolvedInput.profileAdmission ?? null}
+            terminalLoginSurface={resolvedInput.terminalLoginSurface ?? null}
+            embedding={embedding}
+          />
+        </TooltipProvider>
+      </RunFolderContext>
     </SurfaceActivityProvider>
   );
   return { store, selections, reasoningChanges, serviceTierChanges, element };
@@ -6757,7 +6762,10 @@ describe("<HarnessModelPicker />", () => {
         harnessId: "claude",
         slug: "default",
         label: "Default (Sonnet 4.6)",
-        metadata: { ultracodeOffered: false },
+        metadata: {
+          ultracodeOffered: false,
+          resolvedModel: "claude-opus-5-6",
+        },
       });
       const models = [claudeDefault, OFFERING];
       installClaudeCatalog(models);
@@ -6771,13 +6779,19 @@ describe("<HarnessModelPicker />", () => {
         {
           selection: claudeSelection(claudeDefault.slug),
           storeModels: models,
+          runFolder: null,
         },
         { withUltracode: true, ultracode: true, carried: true },
       );
-      const search = await openPickerByTriggerName(/^Claude’s choice/);
+      const search = await openPickerByTriggerName(/^Default \(Opus 5\.6\)/);
 
-      expect(chipText("Claude’s choice")).toContain("Claude’s choice");
-      expect(screen.getByText("Not offered for Claude’s choice")).toBeDefined();
+      expect(screen.getByText("Not offered for Default")).toBeDefined();
+      for (const sandboxRunTarget of ["staged", "resting"] as const) {
+        act(() => harness.store.setState({ sandboxRunTarget }));
+        expect(chipText("Default")).not.toContain("Opus");
+      }
+      act(() => harness.store.setState({ sandboxRunTarget: null }));
+      expect(chipText("Default")).toContain("Default (Opus 5.6)");
       expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
       expect(
         screen.getByRole("option", { name: OFFERING.label, selected: false }),

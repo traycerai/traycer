@@ -115,15 +115,7 @@ export interface TaskMoveSetupModel {
   readonly mcpServers: ReadonlyArray<PreMoveMcpRow>;
   readonly otherBindings: ReadonlyArray<PreMoveBindingRow>;
   readonly alreadyConfigured: ReadonlyArray<AlreadyConfiguredItem>;
-  readonly hasRows: boolean;
-  /** Some row is not settled: anything but a link that keeps running. */
-  readonly hasGaps: boolean;
-  /** Something the bots use has no row yet: the destination is still being read. */
   readonly checking: boolean;
-  readonly summaryLine: string | null;
-  readonly slackWarningLine: string | null;
-  readonly alreadyConfiguredSummary: string | null;
-  readonly alreadyConfiguredFolded: string | null;
 }
 
 /** Captured safe names and hashed endpoint fingerprints; contains no secrets or raw custom paths. */
@@ -460,135 +452,6 @@ function readOnlyCopyFor(destination: {
   return `Ask an admin or editor in ${destination.label}`;
 }
 
-function slackMayPauseLine(
-  slackImpacts: ReadonlyArray<PreMoveBindingRow>,
-  destinationLabel: string,
-): string | null {
-  const actionable = slackImpacts.filter(
-    (row) => row.outcome === "may_pause" && row.canConnectToPrevent,
-  );
-  if (actionable.length === 0) return null;
-  const scopes = [
-    ...new Set(
-      actionable
-        .map((row) => row.scopeLabel)
-        .filter((scope): scope is string => scope !== null),
-    ),
-  ];
-  if (scopes.length === 1) {
-    return `Slack ${scopes[0]} may pause unless ${destinationLabel} connects Slack first.`;
-  }
-  if (scopes.length > 1) {
-    return `Slack (${scopes.join(", ")}) may pause unless ${destinationLabel} connects Slack first.`;
-  }
-  return `Slack may pause unless ${destinationLabel} connects Slack first.`;
-}
-
-function appendSecretSummaryParts(
-  parts: string[],
-  secrets: ReadonlyArray<PreMoveSecretRow>,
-  targetHostLabel: string | null,
-): void {
-  const missing = secrets.filter((s) => s.status === "missing");
-  if (missing.length > 0) {
-    parts.push(plural(missing.length, "secret missing", "secrets missing"));
-  }
-  const physical = secrets.filter((s) => s.status === "check-on-host");
-  if (physical.length === 1) {
-    const host =
-      physical[0].targetHostLabel ?? targetHostLabel ?? "your computer";
-    parts.push(`Check ${physical[0].key} on ${host}`);
-  } else if (physical.length > 1) {
-    const host = targetHostLabel ?? "your computer";
-    parts.push(
-      `Check ${plural(physical.length, "secret", "secrets")} on ${host}`,
-    );
-  }
-}
-
-function keepsRunning(row: PreMoveBindingRow): boolean {
-  return row.outcome === "keeps_running";
-}
-
-function willPause(row: PreMoveBindingRow): boolean {
-  return row.outcome !== "may_pause" && !keepsRunning(row);
-}
-
-function appendBindingSummaryParts(
-  parts: string[],
-  slackImpacts: ReadonlyArray<PreMoveBindingRow>,
-  otherBindings: ReadonlyArray<PreMoveBindingRow>,
-): void {
-  const slackProvisional = slackImpacts.filter(
-    (row) => row.outcome === "may_pause" && !row.canConnectToPrevent,
-  );
-  if (slackProvisional.length === 1) {
-    const scope = slackProvisional[0].scopeLabel;
-    parts.push(scope === null ? "Slack may pause" : `Slack ${scope} may pause`);
-  } else if (slackProvisional.length > 1) {
-    parts.push(`${String(slackProvisional.length)} Slack channels may pause`);
-  }
-  const slackWillPause = slackImpacts.filter(willPause);
-  if (slackWillPause.length === 1) {
-    const scope = slackWillPause[0].scopeLabel;
-    parts.push(scope === null ? "Slack pauses" : `Slack ${scope} pauses`);
-  } else if (slackWillPause.length > 1) {
-    parts.push(`${String(slackWillPause.length)} Slack channels will pause`);
-  }
-  const otherMayPause = otherBindings.filter(
-    (row) => row.outcome === "may_pause",
-  );
-  if (otherMayPause.length > 0) {
-    parts.push(
-      plural(otherMayPause.length, "trigger may pause", "triggers may pause"),
-    );
-  }
-  const otherWillPause = otherBindings.filter(willPause);
-  if (otherWillPause.length > 0) {
-    parts.push(
-      plural(
-        otherWillPause.length,
-        "trigger will pause",
-        "triggers will pause",
-      ),
-    );
-  }
-}
-
-function buildPreMoveSummaryLine(input: {
-  readonly secrets: ReadonlyArray<PreMoveSecretRow>;
-  readonly mcpServers: ReadonlyArray<PreMoveMcpRow>;
-  readonly slackImpacts: ReadonlyArray<PreMoveBindingRow>;
-  readonly otherBindings: ReadonlyArray<PreMoveBindingRow>;
-  readonly destinationLabel: string;
-  readonly targetHostLabel: string | null;
-}): string | null {
-  const parts: string[] = [];
-  appendSecretSummaryParts(parts, input.secrets, input.targetHostLabel);
-  const missingMcps = input.mcpServers.filter((m) => m.status === "missing");
-  if (missingMcps.length === 1) {
-    parts.push(`${missingMcps[0].name} not connected`);
-  } else if (missingMcps.length > 1) {
-    parts.push(`${String(missingMcps.length)} connectors not connected`);
-  }
-  appendBindingSummaryParts(parts, input.slackImpacts, input.otherBindings);
-  const hasUnchecked =
-    input.secrets.some((s) => s.status === "unchecked") ||
-    input.mcpServers.some((m) => m.status === "unchecked");
-  if (parts.length === 0 && hasUnchecked) {
-    parts.push(`Couldn’t check ${input.destinationLabel} setup`);
-  }
-  const kept = [...input.slackImpacts, ...input.otherBindings].filter(
-    keepsRunning,
-  ).length;
-  if (kept > 0) {
-    parts.push(
-      plural(kept, "connection keeps running", "connections keep running"),
-    );
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
-
 interface DeduplicatedMcpEntry extends CanonicalMcpIdentity {
   readonly bots: SetupBotRef[];
 }
@@ -766,18 +629,6 @@ function classifyPreMoveBindings(input: {
   return { slackImpacts, otherBindings };
 }
 
-function alreadyConfiguredSummaryOf(
-  items: ReadonlyArray<AlreadyConfiguredItem>,
-  destinationLabel: string,
-): string | null {
-  if (items.length === 0) return null;
-  if (items.length === 1) {
-    const verb = items[0].kind === "mcp" ? "connected" : "configured";
-    return `${items[0].label} is already ${verb} in ${destinationLabel}.`;
-  }
-  return `${String(items.length)} already configured in ${destinationLabel}.`;
-}
-
 /**
  * Pure read-only pre-move dependency matcher across moving bots only.
  * Deduplicates environment-scoped items (secrets, MCPs) and keeps bindings per bot.
@@ -815,42 +666,15 @@ export function buildPreMoveSetup(input: {
     canEditDestination: destination.canEdit && !destination.transportReadOnly,
   });
 
-  const slackWarningLine = slackMayPauseLine(slackImpacts, destination.label);
-  const summaryLine = buildPreMoveSummaryLine({
-    secrets,
-    mcpServers,
-    slackImpacts,
-    otherBindings,
-    destinationLabel: destination.label,
-    targetHostLabel: destination.targetHost?.label ?? null,
-  });
-  const alreadyConfiguredSummary = alreadyConfiguredSummaryOf(
-    alreadyConfigured,
-    destination.label,
-  );
-  const alreadyConfiguredFolded =
-    alreadyConfigured.length === 0
-      ? null
-      : `${String(alreadyConfigured.length)} already configured in ${destination.label} (${alreadyConfigured.map((item) => item.label).join(", ")})`;
-
-  const bindings = [...slackImpacts, ...otherBindings];
-  const needsSetup = secrets.length > 0 || mcpServers.length > 0;
-
   return {
     slackImpacts,
     secrets,
     mcpServers,
     otherBindings,
     alreadyConfigured,
-    hasRows: needsSetup || bindings.length > 0,
-    hasGaps: needsSetup || !bindings.every(keepsRunning),
     checking:
       secretBotsByKey.size + mcpEntries.length >
       secrets.length + mcpServers.length + alreadyConfigured.length,
-    summaryLine,
-    slackWarningLine,
-    alreadyConfiguredSummary,
-    alreadyConfiguredFolded,
   };
 }
 

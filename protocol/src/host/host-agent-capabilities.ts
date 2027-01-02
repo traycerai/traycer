@@ -1060,6 +1060,25 @@ export const hostAgentCreateFromRemoteSenderUpgradeV13ToV14 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+/** Unchanged on the wire. From 1.5 the host also accepts a bot whose task is
+ * not its sender's task. A 1.4 host refuses one. */
+export const hostAgentCreateFromRemoteSenderV15 = defineRpcContract({
+  method: "host.agent.createFromRemoteSender",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV14,
+  responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV14,
+});
+
+export const hostAgentCreateFromRemoteSenderUpgradeV14ToV15 = defineUpgradePath<
+  typeof hostAgentCreateFromRemoteSenderV14,
+  typeof hostAgentCreateFromRemoteSenderV15
+>({
+  from: hostAgentCreateFromRemoteSenderV14.schemaVersion,
+  to: hostAgentCreateFromRemoteSenderV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /**
  * Which A2A registration a routed browser cell belongs to, as claims.
  *
@@ -1360,4 +1379,21 @@ export const hostAgentMakeBotV10 = defineRpcContract({
   responseSchema: lazySchema(() =>
     z.object({ status: z.enum(["changed", "already-there"]) }),
   ),
+});
+
+/** A host asks the chat's computer to set its title. That computer stamps the
+ * time, so the last rename to arrive stays. */
+export const hostAgentRenameChatV10 = defineRpcContract({
+  method: "host.agent.renameChat",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: lazySchema(() =>
+    z.strictObject({
+      epicId: z.string().min(1),
+      senderAgentId: z.string().min(1),
+      senderFacts: z.strictObject({ hostId: z.string().min(1) }),
+      chatId: z.string().min(1),
+      title: z.string().trim().min(1),
+    }),
+  ),
+  responseSchema: lazySchema(() => z.object({ updated: z.boolean() })),
 });

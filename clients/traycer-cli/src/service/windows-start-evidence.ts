@@ -1,7 +1,16 @@
 import type { SpawnAckMarkerState } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 
-function resultClass(value: string | null): string {
+type TaskResult = "unavailable" | "running" | "zero" | "refused" | "other";
+export type WindowsStartTags = {
+  readonly windows_start_result: TaskResult;
+  readonly windows_start_evidence: SpawnAckMarkerState;
+  readonly windows_start_grant: WindowsStartEvidenceTimeout["grant"];
+  readonly windows_start_retry: WindowsStartEvidenceTimeout["retry"];
+  readonly windows_start_readiness: "unknown" | "unchecked";
+};
+
+function resultClass(value: string | null): TaskResult {
   switch (value?.toLowerCase()) {
     case undefined:
       return "unavailable";
@@ -34,7 +43,7 @@ export class WindowsStartEvidenceTimeout extends CliError {
     | "unconfirmed"
     | "acknowledged" = "absent";
   retry: "none" | "withheld" | "retried" = "none";
-  private readonly result: string;
+  private readonly result: TaskResult;
 
   constructor(
     task: string,
@@ -57,7 +66,7 @@ export class WindowsStartEvidenceTimeout extends CliError {
     this.result = resultClass(lastRunResult);
   }
 
-  sentryTags(): Record<string, string> {
+  sentryTags(): WindowsStartTags {
     return {
       windows_start_result: this.result,
       windows_start_evidence: this.evidence,

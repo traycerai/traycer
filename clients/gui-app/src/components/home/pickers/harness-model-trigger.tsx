@@ -294,10 +294,10 @@ function ModelName(props: {
 /**
  * A model's name without its version, as a narrow chip shows it: "Haiku 5.5"
  * is "Haiku", "GPT-5.5" is "GPT". `null` for a name with no separate version,
- * which a narrow chip shows whole.
+ * which a narrow chip shows whole. A version inside brackets does not count.
  */
 function modelFamilyLabel(label: string): string | null {
-  const family = /^(.+?)[\s-]+\d/.exec(label)?.[1].trim() ?? "";
+  const family = /^([^(]+?)[\s-]+\d/.exec(label)?.[1].trim() ?? "";
   return family.length < 2 ? null : family;
 }
 

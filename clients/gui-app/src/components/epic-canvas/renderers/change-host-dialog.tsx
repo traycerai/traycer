@@ -4,6 +4,7 @@ import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-opt
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { BotMoveDialog } from "./bot-move-dialog";
 import { MoveDialog } from "./move-dialog";
 import { useMoveWorkspace } from "./use-move-workspace";
@@ -65,26 +66,38 @@ interface ChangeHostStep {
 export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const [batch, setBatch] = useState(false);
   const kind = useChatTitleKind(props.chat.chatId);
-  const [opening, setOpening] = useState({
+  const [opening, setOpening] = useState<{
+    source: string | null;
+    target: string | null;
+    ids: string[];
+    key: number;
+  }>({
     source: props.chat.sourceHostId,
     target: props.pickedHostId,
-    ids: [] as string[],
+    ids: [],
     key: 0,
   });
+  // An unconfirmed move can arrive after the picker reopens. Keep the
+  // same opening so updated placement preserves thread and folder edits.
+  const reportedSource = useMaybeEpicStoreWhen(
+    (state) =>
+      state.chats.byId[props.chat.chatId]?.hostId ?? props.chat.sourceHostId,
+    props.chat.sourceHostId,
+    opening.source === null,
+  );
+  const source = opening.source ?? reportedSource;
   return (
     <MoveOpening
       {...props}
       key={opening.key}
-      chat={{ ...props.chat, sourceHostId: opening.source }}
+      chat={{ ...props.chat, sourceHostId: source }}
       pickedHostId={opening.target}
       onBatchStart={() => {
         setBatch(true);
         props.onBatchStart?.();
       }}
       noun={batch ? "bot" : chatNoun(kind)}
-      includeSource={
-        opening.ids.length > 0 && opening.source === opening.target
-      }
+      includeSource={opening.key > 0 && source === opening.target}
       initialThreads={opening.ids}
       reopen={(source, target, ids) =>
         setOpening({ source, target, ids, key: opening.key + 1 })
@@ -98,7 +111,7 @@ function MoveOpening(
     noun: string;
     includeSource: boolean;
     initialThreads: string[];
-    reopen: (host: string, target: string, ids: string[]) => void;
+    reopen: (host: string | null, target: string, ids: string[]) => void;
   },
 ) {
   const { chat, onClose } = props;

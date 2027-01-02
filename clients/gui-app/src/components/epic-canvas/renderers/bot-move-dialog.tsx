@@ -108,7 +108,7 @@ export function BotMoveDialog(
     allowFolders: boolean;
     onBatchStart: () => void;
     initialThreads: string[];
-    reopen: (host: string, target: string, ids: string[]) => void;
+    reopen: (host: string | null, target: string, ids: string[]) => void;
   },
 ) {
   const { botSource, botName, target, workspace } = props;
@@ -175,13 +175,7 @@ export function BotMoveDialog(
     return (
       <RunBatch
         batch={batch}
-        restart={(ids, host) =>
-          props.reopen(
-            host ?? currentBot?.hostId ?? botSource.sourceHostId,
-            batch.target.hostId,
-            ids,
-          )
-        }
+        restart={(ids, host) => props.reopen(host, batch.target.hostId, ids)}
         source={botSource}
         close={props.onClose}
         changes={changes}

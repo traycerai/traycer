@@ -81,7 +81,7 @@ import {
   useChatLiveMove,
   type ChatLiveMoveState,
 } from "@/lib/chats/chat-live-move-state";
-import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
+import { useChatLiveTransferTargetHostId } from "@/lib/chats/chat-serving-witness";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -2303,7 +2303,8 @@ function useLiveChatMoveState(input: {
 } {
   const { epicId, chatId, tabHostId, servingKey } = input;
   const liveMove = useChatLiveMove(epicId, chatId);
-  const remoteLiveTransfer = useChatLiveTransferCatchingUp(servingKey);
+  const remoteLiveTransfer =
+    useChatLiveTransferTargetHostId(servingKey) !== null;
   const liveMoveTargetsHere =
     liveMove?.phase === "moving" && liveMove.targetHostId === tabHostId;
   const liveMoveActiveHere = chatMoveActiveHere(
