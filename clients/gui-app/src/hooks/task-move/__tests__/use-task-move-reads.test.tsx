@@ -13,7 +13,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -96,6 +96,8 @@ const harness = vi.hoisted(() => ({
   reviewInventory: null as
     | (() => Promise<{ chats: ReadonlyArray<object> }>)
     | null,
+  inventoryPresented:
+    vi.fn<(answer: { chats: ReadonlyArray<object> }) => void>(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   secretsReachComputers: false,
 }));
@@ -238,6 +240,10 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
         enabled: harness.reviewInventory !== null,
       }),
     );
+    const { data } = review;
+    useEffect(() => {
+      if (data !== undefined) harness.inventoryPresented(data);
+    }, [data]);
     if (harness.reviewInventory !== null) return review;
     return harness.chatListFailed
       ? {
@@ -493,6 +499,7 @@ beforeEach(() => {
   harness.extraChats = [];
   harness.chatListFailed = false;
   harness.reviewInventory = null;
+  harness.inventoryPresented.mockClear();
   harness.taskMove.mockReset();
   harness.refreshMembers.mockReset().mockResolvedValue(undefined);
   harness.refreshChats
@@ -593,10 +600,19 @@ it.each([true, false])(
     } else {
       await screen.findByText("We couldn’t check this move");
     }
+    const newerInventory = {
+      chats: inventory.chats.map((chat) => ({
+        ...chat,
+        title: "Updated title",
+      })),
+    };
     await act(async () => {
-      followUp.resolve(inventory);
+      followUp.resolve(newerInventory);
       await queued;
     });
+    await waitFor(() =>
+      expect(harness.inventoryPresented).toHaveBeenCalledWith(newerInventory),
+    );
     if (succeeds) {
       expect(screen.queryByText("We couldn’t check this move")).toBeNull();
     } else {

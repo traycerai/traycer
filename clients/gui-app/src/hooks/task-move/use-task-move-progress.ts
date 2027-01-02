@@ -277,9 +277,12 @@ function useExactMoveChatRows(
   const version = useHostMethodSchemaVersion(hostId, CHAT_RECORDS);
   const requestUserId = useRequestContextUserId(client);
   const chats = move?.chats;
+  const moveId = move?.moveId;
   const requests = useMemo(() => {
-    if (hostId === null || chats === undefined) return [];
-    const ids = [...new Set(chats.map((chat) => chat.chatId))].sort();
+    if (hostId === null || chats === undefined || moveId === undefined)
+      return [];
+    const jobs = new Map(chats.map((chat) => [chat.chatId, chat]));
+    const ids = [...jobs.keys()].sort();
     const batches: string[][] = [];
     for (
       let index = 0;
@@ -290,6 +293,16 @@ function useExactMoveChatRows(
     }
     return batches.map((ids) => ({
       method: EXACT_CHAT_RECORDS.method,
+      // A source answer cannot name the destination row once a chat is rekeyed.
+      // Refresh only the batch whose jobs changed, keeping the wire IDs stable.
+      cacheKeyIdentity: [
+        viewerId,
+        "task-move-progress",
+        moveId,
+        JSON.stringify(
+          ids.map((id) => [jobs.get(id)?.state, jobs.get(id)?.ownerEpoch]),
+        ),
+      ],
       params: {
         epicId: taskId,
         hasDocReplica: false,
@@ -297,7 +310,7 @@ function useExactMoveChatRows(
         select: { kind: "ids" as const, ids },
       },
     }));
-  }, [hostId, chats, taskId]);
+  }, [hostId, chats, moveId, taskId, viewerId]);
   const canRead =
     enabled &&
     viewerId.length > 0 &&
@@ -311,7 +324,7 @@ function useExactMoveChatRows(
     ReadonlyArray<ChatRecordSummaryV116>
   >({
     client: hostId === null ? null : client,
-    cacheKeyIdentity: viewerId,
+    cacheKeyIdentity: undefined,
     requests,
     requiredHostMethodVersion: () => EXACT_CHAT_RECORDS,
     options: {
