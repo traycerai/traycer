@@ -1960,13 +1960,14 @@ function appendOutline(block: OutlineBlock) {
       content,
     });
   });
-  endArchiveBranches(0);
+  endArchiveBranches(1);
   appendArchivedThreadWindow(rows, {
     place: block,
     bot,
     retained: archivedThreads,
     workerOrder: projection.order,
   });
+  endArchiveBranches(0);
 }
 
 function appendArchivedThreadWindow(

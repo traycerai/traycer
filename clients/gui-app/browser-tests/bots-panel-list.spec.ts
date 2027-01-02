@@ -477,6 +477,13 @@ for (const view of [
     }, previousTop);
     await threads.click();
     await setShowWorkers(page, true);
+    const releaseWorkers = page.getByRole("button", {
+      name: "2 archived workers",
+      exact: true,
+    });
+    expect((await boxOf(threads)).y).toBeLessThan(
+      (await boxOf(releaseWorkers)).y,
+    );
 
     for (const [label, id, screenshot] of [
       ["1 archived worker", "wp-old-glossary", "one-worker.png"],
@@ -506,6 +513,16 @@ for (const view of [
     );
     await expect(triage).toBeInViewport({ ratio: 1 });
     await expect(page.getByText("1 thread", { exact: true })).toBeVisible();
+    const triageThreads = page.getByRole("button", {
+      name: "1 archived thread",
+      exact: true,
+    });
+    const triageWorkers = page.locator(
+      '[data-row-key="archive-window:workers:wp-triage-bot:disclosure"]',
+    );
+    expect((await boxOf(triageThreads)).y).toBeLessThan(
+      (await boxOf(triageWorkers)).y,
+    );
     await park(page);
     await page.screenshot({ path: testInfo.outputPath("archived-bots.png") });
   });
