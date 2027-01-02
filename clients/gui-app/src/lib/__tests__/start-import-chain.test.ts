@@ -58,7 +58,18 @@ function isTypeOnly(
   );
 }
 
+/** Every check walks most of the app again, so each file is read only once. */
+const importsByFile = new Map<string, ReadonlyArray<string>>();
+
 function fixedImports(file: string): ReadonlyArray<string> {
+  const known = importsByFile.get(file);
+  if (known !== undefined) return known;
+  const imports = readFixedImports(file);
+  importsByFile.set(file, imports);
+  return imports;
+}
+
+function readFixedImports(file: string): ReadonlyArray<string> {
   // A route file's page is its own download (`autoCodeSplitting`).
   const isRoute =
     /\/routes\/[^/]+$/.test(file) && !/-components|__root/.test(file);
