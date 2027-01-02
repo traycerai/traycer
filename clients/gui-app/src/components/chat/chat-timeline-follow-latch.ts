@@ -776,7 +776,41 @@ function guardFoldCommit(commit: () => void) {
   };
 }
 
+// Round the absolute visible height, not each change. A strip that leaves
+// and comes back has covered nothing unless the browser actually clamped.
+function visibleHeight(node: HTMLElement) {
+  const inset = node.style.getPropertyValue("--transcript-end-inset");
+  return node.clientHeight - Math.round(Number.parseFloat(inset) || 0);
+}
+
+function accountVisibleRange(
+  reference: ChatTimelineScrollGeometry,
+  geometry: ChatTimelineScrollGeometry,
+  fold: ActivityFold | null,
+  pending: () => boolean,
+) {
+  let delta = viewportResizeClamp(reference, geometry, pending);
+
+  if (fold) {
+    const height = visibleHeight(fold.node);
+    const uncovered = height - fold.observedHeight;
+    fold.observedHeight = height;
+    // A dock change can clamp the view without changing clientHeight.
+    // Only an exact landing on the exposed edge proves a range change.
+    if (uncovered > 0 && !pending()) {
+      const edge = Math.max(0, maxScrollTop(reference) - uncovered);
+      if (geometry.scrollTop === edge && edge < reference.scrollTop)
+        delta = edge - reference.scrollTop;
+      if (delta !== null)
+        fold.paidHeight = Math.min(height, fold.paidHeight - delta);
+    }
+  }
+  return delta;
+}
+
 interface ActivityFold {
+  paidHeight: number;
+  observedHeight: number;
   recheck?: () => void;
   readonly node: HTMLElement;
   readonly end: (transfer: boolean) => void;
@@ -4337,8 +4371,11 @@ export function useChatTimelineFollowLatch(
         readerEndCandidateRef.current = null;
         shortReaderGestureRef.current = readerGestureGenerationRef.current;
       }
-      const delta = viewportResizeClamp(reference, geometry, () =>
-        readerTravelPending("follow"),
+      const delta = accountVisibleRange(
+        reference,
+        geometry,
+        spaceRef.current,
+        () => readerTravelPending("follow"),
       );
       if (delta === null) return;
       accountReaderAnchorViewportClamp(
@@ -4477,13 +4514,16 @@ export function useChatTimelineFollowLatch(
       return fold;
     if (
       list &&
-      !permissionRef.current &&
+      (!permissionRef.current ||
+        fingerDownRef.current ||
+        contactHoldersRef.current ||
+        readerTravelPending("follow")) &&
       list.getScrollableNode() === fold.node
     )
       fold.retainClearance(list);
     else fold.end(false);
     return spaceRef.current;
-  }, [listRef]);
+  }, [listRef, readerTravelPending]);
 
   useLayoutEffect(() => {
     currentFold();
@@ -4508,7 +4548,7 @@ export function useChatTimelineFollowLatch(
         exit.reveal?.();
         return () => {};
       }
-      const exits = prior?.exits ?? new Set<AbortController>();
+      const exits = prior ? prior.exits : new Set<AbortController>();
       const id = exit.controller ?? new AbortController();
       exits.add(id);
       const budget = new ActivityReserve(
@@ -4548,8 +4588,7 @@ export function useChatTimelineFollowLatch(
       let correction = createActiveCorrection();
       supersedePendingEndCorrection();
       const width = node.clientWidth;
-      let height = node.clientHeight;
-      let inset = node.style.getPropertyValue("--transcript-end-inset");
+      let clearanceOnly = false;
       let glideClock = new FoldClock();
       const releaseClock = new FoldClock();
       let releaseHeight: number | undefined;
@@ -4616,8 +4655,11 @@ export function useChatTimelineFollowLatch(
         if (currentFold()) return;
         list.setRowReserve(0);
       };
+      const observedHeight = visibleHeight(node);
       const fold: ActivityFold = {
         node,
+        observedHeight,
+        paidHeight: prior ? prior.paidHeight : observedHeight,
         end: endFold,
         // A new handle on the same scroller must preserve the physical range
         // until dropping the old padding cannot clamp a detached reader.
@@ -4626,7 +4668,7 @@ export function useChatTimelineFollowLatch(
           const reserve = old.getRowExtent().reserve;
           if (!reserve) return endFold(false);
           list = next;
-          terminal = true;
+          clearanceOnly = true;
           pause();
           for (const controller of exits) controller.abort();
           if (spaceRef.current !== fold) return;
@@ -4641,8 +4683,11 @@ export function useChatTimelineFollowLatch(
               wake();
               return reserve;
             },
+            { anchor: () => undefined, committed: wake },
           );
-          old.setRowReserve(0);
+          // Two handles can expose the same underlying list.
+          if (old.getState().sizes !== next.getState().sizes)
+            old.setRowReserve(0);
           wake();
         },
         budget,
@@ -4684,46 +4729,40 @@ export function useChatTimelineFollowLatch(
           : Math.min(1, releasedMs / ACTIVITY_FOLD_RELEASE_MS);
         const pixels = releaseHeight * (1 - progress) ** 3;
         if (!owns()) return;
-        if (pixels < 0.5) {
-          endFold(false);
-          return;
-        }
-        list.setRowReserve(pixels, owns);
-        if (owns()) advance(measuredEnd(0));
+        // A reply can land on the last release tick. Finish its glide
+        // without letting the old padding contribute to the target.
+        if (
+          pixels < 0.5 &&
+          measuredEnd(list.getRowExtent().reserve) <= node.scrollTop
+        )
+          return endFold(false);
+        list.setRowReserve(pixels < 0.5 ? 0 : pixels, owns);
         // The write itself can exhaust the scroll range.
         wake();
       };
       const glide = (
         now: number | undefined,
-        resize: boolean,
         reduced: boolean,
         gap: number,
       ) => {
-        const end = measuredEnd(0);
+        const end = measuredEnd(gap);
         const from = node.scrollTop;
         // New growth shares the remaining budget. It never restarts the glide.
         const last = glideClock.elapsed;
         const elapsed = glideClock.tick(now, true);
-        const done = resize || reduced || elapsed >= ACTIVITY_FOLD_GLIDE_MS;
+        const done = reduced || elapsed >= ACTIVITY_FOLD_GLIDE_MS;
         const remain = done
           ? 0
           : (ACTIVITY_FOLD_GLIDE_MS - elapsed) /
             (ACTIVITY_FOLD_GLIDE_MS - last);
         advance(glideTarget(from, end, remain));
         if (!owns()) return;
-        if (resize && (gap > 0 || fold.exits.size)) {
-          glideClock = new FoldClock();
-          return;
-        }
         if (!done && end > node.scrollTop) wake();
-        else if (!budget.unmeasuredSuffix) endFold(false);
+        else if (!gap && !budget.unmeasuredSuffix) endFold(false);
         else glideClock = new FoldClock();
       };
       const settle = (now: number | undefined, gap: number) => {
-        const nextInset = node.style.getPropertyValue("--transcript-end-inset");
-        const resize = node.clientHeight !== height || nextInset !== inset;
-        height = node.clientHeight;
-        inset = nextInset;
+        const height = visibleHeight(node);
         const reduced = window.matchMedia(
           "(prefers-reduced-motion: reduce)",
         ).matches;
@@ -4743,13 +4782,22 @@ export function useChatTimelineFollowLatch(
             else wake();
             return;
           }
+          fold.paidHeight = height;
           reveal();
           if (!owns()) return;
         }
-        if (fold.exits.size && !resize) return;
-        if (terminal && gap > 0) return release(now, reduced);
-        if (gap > 0 && !resize && measuredEnd(0) <= node.scrollTop) return;
-        glide(now, resize || gap > 0, reduced, gap);
+        // Pay only newly covered pixels. Growth below the closing row
+        // still belongs to the glide, even if the dock changes mid-frame.
+        const covered = fold.paidHeight - height;
+        if (covered > 0) {
+          const before = node.scrollTop;
+          advance(Math.min(before + covered, measuredEnd(0)));
+          if (!owns()) return;
+          fold.paidHeight -= node.scrollTop - before;
+        }
+        if (fold.exits.size) return;
+        if (!gap || measuredEnd(gap) > node.scrollTop) glide(now, reduced, gap);
+        if (terminal && gap > 0 && owns()) release(now, reduced);
       };
       // Clearance can disappear on the next frame while a window is
       // closing. A provisional replacement cannot prove clearance either.
@@ -4824,8 +4872,8 @@ export function useChatTimelineFollowLatch(
       const frame = (now: number | undefined) => {
         scheduled = null;
         if (currentFold() !== fold) return;
-        if (node.clientWidth !== width) return retire();
-        if (observeLoss() && arrival) {
+        if (node.clientWidth !== width) clearanceOnly = true;
+        if ((observeLoss() || clearanceOnly) && arrival) {
           reveal();
           if (currentFold() !== fold) return;
         }
@@ -4848,7 +4896,7 @@ export function useChatTimelineFollowLatch(
         if (!readyForMotion(extent.reserve) || !owns()) return skipMotion();
         // A tap may already have revealed the split. Remove inherited
         // space only against committed geometry, before any follow step.
-        if (abandoned) return retire();
+        if (clearanceOnly || abandoned) return retire();
         settle(now, extent.reserve);
       };
       list.setRowReserve<TranscriptListRow>(
@@ -4856,15 +4904,12 @@ export function useChatTimelineFollowLatch(
         owns,
         (...args) => {
           if (spaceRef.current !== fold || initialList !== list) return 0;
-          if (node.clientWidth !== width) {
-            wake();
-            return 0;
-          }
+          if (node.clientWidth !== width) clearanceOnly = true;
           observeLoss();
           const amount = budget.measure(...args);
           if (budget.lost && !terminal) fold.close();
           wake();
-          return releaseHeight !== undefined
+          return clearanceOnly || releaseHeight !== undefined
             ? list.getRowExtent().reserve
             : amount;
         },

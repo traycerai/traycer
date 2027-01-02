@@ -102,6 +102,12 @@ function legendListIntegrityProbe(): Plugin {
         window.__registerChatSliceIntegrity?.(node, () => ({
           rows: state.props.data,
           sizes: state.sizesKnown,
+          fold: {
+            tracking: !!state.rowTracking,
+            adjusting: !!peek$(ctx, "scrollAdjustPending") || state.committedRowSize !== peek$(ctx, "totalSize") || !!state.touchScroll?.touching || !!state.touchScroll?.momentum,
+            reserve: peek$(ctx, "rowReserve") || 0,
+            committedReserve: state.committedReserve ?? 0,
+          },
           elementByKey: (key) => ctx.viewRefs.get(findContainerId(ctx, key))?.current,
         }));
         return node;

@@ -2612,6 +2612,12 @@ const STREAM_TOKEN = " More streamed text arrives here.";
 const STREAM_PARAGRAPH = `\n\n${"A whole new streamed paragraph arrives here. ".repeat(8)}`;
 
 interface SliceIntegrityState {
+  readonly fold: {
+    tracking: boolean;
+    adjusting: boolean;
+    reserve: number;
+    committedReserve: number;
+  };
   readonly rows: readonly unknown[];
   readonly sizes: ReadonlyMap<string, number>;
   readonly elementByKey: (key: string) => HTMLElement | undefined;
@@ -3146,6 +3152,34 @@ function fixtureFoldTurn(
     : null;
 }
 
+function DockStrip({
+  draftLines,
+  setStripHeight,
+}: {
+  draftLines: number;
+  setStripHeight: (height: number) => void;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setStripHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [setStripHeight]);
+  return params.has("foldStrip") ? (
+    <div
+      className="fixed inset-x-0 bg-white"
+      style={{ bottom: dockHeightFor(draftLines), height: 26 }}
+      ref={strip}
+      data-testid="fold-dock-strip"
+    >
+      Queued message
+    </div>
+  ) : null;
+}
+
 function WindowedFixtureBody({
   reader,
   initial,
@@ -3173,6 +3207,7 @@ function WindowedFixtureBody({
     mount: 1,
   });
   const [blank, setBlank] = useState(MOUNT_LATER);
+  const [stripHeight, setStripHeight] = useState(0);
   const [draftLines, setDraftLines] = useState(1);
   const [reviewRequest, setReviewRequest] =
     useState<ChatMessageScrollRequest | null>(null);
@@ -3739,6 +3774,10 @@ function WindowedFixtureBody({
       },
       holdResnapshots: (): void => host.holdResnapshots(),
       releaseResnapshots: (): void => host.releaseResnapshots(),
+      foldState: () => {
+        const node = scrollNode();
+        return node && sliceReaders.get(node)?.().fold;
+      },
       measuredSize: (key: string) => {
         const node = scrollNode();
         return node === null
@@ -3834,7 +3873,7 @@ function WindowedFixtureBody({
                     }}
                     layoutHandleRef={null}
                     composerOverlayHeight={
-                      NO_DOCK ? 0 : dockHeightFor(draftLines)
+                      NO_DOCK ? 0 : dockHeightFor(draftLines) + stripHeight
                     }
                     onReaderMoved={noteReaderMoved}
                     subagentDrillIn={subagentDrillIn}
@@ -3844,6 +3883,7 @@ function WindowedFixtureBody({
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
+        <DockStrip draftLines={draftLines} setStripHeight={setStripHeight} />
         <FixtureInterviewCard />
       </div>
     </div>

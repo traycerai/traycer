@@ -502,7 +502,9 @@ function loadPrepareEdgePass(source: string): {
       ? installedResolveAnchorLock(state, enabled, mvcpData, now, effect)
       : state.mvcpAnchorLock;
     const getStartOffsetAdjustment = (ctx) => ctx.startOffset ?? 0;
-    const commandHoldingScroller = () => undefined;
+    const commandHoldingScroller = ctx => ctx.command;
+    const getId = (state, i) => state.props.data[i];
+    const getItemSize = () => undefined;
     const getContentSize = (ctx) => ctx.contentSize ?? 10000;
     const EDGE_POSITION_EPSILON = 1;
     const releaseAnchorLockForReaderScroll = (ctx, _, pixels) => ctx.readerTravel.push(pixels);
@@ -514,7 +516,7 @@ function loadPrepareEdgePass(source: string): {
     ${sliceFunction(source, "updateScroll")}
     const Platform = { OS: "web" };
     const commandPlacedAtItsTarget = () => undefined;
-    const isEndScrollTarget = () => false;
+    ${sliceFunction(source, "isEndScrollTarget")}
     ${sliceFunction(source, "getReaderAnchorScroller")}
     ${sliceFunction(source, "clampScrollOffset")}
     ${sliceFunction(source, "liveSizeAdjustBase")}
@@ -525,7 +527,7 @@ function loadPrepareEdgePass(source: string): {
     ${sliceFunction(source, "updateAnchorLock")}
     const shouldQueueNativeMVCPAdjust = () => false;
     const MVCP_POSITION_EPSILON = 0;
-    const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
+    const peek$ = (ctx, signal) => signal === "readyToRender" ? true : ctx[signal];
     const requestAdjust = (ctx, ...args) => ctx.scroller
       ? installedAdjust(ctx, ...args) : adjustments.push(args[0]);
     const requestEdgeAnchorRetake = () => {};
@@ -2657,6 +2659,103 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it.each([
+      [2, 1, false, false, 0],
+      [1, 1, false, false, -20],
+      [2, 0, false, false, -20],
+      [2, 1, true, false, -20],
+      [2, 1, false, true, -20],
+    ] as const)(
+      `${file} holds only the shrinking end command %i/%i animated %s data %s`,
+      (...[index, viewPosition, animated, changed, expected]) => {
+        const { prepare, adjust } = loadPrepareEdgePass(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const command = { index, viewPosition, viewOffset: -5, animated };
+        const ctx = { ...foldAdjustment(1000, 1200), command, rowReserve: 20 };
+        Object.assign(ctx.state, { scrollingTo: command });
+        const shrink = () => {
+          ctx.state.positions[index] -= 20;
+        };
+        if (changed) adjust(ctx, shrink, 0);
+        else {
+          const apply = prepare(ctx);
+          expect(apply).toBeDefined();
+          shrink();
+          apply?.();
+        }
+        expect(ctx.writes).toEqual(expected ? [expected] : []);
+      },
+    );
+
+    it(`${file} lets the fold handle a returning inset even with an opening correction queued`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const body = [
+        "getPreservedEndAnchorOffsetDiff",
+        "schedulePreservedEndAnchorCorrection",
+        "schedulePreservedEndAnchorCorrectionFrame",
+        "retargetActiveInitialScrollAtEnd",
+        "updateContentInsetEndAdjustment",
+      ]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const requestAdjust = vi.fn();
+      const recheck = vi.fn();
+      let anchored = false;
+      const advance = vi.fn(() => true);
+      const frames: Array<() => void> = [];
+      const state = {
+        props: { data: ["end"] },
+        didFinishInitialScroll: false,
+        initialScroll: { viewPosition: 1 },
+        scroll: 1060,
+        scrollLength: 500,
+      };
+      const inset = () => {
+        runInNewContext(
+          body + "\nupdateContentInsetEndAdjustment({state},162)",
+          {
+            state,
+            requestAdjust,
+            advanceCurrentInitialScrollSession: advance,
+            getReaderAnchor: () => (anchored ? {} : undefined),
+            hasReaderAnchorCandidate: () => true,
+            scheduleReaderAnchorRecheck: recheck,
+            getContentInsetEnd: (_ctx: unknown, old: number | undefined) =>
+              old ?? 188,
+            updateScroll: () => undefined,
+            peek$: () => true,
+            isOffsetInitialScrollSession: () => false,
+            getObservedBootstrapInitialScrollOffset: () => 1060,
+            resolveInitialScrollOffset: () => 1160,
+            getContentSize: () => 1660,
+            DEFAULT_BOOTSTRAP_REVEAL_EPSILON: 1,
+            requestAnimationFrame: (frame: () => void) => frames.push(frame),
+          },
+        );
+      };
+      inset();
+      expect(advance).toHaveBeenCalledOnce();
+      state.didFinishInitialScroll = true;
+      inset();
+      expect(frames).toHaveLength(1);
+      Object.assign(state, { rowTracking: {}, rowExtentOwner: () => false });
+      state.props.data.push("one", "two");
+      frames.shift()?.();
+      inset();
+      anchored = true;
+      inset();
+      expect(recheck).toHaveBeenCalledOnce();
+      anchored = false;
+      Object.assign(state, { initialScroll: undefined });
+      inset();
+      expect(frames).toHaveLength(0);
+      expect(requestAdjust).not.toHaveBeenCalled();
+      Object.assign(state, { rowTracking: undefined });
+      inset();
+      expect(requestAdjust).toHaveBeenCalledWith(expect.anything(), 26, true);
+    });
+
     it(`${file} matches React throughout fractional release, including the last pixel`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       for (const total of [15868.5, 15868.125, 15868.703125]) {

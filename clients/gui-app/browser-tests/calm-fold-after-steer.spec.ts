@@ -1,3 +1,10 @@
+import {
+  checkArrival,
+  settledEnd,
+  unexplainedStep,
+  type FrameSample,
+  type WriterEvent,
+} from "./support/calm-fold-motion";
 import { expect, test, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures";
 import { STRICT_BOTTOM_PX } from "./support/chat-scroll-oracle";
@@ -12,31 +19,12 @@ interface ActivityProbe {
   readonly steer: (text: string) => void;
 }
 
-interface FrameSample extends PaintedRow {
-  readonly frameTime: number;
-  readonly sampledAt: number;
-  readonly frame: number;
-  readonly end: number;
-  readonly liveHeight: number;
-  readonly indicator: number | null;
-  readonly endInset: string;
-  readonly rowKeys: readonly string[];
-}
-
-interface WriterEvent {
-  readonly frame: number;
-  readonly order: number;
-  readonly source: string;
-  readonly path: string;
-  readonly from: number;
-  readonly to: number;
-}
-
 declare global {
   interface Window {
     __activityProbe: ActivityProbe;
     __calmFoldCapture?: {
       readonly frames: FrameSample[];
+      readonly settled: () => boolean;
       readonly writers: WriterEvent[];
       stop: () => void;
       inputOrder: number | null;
@@ -48,11 +36,11 @@ declare global {
 async function openDetailed(
   page: Page,
   turns: number,
-  standalone: boolean,
+  layout: "dock" | "standalone" | "strip",
 ): Promise<void> {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=${turns}&tailBytes=65536&view=detailed&sliceIntegrity=1${standalone ? "&dock=none" : ""}`,
+    `${fixture("chat-scroll-model")}?line=windowed&turns=${turns}&tailBytes=65536&view=detailed&sliceIntegrity=1${layout === "strip" ? "&foldStrip=1" : ""}${layout === "standalone" ? "&dock=none" : ""}`,
   );
   await page.waitForFunction(
     () =>
@@ -71,7 +59,17 @@ async function startCapture(page: Page): Promise<void> {
       '[data-testid="chat-messages-scroll"]',
     );
     if (!scroller) throw new Error("missing transcript scroller");
+    let tracked = false;
+    let stable = 0;
     const capture = {
+      settled: () => {
+        if (
+          document.querySelector('[data-testid="chat-messages-scroll"]') !==
+          scroller
+        )
+          throw new Error("transcript was replaced");
+        return tracked && stable >= 4;
+      },
       frames: [] as FrameSample[],
       writers: [] as WriterEvent[],
       stop: (): void => undefined,
@@ -82,6 +80,26 @@ async function startCapture(page: Page): Promise<void> {
     let foldingKey: string | undefined;
     const measuredSize = (key: string) =>
       window.__chatScrollProbe.measuredSize?.(key) ?? null;
+    const recordSettlement = () => {
+      const state = window.__chatScrollProbe.foldState?.();
+      if (!state) throw new Error("missing fold state");
+      const previous = capture.frames.at(-1);
+      const top = scroller.scrollTop;
+      const end = scroller.scrollHeight - scroller.clientHeight;
+      tracked ||= state.tracking;
+      stable =
+        tracked &&
+        !state.tracking &&
+        !state.adjusting &&
+        state.reserve === 0 &&
+        state.committedReserve === 0 &&
+        window.__chatScrollProbe.mode() === "following-end" &&
+        previous?.top === top &&
+        previous.maxTop === end &&
+        Math.abs(end - top) <= 1
+          ? stable + 1
+          : 0;
+    };
     const sample = (frame: number): void => {
       const steer = scroller.querySelector<HTMLElement>(
         '[data-message-id="steered-person-message"]',
@@ -96,17 +114,18 @@ async function startCapture(page: Page): Promise<void> {
             ),
           )
         : [];
-      const upper =
-        parts.find((part) => part.dataset.rowKey === foldingKey) ??
-        parts.find((part) =>
-          part.querySelector('[data-testid="activity-live-window"]'),
-        );
+      const upper = foldingKey
+        ? parts.find((part) => part.dataset.rowKey === foldingKey)
+        : parts.find((part) =>
+            part.querySelector('[data-testid="activity-live-window"]'),
+          );
       const key = upper?.dataset.rowKey;
       if (key) foldingKey = key;
       const bounds = scroller.getBoundingClientRect();
       const above = scroller.querySelector(
         '[data-row-key="assistant:turn-23"]',
       );
+      recordSettlement();
       capture.frames.push({
         frameTime: Number(document.timeline.currentTime),
         sampledAt: performance.now(),
@@ -225,20 +244,17 @@ async function waitForFoldExit(page: Page): Promise<void> {
   await page.waitForFunction(
     () => {
       const frames = window.__calmFoldCapture?.frames ?? [];
-      const arrived = frames.filter((frame) => frame.steerTop !== null);
-      if (
-        arrived.length < 5 ||
-        document.querySelector('[data-testid="activity-live-window"]')
-      )
-        return false;
-      const tail = arrived.slice(-4);
+      if (frames.length < 5 || frames.at(-1)?.liveHeight !== 0) return false;
+      const tail = frames.slice(-4);
       const top = tail.at(-1)?.steerTop;
       return (
         top !== null &&
         top !== undefined &&
         tail.every(
           (frame) =>
-            frame.steerTop !== null && Math.abs(frame.steerTop - top) < 0.1,
+            frame.upperRowTop !== null &&
+            frame.steerTop !== null &&
+            Math.abs(frame.steerTop - top) < 0.1,
         )
       );
     },
@@ -257,63 +273,6 @@ async function stopCapture(page: Page): Promise<{
     capture.stop();
     return { frames: capture.frames, writers: capture.writers };
   });
-}
-
-interface PaintedRow {
-  readonly top: number;
-  readonly maxTop: number;
-  readonly prefix: number | null;
-  readonly upperRowTop: number | null;
-  readonly upperHeight: number | null;
-  readonly steerTop: number | null;
-}
-
-function measured(frame: PaintedRow): frame is PaintedRow & {
-  prefix: number;
-  upperRowTop: number;
-  upperHeight: number;
-  steerTop: number;
-} {
-  return (
-    frame.prefix !== null &&
-    frame.upperRowTop !== null &&
-    frame.upperHeight !== null &&
-    frame.steerTop !== null
-  );
-}
-
-function unexplainedStep(
-  before: PaintedRow,
-  after: PaintedRow,
-  writes: readonly WriterEvent[],
-): string | null {
-  if (!measured(before) || !measured(after)) return "missing row measurement";
-  const prefix = after.prefix - before.prefix;
-  let compensation = 0;
-  let glide = 0;
-  for (const w of writes) {
-    if (/\b(?:issue|scrollToEnd)\b/.test(w.path)) return "end reissue";
-    const delta = w.to - w.from;
-    if (!delta) continue;
-    if (w.source === "list") {
-      if (compensation || delta !== Math.round(prefix)) return "list remainder";
-      compensation = delta;
-    } else {
-      if (glide || delta < 0 || !/\bglide\b/.test(w.path))
-        return "non-glide writer";
-      glide = delta;
-    }
-  }
-  // A shorter natural end (including a closing reserve) can clamp the
-  // offset. Only the part of the range change that reaches the view counts.
-  const scroll = Math.min(before.top + compensation + glide, after.maxTop);
-  const command = prefix - (scroll - before.top);
-  const steer = command + after.upperHeight - before.upperHeight;
-  if (Math.abs(after.upperRowTop - before.upperRowTop - command) > 1)
-    return "command drift";
-  if (Math.abs(after.steerTop - before.steerTop - steer) > 1)
-    return "message drift";
-  return null;
 }
 
 function checkMotion(
@@ -337,275 +296,12 @@ function checkMotion(
   }
 }
 
-// Extracted from the forced 519 → 98 opening and the first typed draft's
-// completion. A matching prefix adjustment alone cannot prove follow.
-test("rejects a stranded end and a completion written by ordinary follow", () => {
-  const before = {
-    top: 15428,
-    maxTop: 15492,
-    prefix: 15760,
-    upperRowTop: 332,
-    upperHeight: 60,
-    steerTop: 392,
-  };
-  const after = {
-    ...before,
-    top: 2108,
-    maxTop: 2108,
-    prefix: 2380,
-    upperRowTop: 272,
-    steerTop: 332,
-  };
-  const list = {
-    frame: 31,
-    order: 0,
-    source: "list",
-    path: "scrollAdjustBy",
-    from: 15428,
-    to: 2048,
-  };
-  const follow = {
-    frame: 31,
-    order: 1,
-    source: "app",
-    path: "issue",
-    from: 2048,
-    to: 2108,
-  };
-  expect(unexplainedStep(before, after, [list, follow])).toBe("end reissue");
-  expect(unexplainedStep(before, after, [{ ...list, to: 2045 }])).toBe(
-    "list remainder",
-  );
-  expect(settledEnd({ top: 17222, maxTop: 17643 })).toBe(false);
-});
-
-function settledEnd(frame: Pick<FrameSample, "top" | "maxTop">) {
-  return Math.abs(frame.maxTop - frame.top) <= 1;
-}
-
-// On a cold WebKit page the base can paint the open command one frame
-// before ordinary follow pays the working indicator. The list can also
-// round the open end by one pixel on both builds. A carried split must
-// arrive paid. The first shrinking frame always uses the full motion check.
-function checkArrival(
-  engine: string,
-  seen: readonly FrameSample[],
-  arrival: readonly WriterEvent[],
-  {
-    firstSteer: first,
-    runningWrites,
-  }: { firstSteer: number; runningWrites: number },
-) {
-  const [open, paid] = seen;
-  const changes = arrival.filter((w) => w.frame > first && w.from !== w.to);
-  if (settledEnd(open) && !changes.length) return seen;
-  expect(changes).toHaveLength(1);
-  const [write] = changes;
-  expect(write.order).toBeLessThan(runningWrites);
-  expect(write.frame).toBe(first + 1);
-  expect(write.from).toBe(open.top);
-  expect(write.to).toBe(paid.top);
-  expect(paid.liveHeight).toBe(open.liveHeight);
-  if (!measured(open) || !measured(paid)) throw new Error("missing open split");
-  if (settledEnd(open)) {
-    expect(write.source).toBe("list");
-    expect(write.path).toMatch(/\bscrollToEnd\b/);
-    const shift = open.top - paid.top;
-    expect(Math.abs(shift)).toBe(1);
-    expect(open.maxTop).toBe(Math.max(open.top, paid.top));
-    if (paid.top !== paid.maxTop) {
-      // On main, WebKit reissues the one-line dock's end one pixel
-      // short while the indicator is present. The range does not move.
-      expect(engine).toBe("webkit");
-      expect(arrival.filter((w) => w.frame === write.frame)).toHaveLength(1);
-      expect(open.top).toBe(open.maxTop);
-      expect(paid.top).toBe(paid.maxTop - 1);
-      expect(paid.prefix).toBe(open.prefix);
-      expect(paid.rowKeys).toEqual(open.rowKeys);
-      expect(paid.maxTop).toBe(open.maxTop);
-      expect(paid.top).toBe(open.top - 1);
-      for (const frame of [open, paid]) {
-        expect(frame.endInset).toBe("130px");
-        expect(frame.indicator).toBe(36);
-      }
-    }
-    expect(paid.upperRowTop).toBe(open.upperRowTop + shift);
-    expect(paid.steerTop).toBe(open.steerTop + shift);
-    return seen;
-  }
-  expect(paid.top).toBe(paid.maxTop);
-  expect(write.source).toBe("app");
-  expect(write.path).toMatch(/\bissue\b/);
-  expect(write.to).toBe(open.maxTop);
-  expect(Math.abs(open.end - (paid.indicator ?? 0))).toBeLessThanOrEqual(1);
-  expect(paid.upperRowTop).toBe(open.upperRowTop - open.end);
-  expect(paid.steerTop).toBe(open.steerTop - open.end);
-  return seen.slice(1);
-}
-
-test("only the running command can settle its indicator or round the end before shrink", () => {
-  const first = {
-    frameTime: 16,
-    sampledAt: 18,
-    frame: 2,
-    top: 15427,
-    maxTop: 15480,
-    end: 53,
-    prefix: 15760,
-    upperRowTop: 333,
-    upperHeight: 124,
-    liveHeight: 64,
-    steerTop: 457,
-    indicator: 52,
-    endInset: "0px",
-    rowKeys: [],
-  };
-  const paid = {
-    ...first,
-    frame: 3,
-    top: 15480,
-    end: 0,
-    upperRowTop: 280,
-    steerTop: 404,
-  };
-  const write = {
-    frame: 2,
-    order: 0,
-    source: "app",
-    path: "issue",
-    from: first.top,
-    to: paid.top,
-  };
-  const rounded = {
-    ...first,
-    top: 15481,
-    maxTop: 15481,
-    end: 0,
-    upperRowTop: 279,
-    steerTop: 403,
-  };
-  const list = {
-    ...write,
-    from: rounded.top,
-    source: "list",
-    path: "scrollToEnd",
-  };
-  const short = {
-    ...first,
-    top: 15479,
-    end: 1,
-    upperRowTop: 281,
-    steerTop: 405,
-  };
-  const settle = { ...list, from: short.top };
-  const running = { firstSteer: 1, runningWrites: 1 };
-  const carried = { firstSteer: 1, runningWrites: 0 };
-  const twice = { firstSteer: 1, runningWrites: 2 };
-  expect(checkArrival("webkit", [short, paid], [settle], running)).toEqual([
-    short,
-    paid,
-  ]);
-  expect(() =>
-    checkArrival("webkit", [short, paid], [settle], carried),
-  ).toThrow();
-  expect(() =>
-    checkArrival(
-      "webkit",
-      [short, paid],
-      [{ ...settle, source: "app" }],
-      running,
-    ),
-  ).toThrow();
-  const frames = [rounded, paid];
-  expect(checkArrival("webkit", frames, [list], running)).toEqual(frames);
-  expect(() => checkArrival("webkit", frames, [list], carried)).toThrow();
-  expect(() => checkArrival("webkit", frames, [list, list], twice)).toThrow();
-  expect(() =>
-    checkArrival(
-      "webkit",
-      [rounded, { ...paid, maxTop: 15481 }],
-      [list],
-      running,
-    ),
-  ).toThrow();
-  expect(() =>
-    checkArrival(
-      "webkit",
-      [rounded, { ...paid, liveHeight: 63 }],
-      [list],
-      running,
-    ),
-  ).toThrow();
-  expect(() =>
-    checkArrival(
-      "webkit",
-      [{ ...rounded, top: 15482, maxTop: 15482 }, paid],
-      [{ ...list, from: 15482 }],
-      running,
-    ),
-  ).toThrow();
-  const dock = { ...paid, frame: 2, indicator: 36, endInset: "130px" };
-  const next = { ...short, frame: 3, indicator: 36, endInset: "130px" };
-  const reissue = { ...list, from: dock.top, to: next.top };
-  const docked = [dock, next];
-  expect(() => checkArrival("chromium", docked, [reissue], running)).toThrow();
-  expect(() =>
-    checkArrival(
-      "webkit",
-      docked,
-      [reissue, { ...reissue, from: next.top }],
-      twice,
-    ),
-  ).toThrow();
-  expect(checkArrival("webkit", docked, [reissue], running)).toEqual(docked);
-  expect(() => checkArrival("webkit", docked, [reissue], carried)).toThrow();
-  expect(() =>
-    checkArrival("webkit", docked, [reissue, reissue], twice),
-  ).toThrow();
-  expect(() =>
-    checkArrival("webkit", docked, [{ ...reissue, source: "app" }], running),
-  ).toThrow();
-  for (const change of [
-    { endInset: "0px" },
-    { indicator: 52 },
-    { maxTop: next.maxTop + 1 },
-    { liveHeight: 63 },
-  ]) {
-    expect(() =>
-      checkArrival(
-        "webkit",
-        [dock, { ...next, ...change }],
-        [reissue],
-        running,
-      ),
-    ).toThrow();
-  }
-  const seen = [first, paid];
-  expect(checkArrival("webkit", seen, [write], running)).toEqual([paid]);
-  expect(() => checkArrival("webkit", seen, [write], carried)).toThrow();
-  expect(() => checkArrival("webkit", seen, [write, write], twice)).toThrow();
-  expect(() =>
-    checkArrival("webkit", seen, [{ ...write, to: 15479 }], running),
-  ).toThrow();
-  expect(() =>
-    checkArrival("webkit", seen, [{ ...write, source: "list" }], running),
-  ).toThrow();
-  expect(() =>
-    checkArrival(
-      "webkit",
-      [first, { ...paid, liveHeight: 63 }],
-      [write],
-      running,
-    ),
-  ).toThrow();
-});
-
 for (const firstSteer of ["during a command", "between commands"] as const) {
   test(`Detailed preserves the steer's viewport ${firstSteer} and glides only the next tool's overflow`, async ({
     page,
     browserName,
   }) => {
-    await openDetailed(page, 24, false);
+    await openDetailed(page, 24, "dock");
     const turnId = await beginTurn(page);
     const firstTool = await startVisibleTool(page);
     if (firstSteer === "between commands") await completeTool(page, firstTool);
@@ -701,18 +397,13 @@ for (const firstSteer of ["during a command", "between commands"] as const) {
               write.source === "app" &&
               write.to > write.from,
           ) &&
+          capture.settled() &&
           capture.frames[capture.frames.length - 1].end <= epsilon
         );
       },
       { frameCount, epsilon: STRICT_BOTTOM_PX },
       { polling: "raf" },
     );
-    // Include the glide deadline and the subsequent follow reconciliation.
-    await page.evaluate(async () => {
-      const until = performance.now() + 350;
-      while (performance.now() < until)
-        await new Promise(requestAnimationFrame);
-    });
     const afterNextTool = await page.evaluate(() => {
       const geometry = window.__chatScrollProbe.geometry();
       if (!geometry) throw new Error("missing transcript geometry");
@@ -787,7 +478,7 @@ for (const phase of ["arrival", "reveal", "advancing"] as const) {
     test(`the message follows the grid after ${ms} ms of work at ${phase}`, async ({
       page,
     }) => {
-      await openDetailed(page, 24, false);
+      await openDetailed(page, 24, "dock");
       await page.addStyleTag({ content: "html {font-size:15px !important}" });
       await beginTurn(page);
       await completeTool(page, await startVisibleTool(page));
@@ -896,10 +587,92 @@ for (const phase of ["arrival", "reveal", "advancing"] as const) {
   }
 }
 
+for (const room of ["none", "overflow"] as const) {
+  test(`removing and restoring a dock strip during a close with room below: ${room}`, async ({
+    page,
+  }) => {
+    await openDetailed(page, 24, "strip");
+    await beginTurn(page);
+    const tool = await startVisibleTool(page);
+    await completeTool(page, tool);
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector<HTMLElement>('[data-testid="chat-messages-scroll"]')
+          ?.style.getPropertyValue("--transcript-end-inset") === "156px",
+    );
+    await startCapture(page);
+    await page.evaluate(
+      ({ text, room }) => {
+        let started = false;
+        const strip = document.querySelector<HTMLElement>(
+          '[data-testid="fold-dock-strip"]',
+        );
+        if (!strip) throw new Error("missing dock strip");
+        const stop = window.__inEveryFrame((_frame, final) => {
+          if (!final) return;
+          const frame = window.__calmFoldCapture?.frames.at(-1);
+          if (!frame || frame.steerTop === null || !frame.liveHeight) return;
+          if (room === "overflow" && !started) {
+            started = true;
+            window.__activityProbe.startTool("node garden/move-next.mjs");
+            return;
+          }
+          if (!strip.hidden) {
+            if (room === "overflow" && frame.end < 30) return;
+            strip.hidden = true;
+          } else if (frame.endInset === "130px") {
+            strip.hidden = false;
+            stop();
+          }
+        });
+        window.__activityProbe.steer(text);
+      },
+      { text: STEER, room },
+    );
+    await waitForFoldExit(page);
+    if (room === "none") await activeTool(page, "node garden/move-next.mjs");
+    await page.waitForFunction(() => window.__calmFoldCapture?.settled());
+    const { frames } = await stopCapture(page);
+    const closing = frames.filter(
+      (f) => f.steerTop !== null && f.liveHeight > 0,
+    );
+    const hidden = closing.findIndex((f) => f.endInset === "130px");
+    expect(hidden).toBeGreaterThan(0);
+    expect(closing.slice(hidden + 1).some((f) => f.endInset === "156px")).toBe(
+      true,
+    );
+    const origin = closing[hidden - 1];
+    if (room === "none") {
+      expect(origin.end).toBe(0);
+      expect(closing[hidden].maxTop).toBe(origin.maxTop - 26);
+      expect(closing[hidden].top).toBe(origin.top - 26);
+      expect(closing.at(-1)?.top).toBe(origin.top);
+    } else expect(origin.end).toBeGreaterThanOrEqual(26);
+    for (const frame of closing) {
+      expect(frame.upperRowTop).not.toBeNull();
+      const shift =
+        room === "none" ? Math.min(0, frame.maxTop - origin.top) : 0;
+      expect(
+        Math.abs(
+          Number(frame.upperRowTop) - Number(origin.upperRowTop) + shift,
+        ),
+      ).toBeLessThanOrEqual(1);
+      expect(Math.abs(frame.top - origin.top - shift)).toBeLessThanOrEqual(
+        room === "none" ? 0 : 1,
+      );
+    }
+    const after = frames.slice(frames.indexOf(closing.at(-1) ?? origin));
+    for (const [i, frame] of after.entries()) {
+      if (i)
+        expect(Math.abs(frame.top - after[i - 1].top)).toBeLessThanOrEqual(38);
+    }
+  });
+}
 test("releasing an empty turn keeps the docked transcript at the exact end", async ({
   page,
 }) => {
-  await openDetailed(page, 24, false);
+  await openDetailed(page, 24, "dock");
   await beginTurn(page);
   const command = await startVisibleTool(page);
   await startCapture(page);
@@ -946,7 +719,7 @@ test("releasing an empty turn keeps the docked transcript at the exact end", asy
 test("standalone Detailed continues following after a steer", async ({
   page,
 }) => {
-  await openDetailed(page, 24, true);
+  await openDetailed(page, 24, "standalone");
   await beginTurn(page);
   await startVisibleTool(page);
   await steer(page);
@@ -956,7 +729,7 @@ test("standalone Detailed continues following after a steer", async ({
 test("a trusted 15 px wheel during the held exit takes ownership without a later corrective write", async ({
   page,
 }) => {
-  await openDetailed(page, 24, false);
+  await openDetailed(page, 24, "dock");
   await beginTurn(page);
   const command = await startVisibleTool(page);
   const scroller = page.getByTestId("chat-messages-scroll");
@@ -1055,7 +828,7 @@ test("a trusted 15 px wheel during the held exit takes ownership without a later
 test("Home within the loaded rows releases the remaining fold space", async ({
   page,
 }) => {
-  await openDetailed(page, 4, false);
+  await openDetailed(page, 4, "dock");
   await beginTurn(page);
   const command = await startVisibleTool(page);
   await startCapture(page);

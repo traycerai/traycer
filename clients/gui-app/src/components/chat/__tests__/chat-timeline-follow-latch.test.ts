@@ -548,7 +548,7 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).toHaveBeenCalledTimes(3);
   });
 
-  function mountHeldFollowing(): {
+  function mountHeldFollowing(...content: HTMLDivElement[]): {
     readonly node: HTMLDivElement;
     readonly listRef: HeldCommandListRef;
     readonly result: { readonly current: ChatTimelineFollowLatch };
@@ -559,6 +559,7 @@ describe("useChatTimelineFollowLatch", () => {
       scrollHeight: 1500,
       clientHeight: 500,
     });
+    node.append(...content);
     const listRef = makeHeldCommandListRef(node, shim);
     const onFollowIntentChange = vi.fn<(isFollowing: boolean) => void>();
     const { result } = renderHook(() =>
@@ -12038,8 +12039,375 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
-    function measuredSplit() {
-      const view = mountHeldFollowing();
+    it.each([false, true])(
+      "keeps a closing row still across a returning dock (carried %s)",
+      (carried) => {
+        const { node, steer, result, extent, commit, sizes } = measuredSplit();
+        node.style.setProperty("--transcript-end-inset", "188px");
+        shim.setGeometry(node, {
+          scrollHeight: 1560,
+          scrollTop: carried ? 1000 : 1060,
+        });
+        const finish = result.current.beginActivityFold(steer, carried, exit);
+        const start = node.scrollTop;
+        sizes.set(exit.row, 60);
+        sizes.set("indicator", 190);
+        extent.committed = extent.natural = 1634;
+        const now = vi.spyOn(performance, "now");
+        const layout = (inset: number, height: number) => {
+          node.style.setProperty("--transcript-end-inset", inset + "px");
+          shim.setGeometry(node, {
+            clientHeight: height,
+            scrollHeight: 1634 + inset - 188,
+          });
+          commit();
+          result.current.followEndIfPermitted();
+          flushAnimationFrame();
+        };
+        layout(162, 500);
+        layout(188, 500);
+        expect(node.scrollTop).toBe(start);
+        layout(194, 506);
+        expect(node.scrollTop).toBe(start);
+        layout(194, 500);
+        expect(node.scrollTop).toBe(start + 6);
+        layout(194, 250);
+        expect(node.scrollTop).toBe(start + 256);
+        finish();
+        for (let i = 0; i < 20; i++) {
+          now.mockReturnValue(i * 33);
+          const before = node.scrollTop;
+          flushAnimationFrame();
+          expect(node.scrollTop - before).toBeLessThanOrEqual(38);
+        }
+        expect(node.scrollTop).toBe(1390);
+      },
+    );
+
+    it.each(["reported", "unreported", "reader"])(
+      "restores only the %s clamp on an inset change",
+      (mode) => {
+        const { node, steer, result, extent, commit, sizes } = measuredSplit();
+        node.style.setProperty("--transcript-end-inset", "188px");
+        shim.setGeometry(node, { scrollHeight: 1560 });
+        result.current.beginActivityFold(steer, true, exit);
+        sizes.set(exit.row, 60);
+        sizes.set("indicator", 126);
+        extent.committed = extent.natural = 1570;
+        shim.setGeometry(node, { scrollHeight: 1570 });
+        commit();
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(1060);
+        node.style.setProperty("--transcript-end-inset", "162px");
+        shim.setGeometry(node, { scrollHeight: 1544, scrollTop: 1044 });
+        if (mode === "reported") fireNativeScroll(node);
+        result.current.followEndIfPermitted();
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(1044);
+        node.style.setProperty("--transcript-end-inset", "188px");
+        shim.setGeometry(node, {
+          scrollHeight: 1570,
+          scrollTop: mode === "reader" ? 1043 : 1044,
+        });
+        result.current.followEndIfPermitted();
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(mode === "reader" ? 1059 : 1060);
+      },
+    );
+
+    it.each(["width", "back", "touch"])(
+      "protects a detached reader inside the reserve across %s",
+      (mode) => {
+        const { node, steer, extent, result, sizes, commit } = measuredSplit();
+        let width = 600;
+        Object.defineProperty(node, "clientWidth", { get: () => width });
+        const finish = result.current.beginActivityFold(steer, false, exit);
+        sizes.set(exit.row, 60);
+        sizes.set("indicator", 92);
+        extent.natural = extent.committed = 1476;
+        commit();
+        finish();
+        expect(extent.reserve).toBe(24);
+        if (mode === "touch") {
+          fireTouch(node, "touchstart", 300);
+          fireTouch(node, "touchmove", 323);
+        } else node.dispatchEvent(new WheelEvent("wheel", { deltaY: -23 }));
+        shim.setGeometry(node, { scrollTop: 977 });
+        fireNativeScroll(node);
+        width++;
+        commit();
+        if (mode === "back") width--;
+        flushAnimationFrame();
+        expect(extent.reserve).toBe(24);
+        if (mode === "touch") fireTouch(node, "touchend", 323);
+        const rest = () =>
+          node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-settled", {
+              detail: mode === "touch" ? "touch" : "scroll",
+            }),
+          );
+        rest();
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(977);
+        expect(extent.reserve).toBe(24);
+        shim.setGeometry(node, { scrollTop: 976 });
+        fireNativeScroll(node);
+        rest();
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(976);
+        expect(extent.reserve).toBe(0);
+        shim.setGeometry(node, { scrollHeight: 1700 });
+        result.current.followEndIfPermitted();
+        expect(node.scrollTop).toBe(976);
+      },
+    );
+
+    for (const growth of [0, 138]) {
+      it.each(["open", "mid", "last", "hold", "release"])(
+        `keeps dock changes separate from %s motion with ${growth} px of growth`,
+        (phase) => {
+          const { node, steer, result, sizes, commit, extent } =
+            measuredSplit();
+          node.style.setProperty("--transcript-end-inset", "188px");
+          shim.setGeometry(node, { scrollHeight: 1560 });
+          const finish = result.current.beginActivityFold(steer, true, exit);
+          expect(node.scrollTop).toBe(1060);
+          const now = vi.spyOn(performance, "now");
+          let t = 0;
+          const layout = (inset: number) => {
+            node.style.setProperty("--transcript-end-inset", inset + "px");
+            const max =
+              Math.round(extent.natural + extent.reserve + inset - 188) - 500;
+            shim.setGeometry(node, {
+              scrollHeight: max + 500,
+              scrollTop: Math.min(max, node.scrollTop),
+            });
+            result.current.followEndIfPermitted();
+            now.mockReturnValue((t += 17));
+            flushAnimationFrame();
+          };
+          for (const left of [64, 26, 11, 1, 0]) {
+            sizes.set(exit.row, 60 + left);
+            sizes.set("indicator", 52 + growth);
+            extent.natural = extent.committed = 1496 + left + growth;
+            commit();
+            layout(188);
+            const hide =
+              (phase === "open" && left === 64) ||
+              (phase === "mid" && left === 26) ||
+              (phase === "last" && left === 1);
+            if (hide) {
+              layout(162);
+              expect(node.scrollTop).toBe(growth ? 1060 : 1034);
+            }
+            layout(188);
+            expect(node.scrollTop).toBe(1060);
+          }
+          finish();
+          if (phase === "release") result.current.releaseActivityFold(true);
+          for (let i = 0; i < 30; i++) {
+            const before = node.scrollTop;
+            const hide = (phase === "hold" || phase === "release") && i === 2;
+            layout(hide ? 162 : 188);
+            expect(Math.abs(node.scrollTop - before)).toBeLessThanOrEqual(38);
+          }
+          const heldEnd = phase === "release" ? 996 : 1060;
+          expect(node.scrollTop).toBe(growth ? 1134 : heldEnd);
+        },
+      );
+    }
+
+    it.each([1, 13])(
+      "glides measured growth arriving at release tick %i",
+      (tick) => {
+        const { node, extent, now, result, setRowReserve } = heldReserve();
+        const publish = () => {
+          const scrollHeight = Math.round(extent.natural + extent.reserve);
+          shim.setGeometry(node, {
+            scrollHeight,
+            scrollTop: Math.min(node.scrollTop, scrollHeight - 500),
+          });
+        };
+        setRowReserve.mockImplementation((value) => {
+          extent.reserve = value;
+          publish();
+        });
+        result.current.releaseActivityFold(true);
+        for (let i = 0; i < 36; i++) {
+          if (i === tick) {
+            expect(extent.reserve).toBeGreaterThan(0);
+            extent.committed = extent.natural = 1550;
+            publish();
+            result.current.followEndIfPermitted();
+          }
+          const before = node.scrollTop;
+          now.mockReturnValue(i * 17);
+          flushAnimationFrame();
+          expect(node.scrollTop - before).toBeLessThanOrEqual(38);
+          expect(Math.round(node.scrollTop)).toBeLessThanOrEqual(1050);
+        }
+        expect(node.scrollTop).toBe(1050);
+        expect(extent.reserve).toBe(0);
+      },
+    );
+
+    it("preserves the same list's reserve across a handle change under a stationary finger", () => {
+      const { node, extent, result, listRef } = heldReserve();
+      const previous = listRef.current;
+      const snapshot = previous.getState();
+      vi.spyOn(previous, "getState").mockReturnValue(snapshot);
+      fireTouch(node, "touchstart", 300);
+      Object.assign(listRef, { current: { ...previous } });
+      result.current.followEndIfPermitted();
+      flushAnimationFrame();
+      expect(extent.reserve).toBe(24);
+      expect(node.scrollTop).toBe(1000);
+      fireTouch(node, "touchend", 300);
+      flushAnimationFrame();
+      expect(extent.reserve).toBe(0);
+    });
+
+    it("carries the paid height through an overlapping exit while the strip is absent", () => {
+      const { node, steer, result, extent, sizes, commit } = measuredSplit();
+      node.style.setProperty("--transcript-end-inset", "188px");
+      shim.setGeometry(node, { scrollHeight: 1560 });
+      const finish = result.current.beginActivityFold(steer, true, exit);
+      sizes.set("indicator", 126);
+      extent.natural = extent.committed = 1634;
+      node.style.setProperty("--transcript-end-inset", "0px");
+      shim.setGeometry(node, { clientHeight: 312, scrollHeight: 1446 });
+      commit();
+      flushAnimationFrame();
+      node.style.setProperty("--transcript-end-inset", "162px");
+      shim.setGeometry(node, { clientHeight: 500, scrollHeight: 1608 });
+      result.current.followEndIfPermitted();
+      flushAnimationFrame();
+      const finishNext = result.current.beginActivityFold(steer, false, {
+        ...exit,
+        group: "activity:next",
+      });
+      finish();
+      for (const inset of [176.4, 180.6, 187.5, 188, 188.4, 188.6, 188.7]) {
+        node.style.setProperty("--transcript-end-inset", inset + "px");
+        shim.setGeometry(node, { scrollHeight: 1446 + Math.round(inset) });
+        commit();
+        flushAnimationFrame();
+        expect(node.scrollTop).toBe(
+          1060 + Math.max(0, Math.round(inset) - 188),
+        );
+      }
+      finishNext();
+    });
+
+    for (const next of [false, true]) {
+      it.each([
+        "touch before",
+        "touch after",
+        "growth reported",
+        "growth unreported",
+      ])(
+        `settles a partial dock clamp with %s and next command ${next}`,
+        async (scenario) => {
+          // Install the same style observer as the browser. The reserve setter
+          // updates the row wrapper before a native scroll report can arrive.
+          const content = document.createElement("div");
+          content.className = "legend-list-content-container";
+          const box = content.appendChild(document.createElement("div"));
+          const { node, steer, result, extent, sizes, commit, listRef } =
+            measuredSplit(content);
+          const touch = scenario.startsWith("touch");
+          const now = vi.spyOn(performance, "now").mockReturnValue(0);
+          let time = 0;
+          let inset = 188;
+          let maxStep = 0;
+          const publish = () => {
+            const scrollHeight = Math.round(
+              extent.natural + extent.reserve + inset - 188,
+            );
+            const height = scrollHeight + "px";
+            if (box.style.height !== height) box.style.height = height;
+            shim.setGeometry(node, {
+              scrollHeight,
+              scrollTop: Math.min(node.scrollTop, scrollHeight - 500),
+            });
+          };
+          const set = listRef.current.setRowReserve;
+          listRef.current.setRowReserve = (...args) => {
+            set(...args);
+            publish();
+          };
+          const tick = () => {
+            const top = node.scrollTop;
+            now.mockReturnValue((time += 17));
+            flushAnimationFrame();
+            maxStep = Math.max(maxStep, Math.abs(node.scrollTop - top));
+          };
+          const settle = async () => {
+            for (let i = 0; i < 40; i++) {
+              tick();
+              await Promise.resolve();
+            }
+            expect(node.scrollTop).toBeGreaterThanOrEqual(extent.natural - 500);
+            expect(result.current.canFoldActivity()).toBe(true);
+          };
+          const layout = (left: number, growth: number, dock: number) => {
+            const before = node.scrollTop;
+            inset = dock;
+            node.style.setProperty("--transcript-end-inset", inset + "px");
+            sizes.set(exit.row, 60 + left);
+            sizes.set("indicator", 52 + growth);
+            extent.natural = extent.committed = 1496 + left + growth;
+            commit();
+            publish();
+            if (scenario !== "growth unreported") fireNativeScroll(node);
+            result.current.followEndIfPermitted();
+            tick();
+            maxStep = Math.max(maxStep, Math.abs(node.scrollTop - before));
+          };
+          node.style.setProperty("--transcript-end-inset", "188px");
+          publish();
+          const finish = result.current.beginActivityFold(steer, true, exit);
+          layout(26, 0, 188);
+          expect(node.scrollTop).toBe(1060);
+          expect(extent.reserve).toBe(38);
+          const lift = () => {
+            fireTouch(node, "touchend", 300);
+            node.dispatchEvent(
+              new CustomEvent("legend-list-scroller-settled", {
+                detail: "touch",
+              }),
+            );
+            tick();
+          };
+          if (touch) fireTouch(node, "touchstart", 300);
+          const growth = touch ? 0 : 60;
+          layout(11, growth, 162);
+          expect(node.scrollTop).toBe(touch ? 1034 : 1041);
+          if (scenario === "touch before") lift();
+          layout(11, growth, 188);
+          if (scenario === "touch after") {
+            expect(node.scrollTop).toBe(1034);
+            lift();
+          }
+
+          layout(0, growth, 188);
+          finish();
+          await settle();
+          if (next) {
+            layout(0, growth + 76, 188);
+            await settle();
+          }
+          result.current.releaseActivityFold(true);
+          await settle();
+          expect(extent.reserve).toBe(0);
+          expect(node.scrollTop).toBe(extent.natural - 500);
+          expect(maxStep).toBeLessThanOrEqual(38);
+        },
+      );
+    }
+
+    function measuredSplit(...content: HTMLDivElement[]) {
+      const view = mountHeldFollowing(...content);
       const { node, listRef } = view;
       const container = document.createElement("div");
       const steer = document.createElement("div");
@@ -12548,7 +12916,7 @@ describe("useChatTimelineFollowLatch", () => {
         expect(animationFrameCallbacks.size).toBe(0);
         if (clientHeight === 600) {
           expect(reveal.mock.results[0].value).toBe(1000);
-          expect(writes.mock.calls.map(([top]) => top)).toEqual([1036]);
+          expect(writes).not.toHaveBeenCalled();
           sizes.set(exit.row, 60);
           extent.committed = extent.natural = 1572;
           shim.setGeometry(node, { scrollHeight: 1572, scrollTop: 972 });
@@ -12611,6 +12979,15 @@ describe("useChatTimelineFollowLatch", () => {
           resize(5744);
           expect(node.scrollTop).toBe(5244);
           return;
+        }
+        if (clientHeight === 400) {
+          // The arrival covered the viewport change, not the following reply.
+          expect(node.scrollTop).toBe(1160);
+          const now = vi.spyOn(performance, "now");
+          for (let i = 0; i < 16; i++) {
+            now.mockReturnValue(17 * i);
+            flushAnimationFrame();
+          }
         }
         const measuredTarget = Math.max(0, 1636 - clientHeight);
         expect(node.scrollTop).toBe(measuredTarget);
