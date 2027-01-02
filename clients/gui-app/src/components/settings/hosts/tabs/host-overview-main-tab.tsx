@@ -1,3 +1,4 @@
+import { useTeamMoveSource } from "@/hooks/environment/computer-placement";
 import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
 import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
@@ -365,6 +366,7 @@ function HostOverviewCoreCard(props: HostOverviewMainTabProps): ReactNode {
           isTeamEnvironment={props.isTeamEnvironment}
           environmentName={props.environmentName}
           canEdit={props.canEdit}
+          environmentId={props.environmentId}
         />
       ) : null}
       <HostStaysOnRow
@@ -499,7 +501,9 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
   readonly isTeamEnvironment: boolean;
   readonly environmentName: string;
   readonly canEdit: boolean;
+  readonly environmentId: string | null;
 }): ReactNode {
+  const source = useTeamMoveSource(props.environmentId);
   const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
   const statusText = props.isLocalSettingsHost
     ? "Local"
@@ -528,12 +532,13 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={!props.canEdit}
+          disabled={!props.canEdit && !source}
           data-testid="host-environment-move-to"
           onClick={() =>
             openMoveDialog({
               hostId: props.hostId,
               from: "team",
+              ...(source ? { sourceEnvironmentId: source } : {}),
               to: null,
             })
           }

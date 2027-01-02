@@ -1,4 +1,9 @@
 /// <reference types="vitest/jsdom" />
+import {
+  TaskEnvironmentContext,
+  type TaskDirectory,
+} from "@/components/environments/task-environment-context";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import "../../../../../__tests__/test-browser-apis";
 import { useRef, useSyncExternalStore } from "react";
 
@@ -719,7 +724,10 @@ const queryClient = new QueryClient({
  * it is a lazily-featured motion element, and without the feature bundle in
  * context it renders with no drag and no transform.
  */
-function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
+function renderDrawerWithFeedMode(
+  feedMode: "local" | "cloud",
+  directory: TaskDirectory | null,
+): HTMLElement {
   const { container } = render(
     <QueryClientProvider client={queryClient}>
       <OrganizationContext value={testState.organizationContext}>
@@ -728,7 +736,9 @@ function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
             <LazyMotion features={domMax}>
               <TestRouterProvider>
                 <TooltipProvider>
-                  <MobileNavDrawer />
+                  <TaskEnvironmentContext value={directory}>
+                    <MobileNavDrawer />
+                  </TaskEnvironmentContext>
                 </TooltipProvider>
                 <SignOutConfirmDialog />
               </TestRouterProvider>
@@ -742,11 +752,11 @@ function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
 }
 
 function renderDrawer(): HTMLElement {
-  return renderDrawerWithFeedMode("local");
+  return renderDrawerWithFeedMode("local", null);
 }
 
 function renderCloudDrawer(): HTMLElement {
-  return renderDrawerWithFeedMode("cloud");
+  return renderDrawerWithFeedMode("cloud", null);
 }
 
 function drawerWithVisibleTileReporter(props: {
@@ -1897,6 +1907,56 @@ describe("MobileNavDrawer", () => {
         search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, patch),
       });
     }
+
+    it("keeps an older Default task inside its sorted group and removes labels under None", async () => {
+      const initial = useSideTabStripStore.getState();
+      try {
+        rememberSearch({ sort: "title-asc", sortExplicit: true });
+        useSideTabStripStore.setState({
+          groupBy: "environment",
+          foldedSectionKeys: [],
+        });
+        testState.items = [
+          {
+            ...historyItem({
+              id: "old",
+              title: "Earlier work",
+              updatedAtMs: NOW_MS,
+            }),
+            ownerEnvironmentId: "default",
+          },
+        ];
+        renderDrawerWithFeedMode("cloud", {
+          joined: [
+            {
+              id: "default",
+              owner: "Acme",
+              ownerId: "team",
+              name: "Default",
+              role: "Editor",
+              isDefault: true,
+              personal: false,
+              everyone: true,
+              ownerCount: 2,
+              generation: "1",
+              capabilities: ["read"],
+            },
+          ],
+          byTask: new Map(),
+        });
+        const heading = await screen.findByRole("button", {
+          name: /Acme \/ Default.*1/,
+        });
+        expect(screen.getByText("Earlier work")).toBeTruthy();
+        fireEvent.click(heading);
+        expect(screen.queryByText("Earlier work")).toBeNull();
+        await act(() => useSideTabStripStore.setState({ groupBy: "none" }));
+        expect(screen.getByText("Earlier work")).toBeTruthy();
+        expect(screen.queryByText("Acme / Default")).toBeNull();
+      } finally {
+        await act(() => useSideTabStripStore.setState(initial, true));
+      }
+    });
 
     it("asks History with the remembered search and sort, and again when they change", async () => {
       rememberSearch({

@@ -71,6 +71,8 @@ export function factoryAppearance(
 
 export interface TaskListEnvironmentOption {
   readonly id: string;
+  /** Named directory entries include empty groups. Legacy owner grants only identify Default. */
+  readonly homeKind?: "default" | "named";
   /** Directory id, when this row came from `environment.list`. */
   readonly directoryId: string | null;
   readonly ownerId: string | null;
@@ -346,7 +348,9 @@ export function resolveCloudEnvironmentPlacement(
   if (accessType === "organization" && organizationId !== null) {
     const team = environments.find(
       (environment) =>
-        environment.bucket === "team" && environment.ownerId === organizationId,
+        environment.bucket === "team" &&
+        environment.ownerId === organizationId &&
+        environment.homeKind !== "named",
     );
     if (team !== undefined) {
       return {
@@ -719,7 +723,12 @@ function sectionsByEnvironment<
   for (const environment of input.environments) {
     const placedPinned = buckets.ownPinned.get(environment.id) ?? [];
     const placedRows = buckets.ownRows.get(environment.id) ?? [];
-    if (placedPinned.length === 0 && placedRows.length === 0) continue;
+    if (
+      environment.homeKind === undefined &&
+      placedPinned.length === 0 &&
+      placedRows.length === 0
+    )
+      continue;
     emitted.add(environment.id);
     sections.push(
       sectionOf(
@@ -861,8 +870,8 @@ export interface TaskListPlacementTarget {
 /**
  * A row placed under `environment` by its own say: a draft, a tab that is not
  * a task, or a task no read has answered for yet. A team's row names the
- * team's environment, a local one is the computer's own group, and a
- * personal one carries `syntheticPersonal: true` without inventing a grant.
+ * team's environment, a local one is the computer's own group, and only
+ * the original Personal group carries `syntheticPersonal: true` without inventing a grant.
  */
 export function groupInputInEnvironment(input: {
   readonly id: string;
@@ -874,7 +883,7 @@ export function groupInputInEnvironment(input: {
 }): TaskListGroupInput {
   const { environment, viewerId } = input;
   const team = environment.bucket === "team";
-  const personal = environment.bucket === "personal";
+  const original = environment.id === TASK_LIST_PERSONAL_ID;
   return {
     id: input.id,
     taskType: "epic",
@@ -882,8 +891,9 @@ export function groupInputInEnvironment(input: {
     recentAt: 0,
     kind: input.kind,
     badgeColor: null,
-    ownerEnvironmentId: team ? environment.id : undefined,
-    syntheticPersonal: personal ? true : undefined,
+    ownerEnvironmentId:
+      !original && environment.bucket !== "local" ? environment.id : undefined,
+    syntheticPersonal: original ? true : undefined,
     accessType: team ? "organization" : undefined,
     permissionRole: undefined,
     permissionUserId: undefined,
@@ -903,7 +913,9 @@ export function taskOwnerEnvironmentId(
   if (teamId === null) return TASK_LIST_PERSONAL_ID;
   return environments.find(
     (environment) =>
-      environment.bucket === "team" && environment.ownerId === teamId,
+      environment.bucket === "team" &&
+      environment.ownerId === teamId &&
+      environment.homeKind !== "named",
   )?.id;
 }
 

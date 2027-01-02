@@ -75,7 +75,8 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import Fuse, { type IFuseOptions } from "fuse.js";
-import { useCallback, useMemo, useState } from "react";
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
+import { use, useCallback, useMemo, useState } from "react";
 
 const LOCAL_FUSE_OPTIONS: IFuseOptions<HistoryItem> = {
   includeScore: false,
@@ -165,6 +166,10 @@ export interface UseHistoryQueryResult {
    * one.
    */
   readonly cloudPagePending: boolean;
+}
+
+function useUnavailableTasks() {
+  return use(TaskEnvironmentContext)?.unavailableTaskIds;
 }
 
 function useHistoryTaskContexts(
@@ -388,6 +393,9 @@ export function useHistoryQuery(
   const shouldProjectLocally =
     isQueryDebouncing || tasksQuery.isPlaceholderData;
   const taskContexts = useHistoryTaskContexts(localTaskIds, currentUserId);
+  // A retained page and a task-context answer can both outlive membership.
+  // Withhold only tasks with an explicit conflicting or lost placement.
+  const unavailable = useUnavailableTasks();
   const pageItems = useCallback(
     (pageTasks: readonly HistoryListedTask[]) => {
       const built = buildHistoryItemsFromTasks(
@@ -411,15 +419,19 @@ export function useHistoryQuery(
       // returning so BOTH settled pages and `fetchAllItems` bulk selection
       // exclude local-home rows reclassified from a pool page when any
       // organization filter (labels, taskKinds, or environmentIds) is active.
-      if (!organizationFiltersActive) return reconciled;
+      if (!organizationFiltersActive && !unavailable?.size) return reconciled;
       return reconciled.filter(
-        (item) => item.isLocalHome !== true && item.isPreservedOrphan !== true,
+        (item) =>
+          (item.isLocalHome === true || !unavailable?.has(item.epicId)) &&
+          (!organizationFiltersActive ||
+            (item.isLocalHome !== true && item.isPreservedOrphan !== true)),
       );
     },
     [
       currentUserId,
       nowMs,
       organizationFiltersActive,
+      unavailable,
       taskContexts.localHomedTaskIds,
       taskContexts.tasksById,
     ],
@@ -443,11 +455,17 @@ export function useHistoryQuery(
     const environmentFilterActive =
       (effectiveSearch.environmentIds?.length ?? 0) > 0;
     const ownerAnswered = taskContexts.ownerEnvironmentAnsweredTaskIds;
-    const candidateTasks = environmentFilterActive
-      ? [...taskContexts.tasksById.entries()].flatMap(([taskId, task]) =>
-          ownerAnswered.has(taskId) ? [task] : [],
+    const candidateTasks = [...taskContexts.tasksById.entries()].flatMap(
+      ([taskId, task]) => {
+        if (environmentFilterActive && !ownerAnswered.has(taskId)) return [];
+        if (
+          unavailable?.has(taskId) &&
+          !taskContexts.localHomedTaskIds.has(taskId)
         )
-      : [...taskContexts.tasksById.values()];
+          return [];
+        return [task];
+      },
+    );
     return filterHistoryItemsLocally(
       buildHistoryItemsFromTasks(
         candidateTasks,
@@ -482,6 +500,7 @@ export function useHistoryQuery(
     taskContexts.tasksById,
     taskContexts.localHomedTaskIds,
     taskContexts.ownerEnvironmentAnsweredTaskIds,
+    unavailable,
     organizationSlices,
   ]);
   // Locally matched tasks are unioned under the cloud page: the cloud rows

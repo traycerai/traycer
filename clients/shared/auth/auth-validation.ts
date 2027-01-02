@@ -60,7 +60,11 @@ import {
   authnApiUrl,
   readRotatedTokens,
 } from "./refresh-request";
-import { abortCauseOf, composeRequestAbort } from "./request-abort";
+import {
+  abortCauseOf,
+  composeRequestAbort,
+  untilAborted,
+} from "./request-abort";
 
 export type {
   AuthIdentityValidationResult,

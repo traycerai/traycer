@@ -1,4 +1,18 @@
-import { queryOptions, QueryClient } from "@tanstack/react-query";
+import { createElement, use } from "react";
+import { renderHook, waitFor } from "@testing-library/react";
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import { LiveTaskEnvironments } from "@/components/environments/live-task-environments";
+import {
+  TaskEnvironmentContext,
+  useTaskHome,
+} from "@/components/environments/task-environment-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  queryOptions,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import type {
   GetTaskContextsResponse,
@@ -34,6 +48,87 @@ import {
   cloudEpicTasksPageIdentity,
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
+
+it("updates the open task from this viewer’s newest unambiguous placement", async () => {
+  const client = new QueryClient();
+  const first = directory.authorized[0];
+  const sibling = {
+    ...first,
+    environmentId: "env_00000000000000000000000009",
+    name: "Production",
+    isDefault: false,
+    orderKey: "b",
+  };
+  const before = useAuthStore.getState();
+  const task = listTaskLight("epic-a", "A", "user-1");
+  const home = {
+    taskId: "epic-a",
+    homeRevision: "7",
+    homeEnvironmentId: first.environmentId,
+  };
+  function resolve(user: string, revision: string, environmentId: string) {
+    client.setQueryData<GetTaskContextsResponse>(
+      hostQueryKeys.epicTaskContexts("host-a", user, ["epic-a"]),
+      {
+        tasks: { "epic-a": foundTask(task) },
+        homeByTaskId: {
+          "epic-a": {
+            ...home,
+            homeRevision: revision,
+            homeEnvironmentId: environmentId,
+          },
+        },
+      },
+    );
+  }
+  client.setQueryData<ListTasksResponse>(
+    cloudEpicTasksQueryKey("host-a", "user-1", LIST_CLOUD_TASKS_REQUEST),
+    { tasks: [{ ...task, taskHome: home }], hasMore: false },
+  );
+  resolve("user-2", "12", sibling.environmentId);
+  try {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: "user-1",
+        username: "Meera",
+        directory: directoryPageSchema.parse({
+          ...directory,
+          authorized: [first, sibling],
+        }),
+      },
+      shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+    });
+    const { result, unmount } = renderHook(
+      () => ({
+        home: useTaskHome("epic-a"),
+        unavailable: use(TaskEnvironmentContext)?.unavailableTaskIds?.has(
+          "epic-a",
+        ),
+      }),
+      {
+        wrapper: ({ children }) =>
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(LiveTaskEnvironments, { children }),
+          ),
+      },
+    );
+    expect(result.current.home?.id).toBe(first.environmentId);
+    resolve("user-1", "7", sibling.environmentId);
+    await waitFor(() => expect(result.current.home).toBeNull());
+    resolve("user-1", "8", sibling.environmentId);
+    await waitFor(() => expect(result.current.home?.name).toBe("Production"));
+    resolve("user-1", "9", "env_00000000000000000000000008");
+    await waitFor(() => expect(result.current.home).toBeNull());
+    expect(result.current.unavailable).toBe(true);
+    unmount();
+  } finally {
+    useAuthStore.setState(before, true);
+    client.clear();
+  }
+});
 
 describe("removeDeletedEpicsFromCloudTaskCaches", () => {
   beforeEach(() => {

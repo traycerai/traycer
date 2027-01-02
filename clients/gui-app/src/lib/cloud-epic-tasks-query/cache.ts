@@ -15,6 +15,7 @@ import type {
   ListTasksResponse,
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { TaskHome } from "@traycer/protocol/environment/environment-operations";
 import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import { isAssistantTaskId } from "@traycer/protocol/host/epic/assistant-task";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
@@ -983,6 +984,7 @@ export function findCachedTaskContext(
  * each against this, instead of walking the query cache once per token.
  */
 interface HeldTaskIds {
+  homes: readonly TaskHome[] | null;
   entries: ReadonlyArray<readonly [lowerCased: string, taskId: string]> | null;
   readonly listeners: Set<() => void>;
 }
@@ -1013,6 +1015,7 @@ function heldTaskIdsFor(queryClient: QueryClient, userId: string): HeldTaskIds {
           continue;
         }
         held.entries = null;
+        held.homes = null;
         for (const listener of held.listeners) listener();
       }
     });
@@ -1021,7 +1024,7 @@ function heldTaskIdsFor(queryClient: QueryClient, userId: string): HeldTaskIds {
   }
   let held = byUserId.get(userId);
   if (held === undefined) {
-    held = { entries: null, listeners: new Set() };
+    held = { homes: null, entries: null, listeners: new Set() };
     byUserId.set(userId, held);
   }
   return held;
@@ -1036,6 +1039,45 @@ function holdsTaskIds(
     epicPinReadingQueryKeyMatchesScope(queryKey, scope) ||
     epicTaskContextsQueryKeyMatchesScope(queryKey, scope)
   );
+}
+
+/** Only apply a home to the task its response actually resolved. */
+export function cachedTaskHomes(
+  client: QueryClient,
+  userId: string,
+): readonly TaskHome[] {
+  const held = heldTaskIdsFor(client, userId);
+  if (held.homes) return held.homes;
+  const scope = { hostId: null, userId };
+  const homes: TaskHome[] = [];
+  for (const [, page] of client.getQueriesData<ListTasksResponse>({
+    predicate: (q) => cloudEpicTasksQueryKeyMatchesScope(q.queryKey, scope),
+  })) {
+    if (page) collectListedHomes(page, homes);
+  }
+  for (const [, page] of client.getQueriesData<GetTaskContextsResponse>({
+    predicate: (q) => epicTaskContextsQueryKeyMatchesScope(q.queryKey, scope),
+  })) {
+    if (!page?.homeByTaskId) continue;
+    for (const [id, home] of Object.entries(page.homeByTaskId)) {
+      if (
+        id === home.taskId &&
+        isFoundTaskContext(page.tasks[id]) &&
+        !page.localHomedTaskIds?.includes(id)
+      )
+        homes.push(home);
+    }
+  }
+  held.homes = homes;
+  return homes;
+}
+
+export function collectListedHomes(page: ListTasksResponse, homes: TaskHome[]) {
+  for (const row of page.tasks) {
+    const home = row.taskHome;
+    if (home && home.taskId === row.epic?.light?.id && row.home !== "local")
+      homes.push(home);
+  }
 }
 
 function scanHeldTaskIds(

@@ -21,6 +21,8 @@ import { parseNotificationActivationPayload } from "@/lib/notifications/notifica
 import type { JoinNotification } from "@/lib/notifications/join-notification";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
+import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
@@ -45,6 +47,18 @@ const pending = {
   seatId: "applicant",
   state: "pending",
 };
+const declined = { ...approved, state: "declined" } as const;
+const approval = {
+  ...pending,
+  seatId: directory.owners[0].seatId,
+  state: "approved",
+  role: "viewer",
+};
+const decline = {
+  ...pending,
+  seatId: directory.owners[0].seatId,
+  state: "declined",
+};
 const teamPick = { kind: "team", environmentId };
 const peopleKey = ["environment-people", "user-a", environmentId];
 const rights = ["read", "readPeople", "answerRequests"];
@@ -56,6 +70,8 @@ function identity(capabilities: string[], supported: string[]) {
     ? [
         {
           ...entry,
+          name: "Design",
+          isDefault: false,
           role: capabilities.includes("answerRequests") ? "editor" : "viewer",
           capabilities,
         },
@@ -98,6 +114,7 @@ afterEach(() => {
   signIn = null;
   client?.clear();
   client = null;
+  useEnvironmentsPageStore.getState().reset();
   setSystemTabModalApi(null);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useSettingsEnvironmentPickStore.setState(
@@ -125,7 +142,9 @@ async function mount() {
   const query = new QueryClient();
   client = query;
   query.setQueryData(peopleKey, ["cached"]);
-  const openSettings = vi.fn();
+  const openSettings = vi.fn((options: OpenSettingsModalOpts) =>
+    options.onShown?.(),
+  );
   setSystemTabModalApi(systemTabModalApiFixture(openSettings));
   const navigate = vi.fn(() => Promise.resolve());
   const { result } = renderHook(
@@ -267,41 +286,121 @@ describe("join notification activation", () => {
   it.each([requested, approved])(
     "does not acknowledge $kind without a Settings bridge",
     async (payload) => {
-      const { click } = await mount();
+      const { click, requests } = await mount();
+      if (payload.kind === "environment_join_answered") {
+        requests.mockResolvedValue({
+          status: 200,
+          text: JSON.stringify(approval),
+        });
+      }
       setSystemTabModalApi(null);
       await click(payload, "failure");
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     },
   );
 
-  it("opens the approved environment without requiring roster access", async () => {
-    const { click, validate, requests, openSettings } = await mount();
-    validate.mockResolvedValue(identity(["read"], []));
-    await click(approved, "success");
-    expect(requests).not.toHaveBeenCalled();
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(teamPick);
-    expect(openSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ section: "environments" }),
-    );
-  });
+  it.each([
+    { payload: approved, answer: approval },
+    { payload: declined, answer: decline },
+  ])(
+    "opens the currently readable environment for a verified $payload.state answer",
+    async ({ payload, answer }) => {
+      const { click, validate, requests, openSettings } = await mount();
+      validate.mockResolvedValue(
+        identity(["read"], ["scoped.environment.request"]),
+      );
+      requests.mockResolvedValue({ status: 200, text: JSON.stringify(answer) });
+      const page = useEnvironmentsPageStore.getState();
+      page.setSearchQuery("previous");
+      page.previewHost({ kind: "personal" }, "old-host", "host");
+
+      await click(payload, "success");
+
+      expect(requests).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: "GET",
+          url: `https://authn.traycer.invalid/api/v3/environments/${environmentId}/requests/${address.requestId}`,
+        }),
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(teamPick);
+      expect(useEnvironmentsPageStore.getState()).toMatchObject({
+        selectedEnv: teamPick,
+        selectedHostId: null,
+        mobileDetailOpen: true,
+        searchQuery: "",
+      });
+      expect(openSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ section: "environments" }),
+      );
+    },
+  );
 
   it("leaves an approval unread when the environment is no longer accessible", async () => {
-    const { click, validate, openSettings } = await mount();
-    validate.mockResolvedValue(identity([], []));
+    const { click, validate, openSettings, requests } = await mount();
+    validate.mockResolvedValue(identity([], methods));
+    requests.mockResolvedValue({ status: 200, text: JSON.stringify(approval) });
     await click(approved, "failure");
     expect(openSettings).not.toHaveBeenCalled();
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
   });
 
-  it("opens Environments without selecting the declined environment", async () => {
+  it("opens Manage for a verified decline without selecting a restricted environment", async () => {
     const { click, validate, requests, openSettings } = await mount();
-    validate.mockResolvedValue(identity([], []));
-    await click({ ...approved, state: "declined" }, "success");
-    expect(requests).not.toHaveBeenCalled();
+    validate.mockResolvedValue(identity([], ["scoped.environment.request"]));
+    requests.mockResolvedValue({ status: 200, text: JSON.stringify(decline) });
+    useEnvironmentsPageStore
+      .getState()
+      .previewEnvironment({ kind: "team", environmentId });
+    await click(declined, "success");
+    expect(requests).toHaveBeenCalledOnce();
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    expect(useEnvironmentsPageStore.getState().selectedEnv).toBeNull();
     expect(openSettings).toHaveBeenCalledWith(
       expect.objectContaining({ section: "environments" }),
     );
+  });
+
+  it.each([
+    { ...approval, seatId: "old-seat" },
+    { ...approval, requestId: "other-request" },
+    { ...approval, environmentId: "env_00000000000000000000000002" },
+    { ...pending, seatId: approval.seatId },
+    decline,
+  ])("refuses to open a mismatched answer %o", async (row) => {
+    const { click, requests, openSettings } = await mount();
+    requests.mockResolvedValue({ status: 200, text: JSON.stringify(row) });
+    await click(approved, "failure");
+    expect(requests).toHaveBeenCalledOnce();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it("leaves a missing decline unread", async () => {
+    const { click, requests, openSettings } = await mount();
+    requests.mockResolvedValue({ status: 404, text: "" });
+    await click(declined, "failure");
+    expect(requests).toHaveBeenCalledOnce();
+    expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it("leaves a request unread if the Settings tab refuses navigation", async () => {
+    const { click, openSettings } = await mount();
+    openSettings.mockImplementationOnce((options) => options.onRejected?.());
+    await click(requested, "failure");
+    expect(openSettings).toHaveBeenCalledOnce();
+  });
+
+  it("does not replace a newer selection during the answer read", async () => {
+    const { click, requests, openSettings } = await mount();
+    requests.mockImplementationOnce(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+      return Promise.resolve({ status: 200, text: JSON.stringify(approval) });
+    });
+    await click(approved, "failure");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expect(openSettings).not.toHaveBeenCalled();
   });
 
   it("refuses the old account's click when the viewer changes during people refresh", async () => {
