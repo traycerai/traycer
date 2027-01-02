@@ -53,6 +53,7 @@ import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { TeamRemovalTileCloser } from "@/providers/team-removal-tile-closer";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import { LiveTaskEnvironments } from "@/components/environments/live-task-environments";
 import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
 import { TabDetachOwner } from "@/components/layout/tabs/tab-detach-owner";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
@@ -208,52 +209,54 @@ export function RootComponent() {
       {isStandalone ? null : <OnePlanMoveDialog />}
       <RootHostGate>
         <OrganizationProvider>
-          <FirstTaskImportBridge />
-          <OffersBehindSettingsBridge />
-          <ConnectorLinkBridge />
-          <HostScopeReady scope="default-host">
-            <PreventSleepController />
-            <SoundtrackSignalsBridge />
-            <SoundtrackWarmupBridge />
-            <TrayOpenEpicBridge />
-            <NotificationFocusBridge />
-            <EpicAccessCoordinator />
-            <TeamRemovalTileCloser />
-            <ProviderProfileAddFlowHost />
-          </HostScopeReady>
-          {/* One diff worker pool for everything in the window that can draw
+          <LiveTaskEnvironments>
+            <FirstTaskImportBridge />
+            <OffersBehindSettingsBridge />
+            <ConnectorLinkBridge />
+            <HostScopeReady scope="default-host">
+              <PreventSleepController />
+              <SoundtrackSignalsBridge />
+              <SoundtrackWarmupBridge />
+              <TrayOpenEpicBridge />
+              <NotificationFocusBridge />
+              <EpicAccessCoordinator />
+              <TeamRemovalTileCloser />
+              <ProviderProfileAddFlowHost />
+            </HostScopeReady>
+            {/* One diff worker pool for everything in the window that can draw
               a diff: the shell, and the dialogs mounted beside it rather than
               inside it, Settings among them. Its readiness is module state,
               so a diff out of the provider's reach would see the pool ready
               and never receive it. */}
-          <DiffWorkerPoolProvider>
-            <RootSurface
-              showOnboarding={showOnboarding}
-              whatsNew={whatsNew}
-              isStandalone={isStandalone}
-              admissionRefusal={admission.refusal}
-            />
-            {isStandalone ? null : (
-              <>
-                <TracyTabCloser />
-                <SystemTabModalHost />
-                <BotOverSettings />
-                <ChatSearchDialogHost />
-                <SweepReviewDialogHost />
-                <A2aReviewQueueDialogHost />
-                {/* The retrospective and move sheets. Here rather than in
+            <DiffWorkerPoolProvider>
+              <RootSurface
+                showOnboarding={showOnboarding}
+                whatsNew={whatsNew}
+                isStandalone={isStandalone}
+                admissionRefusal={admission.refusal}
+              />
+              {isStandalone ? null : (
+                <>
+                  <TracyTabCloser />
+                  <SystemTabModalHost />
+                  <BotOverSettings />
+                  <ChatSearchDialogHost />
+                  <SweepReviewDialogHost />
+                  <A2aReviewQueueDialogHost />
+                  {/* The retrospective and move sheets. Here rather than in
                     Settings: the retrospective sheet opens by itself once on
                     the first launch after the update, whatever the window
                     shows. */}
-                <EnvironmentSheetsHost />
-                <TaskMoveDialogHost />
-                {/* Mobile-only full-screen notifications surface (renders null on
+                  <EnvironmentSheetsHost />
+                  <TaskMoveDialogHost />
+                  {/* Mobile-only full-screen notifications surface (renders null on
                   desktop, where the header bell + popover are used instead). */}
-                <NotificationsMobileSheet />
-                <WhatsNewOverApp />
-              </>
-            )}
-          </DiffWorkerPoolProvider>
+                  <NotificationsMobileSheet />
+                  <WhatsNewOverApp />
+                </>
+              )}
+            </DiffWorkerPoolProvider>
+          </LiveTaskEnvironments>
         </OrganizationProvider>
       </RootHostGate>
     </>

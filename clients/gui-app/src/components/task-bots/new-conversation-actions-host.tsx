@@ -1,4 +1,6 @@
-import { useEffect, type ReactNode } from "react";
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
+import { suggestDraftHome } from "@/components/environments/use-live-draft-target";
+import { use, useEffect, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   navigateToTabIntent,
@@ -48,6 +50,17 @@ export function NewConversationActionsHost(props: {
 export function NewTaskActionHost(): ReactNode {
   const navigate = useNavigate();
   useRereadEnvironmentListOnFocus(true);
-  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
+  const directory = use(TaskEnvironmentContext);
+  useEffect(
+    () =>
+      registerNewTaskTarget({
+        navigate,
+        suggest: (draftId, taskId) => {
+          const home = directory?.byTask.get(taskId);
+          if (home) suggestDraftHome(draftId, home);
+        },
+      }),
+    [navigate, directory],
+  );
   return null;
 }

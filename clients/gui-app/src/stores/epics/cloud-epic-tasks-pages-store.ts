@@ -1138,7 +1138,7 @@ export function resetLastViewedCloudEpicTasksPagesForScope(
   });
 }
 
-function cloudEpicTasksPageIdentityMatchesScope(
+export function cloudEpicTasksPageIdentityMatchesScope(
   identity: string,
   hostId: string | null,
   userId: string,

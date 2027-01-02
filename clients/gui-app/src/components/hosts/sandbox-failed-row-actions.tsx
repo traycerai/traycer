@@ -1,3 +1,4 @@
+import { ScopedSandboxRetry } from "@/components/settings/panels/scoped-sandbox-create";
 import { useState, type ReactNode } from "react";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -116,7 +117,9 @@ export function SandboxFailedChatActions(props: {
         environment.ownerKind === "user",
     ) === true;
   const resolved =
-    configuration?.kind === "personal" && !personal ? null : configuration;
+    configuration?.kind === "personal" && !configuration.scope && !personal
+      ? null
+      : configuration;
   if (props.summary.kind === "automation") {
     return (
       <SandboxFailedPodActions
@@ -298,6 +301,22 @@ export interface SandboxFailedRowState {
   readonly inFlight: boolean;
 }
 
+function matchingScope(
+  configuration: SandboxFailedRowProps["configuration"],
+  summary: SandboxFailedRowProps["summary"],
+) {
+  const scope = configuration?.scope;
+  return scope?.id === summary.environmentId ? scope : null;
+}
+
+function useRetryInFlight(accountAndRow: string | null) {
+  return useSandboxFailedRowRetryStore(
+    (state) =>
+      accountAndRow !== null &&
+      state.byAccountAndRow[accountAndRow]?.inFlight === true,
+  );
+}
+
 /**
  * The failed-create row's safe actions, shared by Settings and the chat slot,
  * which `children` draws. The dialog is outside it, so a row that draws
@@ -310,6 +329,8 @@ export function SandboxFailedRow(
   },
 ): ReactNode {
   const { summary, configuration } = props;
+  const [review, showReview] = useState(false);
+  const scope = matchingScope(configuration, summary);
   const accountCredits = useAccountCredits(null);
   const accountAndRow = useAuthStore((state) =>
     failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
@@ -340,11 +361,7 @@ export function SandboxFailedRow(
     operation,
     (verb) => verb === "destroy" && actions.menu.includes("destroy"),
   );
-  const retryInFlight = useSandboxFailedRowRetryStore(
-    (state) =>
-      accountAndRow !== null &&
-      state.byAccountAndRow[accountAndRow]?.inFlight === true,
-  );
+  const retryInFlight = useRetryInFlight(accountAndRow);
   const busy = pendingVerb !== null || create.isPending || retryInFlight;
 
   const retry = async (): Promise<void> => {
@@ -412,15 +429,22 @@ export function SandboxFailedRow(
           configuration === null || actions.primary !== "retry"
             ? null
             : retryPayerLine(retryCredits),
-        retry: () => void retry(),
+        retry: () => (scope ? showReview(true) : void retry()),
         destroy: askDestroy,
         retryDestroy:
           shown?.kind === "failed" && shown.verb === "destroy"
             ? askDestroy
             : null,
-        dialogOpen: destroyOpen,
+        dialogOpen: destroyOpen || review,
         inFlight: busy || operationInFlight,
       })}
+      {review && scope ? (
+        <ScopedSandboxRetry
+          home={scope}
+          summary={summary}
+          close={() => showReview(false)}
+        />
+      ) : null}
       <SandboxDestroyDialog
         sandbox={summary}
         name={summary.displayName}

@@ -1,3 +1,4 @@
+import { useLocalMovePicker } from "@/hooks/environment/computer-placement";
 /* oxlint-disable react/only-export-components -- Seam 6 exports LocalUpgradeCard and useLocalUpgradeCardShown from one module. */
 import type { ReactNode } from "react";
 import { ArrowRight, Cloud, Laptop, Server } from "lucide-react";
@@ -34,6 +35,7 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
 
 function LocalUpgradeCardContent(props: LocalUpgradeCardProps): ReactNode {
   const { hostId, hostName } = props;
+  const choose = useLocalMovePicker();
   const personal = useHostsRunningPersonal(true);
   const keepLocal = useOnePlanMoveStore((state) => state.keepLocal);
 
@@ -131,11 +133,11 @@ function LocalUpgradeCardContent(props: LocalUpgradeCardProps): ReactNode {
             openMoveDialog({
               hostId,
               from: "local",
-              to: { kind: "personal" },
+              to: choose ? null : { kind: "personal" },
             })
           }
         >
-          Move to Personal…
+          {choose ? "Move to…" : "Move to Personal…"}
         </Button>
         <Button
           type="button"

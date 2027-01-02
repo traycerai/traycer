@@ -1,3 +1,4 @@
+import type { ScopedTaskExchange } from "@traycer-clients/shared/host-client/scoped-task";
 import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
@@ -244,6 +245,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  readonly scopedTask: ScopedTaskExchange;
   taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
@@ -564,6 +566,8 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<BotConnectorSettingsResult>,
+    scopedTask: (bearerToken, call) =>
+      invokeRunnerHost(RunnerHostInvoke.scopedTask, bearerToken, call),
     taskMove: (bearerToken, call) =>
       invokeRunnerHost(
         RunnerHostInvoke.taskMove,

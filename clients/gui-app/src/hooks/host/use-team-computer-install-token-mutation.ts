@@ -1,3 +1,5 @@
+import { canInstallComputer } from "@/hooks/environment/computer-placement";
+import { scopedIdentity } from "@/hooks/environment/scoped-authn";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
@@ -9,7 +11,10 @@ import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/hos
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { useHostBinding } from "@/lib/host";
 import { teamComputerMutationKeys } from "@/lib/query-keys/team-computer-mutation-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useAuthStore,
+  type AuthContextMetadata,
+} from "@/stores/auth/auth-store";
 
 export interface TeamComputerInstallToken {
   readonly installToken: string;
@@ -33,12 +38,35 @@ function mintFailure(
   return "Couldn't create the install token. Try again.";
 }
 
+function mayInstallHere(
+  environmentId: string,
+  directory: AuthContextMetadata["directory"],
+) {
+  const metadata = useAuthStore.getState().contextMetadata;
+  if (
+    !metadata ||
+    metadata.directoryIncomplete ||
+    metadata.directory !== directory
+  )
+    return false;
+  if (!directory) return true;
+  const identity = scopedIdentity(metadata);
+  return (
+    identity !== null &&
+    canInstallComputer(identity, environmentId) &&
+    directory.authorized.some(
+      (row) => row.environmentId === environmentId && row.owner.kind === "team",
+    )
+  );
+}
+
 export function useTeamComputerInstallTokenMutation(
   environmentId: string,
 ): UseMutationResult<TeamComputerInstallToken, Error, void> {
   const binding = useHostBinding();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const status = useAuthStore((state) => state.status);
+  const directory = useAuthStore((state) => state.contextMetadata?.directory);
   const press = useWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: teamComputerMutationKeys.installToken(userId, environmentId),
@@ -53,6 +81,8 @@ export function useTeamComputerInstallTokenMutation(
           if (binding === null || userId === null || status !== "signed-in") {
             throw new Error("Sign in to create an install token.");
           }
+          if (!mayInstallHere(environmentId, directory))
+            throw new Error("You can't add computers to this team.");
           let result: TeamComputerInstallTokenResult;
           try {
             result =
@@ -63,7 +93,8 @@ export function useTeamComputerInstallTokenMutation(
           const current = useAuthStore.getState();
           if (
             current.status !== "signed-in" ||
-            current.contextMetadata?.userId !== userId
+            current.contextMetadata?.userId !== userId ||
+            !mayInstallHere(environmentId, directory)
           ) {
             throw new Error(
               "The signed-in account changed. Create a new token.",

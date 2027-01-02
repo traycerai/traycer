@@ -293,7 +293,14 @@ export async function settings(
     source?.kind === "skill"
   )
     throw stalePreview();
-  const previousScope = source?.scope ?? null;
+  // Sharing a native item even with its own environment would create a source.
+  if (!source)
+    return {
+      data: { environmentId, key, revision: itemRevision, changed: false },
+      human: key + " is already limited to " + row.name + ".",
+      exitCode: 0,
+    };
+  const previousScope = source.scope;
   checkScope(session, row, previousScope);
   const { actor, target } = context;
   const edit = {
@@ -327,7 +334,7 @@ export async function settings(
     kind: "scope",
     change: { ...payload, previewRef },
     previousScope,
-    sourceId: source?.sourceId ?? null,
+    sourceId: source.sourceId,
     revision,
   };
   await saveOperation(
@@ -408,6 +415,7 @@ function checkConfirmation(
   const { actor, target } = writable(session, row);
   checkScope(session, row, saved.previousScope);
   if (
+    saved.sourceId === null ||
     revision !== itemRevision ||
     scope.environmentId !== target.environmentId ||
     !isDeepStrictEqual(target, operation.target) ||

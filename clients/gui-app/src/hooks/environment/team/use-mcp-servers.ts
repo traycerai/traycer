@@ -158,6 +158,7 @@ export interface GuardedConnectorFence {
 export type ConnectorAction =
   | {
       kind: "create";
+      setupCloud?: EnvironmentCloud;
       environmentId: string;
       entry: ConnectorCatalogueEntry;
       name: string;
@@ -257,7 +258,7 @@ async function performConnectorAction(
       sent: true,
     };
   }
-  return createConnectorServer(cloud, action, handOver);
+  return createConnectorServer(action.setupCloud ?? cloud, action, handOver);
 }
 
 /**

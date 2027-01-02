@@ -1,3 +1,8 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createPageQueryClient } from "./page-query-client";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { ComputerDestinations } from "@/components/settings/move/one-plan/move-destination-picker";
+import { ConnectComputer } from "@/components/settings/host-scope/connect-computer";
 import { useState } from "react";
 import type {
   HostEffectiveMcpServer,
@@ -344,6 +349,22 @@ const review = fixtureReview();
 
 export function WindowFixture() {
   const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
+  if (query.has("picker")) {
+    return (
+      <OnePlanMoveDialogFrame moving={false} onClose={() => undefined}>
+        <ComputerDestinations
+          hostName={"W".repeat(32)}
+          purpose={undefined}
+          options={[]}
+          currentId={null}
+          onSelect={() => undefined}
+          onClose={() => undefined}
+          pending={false}
+          retry={null}
+        />
+      </OnePlanMoveDialogFrame>
+    );
+  }
   return (
     <OnePlanMoveDialogFrame moving={false} onClose={() => undefined}>
       <OnePlanMoveReviewView
@@ -377,4 +398,21 @@ export function WindowFixture() {
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
-createRoot(root).render(<WindowFixture />);
+createRoot(root).render(
+  query.has("connect") ? (
+    <QueryClientProvider client={createPageQueryClient()}>
+      <Dialog open>
+        <DialogContent className="flex w-[min(92vw,30rem)] flex-col sm:max-w-[min(92vw,30rem)]">
+          <ConnectComputer
+            hostId={TEST_HOST_ID}
+            name={"W".repeat(32)}
+            target={undefined}
+            selector={null}
+          />
+        </DialogContent>
+      </Dialog>
+    </QueryClientProvider>
+  ) : (
+    <WindowFixture />
+  ),
+);

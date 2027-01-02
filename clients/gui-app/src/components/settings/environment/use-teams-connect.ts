@@ -8,7 +8,7 @@ import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
 import { useLiveFlag } from "./configuration-source";
 import { CONNECT_FAILED } from "./connector-refusal";
 import type { ReturnView } from "./connector-return-broker";
-import { connectFromSettings } from "./unified-connector-connect";
+import { useSettingsConnect } from "./scoped-connector-context";
 import { useConnectorReturn } from "./use-connector-return";
 
 export interface TeamsConnect {
@@ -34,6 +34,7 @@ export function useTeamsConnect(args: {
 }): TeamsConnect {
   const { environmentId, canEdit, botAddress, requestText } = args;
   const source = useEnvironmentCloud();
+  const connectFromSettings = useSettingsConnect();
   const live = useLiveFlag(canEdit);
   const view = useConnectorReturn(environmentId, "teams", null);
   const { mutateAsync } = useTeamsConnectionChange(live);
@@ -65,19 +66,22 @@ export function useTeamsConnect(args: {
     view,
     start: (approval) => {
       if (environmentId === null || source === null || !live()) return;
-      void connectFromSettings({
-        environmentId,
-        cloud: source(),
-        name: "Teams",
-        read: null,
-        target: { kind: "teams", approval, botAddress },
-        current: live,
-        lifetime: live,
-        refused: (_code, _serverId, failed) => {
-          if (failed === null) toast.error(CONNECT_FAILED);
+      void connectFromSettings(
+        {
+          environmentId,
+          cloud: source(),
+          name: "Teams",
+          read: null,
+          target: { kind: "teams", approval, botAddress },
+          current: live,
+          lifetime: live,
+          refused: (_code, _serverId, failed) => {
+            if (failed === null) toast.error(CONNECT_FAILED);
+          },
+          needsBots: true,
         },
-        needsBots: true,
-      });
+        undefined,
+      );
     },
     copyRequest:
       view?.teamsApproval === "full"

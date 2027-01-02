@@ -1,3 +1,5 @@
+import type { SendPreview } from "@traycer/protocol/environment/environment-operations";
+import { useSandboxReview } from "@/hooks/sandboxes/use-sandbox-review";
 import { useQueryClient } from "@tanstack/react-query";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
@@ -395,6 +397,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // host drops it.
   const forkSurfaceKey = chatForkSurfaceKey(epicId, tabId);
   const forkStage = useStagedSandbox(forkSurfaceKey);
+  const { reviewStage, dialog: sandboxReview } = useSandboxReview(epicId);
   // A cross-host fork is a different operation: it cannot carry the source
   // machine's working tree, its folder paths, or the provider's on-disk
   // session. Everything below that changes shape keys on this one fact. A
@@ -979,7 +982,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             return;
           }
           const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
-          const hand = (): void => {
+          const hand = (sandboxPreview: SendPreview | undefined): void => {
             const decision = transitionPendingSend(
               { kind: "fork", phase: "staged", blocker: "none" },
               "handoff",
@@ -995,6 +998,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             if (!decision.effects.includes("handoff")) return;
             const handed = handPendingSandboxSend({
               fromSurfaceKey: forkSurfaceKey,
+              sandboxPreview,
               pressedAccount,
               epicId,
               request: {
@@ -1017,12 +1021,25 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
             onOpenChange(false);
           };
+          const review = reviewStage(staged, false);
+          if (review) {
+            return review.then((preview) => {
+              if (
+                preview &&
+                stagedSubmitAttempt.current === attempt &&
+                signedInUserId() === account &&
+                JSON.stringify(pickedRunSettings(toolbarStore.getState())) ===
+                  settingsKey
+              )
+                hand(preview);
+            });
+          }
           const stagedTeamId = stagedTeamToAttach(
             staged.target.configuration,
             tabHostTeamId,
           );
-          if (stagedTeamId === null) {
-            hand();
+          if (stagedTeamId === null || staged.sandboxPreview) {
+            hand(undefined);
             return;
           }
           if (attachClient === null) {
@@ -1032,9 +1049,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           attachEnvironment.mutate(
             { epicId, teamId: stagedTeamId, operation },
             {
-              onSuccess: hand,
+              onSuccess: () => hand(undefined),
               onError: (error) => {
-                if (isAttachEnvironmentUnsupported(error)) hand();
+                if (isAttachEnvironmentUnsupported(error)) hand(undefined);
               },
             },
           );
@@ -1048,6 +1065,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       attachEnvironment,
       clearForkWorkspaces,
       epicId,
+      reviewStage,
       forkSurfaceKey,
       onOpenChange,
       sourceOwnerUserId,
@@ -1404,6 +1422,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
         {capabilityProbeEntries.map((entry) => (
           <ChatForkHostCapabilityProbe key={entry.hostId} entry={entry} />
         ))}
+        {sandboxReview}
         <DialogHeader>
           <DialogTitle>Fork {chatNoun(sourceChatKind)}</DialogTitle>
           <ChatForkOpenDescription

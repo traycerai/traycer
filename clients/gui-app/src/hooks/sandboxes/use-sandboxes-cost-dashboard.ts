@@ -70,6 +70,8 @@ export interface SandboxesCostDashboardState {
 function ownerForConfiguration(
   configuration: SandboxPageConfiguration,
 ): UsageOwnerScope {
+  if (configuration.scope)
+    return { kind: "environment", environmentId: configuration.scope.id };
   if (configuration.kind === "personal") return { kind: "mine" };
   return configuration.environmentId === null
     ? { kind: "none" }

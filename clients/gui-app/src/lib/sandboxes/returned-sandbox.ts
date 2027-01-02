@@ -238,6 +238,9 @@ export function stagedTargetToJson(
       }
     : {
         kind: "new",
+        ...(target.environmentId === undefined
+          ? {}
+          : { environmentId: target.environmentId }),
         configuration,
         shape: { ...target.shape },
         name: target.name,

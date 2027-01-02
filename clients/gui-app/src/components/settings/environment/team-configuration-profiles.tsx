@@ -1,3 +1,5 @@
+import { useItemContext } from "./scoped-items";
+import { ScopedProviderSignIn } from "./scoped-provider-sign-in";
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
@@ -85,6 +87,7 @@ export function ConfigurationProfiles(props: {
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
 }): ReactNode {
+  const scoped = useItemContext();
   const canEdit = useCanEditConfiguration();
   const { rows, onSaved } = useRowsAsSaved(props.profiles);
   const enablement = useConfigurationProfileEnablement(rows, props.onOutcome);
@@ -173,7 +176,7 @@ export function ConfigurationProfiles(props: {
           accountIdentity={value.accountIdentity}
           liveProfile={liveProfile}
         />
-        {props.onProfileSignIn === undefined ? null : (
+        {scoped || props.onProfileSignIn === undefined ? null : (
           <Button
             type="button"
             size="xs"
@@ -185,6 +188,11 @@ export function ConfigurationProfiles(props: {
           </Button>
         )}
       </ProfileSummaryActions>
+      <ScopedProviderSignIn
+        profile={liveProfile ?? enablement.profileOf(selectedItem)}
+        itemKey={selectedItem.storedKey ?? selectedItem.key}
+        provider={props.providerLabel}
+      />
       {props.renderProfileLimits(selectedItem.key)}
       {canEdit ? (
         <ConfigurationProfileEditor
