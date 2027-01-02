@@ -188,8 +188,9 @@ export interface SpeechScheduler {
   setLevelDetection(available: boolean): void;
   noteDelegationCreated(): void;
   /**
-   * Whether the engine can take appends. Nothing is appended while `false`:
-   * before the first session starts, during a replacement, after an end.
+   * Whether the voice is handed texts. Nothing is appended while `false`:
+   * before a session starts and for a moment after, during a replacement,
+   * after an end.
    */
   setReady(ready: boolean): void;
   /**
