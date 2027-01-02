@@ -162,7 +162,7 @@ export function useEpicSendChatDraft(
   return useHostMutation<
     HostRpcRegistry,
     "epic.createChat",
-    void,
+    CreationSession,
     SendChatDraftRequest
   >({
     client,
@@ -183,7 +183,37 @@ export function useEpicSendChatDraft(
     },
     dispatchSignalFor: (request) =>
       guardHostDispatch(AbortSignal.any([]), () => current(request)),
-    options: { mutationKey: epicMutationKeys.createChat(), retry: false },
+    options: {
+      mutationKey: epicMutationKeys.createChat(),
+      retry: false,
+      onMutate: (request) => creationSession(request.epicId),
+      onSuccess: (response, request, session) => {
+        // A restored destination or a thread redirected to another chat
+        // isn't evidence of a new registry row on this computer.
+        if (
+          response.refusal !== undefined ||
+          response.resolution !== "created" ||
+          response.chatId !== request.chatId ||
+          !current(request) ||
+          !session.current()
+        )
+          return;
+        // Only draft adoption may open a pending bot. A thread must
+        // wait for its actual row while the person can still type.
+        getOpenEpicRegistry()
+          .peek(request.epicId)
+          ?.store.getState()
+          .beginPendingChatCreation({
+            chatId: response.chatId,
+            hostId: request.hostId,
+            parentChatId: request.parentId,
+            title: request.title,
+            ownerUserId: userId,
+            confirmedHere: true,
+            draftReceiptOnly: true,
+          });
+      },
+    },
   });
 }
 

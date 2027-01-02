@@ -5,10 +5,13 @@ import {
   useQuery,
   useQueryClient,
   type Query,
+  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
+import { rememberedStart } from "@/stores/task-move/task-move-window";
 import type {
   TaskMoveCall,
   TaskMoveResult,
@@ -40,6 +43,8 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  type StartAttempt,
+  taskMoveInstanceKey,
   moveDraftKey,
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,
@@ -109,6 +114,19 @@ function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
   return poll === "each-minute" ? TASK_MOVE_ASK_MS : 30_000;
 }
 
+function firstMoveRetry(query: Query<TaskMoveRead>) {
+  const { data, dataUpdateCount, status } = query.state;
+  // A failed refetch retains the old refusal without advancing the count.
+  if (
+    status === "success" &&
+    data?.kind === "refused" &&
+    data.code === "UNKNOWN" &&
+    !answeredMoveQueries.has(query)
+  )
+    return FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false;
+  return false;
+}
+
 async function readTaskMove(
   auth: AuthService | null,
   taskId: string | null,
@@ -117,6 +135,144 @@ async function readTaskMove(
   const result = await sendTaskMove(auth, { op: "get", body: { taskId } });
   if (result.kind === "move" || result.kind === "refused") return result;
   throw new Error(UNAVAILABLE);
+}
+
+const moves = useTaskMoveDialogStore.getState;
+
+function attemptForRead(client: QueryClient, viewerId: string, taskId: string) {
+  const store = moves();
+  const attempt = store.attempts.get(taskId);
+  if (attempt) return attempt;
+  const marker = rememberedStart(viewerId, taskId);
+  if (!marker || store.reviews.has(taskId) || store.results.has(taskId)) return;
+  const cached = client.getQueryData<TaskMoveRead>(
+    taskMoveQueryKeys.move(viewerId, taskId),
+  );
+  if (cached?.kind === "move" && accepted(cached.move, marker.moveId)) return;
+  const restored: StartAttempt = {
+    ...marker,
+    taskId,
+    previousMoveId: undefined,
+    state: "checking",
+    delay: TASK_MOVE_POLL_MS,
+  };
+  store.setAttempt(restored);
+  return restored;
+}
+
+function backOff(attempt: StartAttempt) {
+  moves().setAttempt({ ...attempt, delay: Math.min(attempt.delay * 2, 30000) });
+}
+
+function unresolvedStartNotice(attempt: StartAttempt, move: TaskMove | null) {
+  const failed = () => toast.error(WRITE_FAILURE_LINES.start);
+  if (!move) return failed;
+  if (move.state === "requested")
+    return move.moveId === attempt.moveId ? failed : null;
+  if (
+    move.moveId === attempt.moveId ||
+    (move.state !== "done" && move.state !== "cancelled")
+  )
+    return null;
+  // After reload, the newest finished move could predate or replace ours.
+  if (!attempt.previousMoveId)
+    return () => toast("We couldn't confirm this move. Check the task.");
+  return move.moveId === attempt.previousMoveId ? failed : null;
+}
+
+function settleRead(
+  viewerId: string,
+  attempt: StartAttempt,
+  read: TaskMoveRead,
+  readAt: number,
+) {
+  const { taskId, moveId } = attempt;
+  if (attempt.state === "starting") return;
+  if (read.kind === "refused" && read.code === "UNKNOWN")
+    return backOff(attempt);
+  const notice =
+    read.kind === "move" ? unresolvedStartNotice(attempt, read.move) : null;
+  // Start can still be evaluating before it writes its first row. Even a
+  // response received after the deadline may have been read before it.
+  if (notice && readAt <= attempt.pressedAt + TASK_MOVE_TIMEOUT_MS)
+    return backOff(attempt);
+  moves().settleStart(taskId, moveId);
+  if (read.kind === "move" && accepted(read.move, moveId)) return;
+  moves().forgetMove(viewerId, taskId, moveId);
+  if (notice) overMenu(notice);
+}
+
+function retireMissingProgress(
+  viewerId: string,
+  taskId: string,
+  read: TaskMoveRead,
+) {
+  const store = moves();
+  if (store.results.has(taskId)) return;
+  const moveId =
+    store.reviews.get(taskId)?.moveId ??
+    rememberedStart(viewerId, taskId)?.moveId;
+  if (moveId && (read.kind === "refused" || !accepted(read.move, moveId)))
+    store.forgetMove(viewerId, taskId, moveId);
+}
+
+// Keep the history only as long as the shared query. A delayed terminal
+// snapshot must not replace its successor and turn off progress polling.
+const replacedMoves = new WeakMap<object, Set<string>>();
+function currentRead(
+  client: QueryClient,
+  viewerId: string,
+  taskId: string,
+  read: TaskMoveRead,
+) {
+  const query = client
+    .getQueryCache()
+    .find<TaskMoveRead>({ queryKey: taskMoveQueryKeys.move(viewerId, taskId) });
+  const held = query?.state.data;
+  if (!query || read.kind !== "move" || !read.move) return read;
+  const retired = replacedMoves.get(query) ?? new Set<string>();
+  if (retired.has(read.move.moveId)) return held ?? { ...read, move: null };
+  if (
+    held?.kind === "move" &&
+    held.move &&
+    held.move.moveId !== read.move.moveId &&
+    (held.move.state === "done" || held.move.state === "cancelled")
+  ) {
+    retired.add(held.move.moveId);
+    replacedMoves.set(query, retired);
+  }
+  return read;
+}
+
+async function readAndSettleStart(
+  client: QueryClient,
+  session: TaskMoveSession,
+  taskId: string | null,
+  signal: AbortSignal,
+) {
+  if (!taskId) throw new Error(UNAVAILABLE);
+  const { viewerId } = session;
+  const attempt = attemptForRead(client, viewerId, taskId);
+  const readAt = Date.now();
+  let answer: TaskMoveRead;
+  try {
+    answer = await readTaskMove(session.auth, taskId);
+  } catch (error) {
+    if (
+      !signal.aborted &&
+      attempt?.state === "checking" &&
+      moves().attempts.get(taskId) === attempt
+    )
+      backOff(attempt);
+    throw error;
+  }
+  if (signal.aborted) return answer;
+  const read = currentRead(client, viewerId, taskId, answer);
+  if (read === answer && moves().attempts.get(taskId) === attempt) {
+    if (attempt) settleRead(viewerId, attempt, read, readAt);
+    else retireMissingProgress(viewerId, taskId, read);
+  }
+  return read;
 }
 
 /**
@@ -140,8 +296,11 @@ export function useTaskMoveQuery(
       retry: false,
       staleTime: moveStaleTime(poll),
       refetchInterval: (query) => {
-        const { data, dataUpdateCount, status } = query.state;
+        const { data } = query.state;
         if (data?.kind === "move") answeredMoveQueries.add(query);
+        const attempt = taskId ? moves().attempts.get(taskId) : null;
+        if (attempt?.state === "checking") return attempt.delay;
+        if (data?.kind === "refused" && data.code !== "UNKNOWN") return false;
         if (
           poll === true ||
           (poll !== false &&
@@ -150,18 +309,11 @@ export function useTaskMoveQuery(
         )
           return TASK_MOVE_POLL_MS;
         if (poll === "each-minute") return TASK_MOVE_ASK_MS;
-        // A failed refetch retains the old refusal without advancing the count.
-        if (
-          status === "success" &&
-          data?.kind === "refused" &&
-          data.code === "UNKNOWN" &&
-          !answeredMoveQueries.has(query)
-        )
-          return FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false;
-        return false;
+        return firstMoveRetry(query);
       },
       refetchIntervalInBackground: false,
-      queryFn: () => readTaskMove(session.auth, taskId),
+      queryFn: ({ client, signal }) =>
+        readAndSettleStart(client, session, taskId, signal),
     }),
   );
 }
@@ -342,6 +494,8 @@ function isReadForMove(read: TaskMoveRead, moveId: string): boolean {
   return read.kind === "move" && read.move?.moveId === moveId;
 }
 
+type WriteDisposition = "apply" | "follow" | "ignore" | "verify";
+
 // A poll can already show a later step. Keep that snapshot, but still
 // finish the action that belongs to this move (navigation or a decline).
 function writeDisposition(
@@ -349,7 +503,7 @@ function writeDisposition(
   answer: TaskMoveRead,
   held: TaskMove | null,
   previousId: unknown,
-): "apply" | "follow" | "ignore" | "verify" {
+): WriteDisposition {
   if (!held || call.op === "request") return "apply";
   if (held.moveId !== call.body.moveId) {
     if (
@@ -369,6 +523,18 @@ function writeDisposition(
   )
     return "follow";
   return "ignore";
+}
+
+function accepted(move: TaskMove | null, moveId: string) {
+  return move?.moveId === moveId && move.state !== "requested";
+}
+
+function observedStart(taskId: string, moveId: string) {
+  const state = useTaskMoveDialogStore.getState();
+  return (
+    state.moveEnds.has(taskMoveInstanceKey(taskId, moveId)) ||
+    (state.started?.taskId === taskId && state.started.moveId === moveId)
+  );
 }
 
 function useTaskMoveWrite(
@@ -391,10 +557,47 @@ function useTaskMoveWrite(
     );
     return cached?.kind === "move" ? cached.move : null;
   }
+  async function verifyLostStart(taskId: string, moveId: string) {
+    const attempt = moves().attempts.get(taskId);
+    if (!attempt || attempt.moveId !== moveId) return;
+    const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    if (!current() || moves().attempts.get(taskId) !== attempt) return;
+    moves().setAttempt({ ...attempt, state: "checking" });
+    // The query owns verification. The mutation must release Close immediately.
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+  }
+  function skipStartAnswer(
+    { taskId, moveId }: { taskId: string; moveId: string },
+    answer: TaskMoveRead,
+    disposition: WriteDisposition,
+  ) {
+    const seen = observedStart(taskId, moveId);
+    if (disposition !== "verify" || seen) moves().settleStart(taskId, moveId);
+    const started = answer.kind === "move" && accepted(answer.move, moveId);
+    // A poll already accepted this start. A late refusal cannot undo it.
+    if (seen || disposition === "follow")
+      return !started || disposition !== "follow";
+    if (!started || disposition === "ignore")
+      useTaskMoveDialogStore
+        .getState()
+        .forgetMove(session.viewerId, taskId, moveId);
+    return false;
+  }
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
     mutationKey,
     onMutate: async (call) => {
       if (call.op === "start") {
+        const { taskId, moveId } = call.body;
+        moves().setAttempt({
+          taskId,
+          moveId,
+          previousMoveId: cachedMove(taskId)?.moveId,
+          pressedAt:
+            rememberedStart(session.viewerId, taskId)?.pressedAt ?? Date.now(),
+          state: "starting",
+          delay: TASK_MOVE_POLL_MS,
+        });
         await queryClient.cancelQueries({
           queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
           exact: true,
@@ -415,13 +618,18 @@ function useTaskMoveWrite(
     },
     onSuccess: async (answer, call, previousId) => {
       if (!current()) return;
-      const { taskId } = call.body;
+      const { taskId, moveId } = call.body;
       const disposition = writeDisposition(
         call,
         answer,
         cachedMove(taskId),
         previousId,
       );
+      if (
+        call.op === "start" &&
+        skipStartAnswer(call.body, answer, disposition)
+      )
+        return;
       if (disposition === "ignore") return refresh(taskId);
       const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
       if (disposition === "verify") {
@@ -431,28 +639,54 @@ function useTaskMoveWrite(
         if (!current()) return;
         const before = queryClient.getQueryState(queryKey)?.dataUpdateCount;
         const checked = await readTaskMove(session.auth, taskId).catch(
-          () => answer,
+          () => null,
         );
         if (!current()) return;
-        if (queryClient.getQueryState(queryKey)?.dataUpdateCount === before)
-          queryClient.setQueryData(queryKey, checked);
-        if (cachedMove(taskId)?.moveId === call.body.moveId)
+        if (queryClient.getQueryState(queryKey)?.dataUpdateCount === before) {
+          if (!checked) {
+            return verifyLostStart(taskId, moveId);
+          }
+          queryClient.setQueryData(
+            queryKey,
+            currentRead(queryClient, session.viewerId, taskId, checked),
+          );
+        }
+        moves().settleStart(taskId, moveId);
+        if (accepted(cachedMove(taskId), moveId))
           overMenu(() => onAnswer?.(answer, call));
+        else
+          useTaskMoveDialogStore
+            .getState()
+            .forgetMove(session.viewerId, taskId, call.body.moveId);
         return;
       }
       if (answer.kind === "move" && disposition === "apply")
-        queryClient.setQueryData(queryKey, answer);
+        queryClient.setQueryData(
+          queryKey,
+          currentRead(queryClient, session.viewerId, taskId, answer),
+        );
       overMenu(() => onAnswer?.(answer, call));
       return refresh(taskId);
     },
-    onError: (_error, call) => {
+    onError: async (_error, call) => {
       if (!current()) return;
-      const message =
-        call.op === "decline" && call.selfRequest
-          ? "Couldn't cancel the move"
-          : WRITE_FAILURE_LINES[call.op];
-      overMenu(() => toast.error(message));
-      return refresh(call.body.taskId);
+      const { taskId, moveId } = call.body;
+      if (call.op !== "start") {
+        const message =
+          call.op === "decline" && call.selfRequest
+            ? "Couldn't cancel the move"
+            : WRITE_FAILURE_LINES[call.op];
+        overMenu(() => toast.error(message));
+        return refresh(taskId);
+      }
+      if (
+        observedStart(taskId, moveId) ||
+        accepted(cachedMove(taskId), moveId)
+      ) {
+        moves().settleStart(taskId, moveId);
+        return;
+      }
+      return verifyLostStart(taskId, moveId);
     },
   });
 }
