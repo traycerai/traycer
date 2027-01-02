@@ -19,6 +19,8 @@ export interface TaskMoveDialogTarget {
   readonly taskTitle: string | null;
   readonly environmentId: string;
   readonly teamName: string;
+  /** Opened from the menu of a tab: starting the move keeps the task on screen. */
+  readonly inBackground?: true;
 }
 
 /** A team's request that one of its members take a task, as that member opens it. */
@@ -28,6 +30,8 @@ export interface TaskMoveAcceptTarget {
   readonly moveId: string;
   /** `null`: the dialog reads the open task's title itself. */
   readonly taskTitle: string | null;
+  /** {@link TaskMoveDialogTarget.inBackground}. */
+  readonly inBackground?: true;
 }
 
 /**

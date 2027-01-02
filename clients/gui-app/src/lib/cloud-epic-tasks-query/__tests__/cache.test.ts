@@ -676,6 +676,82 @@ describe("findCachedTaskContext", () => {
   });
 });
 
+describe("patching a cached task lookup", () => {
+  const scope = { hostId: "host-a", userId: "user-1" };
+  const batchKey = hostQueryKeys.epicTaskContexts("host-a", "user-1", [
+    "epic-a",
+  ]);
+  const patches = [
+    {
+      name: "rename",
+      patch: (queryClient: QueryClient) =>
+        updateEpicTitleInTaskContextsCaches(
+          queryClient,
+          scope,
+          "epic-a",
+          "Renamed",
+        ),
+    },
+    {
+      name: "pin",
+      patch: (queryClient: QueryClient) =>
+        setEpicPinnedInCloudTaskCaches(queryClient, scope, "epic-a", true),
+    },
+  ];
+
+  /** Whether the next read of the lookup, however patient, asks again. */
+  async function readsAgain(queryClient: QueryClient): Promise<boolean> {
+    let asked = false;
+    await queryClient.fetchQuery({
+      queryKey: batchKey,
+      queryFn: () => {
+        asked = true;
+        return { tasks: {} };
+      },
+      staleTime: Infinity,
+    });
+    return asked;
+  }
+
+  function cachedLookup(): QueryClient {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<GetTaskContextsResponse>(batchKey, {
+      tasks: {
+        "epic-a": foundTask(listTaskLight("epic-a", "Alpha", "user-1")),
+      },
+    });
+    return queryClient;
+  }
+
+  it.each(patches)(
+    "leaves a lookup waiting for a new read still waiting after a $name",
+    async ({ patch }) => {
+      const queryClient = cachedLookup();
+      await queryClient.invalidateQueries({
+        queryKey: batchKey,
+        refetchType: "none",
+      });
+      const before = queryClient.getQueryData(batchKey);
+
+      patch(queryClient);
+
+      expect(queryClient.getQueryData(batchKey)).not.toEqual(before);
+      expect(await readsAgain(queryClient)).toBe(true);
+    },
+  );
+
+  it.each(patches)(
+    "does not make a current lookup be read again after a $name",
+    async ({ patch }) => {
+      const queryClient = cachedLookup();
+
+      patch(queryClient);
+
+      expect(await readsAgain(queryClient)).toBe(false);
+    },
+  );
+});
+
 describe("setEpicPinnedInCloudTaskCaches", () => {
   it("patches matching list and exact task-context caches", () => {
     const queryClient = new QueryClient();
