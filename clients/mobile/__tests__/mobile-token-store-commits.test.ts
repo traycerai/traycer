@@ -106,6 +106,7 @@ function hostAt(authnBaseUrl: string): MobileRunnerHost {
     haptics: null,
     deviceDictation: null,
     appBadge: null,
+    appStorefront: null,
     deliveredNotifications: null,
     voiceAudio: null,
     hostPageView: null,

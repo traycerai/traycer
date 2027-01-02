@@ -34,6 +34,7 @@ export const MOBILE_RUNNER_HOST_OPTIONS: MobileRunnerHostOptions = {
   haptics: null,
   deviceDictation: null,
   appBadge: null,
+  appStorefront: null,
   hostPageView: null,
   deliveredNotifications: null,
   voiceAudio: null,
