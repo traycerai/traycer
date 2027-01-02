@@ -1,3 +1,4 @@
+import { taskBlocked, taskFence } from "@/stores/epics/scoped-task-loss";
 import { decideLandingWrite } from "./landing-write-decision";
 import { supportsLandingDelete } from "./checked-draft-delete";
 import { deleteSentLanding } from "./sent-landing-cleanup";
@@ -1796,6 +1797,8 @@ function applyWasAbandoned(
   stillCurrent: () => boolean,
   document: DraftDocument,
 ): boolean {
+  if (document.target.epicId && taskBlocked(document.target.epicId))
+    return true;
   if (stillCurrent()) return false;
   appLogger.warn("[draft-mirror] dropped an apply after its lifetime ended", {
     draft: document.draftId,
@@ -1952,6 +1955,10 @@ async function applyHostDocument(
     currentDraftBlobOwnerId() !== context.sessionOwner
   )
     return false;
+  const taskId = document.target.epicId;
+  if (taskId && taskBlocked(taskId)) return false;
+  const fence = taskId ? taskFence(taskId) : null;
+  const unchanged = () => !taskId || taskFence(taskId) === fence;
   const holderId = holdDocumentBlobs(document);
   const trackApplying = document.kind !== "stash-entry";
   if (trackApplying) {
@@ -1961,7 +1968,18 @@ async function applyHostDocument(
     );
   }
   try {
-    return await applyHeldHostDocument(document, context);
+    return await applyHeldHostDocument(document, {
+      ...context,
+      stillCurrent: () => unchanged() && stillCurrent(),
+      queue:
+        queue === null
+          ? null
+          : {
+              ...queue,
+              stillHeld: () => unchanged() && queue.stillHeld(),
+              stillCurrent: () => unchanged() && queue.stillCurrent(),
+            },
+    });
   } finally {
     if (trackApplying) {
       const remaining = (applyingDraftIds.get(document.draftId) ?? 0) - 1;
@@ -2605,6 +2623,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {
+    if (taskBlocked(address.epicId)) continue;
     const boundTo = composerHostByDraftKey.get(chatDraftKey(address));
     if ((boundTo ?? draft.ownerHostId) !== hostId) continue;
     if (draft.draftId === null) continue;
@@ -2656,7 +2675,13 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       }),
     });
   }
-  for (const { address, blockId, draft } of collectInterviewDirtyWrites()) {
+  for (const {
+    address,
+    blockId,
+    draft,
+  } of collectInterviewDirtyWrites().filter(
+    (row) => !taskBlocked(row.address.epicId),
+  )) {
     if (
       interviewHostByKey.get(interviewDraftBindingKey(address, blockId)) !==
       hostId
@@ -2680,6 +2705,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     });
   }
   for (const { epicId, patch } of collectNewChatDirtyWrites()) {
+    if (taskBlocked(epicId)) continue;
     const boundTo = newChatHostByEpicId.get(epicId);
     if ((boundTo ?? patch.ownerHostId) !== hostId) continue;
     if (patch.draftId === null) continue;
@@ -3135,6 +3161,10 @@ export function upsertMirroredDraft(
   supersedesRevision: number | null,
 ) {
   const accountId = currentDraftBlobOwnerId();
+  if (draft.target.epicId && taskBlocked(draft.target.epicId))
+    return Promise.reject(
+      new DOMException("Draft publication cancelled", "AbortError"),
+    );
   let dispatchSignal = signal;
   if (
     desktopLandingSends() &&
@@ -3161,6 +3191,15 @@ export function upsertMirroredDraft(
         desktopLandingDraftAdmission(draft.draftId) === "allowed",
     );
   }
+  const taskId = draft.target.epicId;
+  const fence = taskId ? taskFence(taskId) : null;
+  const current = () => !taskId || taskFence(taskId) === fence;
+  const admission = dispatchSignal;
+  if (taskId)
+    dispatchSignal = guardHostDispatch(
+      AbortSignal.any([signal]),
+      () => current() && hostDispatchIsCurrent(admission),
+    );
   const sent = owner.place.save(
     draft,
     {
@@ -3170,7 +3209,7 @@ export function upsertMirroredDraft(
     },
     supersedesRevision,
   );
-  if (dispatchSignal !== signal)
+  if (admission !== signal)
     drainWhenDelivered(
       draft.draftId,
       sent.then(
@@ -3179,7 +3218,7 @@ export function upsertMirroredDraft(
       ),
     );
   void sent.then(
-    () => supplySavedDraftFiles(draft, owner.place),
+    () => (current() ? supplySavedDraftFiles(draft, owner.place) : undefined),
     () => undefined,
   );
   return sent;

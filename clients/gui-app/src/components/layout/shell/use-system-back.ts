@@ -1,4 +1,8 @@
 import { useEffect } from "react";
+import {
+  returnToNotificationDraft,
+  usePhoneEnvironmentReturn,
+} from "./use-phone-environment-return";
 import { useRouter } from "@tanstack/react-router";
 import { blockingLayerClaimed } from "@/components/layout/shell/blocking-layer-claim";
 import {
@@ -25,8 +29,8 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  *    browser tile's text selection is dismissed, on the page too, as the
  *    phone's own browser does, or an unsent comment asks before it goes.
  * 4. A composer pulled open collapses.
- * 5. Otherwise the app's history steps back through the SAME `goBack` the
- *    desktop arrows call. One implementation of "go back".
+ * 5. A notification opened from a draft returns there. Otherwise use
+ *    the same history step as the desktop arrows.
  * 6. With nothing behind, the shell is asked to step out of the way.
  *
  * Gated on the capability alone: shells with no OS back request pass `null`
@@ -35,6 +39,7 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  * no request to answer - rather than as an error.
  */
 export function useSystemBack(): void {
+  usePhoneEnvironmentReturn();
   const router = useRouter();
   const runnerHost = useRunnerHostOrNull();
   useEffect(() => {
@@ -65,6 +70,7 @@ export function useSystemBack(): void {
         composerSheetToggle.click();
         return;
       }
+      if (returnToNotificationDraft(router)) return;
       if (canStepBack(router)) {
         goBack(router);
         return;

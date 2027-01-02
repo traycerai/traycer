@@ -1,3 +1,4 @@
+import { useScopedTaskLoss } from "@/stores/epics/scoped-task-loss";
 import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { useMemo, useSyncExternalStore } from "react";
 import { usePoolDrafts } from "./use-pool-drafts";
@@ -47,6 +48,7 @@ export function useDraftInventory(
   scope: DraftInventoryScope,
   filter: DraftInventoryFilter,
 ): ReadonlyArray<DraftInventoryRow> {
+  const blocked = useScopedTaskLoss((state) => state.entries);
   const landing = useLandingDraftStore((state) => state.drafts);
   const retirementView = useLandingDraftRetirements();
   // A `current` list is the start page's own drafts and reads neither of these
@@ -91,8 +93,9 @@ export function useDraftInventory(
         poolScopeId,
         openChatDraftKeys,
         liveSessionHostIds,
-      }),
+      }).filter((row) => row.kind === "landing" || !blocked.has(row.epicId)),
     [
+      blocked,
       activeDraftId,
       filter,
       landing,

@@ -2546,6 +2546,16 @@ describe("pushRegistrationTarget", () => {
 });
 
 describe("activationPayloadFromPushData", () => {
+  it("does not downgrade a malformed recipient to a legacy account-free tap", () => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        recipient: "",
+      }),
+    ).toEqual({});
+  });
+
   it.each([
     {
       target: "browser session",
