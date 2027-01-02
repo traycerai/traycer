@@ -3542,14 +3542,16 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
     );
   const quiet = () => act(() => locks.idle());
 
-  function refuseUnsentWrites() {
+  const refuseUnsentWrites = () => refuseWrites([STORE_KEYS.unsentMessages]);
+
+  function refuseWrites(stores: readonly string[]) {
     const local = localStorage.setItem.bind(localStorage);
     const session = sessionStorage.setItem.bind(sessionStorage);
     const refused: string[] = [];
     const save = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation(function (this: Storage, key, value) {
-        if (key.startsWith(persistKey(STORE_KEYS.unsentMessages))) {
+        if (stores.some((store) => key.startsWith(persistKey(store)))) {
           refused.push(key);
           throw new DOMException("full", "QuotaExceededError");
         }
@@ -3730,18 +3732,23 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
     }
 
     it.each([
-      { owner: "the new one", row: TEAM },
-      { owner: "the first one", row: PERSONAL },
+      { owner: "the new one", row: TEAM, refused: false },
+      { owner: "the first one", row: PERSONAL, refused: false },
+      { owner: "the first one", row: PERSONAL, refused: true },
     ])(
-      "stays removed after a restart while a message behind it waits, with $owner as owner",
-      async ({ row }) => {
+      "stays removed after a restart while a message behind it waits, with $owner as owner (storage was full: $refused)",
+      async ({ row, refused }) => {
         takenForSend([followUp("two", TYPED_AFTER, SETTINGS)]);
         installHostDirectoryRows([TEAM]);
         const before = actable();
         before.store.setState({ sendSeededUserMessage: () => null });
+        const full = refused
+          ? refuseWrites([STORE_KEYS.initialChatHandoff])
+          : null;
         mountDriver(before, () => true);
         await waitFor(() => expect(notSent()).toEqual([OPENING]));
         await quiet();
+        full?.restore();
         act(() => dropUnsentMessages(["msg-1"]));
         await startsAgain();
         expect(handoff()?.followUps).toMatchObject([{ messageId: "two" }]);
@@ -3757,25 +3764,64 @@ describe("initial-chat-handoff driver: its computer changes owner while a messag
       },
     );
 
-    it("waits again when the connection gave it back and the chat cannot save it", async () => {
+    it.each([
+      { owner: "the new one", row: TEAM },
+      { owner: "the first one", row: PERSONAL },
+      { owner: "not readable", row: UNREADABLE },
+    ])(
+      "is saved later, never sent, when the connection gave it back and the chat could not save it, with $owner as owner",
+      async ({ row }) => {
+        takenForSend([]);
+        const handle = actable();
+        mountDriver(handle, () => false);
+        await dispatchedResendContent(handle);
+        const full = refuseUnsentWrites();
+        act(() => {
+          installHostDirectoryRows([TEAM]);
+          handle.store.setState({
+            pendingActions: {},
+            pendingUserMessages: [],
+          });
+          keepUnsentMessage(OPENING_ROW);
+        });
+
+        await waitFor(() => expect(handoff()?.status).toBe("waitingChat"));
+        expect(notSent()).toEqual([]);
+        full.restore();
+        await startsAgain();
+        installHostDirectoryRows([row]);
+        const again = actable();
+        mountDriver(again, () => false);
+        await waitFor(() => expect(notSent()).toEqual([OPENING]));
+        await waitFor(() => expect(handoff()).toBeNull());
+        expect(sentIds(again)).toEqual([]);
+      },
+    );
+
+    it("stays in this window as not sent while neither copy can be saved", async () => {
       takenForSend([]);
       const handle = actable();
       mountDriver(handle, () => false);
       await dispatchedResendContent(handle);
-      const full = refuseUnsentWrites();
+      const full = refuseWrites([
+        STORE_KEYS.unsentMessages,
+        STORE_KEYS.initialChatHandoff,
+      ]);
       act(() => {
         installHostDirectoryRows([TEAM]);
         handle.store.setState({ pendingActions: {}, pendingUserMessages: [] });
         keepUnsentMessage(OPENING_ROW);
       });
+      await quiet();
+      expect(notSent()).toEqual([OPENING]);
 
-      await waitFor(() => expect(handoff()?.status).toBe("waitingChat"));
-      expect(notSent()).toEqual([]);
       full.restore();
-      await startsAgain();
-      mountDriver(actable(), () => false);
-      await waitFor(() => expect(notSent()).toEqual([OPENING]));
-      expect(handoff()).toBeNull();
+      act(() => installHostDirectoryRows([UNREADABLE]));
+      act(() => handle.store.setState({ messages: [] }));
+      await waitFor(() => expect(handoff()).toBeNull());
+      expect(useUnsentMessageStore.getState().unsavedIds.size).toBe(0);
+      expect(notSent()).toEqual([OPENING]);
+      expect(sentIds(handle)).toEqual([]);
     });
 
     it("keeps waiting, unsent, while the chat cannot save it", async () => {

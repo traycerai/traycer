@@ -90,6 +90,7 @@ import { NO_FILES } from "@/lib/composer/message-files";
 import {
   installHostDirectoryRows,
   sandboxHostEntry,
+  sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const CHAT = {
@@ -977,6 +978,27 @@ describe("useEvictedChatSend", () => {
           full.mockRestore();
         },
       );
+
+      it("shows here as not sent when one ahead of it goes back for its files and it can't be saved", async () => {
+        const full = refuseUnsentWrites();
+        const { send } = mount({ served: true, held: true });
+        installHostDirectoryRows([sandboxHostEntryWithoutOwner(CHAT.hostId)]);
+        await parkAndHydrate(send, INPUT);
+        const [ahead] = take(send);
+        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+        park(send, SECOND_INPUT);
+        moves();
+        act(() =>
+          send.result.current.returnForFiles(ahead, { kind: "failed" }),
+        );
+
+        expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
+        expect(send.result.current.parked).toEqual([]);
+        expect(notSent()).toMatchObject([
+          { restoreContent: SECOND_INPUT.content, reason: LINE },
+        ]);
+        full.mockRestore();
+      });
 
       it("keeps waiting, unsent, while that cannot be saved", async () => {
         const full = refuseUnsentWrites();

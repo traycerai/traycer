@@ -979,7 +979,7 @@ describe("waitsForOpeningSend", () => {
     if (handoff === null) throw new Error("expected the opening");
     const before = renderHook(() => useChatTileOpening(CHAT, true));
     const queued = before.result.current?.rows.followUps;
-    act(() => store.markKeptNotSent(handoff));
+    act(() => void store.markNotSent(handoff, "kept"));
 
     const opening = before.result.current;
     expect([opening?.rows.message, ...(opening?.rows.followUps ?? [])]).toEqual(

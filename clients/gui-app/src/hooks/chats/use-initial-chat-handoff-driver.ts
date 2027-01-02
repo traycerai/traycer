@@ -295,6 +295,9 @@ export function useInitialChatHandoffDriver(
     )
       return;
     // Its row can be edited away before the follow-ups have gone.
+    // Written again while storage refuses it: its row can go before then.
+    if (handoff?.notSent === "kept" && handoff.chatId === nodeId)
+      useInitialChatHandoffStore.getState().markNotSent(handoff, "kept");
     if (notSentRow !== null && !openingSettled && handoff !== null) {
       settleNotSentOpening(handoff, notSentRow);
       return;
@@ -421,7 +424,8 @@ function seededMessage(
   },
 ) {
   if (handoff === null || stopping || interrupted) return null;
-  if (handoff.opening === undefined && !messageOut) return handoff;
+  if (handoff.opening === undefined && !messageOut)
+    return handoff.notSent === undefined ? handoff : null;
   if (first?.content === undefined) return null;
   return {
     key: handoff.key,
@@ -1120,7 +1124,10 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
   // settles.
   const { seededSend } = input;
   if (!maySendSeed(input, input.handoff)) return;
-  if (ownerChangedSince(input.handoff.hostOwner, input.handoff)) {
+  if (
+    input.handoff.notSent !== undefined ||
+    ownerChangedSince(input.handoff.hostOwner, input.handoff)
+  ) {
     keepOpeningNotSent(input.handoff, input.handoff.messageId);
     return;
   }
@@ -1167,24 +1174,24 @@ function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
 
 /**
  * Keeps the opening in the chat as "Not sent"; its follow-ups then settle
- * under their own choices. Left on the handoff while it could not be saved.
+ * under their own choices. Left on the handoff while it could not be saved,
+ * to be tried again and never sent.
  */
 function keepOpeningNotSent(
   handoff: InitialChatHandoff,
   messageId: string,
 ): void {
   const { userId: accountId, hostId, epicId, chatId } = handoff;
-  if (
-    accountId === null ||
-    hostId === null ||
-    chatId === null ||
-    !keepHandoffMessage(handoff, {
-      ...handoff,
-      messageId,
-      deliveryPolicy: "auto",
-    })
-  )
+  if (accountId === null || hostId === null || chatId === null) return;
+  const kept = keepHandoffMessage(handoff, {
+    ...handoff,
+    messageId,
+    deliveryPolicy: "auto",
+  });
+  if (!kept) {
+    useInitialChatHandoffStore.getState().markNotSent(handoff, "saving");
     return;
+  }
   // Main lets go of the draft it holds for the send.
   observeDesktopChatDraftSends({ accountId, hostId, epicId, chatId }, [
     messageId,
@@ -1193,15 +1200,15 @@ function keepOpeningNotSent(
 
 /**
  * An opening with a "Not sent" row is done with. A row that could not be saved
- * gives way to the handoff, which is saved and tries again.
+ * gives way to the handoff once that is, which then tries again.
  */
 function settleNotSentOpening(
   handoff: InitialChatHandoff,
   row: "saved" | "unsaved",
 ): void {
-  const store = useInitialChatHandoffStore.getState();
-  if (row === "saved") store.markKeptNotSent(handoff);
-  else if (handoff.messageId !== null && store.markUnsent(handoff))
+  const { markNotSent } = useInitialChatHandoffStore.getState();
+  if (row === "saved") markNotSent(handoff, "kept");
+  else if (handoff.messageId !== null && markNotSent(handoff, "saving"))
     dropUnsentMessages([handoff.messageId]);
 }
 

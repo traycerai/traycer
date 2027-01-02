@@ -148,8 +148,12 @@ export interface InitialChatHandoff extends InitialChatHandoffScope {
   /** Who owned `hostId` at the press. Absent on older records. */
   readonly hostOwner?: HostOwnerRead | null;
   readonly followUps?: readonly TaskFollowUp[];
-  /** The opening is in the chat as "Not sent"; only its follow-ups are left. */
-  readonly keptNotSent?: true;
+  /**
+   * The opening was held back for its computer's new owner and never goes out.
+   * `"kept"`: it is in the chat as "Not sent", and only its follow-ups are
+   * left. `"saving"`: that could not be saved yet.
+   */
+  readonly notSent?: "saving" | "kept";
   readonly key: string;
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
@@ -277,9 +281,11 @@ interface InitialChatHandoffStore {
     handoff: InitialChatHandoff,
     clientActionIds: readonly string[],
   ) => void;
-  markKeptNotSent: (handoff: InitialChatHandoff) => void;
-  /** An opening that was given back unsent and could not be saved waits again. */
-  markUnsent: (handoff: InitialChatHandoff) => boolean;
+  /** Answers whether that is saved; while it isn't, asking again retries. */
+  markNotSent: (
+    handoff: InitialChatHandoff,
+    notSent: "saving" | "kept",
+  ) => boolean;
   markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
   markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
   markSending: (
@@ -816,16 +822,31 @@ const handoffState: StateCreator<
           return { settledFollowUpIds: next };
         });
       },
-      markKeptNotSent: (handoff) =>
-        void updateHandoff(set, handoff, (current) =>
-          current === handoff ? { ...current, keptNotSent: true } : null,
-        ),
-      markUnsent: (handoff) =>
-        updateHandoff(set, handoff, (current) =>
-          current === handoff && current.status === "sending"
-            ? { ...current, status: "waitingChat", updatedAt: Date.now() }
-            : null,
-        ),
+      markNotSent: (handoff, notSent) => {
+        const marked = () => {
+          const stored = readStoredHandoff(handoff);
+          return (
+            stored?.messageId === handoff.messageId &&
+            stored.notSent === notSent
+          );
+        };
+        if (handoff.notSent === notSent && marked()) return true;
+        try {
+          updateHandoff(set, handoff, (current) => {
+            if (current !== handoff) return null;
+            if (current.notSent === notSent) return current;
+            // It is back unsent, so no answer is coming for it.
+            const status =
+              notSent === "saving" && current.status === "sending"
+                ? "waitingChat"
+                : current.status;
+            return { ...current, notSent, status };
+          });
+        } catch {
+          // This window goes by its memory, and storage is read back below.
+        }
+        return marked();
+      },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
           if (
@@ -1168,9 +1189,7 @@ export function isOpeningSettled(
   state: Pick<InitialChatHandoffStore, "pendingConsumeKeys">,
   handoff: InitialChatHandoff | null,
 ): boolean {
-  return (
-    handoff?.keptNotSent === true || isOpeningPendingConsume(state, handoff)
-  );
+  return handoff?.notSent === "kept" || isOpeningPendingConsume(state, handoff);
 }
 
 /**

@@ -1012,8 +1012,10 @@ export function useEvictedChatSend(input: {
     (send: ParkedEvictedSend, refusal: MessageFilesRefusal): void => {
       retireEndedOrigins();
       if (!takenRef.current.delete(send)) return;
-      returnForNewOwner(false);
-      if (hostOwnerChanged(send.hostOwner, hostId)) return;
+      const changed = hostOwnerChanged(send.hostOwner, hostId);
+      // An unchanged one takes the ones behind it along.
+      returnForNewOwner(!changed);
+      if (changed) return;
       if (send.session !== undefined) {
         returnWaiting(messageFilesReturnReason(refusal));
         return;

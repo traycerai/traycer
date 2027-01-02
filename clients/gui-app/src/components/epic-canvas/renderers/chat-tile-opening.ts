@@ -220,7 +220,7 @@ type OpeningFields = Pick<
   | "settings"
   | "createdAt"
   | "followUps"
-  | "keptNotSent"
+  | "notSent"
 > & {
   readonly messageId: string;
   readonly userId: string;
@@ -237,9 +237,9 @@ function openingFieldsOf(
   return {
     awaitingDispatch:
       handoff.opening === undefined
-        ? handoff.keptNotSent === true || handoff.status !== "sending"
+        ? handoff.notSent === "kept" || handoff.status !== "sending"
         : handoff.opening.intent?.kind !== "delivered",
-    keptNotSent: handoff.keptNotSent,
+    notSent: handoff.notSent,
     messageId: handoff.messageId,
     userId: handoff.userId,
     content: handoff.content,
@@ -304,7 +304,8 @@ export function useChatTileOpening(
       sender,
     }));
     // One kept as "Not sent" has its own row; the next one is then the first.
-    const waiting = fields.keptNotSent ? followUps : [message, ...followUps];
+    const waiting =
+      fields.notSent === "kept" ? followUps : [message, ...followUps];
     if (waiting.length === 0) return null;
     return {
       awaitingDispatch: fields.awaitingDispatch,
