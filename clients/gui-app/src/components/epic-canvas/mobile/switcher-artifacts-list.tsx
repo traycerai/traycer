@@ -496,7 +496,6 @@ function useSwitcherIndexWindow(
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element === null) return;
-    const errorRow = element.firstElementChild;
     const update = (): void => {
       const rootFontSize = readRootFontSizePx();
       const rowHeight = Math.max(
@@ -504,10 +503,7 @@ function useSwitcherIndexWindow(
         ARTIFACT_ROW_HEIGHT_REM * rootFontSize,
       );
       const stride = rowHeight + ARTIFACT_ROW_GAP_REM * rootFontSize;
-      const top = Math.max(
-        0,
-        element.scrollTop - (errorRow?.clientHeight ?? 0),
-      );
+      const top = Math.max(0, element.scrollTop);
       const start = Math.max(
         0,
         Math.floor(top / stride) - ARTIFACT_ROW_OVERSCAN,
@@ -526,7 +522,6 @@ function useSwitcherIndexWindow(
     update();
     const resize = new ResizeObserver(update);
     resize.observe(element);
-    if (errorRow !== null) resize.observe(errorRow);
     // Changing the UI font size can change the stride without resizing the
     // scrollport. This rem-sized element wakes the observer in that case.
     const probe = fontProbe.current;
@@ -550,7 +545,10 @@ function IndexedSwitcherWindow(
   const { rowHeight, stride } = window;
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   return (
-    <SwitcherTreeScroller ref={scroller}>
+    <SwitcherTreeScroller
+      ref={scroller}
+      disableScrollAnchoring={props.session.pages !== undefined}
+    >
       <PagedArtifactReadError session={props.session} fallback={null} />
       <div
         className="relative w-full"
@@ -879,16 +877,21 @@ function SwitcherArtifactWindow({
 function SwitcherTreeScroller({
   ref,
   children,
+  disableScrollAnchoring,
 }: {
   readonly ref: Ref<HTMLDivElement>;
   readonly children: ReactNode;
+  readonly disableScrollAnchoring?: boolean;
 }) {
   return (
     <div
       ref={ref}
       role="tree"
       aria-label="Task artifacts tree"
-      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom"
+      className={cn(
+        "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom",
+        disableScrollAnchoring && "[overflow-anchor:none]",
+      )}
     >
       {children}
     </div>

@@ -28,13 +28,21 @@ import "@/index.css";
 
 declare global {
   interface Window {
-    artifactPageRetry?: { refuse: () => void; allow: () => void };
+    artifactPageRetry?: {
+      refuse: () => void;
+      allow: () => void;
+      boundaryReads: () => number;
+      refresh: () => void;
+    };
   }
 }
 
 const EPIC_ID = "artifact-page-retry";
 const EPOCH = "artifact-page-retry-epoch";
-const phone = new URLSearchParams(location.search).has("phone");
+const params = new URLSearchParams(location.search);
+const phone = params.has("phone");
+let refuseBoundary = params.has("boundary");
+let boundaryReads = 0;
 useSettingsStore.getState().setTheme("light");
 
 function artifactRow(id: string, title: string): EpicIndexLevelRow {
@@ -47,7 +55,7 @@ function artifactRow(id: string, title: string): EpicIndexLevelRow {
 
 const rootRows: readonly EpicIndexLevelRow[] = [
   { row: "folder", path: "notes", name: "Project notes", childCount: 1 },
-  ...Array.from({ length: 28 }, (_, i) =>
+  ...Array.from({ length: refuseBoundary ? 199 : 28 }, (_, i) =>
     artifactRow(`note-${i}`, `Note ${i + 1}`),
   ),
 ];
@@ -60,7 +68,11 @@ const binding = pages.attach({
   authorityEpoch: EPOCH,
   current: () => true,
   read: (request) => {
-    if (refusing)
+    const readsBoundary = request.windows.some(
+      (window) => window.position.kind === "root" && window.offset === 100,
+    );
+    if (readsBoundary) boundaryReads += 1;
+    if (refusing || (refuseBoundary && readsBoundary))
       return Promise.reject(
         new HostRpcError({
           code: "MESSAGE_TOO_LARGE",
@@ -105,7 +117,10 @@ window.artifactPageRetry = {
   },
   allow: () => {
     refusing = false;
+    refuseBoundary = false;
   },
+  boundaryReads: () => boundaryReads,
+  refresh: () => pages.refresh(),
 };
 
 const epic = openFixtureSessionAtHost(

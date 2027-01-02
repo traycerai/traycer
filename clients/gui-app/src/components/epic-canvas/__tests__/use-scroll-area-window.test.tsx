@@ -54,7 +54,12 @@ function sceneOf(layout: Layout): Scene {
 function windowOf(scene: Scene, count: number) {
   return renderHook(
     ({ rows }: { readonly rows: number }) =>
-      useScrollAreaWindow({ current: scene.list }, rows, SELECTOR, null),
+      useScrollAreaWindow(
+        { current: scene.list },
+        rows,
+        { selector: SELECTOR },
+        null,
+      ),
     { initialProps: { rows: count } },
   );
 }
@@ -158,7 +163,7 @@ describe("useScrollAreaWindow", () => {
     const seen: { start: number; end: number }[] = [];
     const list = { current: scene.list };
     const view = renderHook(() =>
-      useScrollAreaWindow(list, 40, SELECTOR, (window) => {
+      useScrollAreaWindow(list, 40, { selector: SELECTOR }, (window) => {
         if (window !== null) seen.push(window);
       }),
     );

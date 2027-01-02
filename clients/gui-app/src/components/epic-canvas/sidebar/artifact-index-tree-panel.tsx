@@ -100,7 +100,11 @@ export function ArtifactIndexTreePanelBody(props: {
             : "Creating artifacts…"}
         </div>
       ) : null}
-      <ArtifactPanelSearchShell epicId={props.epicId} tabId={props.tabId}>
+      <ArtifactPanelSearchShell
+        epicId={props.epicId}
+        tabId={props.tabId}
+        disableScrollAnchoring={index.paged !== null}
+      >
         <IndexTreeViewport index={index} tabId={props.tabId} />
       </ArtifactPanelSearchShell>
     </div>
@@ -146,11 +150,12 @@ function IndexTreeViewport(props: {
   const { session, sort, tree, expand } = index;
   const rowHeight = useArtifactRowHeight();
   const list = useRef<HTMLDivElement>(null);
+  const readErrorRow = useRef<HTMLDivElement>(null);
   const usesPages = index.paged !== null;
   const window = useScrollAreaWindow(
     list,
     tree.count,
-    AREA_SELECTOR,
+    { selector: AREA_SELECTOR, readErrorRow },
     usesPages ? tree.setWindow : null,
   );
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
@@ -313,7 +318,11 @@ function IndexTreeViewport(props: {
   });
   return (
     <>
-      <PagedArtifactReadError session={session} fallback={null} />
+      <PagedArtifactReadError
+        session={session}
+        fallback={null}
+        ref={readErrorRow}
+      />
       <div role="tree" aria-label="Task artifacts tree">
         <div
           ref={list}

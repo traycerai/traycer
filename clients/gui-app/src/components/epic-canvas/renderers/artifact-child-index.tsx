@@ -209,7 +209,7 @@ function IndexedChildIndex(
   const window = useScrollAreaWindow(
     list,
     tree.count,
-    BODY_SCROLL_SELECTOR,
+    { selector: BODY_SCROLL_SELECTOR },
     null,
   );
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);

@@ -1,5 +1,5 @@
 import { FileText, LocateFixed, SearchX } from "lucide-react";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode, type Ref } from "react";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { EpicArtifactIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
@@ -160,17 +160,22 @@ function ArtifactReadError(props: {
 
 const noPageSubscription = () => () => undefined;
 
-export function PagedArtifactReadError(props: {
+export function PagedArtifactReadError({
+  session,
+  fallback,
+  ref,
+}: {
   readonly session: ArtifactIndexSession;
   readonly fallback: ReactNode;
+  readonly ref?: Ref<HTMLDivElement>;
 }) {
-  const { pages } = props.session;
+  const { pages } = session;
   const failed = useSyncExternalStore(
     pages?.store.subscribe ?? noPageSubscription,
     () => pages?.store.getState().status === "unavailable",
   );
   return (
-    <div className="shrink-0 [overflow-anchor:none]">
+    <div ref={ref} className="shrink-0 [overflow-anchor:none]">
       {pages !== undefined && failed ? (
         <div
           role="status"
@@ -188,7 +193,7 @@ export function PagedArtifactReadError(props: {
           </Button>
         </div>
       ) : (
-        props.fallback
+        fallback
       )}
     </div>
   );
