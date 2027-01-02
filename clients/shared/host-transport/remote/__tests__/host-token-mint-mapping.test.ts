@@ -115,6 +115,9 @@ describe("host-only token mint response mapping", () => {
       "application/json",
     );
     expect(calls[0].init?.body).toBe("{}");
+    expect(
+      new Headers(calls[0].init?.headers).get("x-traycer-environment-standing"),
+    ).toBe("1");
   });
 
   it("does not follow a session-grant redirect with the sign-in token", async () => {
@@ -178,6 +181,9 @@ describe("host-only token mint response mapping", () => {
     });
     expect(calls).toHaveLength(1);
     expect(requestUrl(calls[0])).toContain("/attach-grant");
+    expect(
+      new Headers(calls[0].init?.headers).get("x-traycer-environment-standing"),
+    ).toBe("1");
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({
       role: "client",
       session_grant_version: 2,
