@@ -174,7 +174,10 @@ import {
   settingPreviewRequestSchema,
   settingCommitRequestSchema,
 } from "@traycer/protocol/environment/settings-codecs";
-import type { SettingCommitRequest } from "@traycer/protocol/environment/environment-settings";
+import type {
+  SettingCommitRequest,
+  ShareScope,
+} from "@traycer/protocol/environment/environment-settings";
 import { useConfigurationSource } from "../../environment/configuration-source";
 import { SecretsSettingsPanel } from "../../panels/secrets-settings-panel";
 import type {
@@ -484,11 +487,13 @@ function mountSection(options: {
       ...fakeAuthn.cloud,
       transport: (request) => {
         const url = new URL(request.url);
-        if (options.answer && url.pathname.includes("/settings"))
+        if (options.answer && url.pathname.includes("/settings")) {
+          const response = options.answer(request);
           return Promise.resolve({
-            status: 200,
-            text: JSON.stringify(options.answer(request)),
+            status: response instanceof Response ? response.status : 200,
+            text: JSON.stringify(response),
           });
+        }
         const route = /\/environments\/([^/]+)\/hosts$/u.exec(url.pathname);
         if (route === null || !url.searchParams.has("include")) {
           return fakeAuthn.cloud.transport(request);
@@ -746,9 +751,18 @@ it.each([1, 2])(
   },
 );
 
-function sharedSecret() {
+const sharedScope = {
+  kind: "fixed",
+  environmentIds: [defaultId, studioId],
+} as const;
+const localScope = { kind: "here", environmentId: defaultId } as const;
+function mountSecret(options: {
+  scope: ShareScope | null;
+  retirement?: "conflict" | "refused" | "extra" | "fixed";
+}) {
   const commits: SettingCommitRequest[] = [];
-  const scope = { kind: "fixed", environmentIds: [defaultId, studioId] };
+  const previews: string[] = [];
+  const scope = options.scope ?? localScope;
   const item = {
     key: "STUDIO_DEMO",
     kind: "secret",
@@ -766,7 +780,10 @@ function sharedSecret() {
   function answer(request: EnvironmentTransportRequest) {
     const path = new URL(request.url).pathname;
     const root = "/api/v3/environments/" + defaultId + "/settings";
-    if (path === root) return { items: [item] };
+    if (path === root) {
+      if (commits.at(-1)?.action === "retire") return { items: [] };
+      return { items: [options.scope ? item : { ...item, source: null }] };
+    }
     if (path === root + "/commit") {
       const commit = settingCommitRequestSchema.parse(request.body);
       commits.push(commit);
@@ -784,9 +801,15 @@ function sharedSecret() {
     const { operation, action } = settingPreviewRequestSchema.parse(
       request.body,
     );
-    const before = (
-      action === "replace" ? scope.environmentIds : [defaultId]
-    ).map((environmentId) => ({
+    previews.push(action);
+    const fault = action === "retire" ? options.retirement : undefined;
+    if (fault === "refused") return new Response(null, { status: 403 });
+    const targets =
+      action === "replace" && scope.kind === "fixed"
+        ? scope.environmentIds
+        : [defaultId];
+    const ids = fault === "extra" ? [defaultId, studioId] : targets;
+    const before = ids.map((environmentId) => ({
       target: { ...operation.target, environmentId },
       capabilities: personalCapabilities,
       key: item.key,
@@ -806,18 +829,28 @@ function sharedSecret() {
     }));
     const after = before.map((row) => ({
       ...row,
-      state: action === "remove" ? "absent" : "following",
+      state:
+        action === "remove" || action === "retire" ? "absent" : "following",
     }));
     return {
       previewRef: "bound",
       preview: {
         operation,
-        source: item.source,
-        previousScope: scope,
+        source:
+          fault === "fixed"
+            ? {
+                ...item.source,
+                scope: { kind: "fixed", environmentIds: [defaultId] },
+              }
+            : item.source,
+        previousScope: options.scope,
         capabilities: personalCapabilities,
         before,
         after,
-        conflicts: [],
+        conflicts:
+          fault === "conflict"
+            ? [{ environmentId: defaultId, kind: "name" }]
+            : [],
         inverseOf: null,
       },
     };
@@ -833,11 +866,70 @@ function sharedSecret() {
     personalCount: 2,
     answer,
   });
-  return commits;
+  return { commits, previews };
 }
 
+it.each([null, localScope])(
+  "deletes a lone secret after confirmation for source %j",
+  async (scope) => {
+    const { commits } = mountSecret({ scope });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Details for STUDIO_DEMO" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await screen.findByText("Remove STUDIO_DEMO?");
+    expect(screen.queryByText(/Remove here/)).toBeNull();
+    expect(commits).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await screen.findByText("No secrets.");
+    expect(commits).toMatchObject([
+      { action: "retire", scope: localScope, key: "STUDIO_DEMO" },
+    ]);
+    expect(screen.queryByText("Use shared value")).toBeNull();
+  },
+);
+
+it.each(["conflict", "refused", "extra", "fixed"] as const)(
+  "gets a fresh remove-here review when retirement returns %s",
+  async (retirement) => {
+    const { commits, previews } = mountSecret({
+      scope: localScope,
+      retirement,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Details for STUDIO_DEMO" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await screen.findByText("Default · Remove here");
+    expect(previews.slice(-2)).toEqual(["retire", "remove"]);
+    expect(commits).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await screen.findByText("Unset");
+    expect(commits).toMatchObject([{ action: "remove", scope: localScope }]);
+  },
+);
+
+it.each([
+  { kind: "fixed", environmentIds: [defaultId] },
+  { kind: "includingFuture" },
+] as const)(
+  "never tries to retire a %j secret with only one visible follower",
+  async (scope) => {
+    const { commits, previews } = mountSecret({ scope });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Details for STUDIO_DEMO" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await screen.findByText("Default · Remove here");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await screen.findByText("Unset");
+    expect(previews).not.toContain("retire");
+    expect(commits).toMatchObject([{ action: "remove", scope: localScope }]);
+  },
+);
+
 it("inspects and replaces a Studio secret from Personal Default through scoped settings", async () => {
-  const commits = sharedSecret();
+  const { commits } = mountSecret({ scope: sharedScope });
   const name = "Details for STUDIO_DEMO";
   fireEvent.click(await screen.findByRole("button", { name }));
   await screen.findByRole("button", { name: "Who gets it" });
@@ -861,7 +953,7 @@ it("inspects and replaces a Studio secret from Personal Default through scoped s
 });
 
 it("reviews removal only in Default, then rejoins Studio's shared secret", async () => {
-  const commits = sharedSecret();
+  const { commits } = mountSecret({ scope: sharedScope });
   const name = "Details for STUDIO_DEMO";
   fireEvent.click(await screen.findByRole("button", { name }));
   await screen.findByText("Studio");

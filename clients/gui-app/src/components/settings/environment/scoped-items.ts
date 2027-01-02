@@ -205,6 +205,21 @@ export interface Reviewed {
 function onlyHere(ctx: ItemContext, scope: ShareScope) {
   return scope.kind === "here" && scope.environmentId === ctx.home.id;
 }
+function canRetire(ctx: ItemContext, item: Item, scope: ShareScope) {
+  if (item.kind === "managed_profile")
+    return ctx.owner.capabilities.includes("retireEverywhere");
+  // A fixed scope may hide other recipients, even when only this home is listed.
+  return (
+    item.kind === "secret" &&
+    item.state === "following" &&
+    onlyHere(ctx, scope) &&
+    ctx.home.capabilities.includes("changeSettings") &&
+    ctx.home.capabilities.includes("disconnectHere") &&
+    (!item.source ||
+      (item.source.scope.kind === "here" &&
+        item.source.scope.environmentId === ctx.home.id))
+  );
+}
 function permitted(
   ctx: ItemContext,
   item: Item,
@@ -218,10 +233,7 @@ function permitted(
         canShare(ctx, scope) && canShare(ctx, itemScope(item, ctx.home.id))
       );
     case "retire":
-      return (
-        item.kind === "managed_profile" &&
-        ctx.owner.capabilities.includes("retireEverywhere")
-      );
+      return canRetire(ctx, item, scope);
     case "replace":
       return change && canShare(ctx, scope);
     case "remove":
@@ -416,8 +428,30 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
     const release = slot.take("review");
     if (!release) return;
     setError(false);
-    const loadReview = async () =>
-      prepareItem(openCloud(source), ctx, item, intent);
+    const loadReview = async () => {
+      const cloud = openCloud(source);
+      if (
+        item.kind === "secret" &&
+        intent.action === "remove" &&
+        canRetire(ctx, item, intent.scope)
+      ) {
+        const retire: Intent = { action: "retire", scope: intent.scope };
+        try {
+          return await prepareItem(cloud, ctx, item, retire);
+        } catch (error) {
+          // Older services require owner-wide authority even for a local
+          // secret. A refusal needs its own remove-here review and receipt.
+          if (
+            !(error instanceof EnvironmentCloudError) ||
+            (error.kind !== "forbidden" &&
+              error.kind !== "refused" &&
+              error.kind !== "invalid")
+          )
+            throw error;
+        }
+      }
+      return prepareItem(cloud, ctx, item, intent);
+    };
     void loadReview()
       .then(setReview, () => setError(true))
       .finally(release);

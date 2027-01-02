@@ -67,17 +67,25 @@ function SecretDetails({ ctx, item }: Props) {
   const sharedVersion = shared?.version ?? item.itemRevision;
   const locked = write.locked;
   const editingLocked = locked || Boolean(write.review);
-  if (write.review?.action === "remove") {
+  if (write.review?.action === "remove" || write.review?.action === "retire") {
     return (
       <section className="grid gap-3 text-ui-sm">
         <strong>Review</strong>
-        <ReachPreview ctx={ctx} review={write.review} />
-        {homes.slice(1).map(({ home, localVersion }) => (
-          <p key={home.id} className="text-ui-xs">
-            {home.name} ·{" "}
-            {localVersion === null ? "Shared value" : "Uses a different value"}
-          </p>
-        ))}
+        {write.review.action === "retire" ? (
+          <p>Remove {item.key}?</p>
+        ) : (
+          <>
+            <ReachPreview ctx={ctx} review={write.review} />
+            {homes.slice(1).map(({ home, localVersion }) => (
+              <p key={home.id} className="text-ui-xs">
+                {home.name} ·{" "}
+                {localVersion === null
+                  ? "Shared value"
+                  : "Uses a different value"}
+              </p>
+            ))}
+          </>
+        )}
         <div className="flex justify-end gap-2">
           <Button
             variant="outline"
