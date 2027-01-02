@@ -131,9 +131,10 @@ describe("epic left panel registry", () => {
     ).toBe(false);
   });
 
-  it("leaves the Bots, folder and sharing panels out of the assistant task, whatever is true or checked", () => {
+  it("leaves the Bots, Terminals, folder and sharing panels out of the assistant task, whatever is true or checked", () => {
     const missing: ReadonlyArray<RailPanelId> = [
       "bots",
+      "terminals",
       "simulators",
       "git-diff",
       "pull-requests",
@@ -142,7 +143,6 @@ describe("epic left panel registry", () => {
     ];
     const kept: ReadonlyArray<RailPanelId> = [
       "artifacts",
-      "terminals",
       "browsers",
       "comments",
     ];
@@ -153,6 +153,7 @@ describe("epic left panel registry", () => {
       localHostRunsSimulators: true,
       hasSimulatorRecords: true,
       visibilityOverrideById: {
+        terminals: true,
         simulators: true,
         "git-diff": true,
         "pull-requests": true,

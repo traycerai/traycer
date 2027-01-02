@@ -1,9 +1,19 @@
+import {
+  harness,
+  TaskMoveDialogHost,
+  queryClient,
+  request,
+  mountAccept,
+  calls,
+  mountPicker,
+  outgoing,
+  enabled,
+} from "./task-move-request-rig";
 import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
 import { rememberedMove } from "@/stores/task-move/task-move-window";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   renderHook,
@@ -11,266 +21,23 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
-import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import { describe, expect, it, vi } from "vitest";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
-import {
-  baseMove,
-  INPUTS,
-  LARGE_MOVE,
-  MOVE_ID,
-} from "@/lib/task-move/__tests__/task-move-fixtures";
+import { INPUTS, MOVE_ID } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   acceptDraftKey,
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
-import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 import { TaskMoveSubmenu } from "../task-move-submenu";
-
-const harness = vi.hoisted(() => ({
-  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
-  large: false,
-  loading: false,
-  personalAvailable: true,
-  requesterId: "user-dana" as string | null,
-  teamLabel: "Acme Platform",
-  previewRefusals: [] as string[],
-  noPersonalComputer: false,
-  refreshDestinationSetup: vi.fn<() => Promise<boolean>>(),
-  directoryFailed: false,
-  retry: vi.fn(),
-  declineGate: null as Promise<void> | null,
-  toastError: vi.fn<(message: string) => void>(),
-  toast:
-    vi.fn<
-      (
-        message: string,
-        options: { action: { label: string; onClick: () => void } },
-      ) => void
-    >(),
-}));
-const auth = {
-  ...signalSource("user-me").auth,
-  taskMove: harness.taskMove,
-  chosenSignIn: () => ({
-    userId: "user-me",
-    identityGeneration: 1,
-    accountGeneration: 1,
-    sessionFamily: "fixture-session",
-  }),
-};
-vi.mock("sonner", () => ({
-  toast: Object.assign(harness.toast, { error: harness.toastError }),
-}));
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => vi.fn(),
-  useRouterState: (options: {
-    readonly select: (state: {
-      readonly location: { readonly pathname: string; readonly search: string };
-    }) => unknown;
-  }) =>
-    options.select({
-      location: { pathname: "/epics/task-1/chat", search: "" },
-    }),
-}));
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth }),
-  useHostClient: () => null,
-}));
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatViewerId: () => "user-me",
-  useCloudChatList: () => ({ data: { chats: [] } }),
-}));
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    isError: harness.directoryFailed,
-    refetch: harness.retry,
-    data: harness.directoryFailed
-      ? undefined
-      : {
-          environments: [
-            {
-              environmentId: "env-acme",
-              ownerKind: "organization",
-              kind: "team",
-              ownerId: "team-acme",
-              effectiveRole: "admin",
-              label: harness.teamLabel,
-            },
-            ...(harness.personalAvailable
-              ? [
-                  {
-                    environmentId: "env-personal",
-                    ownerKind: "user",
-                    kind: "personal",
-                    ownerId: "user-me",
-                    effectiveRole: "owner",
-                    label: "Personal",
-                  },
-                ]
-              : []),
-          ],
-        },
-  }),
-}));
-vi.mock("@/hooks/environment/use-environment-members-list", () => ({
-  useEnvironmentMembersList: () => ({
-    isPending: false,
-    isError: false,
-    retry: vi.fn(),
-    members: [
-      {
-        userId: "user-dana",
-        displayName: "Dana",
-        email: "dana@acme.com",
-        effectiveRole: "editor",
-        inviteState: "accepted",
-      },
-      {
-        userId: "user-me",
-        displayName: "me@acme.com",
-        email: "me@acme.com",
-        effectiveRole: "admin",
-        inviteState: "accepted",
-      },
-    ],
-  }),
-}));
-vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
-  useTaskMoveReads: () => ({
-    inputs: {
-      ...INPUTS,
-      direction: "team-to-person",
-      sourceEnvironmentId: "env-acme",
-      teamName: "Personal",
-      chats: harness.large
-        ? LARGE_MOVE.chats.map((chat) => ({
-            ...chat,
-            ownerUserId: chat.chatId === "c-pool" ? "user-dana" : "env-acme",
-          }))
-        : INPUTS.chats
-            .filter((c) => !c.isPrivate && c.hostId === INPUTS.chats[0].hostId)
-            .map((c) => ({ ...c, ownerUserId: "env-acme" })),
-      environmentId: "env-personal",
-      targets: harness.noPersonalComputer ? [] : INPUTS.targets,
-      preview: null,
-    },
-    loading: harness.loading,
-    recheckingSources: false,
-    failed: false,
-    outsideOwner: false,
-    refreshDestinationSetup: harness.refreshDestinationSetup,
-  }),
-}));
-
-vi.mock("@/hooks/task-move/use-task-move-navigation", () => ({
-  useTaskMoveNavigation: () => vi.fn(),
-}));
-const { TaskMoveDialogHost } = await import("../task-move-dialog");
-let queryClient: QueryClient;
-function request(): TaskMove {
-  return baseMove({
-    from: { kind: "team", environmentId: "env-acme" },
-    to: { kind: "personal", userId: "user-me" },
-    targetHostId: null,
-    state: "requested",
-    requestedByUserId: harness.requesterId,
-    expiresAt: null,
-  });
-}
-function mountAccept() {
-  const tree = () => (
-    <QueryClientProvider client={queryClient}>
-      <TaskMoveDialogHost />
-    </QueryClientProvider>
-  );
-  const view = render(tree());
-  useTaskMoveDialogStore.getState().openAccept({
-    taskId: "task-1",
-    moveId: MOVE_ID,
-    taskTitle: "Checkout latency",
-  });
-  return () => view.rerender(tree());
-}
-function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
-  return harness.taskMove.mock.calls
-    .map(([call]) => call)
-    .filter((call) => call.op === op);
-}
-beforeEach(() => {
-  queryClient = new QueryClient();
-  harness.large = false;
-  harness.loading = false;
-  harness.personalAvailable = true;
-  harness.requesterId = "user-dana";
-  harness.teamLabel = "Acme Platform";
-  harness.previewRefusals = [];
-  harness.noPersonalComputer = false;
-  harness.refreshDestinationSetup.mockReset().mockResolvedValue(true);
-  harness.directoryFailed = false;
-  harness.retry.mockClear();
-  harness.declineGate = null;
-  harness.toastError.mockReset();
-  harness.toast.mockReset();
-  useAuthStore.setState({ status: "signed-in" });
-  useTaskMoveDialogStore.setState(
-    useTaskMoveDialogStore.getInitialState(),
-    true,
-  );
-  harness.taskMove.mockReset();
-  harness.taskMove.mockImplementation((call) => {
-    if (call.op === "get")
-      return Promise.resolve({
-        kind: "move",
-        move: request(),
-        startsAllowed: true,
-      });
-    if (call.op === "preview")
-      return Promise.resolve({
-        kind: "preview",
-        preview: { ...INPUTS.preview, refusals: harness.previewRefusals },
-      });
-    if (call.op === "request")
-      return Promise.resolve({
-        kind: "move",
-        move: request(),
-        startsAllowed: true,
-      });
-    if (call.op === "decline" && harness.declineGate !== null)
-      return harness.declineGate.then(() => ({
-        kind: "move",
-        move: { ...request(), state: "cancelled" },
-        startsAllowed: true,
-      }));
-    return Promise.resolve({
-      kind: "move",
-      move: { ...request(), state: "cancelled" },
-      startsAllowed: true,
-    });
-  });
-});
-afterEach(() => {
-  cleanup();
-  queryClient.clear();
-  useTaskMoveSetupStore.setState({
-    records: new Map(),
-    dismissedKeys: new Set(),
-  });
-  useTaskMoveDialogStore.getState().reset();
-});
+import userEvent from "@testing-library/user-event";
 
 describe("task move request acceptance", () => {
   it.each([
@@ -322,6 +89,101 @@ describe("task move request acceptance", () => {
         (button) => button.textContent,
       ),
     ).toEqual(["Decline", "Accept and move"]);
+  });
+
+  it("accepts the original request on the computer chosen in review", async () => {
+    const user = userEvent.setup();
+    mountAccept();
+    await user.click(await screen.findByRole("combobox", { name: "Computer" }));
+    await user.click(screen.getByRole("option", { name: /Travel notebook/ }));
+    const accept = screen.getByRole("button", { name: "Accept and move" });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+    await user.click(accept);
+    await waitFor(() => expect(calls("start")).toHaveLength(1));
+    expect(calls("start")[0]).toMatchObject({
+      body: {
+        moveId: MOVE_ID,
+        plan: { to: { kind: "personal" }, targetHostId: "host-second" },
+      },
+    });
+    expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(MOVE_ID);
+  });
+
+  it("does not hand off a cancelled answer as a successful start", async () => {
+    harness.closed = true;
+    mountAccept();
+    const accept = await screen.findByRole("button", {
+      name: "Accept and move",
+    });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+    await userEvent.click(accept);
+    expect(calls("start")).toHaveLength(1);
+    await screen.findByText("Acme Platform cancelled the request.");
+    expect(harness.toast).not.toHaveBeenCalledWith(
+      expect.stringContaining("press Move"),
+    );
+    expect(useTaskMoveDialogStore.getState().started).toBeNull();
+  });
+
+  it("describes cancelling a Personal review in another window without a decline", async () => {
+    harness.requesterId = "user-me";
+    harness.current = {
+      ...request(),
+      state: "cancelled",
+      endReason: "declined",
+    };
+    mountAccept();
+    await screen.findByText("The move was cancelled.");
+  });
+
+  it("stops reading a closed review and names the task that stayed", async () => {
+    harness.taskMove.mockResolvedValue({
+      kind: "move",
+      move: { ...request(), state: "cancelled", endReason: "expired" },
+      startsAllowed: true,
+    });
+    vi.useFakeTimers();
+    try {
+      mountAccept();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(calls("get")).toHaveLength(1);
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "The request expired. “Checkout latency” stays with Acme Platform.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers no answer for a past deadline even when still requested", async () => {
+    harness.expiresAt = Date.now() - 1000;
+    mountAccept();
+    await screen.findByText("The deadline has passed.");
+    expect(
+      screen.queryByRole("button", { name: "Accept and move" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  });
+
+  it("guards against a second or opposite answer in the same tick", async () => {
+    mountAccept();
+    const accept = await screen.findByRole("button", {
+      name: "Accept and move",
+    });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+    const decline = screen.getByRole("button", { name: "Decline" });
+    act(() => {
+      decline.click();
+      accept.click();
+      decline.click();
+    });
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    expect(calls("start")).toHaveLength(0);
   });
 
   it("opens the server move review after Personal's dropdown menu has unmounted", async () => {
@@ -416,39 +278,298 @@ describe("task move request acceptance", () => {
     expect(document.body.textContent).not.toContain("me@acme.com");
   });
 
-  it("shows display names and roles and sends a self-request straight to Personal review", async () => {
+  it("retires a competing Send refusal when the winning request closes", async () => {
+    const server = harness.taskMove.getMockImplementation();
+    if (!server) throw new Error("Missing task move transport");
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op !== "request") return server(call);
+      harness.current = outgoing();
+      return Promise.resolve({ kind: "refused", code: "TASK_MOVING" });
+    });
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /Dana Reed/ }),
+    );
+    await userEvent.click(await enabled("Send request"));
+    await screen.findByText("A request is waiting");
+    harness.current = {
+      ...outgoing(),
+      state: "cancelled",
+      endReason: "declined",
+    };
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+      }),
+    );
+    await enabled("Send request");
+    expect(calls("request")).toHaveLength(1);
+  });
+
+  it("shows a waiting request before choosing and reopens the picker after cancelling", async () => {
+    harness.current = outgoing();
+    mountPicker();
+    await screen.findByText("A request is waiting");
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Dana Reed has until",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Cancel request" }),
+    );
+    await screen.findByRole("radio", { name: /Dana Reed/ });
+    expect(calls("cancel")).toHaveLength(1);
+    expect(calls("request")).toHaveLength(0);
+  });
+
+  it("does not cancel an invitation answered while the picker blocker was visible", async () => {
+    harness.current = {
+      ...request(),
+      requestedByUserId: "user-me",
+      to: { kind: "personal", userId: "user-dana" },
+    };
+    mountPicker();
+    const cancel = await screen.findByRole("button", {
+      name: "Cancel request",
+    });
+    harness.current = {
+      ...harness.current,
+      state: "preparing",
+      targetHostId: "host-second",
+    };
+    await userEvent.click(cancel);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Cancel request" }),
+      ).toBeNull(),
+    );
+    expect(calls("cancel")).toHaveLength(0);
+  });
+
+  it("shows the server refusal inside the picker and lets the sender check again", async () => {
+    harness.refuse = true;
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /Dana Reed/ }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Send request" }));
+    await screen.findByText("The task isn’t in the cloud yet");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Open the task once",
+    );
+    expect(harness.toastError).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByRole("button", { name: "Send request" }),
+    ).toHaveProperty("disabled", false);
+    expect(calls("request")).toHaveLength(1);
+  });
+
+  it("leaves Send disabled until a current member is picked and never shows addresses", async () => {
+    mountPicker();
+    expect(
+      await screen.findByRole("heading", { name: "Who takes the task?" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("radio", { name: /Team member Viewer/ }),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain("@");
+    expect(screen.queryByText("Owns and pays")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send request" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("offers a retry with no recipient or active Send after a failed member read", async () => {
+    harness.membersFailed = true;
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Try again" }),
+    );
+    expect(harness.retry).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByTestId("task-move-send-request")).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("shows the selected member's terms and warns the sender before sending", async () => {
+    const user = userEvent.setup();
+    mountPicker();
+    await user.click(
+      await screen.findByRole("radio", { name: /Dana Reed Editor/ }),
+    );
+    const summary = screen.getByText("Owns and pays").closest("dl");
+    const day = new Date(Date.now() + 7 * 86400000).toLocaleDateString(
+      "en-GB",
+      { day: "numeric", month: "long" },
+    );
+    expect(summary?.textContent).toEqual(
+      `Owns and paysDana ReedCan open itOnly DanaBots run onA computer Dana choosesTime to answerUntil ${day}. Work goes on meanwhile.`,
+    );
+    const send = screen.getByRole("button", {
+      name: "Send request",
+      description:
+        /If Dana accepts, you and everyone else in Acme Platform lose access/,
+    });
+    await user.click(send);
+    await waitFor(() =>
+      expect(calls("request")[0]).toMatchObject({
+        body: { recipientUserId: "user-dana" },
+      }),
+    );
+  });
+
+  it("names an offline computer and the saved copy risk with Send, without requiring consent", async () => {
+    const user = userEvent.setup();
+    mountPicker();
+    await user.click(await screen.findByRole("radio", { name: /Dana Reed/ }));
+    const send = screen.getByRole("button", {
+      name: "Send request",
+      description:
+        /Mac mini is off.*Otherwise Dana can take Compare pool sizes as saved on 28 Dec 2026, 14:20. Its newer messages are lost for good/,
+    });
+    expect(screen.getByRole("dialog").textContent).toMatch(
+      /If Dana accepts.*lose access.*Mac mini is off/,
+    );
+    expect(send).toHaveProperty("disabled", false);
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(harness.checkAgain).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the known offline loss with Send when another computer fails", async () => {
+    harness.warning = "partial";
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /Dana Reed/ }),
+    );
+    const send = screen.getByRole("button", {
+      name: "Send request",
+      description: /Couldn't check.*Mac mini is off.*lost for good/,
+    });
+    expect(send).toHaveProperty("disabled", false);
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(harness.checkAgain).toHaveBeenCalledOnce();
+  });
+
+  it("keeps arrow navigation in the recipient list without sending a request", async () => {
+    const user = userEvent.setup();
+    mountPicker();
+    const first = await screen.findByRole("radio", {
+      name: /Team member Viewer/,
+    });
+    await user.click(first);
+    const group = screen.getByRole("radiogroup", { name: "Member" });
+    const self = within(group).getByRole("radio", {
+      name: "You Admin · no request needed",
+    });
+    await user.keyboard("{ArrowUp}");
+    await waitFor(() => expect(self.getAttribute("aria-checked")).toBe("true"));
+    expect(document.activeElement).toBe(self);
+    expect(calls("request")).toHaveLength(0);
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(first.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it.each([
+    [
+      "unlisted",
+      "We couldn't check Sam Reed's computer.",
+      /Sam Reed is off|Turn it on/,
+    ],
+    [
+      "unsynced",
+      "Compare pool sizes has to sync first.",
+      /can take Compare pool sizes/,
+    ],
+    ["missing", "Couldn't check", /Mac mini is off/],
+  ] as const)(
+    "warns without blocking Send when the computer or copy is %s",
+    async (kind, notice, wrong) => {
+      harness.warning = kind;
+      const user = userEvent.setup();
+      mountPicker();
+      await user.click(await screen.findByRole("radio", { name: /Dana Reed/ }));
+      expect(document.body.textContent).toContain(notice);
+      expect(document.body.textContent).not.toMatch(wrong);
+      expect(
+        screen.getByRole("button", { name: "Send request" }),
+      ).toHaveProperty("disabled", false);
+      await user.click(screen.getByRole("button", { name: "Check again" }));
+      expect(harness.checkAgain).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("chooses You locally and opens Personal review only on Continue", async () => {
     harness.requesterId = "user-me";
     const user = userEvent.setup();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveDialogHost />
-      </QueryClientProvider>,
+    mountPicker();
+    await user.click(await screen.findByText("Admin · no request needed"));
+    expect(calls("request")).toHaveLength(0);
+    expect(screen.getByText("After the move")).toBeTruthy();
+    expect(screen.getByText("Owns and pays").closest("dl")?.textContent).toBe(
+      "Owns and paysYouCan open itOnly you",
     );
-    useTaskMoveDialogStore.getState().openRequest({
-      taskId: "task-1",
-      taskTitle: "Checkout latency",
-      environmentId: "env-acme",
-      teamName: "Acme Platform",
-    });
-    expect(await screen.findByRole("radio", { name: /You/ })).toBeTruthy();
-    expect(
-      screen.getByText(/all team chats in this task move with it/),
-    ).toBeTruthy();
-    expect(screen.getByText("Dana")).toBeTruthy();
-    expect(screen.getByText("Editor")).toBeTruthy();
-    expect(
-      screen.getByText("Admin · Moves straight to your Personal review"),
-    ).toBeTruthy();
-    expect(document.body.textContent).not.toContain("dana@acme.com");
-    await user.click(screen.getByRole("radio", { name: /You/ }));
-    await user.click(screen.getByTestId("task-move-send-request"));
+    expect(screen.queryByText("Send request")).toBeNull();
+    expect(screen.queryByText("Check again")).toBeNull();
+    await user.click(await enabled("Continue"));
     expect(
       await screen.findByRole("button", {
         name: "Move to Personal",
       }),
     ).toBeTruthy();
-    expect(calls("request")).toHaveLength(1);
+    expect(calls("request")).toMatchObject([
+      { body: { recipientUserId: "user-me" } },
+    ]);
+    expect(calls("start")).toHaveLength(0);
   });
+
+  it.each([
+    ["user-me", "Cancel", "Move to Personal"],
+    ["user-dana", "Decline", "Accept and move"],
+  ])(
+    "reviews the saved team copy after %s asks to move over 1,000 chats",
+    async (id, cancel, start) => {
+      const user = userEvent.setup();
+      harness.requesterId = id;
+      harness.large = true;
+      if (id === "user-me") {
+        mountPicker();
+        await user.click(
+          await screen.findByRole("radio", { name: /You Admin/ }),
+        );
+        await user.click(await enabled("Continue"));
+      } else mountAccept();
+
+      await screen.findByText(/Only 1,000 chats/);
+      expect(await enabled(cancel)).toBeTruthy();
+      await user.click(
+        screen.getByRole("checkbox", { name: /Compare pool sizes/ }),
+      );
+      await user.click(await enabled("Continue"));
+      const copy = await screen.findByRole("checkbox", {
+        name: /Move Find the p99 regression as saved/,
+      });
+      expect(screen.getByRole("button", { name: start })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      await user.click(copy);
+      await user.click(await enabled(start));
+      await waitFor(() =>
+        expect(calls("start")).toMatchObject([
+          {
+            body: {
+              plan: { leaveChatIds: ["c-pool"], cloudCopyChatIds: ["c-api"] },
+            },
+          },
+        ]),
+      );
+    },
+  );
 
   it("keeps Decline enabled while Personal computers and preview are still loading", async () => {
     harness.loading = true;
@@ -638,7 +759,7 @@ describe("task move request acceptance", () => {
     );
   });
 
-  it("closes and toasts when decline succeeds after polling already saw it cancelled", async () => {
+  it("closes without repeating the outcome when polling already saw the decline", async () => {
     const gate = Promise.withResolvers<void>();
     harness.declineGate = gate.promise;
     const user = userEvent.setup();
@@ -654,14 +775,12 @@ describe("task move request acceptance", () => {
     await queryClient.refetchQueries({
       queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
     });
-    await screen.findByText("You declined the move. Nothing changed.");
+    await screen.findByText(/You declined.*stays with Acme Platform/);
     expect(harness.toast).not.toHaveBeenCalled();
     gate.resolve();
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(harness.toast).toHaveBeenCalledWith(
-      "You declined the move. Nothing changed.",
-    );
+    expect(harness.toast).not.toHaveBeenCalled();
   });
 
   it("keeps focus while Personal resolves", async () => {

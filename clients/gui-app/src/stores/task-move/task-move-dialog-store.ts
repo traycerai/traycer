@@ -31,14 +31,16 @@ export interface TaskMoveAcceptTarget {
 }
 
 /**
- * A request waiting on a task, as the task's moving layer last read it: the
+ * The latest request on a task, as the moving layer last read it: the
  * quiet line above its tabs, and what the viewer may do about it.
  */
 export interface WaitingTaskMoveRequest {
+  readonly sourceEnvironmentId: string | null;
   readonly moveId: string;
-  readonly line: string;
+  /** Sender cancellation has no banner but still determines which setup may appear. */
+  readonly line: string | null;
   /** `open`: the viewer is asked; `cancel`: they may cancel it. */
-  readonly action: "open" | "cancel" | null;
+  readonly action: "open" | "cancel" | "closed" | null;
   readonly teamName: string;
 }
 
@@ -465,10 +467,14 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     set((state) => {
       const current = state.requests.get(taskId) ?? null;
       if (
-        current?.moveId === request?.moveId &&
-        current?.line === request?.line &&
-        current?.action === request?.action &&
-        current?.teamName === request?.teamName
+        current === request ||
+        (current !== null &&
+          request !== null &&
+          current.moveId === request.moveId &&
+          current.line === request.line &&
+          current.action === request.action &&
+          current.sourceEnvironmentId === request.sourceEnvironmentId &&
+          current.teamName === request.teamName)
       ) {
         return state;
       }

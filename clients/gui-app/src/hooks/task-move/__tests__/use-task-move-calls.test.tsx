@@ -37,6 +37,7 @@ import type { TaskMoveRead } from "../use-task-move-calls";
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   userId: "user-me",
+  generation: 1,
   toastError: vi.fn(),
   toast:
     vi.fn<
@@ -52,7 +53,7 @@ const auth = {
   taskMove: harness.taskMove,
   chosenSignIn: () => ({
     userId: harness.userId,
-    identityGeneration: 1,
+    identityGeneration: harness.generation,
     accountGeneration: 1,
     sessionFamily: "fixture-session",
   }),
@@ -63,7 +64,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => harness.userId,
 }));
 
 vi.mock("sonner", () => ({
@@ -141,6 +142,7 @@ beforeEach(() => {
   harness.taskMove.mockReset();
   harness.taskMove.mockResolvedValue(answered(null, true));
   harness.userId = "user-me";
+  harness.generation = 1;
   harness.toastError.mockReset();
   harness.toast.mockReset();
   useTaskMoveDialogStore.setState(
@@ -160,6 +162,68 @@ afterEach(() => {
 });
 
 describe("useTaskMoveQuery polling", () => {
+  it("starts a new read for an invitation even during the first get", async () => {
+    const old = Promise.withResolvers<TaskMoveRead>();
+    const requested = answered(moveIn("requested"), false);
+    harness.taskMove
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(requested);
+    const view = renderHook(
+      (ids: string) =>
+        useTaskMoveQuery("task-1", ids ? { invitations: ids } : "while-moving"),
+      { wrapper, initialProps: "" },
+    );
+    expect(getCalls()).toHaveLength(1);
+    view.rerender("new");
+    expect(getCalls()).toHaveLength(2);
+    await waitForMoveQuery("success", true);
+    await act(async () => {
+      old.resolve(answered(moveIn("cancelled"), true));
+      await old.promise;
+    });
+    expect(
+      queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+    ).toEqual(requested);
+  });
+
+  it.each([
+    { kind: "unavailable" },
+    { kind: "refused", code: "UNKNOWN" },
+  ] as const)(
+    "recovers an invitation after %j with short gaps then a minute and stops on closure",
+    async (failure) => {
+      harness.taskMove
+        .mockResolvedValueOnce(answered(moveIn("cancelled"), true))
+        .mockResolvedValue(failure);
+      const view = renderHook(
+        (ids: string) =>
+          useTaskMoveQuery(
+            "task-1",
+            ids ? { invitations: ids } : "while-moving",
+          ),
+        { wrapper, initialProps: "" },
+      );
+      await waitForMoveQuery("success", true);
+      view.rerender("new");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getCalls()).toHaveLength(2);
+      for (const gap of [500, 1000, 2000, 60000]) {
+        const before = getCalls().length;
+        await vi.advanceTimersByTimeAsync(gap - 1);
+        expect(getCalls()).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(getCalls()).toHaveLength(before + 1);
+      }
+      harness.taskMove.mockResolvedValue(answered(moveIn("cancelled"), true));
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(getCalls()).toHaveLength(7);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(getCalls()).toHaveLength(7);
+    },
+  );
+
   it.each([
     { kind: "refused", code: "NOT_OWNER" } as const,
     answered(baseMove({ moveId: "newer" }), false),
@@ -236,7 +300,8 @@ describe("useTaskMoveQuery polling", () => {
           "Couldn't start the move. Try again.",
         );
       }
-      expect(getCalls()).toHaveLength(2);
+      // Only an unanswered request keeps its minute poll after verification ends.
+      expect(getCalls()).toHaveLength(move?.state === "requested" ? 3 : 2);
     },
   );
   it("reads every 2 seconds while polled, and stops when the view stops polling", async () => {
@@ -282,7 +347,7 @@ describe("useTaskMoveQuery polling", () => {
     expect(getCalls()).toHaveLength(1);
   });
 
-  it("polls under 'while-moving' only while the move freezes the task, even once starting moves is off", async () => {
+  it("polls every two seconds under 'while-moving' while the move freezes the task, even once starting moves is off", async () => {
     harness.taskMove.mockResolvedValue(answered(moveIn("preparing"), false));
     const view = renderHook(() => useTaskMoveQuery("task-1", "while-moving"), {
       wrapper,
@@ -298,6 +363,39 @@ describe("useTaskMoveQuery polling", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(getCalls()).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(6_000);
+    expect(getCalls()).toHaveLength(3);
+  });
+
+  it("refreshes a pending request each minute until another person answers", async () => {
+    harness.taskMove.mockResolvedValue(answered(moveIn("requested"), true));
+    const view = renderHook(() => useTaskMoveQuery("task-1", "while-moving"), {
+      wrapper,
+    });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(getCalls()).toHaveLength(1);
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "refused",
+      code: "UNKNOWN",
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getCalls()).toHaveLength(2);
+    view.rerender();
+    expect(view.result.current.data).toMatchObject({
+      move: { state: "requested" },
+    });
+    harness.taskMove.mockResolvedValue(
+      answered(baseMove({ state: "cancelled", endReason: "declined" }), true),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getCalls()).toHaveLength(3);
+    view.rerender();
+    expect(view.result.current.data).toMatchObject({
+      move: { endReason: "declined" },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(getCalls()).toHaveLength(3);
   });
 
@@ -387,6 +485,15 @@ describe("useTaskMoveAvailable", () => {
     return result;
   }
 
+  it("keeps Move to available for a pending return to the viewer's Personal", () => {
+    const move = baseMove({
+      state: "requested",
+      requestedByUserId: "user-me",
+      to: { kind: "personal", userId: "user-me" },
+    });
+    expect(availableWith(answered(move, true))).toBe(true);
+  });
+
   it("is unknown until the server answers", () => {
     harness.taskMove.mockReturnValue(new Promise(() => undefined));
     const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
@@ -473,6 +580,49 @@ describe("useTaskMoveSendMutation", () => {
       cloudCopyChatIds: [],
     },
   };
+
+  it.each([
+    ["start", "user-me"],
+    ["start", "user-next"],
+    ["decline", "user-next"],
+    ["cancel", "user-next"],
+  ] as const)(
+    "ignores a late %s after changing sign-ins to %s",
+    async (op, nextUser) => {
+      const answer = Promise.withResolvers<TaskMoveRead>();
+      const started = Promise.withResolvers<void>();
+      harness.taskMove.mockImplementation(() => {
+        started.resolve();
+        return answer.promise;
+      });
+      const onAnswer = vi.fn();
+      const view = renderHook(() => useTaskMoveSendMutation(onAnswer), {
+        wrapper,
+      });
+      const body = { taskId: "task-1", moveId: MOVE_ID };
+      const calls = {
+        start: { op: "start", body: startBody },
+        decline: { op: "decline", body, selfRequest: false },
+        cancel: { op: "cancel", body },
+      } as const;
+      const sending = view.result.current.mutateAsync(calls[op]);
+      await started.promise;
+      harness.userId = nextUser;
+      harness.generation++;
+      view.rerender();
+      answer.resolve(
+        answered(moveIn(op === "start" ? "preparing" : "cancelled"), false),
+      );
+      await sending;
+      expect(
+        queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+      ).toBeUndefined();
+      expect(
+        queryClient.getQueryData(taskMoveQueryKeys.move("user-next", "task-1")),
+      ).toBeUndefined();
+      expect(onAnswer).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["reload-first-move", "reload-accept", "lost-reply"] as const)(
     "follows a start that appears after the first read for %s",

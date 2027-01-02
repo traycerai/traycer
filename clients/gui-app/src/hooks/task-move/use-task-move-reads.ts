@@ -202,6 +202,7 @@ export interface TaskMoveReads extends MovePermissions {
   readonly recheckingSources: boolean;
   readonly failed: boolean;
   readonly outsideOwner: boolean;
+  readonly refreshSources: () => void;
   readonly refreshDestinationSetup: () => Promise<boolean>;
   readonly localNotInPersonal: boolean;
   readonly removedHostIds: ReadonlySet<string>;
@@ -209,8 +210,10 @@ export interface TaskMoveReads extends MovePermissions {
 
 export function useTaskMoveReads(
   target: TaskMoveDialogTarget,
-  toPerson: boolean,
+  destination: boolean | "request",
 ): TaskMoveReads {
+  const toPerson = destination !== false;
+  const hasDestination = destination !== "request";
   const enabled = target.environmentId.length > 0;
   const inventory = useMoveInventory(target.taskId, enabled);
   const { directory, listedChats } = inventory;
@@ -244,16 +247,21 @@ export function useTaskMoveReads(
     askedHostIds,
     sourceTeamHosts,
   );
-  const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS);
+  const targets = useTaskMoveTargetComputers(
+    hasDestination ? (teamHosts ?? EMPTY_HOSTS) : EMPTY_HOSTS,
+  );
   const local = useComputersNotInPersonal(
-    enabled && direction === "team-to-person" && targets.length === 0,
+    enabled &&
+      hasDestination &&
+      direction === "team-to-person" &&
+      targets.length === 0,
     directory,
     viewerUserId,
   );
   const destinationSetup = useTaskMoveDestinationSetup({
     environmentId: enabled ? target.environmentId : null,
     destinationKind: toPerson ? "personal" : "team",
-    enabled,
+    enabled: enabled && hasDestination,
   });
   const activityTiers = useRegisteredEpicAgentActivityTiers(target.taskId);
   const activeTurnChatIds = useMemo(
@@ -284,7 +292,12 @@ export function useTaskMoveReads(
     secretsReachComputers: destinationSetup.secretsReachComputers,
     destinationConnectors: destinationSetup.connectors,
   };
-  const waiting = inventory.waiting || sourceLabels === null || !local.answered;
+  const waiting = [
+    inventory.waiting,
+    sourceLabels === null,
+    !local.answered,
+  ].some(Boolean);
+  const [checking, setChecking] = useState(false);
   const failed = owner.failed || inventory.failed;
   const hostIds = new Set(sourceTeamHosts.map((host) => host.hostId));
   const removedHostIds = new Set(
@@ -303,7 +316,17 @@ export function useTaskMoveReads(
     failed,
     outsideOwner: owner.outsideOwner && !inventory.failed,
     loading: !failed && (waiting || stillAskingSources(sources)),
-    recheckingSources: asked.isRefetching,
+    recheckingSources: checking || asked.isRefetching,
+    refreshSources: () => {
+      setChecking(true);
+      void Promise.allSettled([
+        inventory.refresh(),
+        owner.refresh(),
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.sourceFactsAll(),
+        }),
+      ]).then(() => setChecking(false));
+    },
     ...owner.permissions,
     localNotInPersonal: local.localFirst,
     removedHostIds,

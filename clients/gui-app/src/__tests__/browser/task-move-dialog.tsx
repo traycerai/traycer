@@ -319,11 +319,44 @@ const CLEAN_INPUTS: MoveInputs = {
   },
 };
 
+const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
+  {
+    userId: "user-me",
+    label: "You",
+    sub: "Admin · no request needed",
+    isSelf: true,
+  },
+  { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
+  { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
+];
+
 const PERSON_INPUTS: MoveInputs = {
   ...INPUTS,
   direction: "team-to-person",
   sourceEnvironmentId: "env-acme",
-  collaborators: undefined,
+  collaborators: {
+    directUsers: [],
+    teams: [],
+    flatRows: [],
+    ownerTeam: {
+      key: "team-acme",
+      teamId: "team-acme",
+      teamName: "Acme Platform",
+      role: "owner",
+      members: MEMBERS.map(({ userId, label, isSelf }) => ({
+        key: userId,
+        userId,
+        displayName: isSelf ? "Jordan Lee" : label,
+        email: "",
+        handle: "",
+        avatarUrl: null,
+        role: "editor",
+        accessSource: "team",
+        teamId: "team-acme",
+        teamName: "Acme Platform",
+      })),
+    },
+  },
   teamName: "Personal",
   environmentId: "env-me",
   chats: INPUTS.chats
@@ -527,17 +560,6 @@ const PERSON_LOCAL_INPUTS: MoveInputs = {
   targets: [],
   notInPersonal: ["Personal MacBook Pro"],
 };
-
-const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
-  {
-    userId: "user-me",
-    label: "You (Jordan Lee)",
-    sub: "Admin · Moves straight to your Personal review",
-    isSelf: true,
-  },
-  { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
-  { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
-];
 
 const NO_OP = () => undefined;
 
@@ -1052,46 +1074,76 @@ const REQUEST_MOVE: TaskMove = {
   expiresAt: REQUEST_EXPIRES_AT,
 };
 
+const requestLines = new Set([
+  "waiting",
+  "waiting-long",
+  "sender",
+  "observer",
+  "declined",
+  "expired",
+]);
+
+function RequestLineFixture(): ReactElement {
+  const end = STATE === "declined" || STATE === "expired" ? STATE : null;
+  const viewer =
+    new Map([
+      ["sender", "user-jordan"],
+      ["observer", "user-me"],
+    ]).get(STATE) ?? "user-alex";
+  const waiting = taskMoveRequestLine(
+    end
+      ? {
+          ...REQUEST_MOVE,
+          state: "cancelled",
+          endReason: end,
+          expiresAt: null,
+        }
+      : REQUEST_MOVE,
+    {
+      ...SURROUNDINGS,
+      toName: "Alex Rivera",
+      names: new Map([
+        ["user-alex", "Alex Rivera"],
+        ["user-jordan", "Jordan Lee"],
+        ["env-acme", "Acme Platform"],
+      ]),
+      viewer: {
+        userId: viewer,
+        adminOfEnvironmentIds: new Set(STATE === "sender" ? ["env-acme"] : []),
+      },
+    },
+    STATE === "waiting-long" ? "A".repeat(300) : "Checkout Flow Redesign",
+  );
+  return (
+    <SampleTask
+      composer={OPEN_COMPOSER}
+      top={
+        <TaskMoveRequestBarView
+          line={waiting?.line ?? ""}
+          action={waiting?.action ?? null}
+          onReview={NO_OP}
+          onCancel={NO_OP}
+          pending={false}
+        />
+      }
+    >
+      {null}
+    </SampleTask>
+  );
+}
+
 function RequestFixture(): ReactElement {
   const [setupOpen, setSetupOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>("user-alex");
   const [acceptChoices, setAcceptChoices] =
     useState<MoveChoices>(INITIAL_MOVE_CHOICES);
-  if (STATE === "waiting") {
-    const waiting = taskMoveRequestLine(
-      REQUEST_MOVE,
-      {
-        ...SURROUNDINGS,
-        toName: "Alex Rivera",
-        names: new Map([
-          ["user-alex", "Alex Rivera"],
-          ["user-jordan", "Jordan Lee"],
-          ["env-acme", "Acme Platform"],
-        ]),
-        viewer: {
-          userId: "user-alex",
-          adminOfEnvironmentIds: new Set(),
-        },
-      },
-      NOW,
-    );
-    return (
-      <SampleTask
-        composer={OPEN_COMPOSER}
-        top={
-          <TaskMoveRequestBarView
-            line={waiting?.line ?? ""}
-            action={{ label: "Open request", primary: true, run: NO_OP }}
-            pending={false}
-          />
-        }
-      >
-        {null}
-      </SampleTask>
-    );
-  }
+  if (requestLines.has(STATE)) return <RequestLineFixture />;
   let dialogContent: ReactElement;
-  if (STATE === "person" || STATE === "layout-strip") {
+  if (
+    STATE === "person" ||
+    STATE === "person-off" ||
+    STATE === "layout-strip"
+  ) {
     dialogContent = (
       <TaskMoveRequestPickerView
         taskTitle="Checkout Flow Redesign"
@@ -1110,6 +1162,15 @@ function RequestFixture(): ReactElement {
             : MEMBERS
         }
         onRetryMembers={null}
+        overview={
+          STATE === "person-off"
+            ? buildMoveOverview(PERSON_INPUTS, INITIAL_MOVE_CHOICES)
+            : null
+        }
+        checkFailed={false}
+        checking={false}
+        rechecking={false}
+        onCheckAgain={NO_OP}
         picked={picked}
         sending={false}
         onPick={setPicked}
@@ -1244,6 +1305,14 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
 ]);
 
 function overviewInputs(recheckStep: number): MoveInputs {
+  if (STATE === "blocked-request")
+    return {
+      ...PERSON_INPUTS,
+      names: new Map([
+        ...PERSON_INPUTS.names,
+        ["user-alex", "Alex Rivera"] as const,
+      ]),
+    };
   if (STATE === "keyboard-recheck")
     return recheckStep >= 3 ? CLEAN_INPUTS : PERSON_LOCAL_INPUTS;
   if (STATE === "layout-crumb" || STATE === "layout-overview")
@@ -1257,6 +1326,7 @@ function overviewInputs(recheckStep: number): MoveInputs {
 function OverviewFixture(): ReactElement {
   const [recheckStep, setRecheckStep] = useState(0);
   const [checking, setChecking] = useState(false);
+  const pending = STATE === "blocked-request";
   const inputs = overviewInputs(recheckStep);
   const [choices, setChoices] = useState<MoveChoices>(() => {
     if (STATE === "choices" || STATE === "size") return INITIAL_MOVE_CHOICES;
@@ -1304,10 +1374,10 @@ function OverviewFixture(): ReactElement {
   const reason = taskMoveReason(facts, {
     viewerUserId: inputs.viewerUserId,
     names: inputs.names,
-    sourceAdmin: false,
+    sourceAdmin: pending,
     planHandle: null,
     failed: false,
-    move: null,
+    move: pending ? REQUEST_MOVE : null,
     refusals:
       STATE === "keyboard-recheck" && recheckStep === 2
         ? ["TASK_LOCAL_ONLY"]
@@ -1333,7 +1403,9 @@ function OverviewFixture(): ReactElement {
           <TaskMoveDialogContent closeDisabled={false}>
             <TaskMoveBlockedView
               taskTitle="Checkout Flow Redesign"
-              mode={mode}
+              mode={
+                pending ? { kind: "request", teamName: "Acme Platform" } : mode
+              }
               viewer={inputs.viewerUserId}
               now={
                 STATE === "person-local"
@@ -1427,7 +1499,8 @@ export function Fixture(): ReactElement {
   if (
     STATE === "layout-strip" ||
     STATE === "person" ||
-    STATE === "waiting" ||
+    STATE === "person-off" ||
+    requestLines.has(STATE) ||
     STATE === "accept" ||
     STATE === "review-return-off" ||
     STATE === "review-return" ||

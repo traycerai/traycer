@@ -2,6 +2,37 @@
   max-height: 40%;
 }
 
+[data-slot="move-access-short"] {
+  display: none;
+}
+
+[data-slot="task-move-frame"]:has([data-slot="move-access-short"]) {
+  container: move-picker / size;
+}
+
+@container move-picker (height < 14rem) {
+  [data-slot="dialog-header"] {
+    height: 4rem;
+    padding-top: 0.25rem;
+  }
+}
+
+@container move-picker (height < 24rem) {
+  [data-slot="task-move-strip"] {
+    max-height: none;
+    padding-bottom: 0.125rem;
+  }
+  [data-slot="task-move-strip"] > div {
+    padding: 0.125rem 0.5rem;
+  }
+  [data-slot="move-access-long"] {
+    display: none;
+  }
+  [data-slot="move-access-short"] {
+    display: inline;
+  }
+}
+
 [data-move-review] {
   container: move-review / size;
   --warning-top: 0.625rem;
@@ -41,6 +72,35 @@
 /* Leave at most 40% or 8rem for the warnings and permanent note together. */
 :where([data-move-review]) [data-slot="move-details"] {
   min-height: min(60cqh, 100cqh - 8rem);
+}
+
+/* Keep the sender's access warning above the computer check. In a
+   single scrolling pane it stays between the details and the warning. */
+[data-slot="move-flow"]:has(> [data-slot="task-move-strip"]) {
+  [data-slot="move-details"] {
+    min-height: clamp(4rem, 100cqh - 19rem, 50cqh);
+  }
+  [data-slot="task-move-strip"] {
+    border-top: 1px solid var(--border);
+    padding-block: var(--warning-top) var(--warning-gap);
+  }
+  [data-slot="move-warning-band"] {
+    border: none;
+    padding-top: 0;
+  }
+}
+
+@container move-picker (width < 21rem) {
+  [data-slot="move-warning-band"] {
+    container: inline / inline-size;
+  }
+}
+
+[data-shared-scroll] [data-slot="move-flow"] > [data-slot="task-move-strip"] {
+  position: sticky;
+  inset-block: 0;
+  z-index: 1;
+  background: var(--background);
 }
 
 /* A separate strip also needs one row of Details. Switch the scroll owner
