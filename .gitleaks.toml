@@ -334,3 +334,10 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^clients/mobile-expo/src/ui/tools/terminal/page/generated\.ts$''']
 regexes = ['''^n\.TwoKeyMap=void$''']
+
+[[rules.allowlists]]
+description = "Made-up confirm token in the step-up suite: `header.bm90LWpzb24.signature` is the words `header`, `not-json` (base64url) and `signature`, a token whose payload the test expects to be refused. It opens nothing; the generic-api-key rule fires on the field name. Scoped to the exact value and the one file so any other value there still reports."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^clients/shared/test-fixtures/step-up-spend-contract\.ts$''']
+regexes = ['''^header\.bm90LWpzb24\.signature$''']
