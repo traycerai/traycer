@@ -2819,9 +2819,14 @@ describe("publication targets follow the real chat-record revision", () => {
         ? { ...answer, chats: [...answer.chats, teammateRow] }
         : answer;
     };
+    const answerSequence = store.getState().chatRecordListAnswerSequence;
+    let renderedAnswer = 0;
     const { result } = renderHook(
       () => {
         const rows = useEpicSyncChatRecords(EPIC_ID);
+        useEffect(() => {
+          renderedAnswer = answerSequence.getState();
+        });
         useNotifyRecordTestRender();
         return rows;
       },
@@ -2836,12 +2841,10 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     expect(store.getState().chats.allIds).not.toContain("teammate-worker");
     const snapshot = result.current;
-    const answered = store.getState().chatRecordListAnswerSequence.getState();
+    const answered = renderedAnswer;
     repollPoolRecords();
     await waitForRecordEvent(() => {
-      expect(
-        store.getState().chatRecordListAnswerSequence.getState(),
-      ).toBeGreaterThan(answered);
+      expect(renderedAnswer).toBeGreaterThan(answered);
       expect(result.current).toBe(snapshot);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(QUIET_STAMP);
