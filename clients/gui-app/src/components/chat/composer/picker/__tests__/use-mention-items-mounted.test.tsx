@@ -60,7 +60,10 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   },
 }));
 
-const hostSupportMock = vi.hoisted(() => ({ supportsArtifactIndex: false }));
+const hostSupportMock = vi.hoisted(() => ({
+  supportsArtifactIndex: false,
+  searchesTitles: false,
+}));
 
 // The picker reads `handle.store.getState()` and nothing else of the handle,
 // so the fixture carries just the store.
@@ -136,7 +139,10 @@ vi.mock("@/hooks/composer/use-epic-mention-entries", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: (): boolean => hostSupportMock.supportsArtifactIndex,
+  useHostSupportsMethod: (_hostId: string | null, method: string): boolean =>
+    method === "epic.searchChatTitles"
+      ? hostSupportMock.searchesTitles
+      : hostSupportMock.supportsArtifactIndex,
 }));
 
 vi.mock("../use-github-mention-sections", () => ({
@@ -391,6 +397,7 @@ afterEach(() => {
   teamLookup.error = null;
   stableMocks.authState.status = "signed-out";
   hostSupportMock.supportsArtifactIndex = false;
+  hostSupportMock.searchesTitles = false;
   epicHandleMock.handle = null;
   setWorkspaceResult([], { isLoading: false, isFetching: false });
 });
@@ -776,7 +783,7 @@ describe("useMentionItems mounted publication", () => {
       });
     });
 
-    it("finds an archived bot by its name at the root", async () => {
+    it("finds an archived bot by its name on an older peer", async () => {
       epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);
       const pickerStore = createComposerPickerStore();
       openMention(pickerStore, 1, "zeta");
@@ -785,6 +792,18 @@ describe("useMentionItems mounted publication", () => {
         expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
           "chat:epic-1:bot-z",
         ]);
+      });
+    });
+    it("leaves archived names out of the picker on a peer with title search", async () => {
+      hostSupportMock.searchesTitles = true;
+      epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "bot");
+      renderMentionItems(pickerStore, "epic-1");
+      await waitFor(() => {
+        const ids = pickerStore.getState().items.map((item) => item.id);
+        expect(ids).toContain("chat:epic-1:bot-a");
+        expect(ids).not.toContain("chat:epic-1:bot-z");
       });
     });
   });

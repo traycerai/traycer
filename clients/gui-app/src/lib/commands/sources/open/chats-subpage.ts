@@ -37,6 +37,7 @@ import {
   publicationTargetMap,
   useChatPublicationTargets,
 } from "@/hooks/chats/use-chat-publication-targets";
+import { useChatTitleSearchSupport } from "@/hooks/chats/use-chat-title-search";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { SharedTaskCollaboratorsContext } from "@/hooks/epic/task-shared-reads-context";
 import { collaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
@@ -150,6 +151,7 @@ interface ClassifiedChat {
 interface PartitionInputs {
   readonly ctx: CommandContext;
   readonly assistantTask: boolean;
+  readonly excludeArchived: boolean;
   readonly projection: OpenEpicState | null;
   readonly allCloudRows: ReadonlyArray<CloudChatSummaryV13>;
   readonly publicationChatIdByChatId: ReadonlyMap<string, string>;
@@ -512,7 +514,9 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
   // ── Bots ────────────────────────────────────────────────────────────────
   const allBots = classified.filter((row) => row.kind === "bot");
   const activeBots = allBots.filter((row) => !row.archived).sort(compareBots);
-  const archivedBots = allBots.filter((row) => row.archived).sort(compareBots);
+  const archivedBots = inputs.excludeArchived
+    ? []
+    : allBots.filter((row) => row.archived).sort(compareBots);
   const orderedBots = [...activeBots, ...archivedBots];
 
   const botItems: CommandItem[] = [
@@ -633,7 +637,9 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
 
   const allThreads = classified.filter((row) => row.kind === "thread");
   const activeThreads = sortThreads(allThreads.filter((row) => !row.archived));
-  const archivedThreads = sortThreads(allThreads.filter((row) => row.archived));
+  const archivedThreads = inputs.excludeArchived
+    ? []
+    : sortThreads(allThreads.filter((row) => row.archived));
   const threadItems: CommandItem[] =
     activeThreads.length === 0 && archivedThreads.length === 0
       ? [
@@ -735,7 +741,9 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
   const rawCloudRows = cloudChats.data?.chats;
   const allCloudRows = rawCloudRows ?? EMPTY_CLOUD_CHATS;
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
-  const recordListStore = useActiveEpicHandle(ctx.activeEpicId)?.store ?? null;
+  const handle = useActiveEpicHandle(ctx.activeEpicId);
+  const excludeArchived = useChatTitleSearchSupport(handle);
+  const recordListStore = handle?.store ?? null;
   const recordList = projection ?? EMPTY_RECORD_LIST_STATE;
   const publicationTargets = useChatPublicationTargets({
     client: sessionHostClient,
@@ -771,6 +779,7 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
       partitionOpenerChats({
         ctx,
         assistantTask,
+        excludeArchived,
         projection,
         allCloudRows,
         publicationChatIdByChatId,
@@ -786,6 +795,7 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
     [
       ctx,
       assistantTask,
+      excludeArchived,
       projection,
       allCloudRows,
       publicationChatIdByChatId,

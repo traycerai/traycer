@@ -353,8 +353,20 @@ function EndOfFound(props: {
   /** What it says of a side without one, `null` for that no chat was found. */
   readonly none: "Before" | "Now" | null;
 }): ReactNode {
-  const { isNone, more, last, showMore } = props.there;
-  if (isNone)
+  const { isNone, more, last, showMore, searchStatus, retry, hasMorePages } =
+    props.there;
+  if (searchStatus !== undefined)
+    return (
+      <div role="status" className="px-3 py-2 text-muted-foreground @2xl:px-5">
+        {searchStatus === "loading" ? "Searching…" : "Search failed."}
+        {searchStatus === "error" ? (
+          <button type="button" className="ml-2 underline" onClick={retry}>
+            Retry
+          </button>
+        ) : null}
+      </div>
+    );
+  if (isNone && !hasMorePages)
     return (
       <p role="status" className="px-3 py-2 text-muted-foreground @2xl:px-5">
         {props.none === null
@@ -362,11 +374,11 @@ function EndOfFound(props: {
           : `No match in ${props.none}.`}
       </p>
     );
-  return more === 0 ? null : (
+  return more === 0 && !hasMorePages ? null : (
     <MoreRow
       more={more}
       last={last}
-      showsNumbers
+      showsNumbers={!hasMorePages}
       onPress={showMore}
       className="min-h-9 px-3 @2xl:px-5"
     />
@@ -976,6 +988,7 @@ const ROW_UNDER_BEFORE: RowUnderNow = {
 
 /** What only a row under Now has. */
 function rowUnderNow(chat: BeforeNowChat, use: RowUse): RowUnderNow {
+  if (chat.searchOnly) return ROW_UNDER_BEFORE;
   return {
     grip: use.grip?.(chat),
     notKnownLine: chat.kind === "not-known" ? use.notKnownLine?.(chat) : null,

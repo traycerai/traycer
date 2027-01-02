@@ -2079,7 +2079,11 @@ describe("Bots and Threads opener rows by kind and source", () => {
           ),
         ),
       );
-    const { rerender } = render(searchRoot("Maple"));
+    const queryClient = createAppQueryClient();
+    const { rerender } = render(searchRoot("Maple"), {
+      wrapper: ({ children }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    });
     expect(screen.getByRole("option", { name: "Bots → Maple" })).not.toBeNull();
 
     rerender(searchRoot("Quillfeather"));

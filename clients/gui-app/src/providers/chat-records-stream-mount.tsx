@@ -25,6 +25,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
+import { invalidateChatTitleSearches } from "@/hooks/chats/use-chat-title-search";
 import {
   invalidateArchivedChatRecords,
   invalidateArchivedChatRecordsOnHost,
@@ -213,6 +214,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (handle === null || getEpicSessionHandleHostId(handle) !== hostId)
         return;
       applyRecordDeltas(handle, deltas, answeredForViewer);
+      invalidateChatTitleSearches(queryClient, { epicId });
       // Publish the composite revision for both lists only after dispatching
       // the rows. A skipped session or host must never advance the revision.
       // Recheck the viewer so an unknown or signed-out viewer's frames cannot
@@ -232,6 +234,7 @@ export function ChatRecordsStreamMount(): ReactNode {
     turn.port1.onmessage = applyArrived;
     const hostConnection = acquireHostConnection(hostId);
     let currentClient: ChatRecordsStreamClient | null = null;
+    let openedBefore = false;
     const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
       const client = currentClient;
       currentClient = null;
@@ -273,6 +276,9 @@ export function ChatRecordsStreamMount(): ReactNode {
             ) {
               noteRecordListPositionLost(recordHostId);
               invalidateArchivedChatRecordsOnHost(queryClient, recordHostId);
+              invalidateChatTitleSearches(queryClient, {
+                hostId: recordHostId,
+              });
             }
           },
           onConnectionStatus: (status, reason) => {
@@ -280,6 +286,11 @@ export function ChatRecordsStreamMount(): ReactNode {
             if (status !== "open") applyArrived();
             noteOpen(status === "open");
             if (status === "open") {
+              if (openedBefore && ownsViewer())
+                invalidateChatTitleSearches(queryClient, {
+                  hostId: recordHostId,
+                });
+              openedBefore = true;
               openedAtMs = Date.now();
               return;
             }

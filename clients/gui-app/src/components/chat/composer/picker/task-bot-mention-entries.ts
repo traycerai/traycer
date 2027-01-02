@@ -98,6 +98,7 @@ export function taskBotMentionEntries(input: {
   readonly epicTitle: string;
   readonly currentChatId: string | null;
   readonly cloudOnly: CloudOnlyTaskChats;
+  readonly excludeArchived?: boolean;
 }): TaskBotMentionEntries {
   const { state, epicId, epicTitle, currentChatId, cloudOnly } = input;
   if (state.chats.allIds.length === 0 && cloudOnly.bots.length === 0)
@@ -117,6 +118,7 @@ export function taskBotMentionEntries(input: {
     const { chatId, ownerUserId } = chat.identity;
     if (
       !ownerUserId.startsWith("env_") ||
+      (input.excludeArchived && chat.isArchived) ||
       offered.has(chatId) ||
       (chatRow(state.chats.byId, chatId)?.archivedAt ?? null) !== null ||
       !chatMentionableInBox(chatId, currentChatId)
@@ -200,6 +202,7 @@ export function taskBotMentionEntries(input: {
     const chat = chatRow(state.chats.byId, id);
     if (
       chat === null ||
+      (input.excludeArchived && chat.archivedAt !== null) ||
       listed.has(chat.id) ||
       !chatMentionableInBox(chat.id, currentChatId)
     ) {

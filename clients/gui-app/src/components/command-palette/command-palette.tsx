@@ -17,6 +17,10 @@ import {
   type PaletteRootListProps,
 } from "@/components/command-palette/command-palette-shell";
 import { useCommandPaletteRouter } from "@/components/command-palette/command-palette-context";
+import {
+  BOT_TITLE_ROLES,
+  useArchivedPaletteSearch,
+} from "@/components/command-palette/use-archived-palette-search";
 import { useFocusedComposerKind } from "@/hooks/command-palette/use-focused-composer-kind";
 import { buildCommandContext } from "@/lib/commands/context";
 import type { CommandContext, FocusedComposerKind } from "@/lib/commands/types";
@@ -30,9 +34,29 @@ import { useCommandPaletteStore } from "@/stores/command-palette/command-palette
  * keybindings, host, history) - and the per-change item rebuild - run only
  * while the palette is open, never behind a closed dialog.
  */
-function PaletteRootList(props: PaletteRootListProps) {
+export function PaletteRootList(props: PaletteRootListProps) {
   const { items, loading } = useCommandItems(props.ctx);
-  return <RootView {...props} items={items} loading={loading} />;
+  const { effectiveScope, effectiveQuery } = props;
+  const search = useArchivedPaletteSearch({
+    ctx: props.ctx,
+    text:
+      effectiveScope === null || effectiveScope === "bots"
+        ? effectiveQuery
+        : "",
+    roles: effectiveScope === "bots" ? BOT_TITLE_ROLES : null,
+  });
+  const distinct = new Set(search.hits.map((hit) => hit.chatId));
+  const withoutDuplicates = items.filter(
+    (item) => item.botMark === undefined || !distinct.has(item.botMark.chatId),
+  );
+  return (
+    <RootView
+      {...props}
+      items={withoutDuplicates}
+      loading={loading}
+      archivedSearch={search}
+    />
+  );
 }
 
 interface BuiltCommandContext {

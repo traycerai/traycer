@@ -11,11 +11,11 @@ import userEvent from "@testing-library/user-event";
 import {
   cleanup,
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { readSyncItems } from "@/lib/commands/__tests__/source-test-utils";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import {

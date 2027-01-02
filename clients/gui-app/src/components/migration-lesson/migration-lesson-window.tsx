@@ -8,6 +8,7 @@ import { useLightDoneChange } from "@/components/chat-role-change/use-light-done
 import {
   archivedChats,
   beforeNowPairs,
+  withoutArchivedWorkerCounts,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
@@ -26,6 +27,8 @@ import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-l
 import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import type { MigrationLessonWindow } from "@/components/migration-lesson/use-migration-lesson-window";
 import { useSearch } from "@/components/migration-lesson/use-search";
+import { useChatTitleSearchSupport } from "@/hooks/chats/use-chat-title-search";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   DialogDescription,
   DialogHeader,
@@ -46,6 +49,7 @@ export function MigrationLessonContent(props: {
   const { visit, proceed, close } = lesson;
   const epicId = useEpicStore((state) => state.epicId);
   const { rows, areWhole } = useLessonRows();
+  const searchesTitles = useChatTitleSearchSupport(useMaybeOpenEpicHandle());
   const chats = useStableItems(
     useMemo(
       () => lessonChats(rows, visit.migratedAt),
@@ -54,13 +58,14 @@ export function MigrationLessonContent(props: {
     isSameChat,
   );
   const { pairs, groups, archived } = useMemo(() => {
-    const sides = beforeNowPairs(chats);
+    const full = beforeNowPairs(chats);
+    const sides = searchesTitles ? withoutArchivedWorkerCounts(full) : full;
     return {
       pairs: sides,
       groups: sides.flatMap((pair) => pair.now),
-      archived: archivedChats(chats, sides),
+      archived: searchesTitles ? null : archivedChats(chats, sides),
     };
-  }, [chats]);
+  }, [chats, searchesTitles]);
   const hostIds = useMemo(
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
@@ -75,9 +80,16 @@ export function MigrationLessonContent(props: {
     view: visit.view,
     onViewChange: changeView,
   });
-  const search = useSearch({ pairs, view, onViewChange: changeView });
+  const search = useSearch({
+    pairs,
+    chats,
+    showBefore: true,
+    view,
+    onViewChange: changeView,
+  });
   // What was typed stays when a chat goes.
   const canSearch =
+    searchesTitles ||
     search.text !== "" ||
     chats.filter((chat) => !chat.isArchived).length > MOST_WITHOUT_SEARCH;
   const failed = visit.save === "failed";

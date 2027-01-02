@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
 import { OpenerRowsProvider } from "@/components/command-palette/opener-rows";
 import { OpenerRootSearchView } from "@/components/command-palette/palette-cmdk";
@@ -97,6 +92,7 @@ vi.mock("@/lib/commands/sources/open/use-active-epic-surface-host-pin", () => ({
 }));
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
   useActiveEpicHostId: () => "home",
+  useActiveEpicHandle: () => null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),

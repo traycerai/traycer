@@ -1,5 +1,8 @@
 import { useMemo, type ReactNode } from "react";
-import { archivedChats } from "@/components/migration-lesson/before-now-pairs";
+import {
+  archivedChats,
+  withoutArchivedWorkerCounts,
+} from "@/components/migration-lesson/before-now-pairs";
 import {
   BeforeNowWait,
   type ShownSide,
@@ -18,6 +21,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useChatTitleSearchSupport } from "@/hooks/chats/use-chat-title-search";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -42,10 +47,17 @@ export function MigrationWaitContent(props: {
 }): ReactNode {
   const { isWhole, view, onViewChange } = props.list;
   const chats = useStableItems(props.list.chats, isSameChat);
+  const searchesTitles = useChatTitleSearchSupport(useMaybeOpenEpicHandle());
   const { pairs, archived } = useMemo(() => {
-    const sides = waitPairs(chats);
-    return { pairs: sides, archived: archivedChats(chats, sides) };
-  }, [chats]);
+    const full = waitPairs(chats);
+    const sides = searchesTitles ? withoutArchivedWorkerCounts(full) : full;
+    return {
+      pairs: sides,
+      archived: searchesTitles
+        ? { before: 0, now: 0 }
+        : archivedChats(chats, sides),
+    };
+  }, [chats, searchesTitles]);
   return (
     <>
       <DialogHeader>

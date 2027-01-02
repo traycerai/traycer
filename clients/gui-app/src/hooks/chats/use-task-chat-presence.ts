@@ -59,9 +59,9 @@ function membershipOf(state: OpenEpicState | undefined) {
   // Any admitted held row proves presence, even on a peer that can page
   // archives. The distinction matters only when the snapshot holds no rows.
   if (state.chats.allIds.length > 0) return "present";
+  if (state.chatRecordListFailed) return "unknown";
   if (
     !state.chatRecordListAuthoritative ||
-    state.chatRecordListFailed ||
     state.chatRecordListCycle !== state.statusCycle
   )
     return "snapshot-empty";
