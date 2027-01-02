@@ -1,3 +1,12 @@
+import { heldComposerDraftKeyPrefix } from "@/lib/persist";
+import {
+  openHeldComposerDraft,
+  storeHeldComposerDraft,
+} from "@/stores/composer/held-composer-draft";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHostTokenSource,
@@ -830,22 +839,21 @@ describe("a phone and the computers that register again", () => {
       { saved: "without a second key", second: false },
       { saved: "with both keys", second: true },
     ])(
-      "holds new keys without a number against those a released version saved $saved",
+      "reconnects after replacing the keys a released phone saved $saved",
       async ({ second }) => {
         const studio = online(new Computer("studio"));
         const again = online(new Computer("studio"));
         const old = studio.listed(null);
+        leaveDraft();
         rememberHosts("user-1", [second ? old : withoutSecondKey(old)]);
 
         service.list("user-1", [again.listed(null)]);
         const phone = await launch("user-1");
         await phone.startFromSaved();
         await phone.directory.refresh();
-        expect(await phone.ids()).toEqual([]);
-
-        service.list("user-1", [again.listed("15")]);
-        await phone.directory.refresh();
         expect(await phone.ids()).toEqual(["studio"]);
+        await phone.say("studio", "changed");
+        await restartWithDraft(phone, again);
       },
     );
 
@@ -920,36 +928,124 @@ describe("a phone and the computers that register again", () => {
     });
   });
 
-  it("shows a computer with a new key again as soon as the service sends its number", async () => {
+  const chat = { epicId: "studio-epic", chatId: "chat" };
+  const content = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "unfinished" }] },
+    ],
+  };
+  function leaveDraft() {
+    window.localStorage.setItem(
+      heldComposerDraftKeyPrefix("user-1", chat) + "previous",
+      JSON.stringify({
+        content,
+        selection: null,
+        from: { type: "doc", content: [] },
+        heldAt: 1,
+      }),
+    );
+  }
+  async function restartWithDraft(first: { end(): void }, again: Computer) {
+    await vi.waitFor(() =>
+      expect(savedLists("user-1")[0]).toContain(again.listed(null).publicKey),
+    );
+    first.end();
+    const answer = service.hold();
+    const phone = await launch(null);
+    try {
+      await phone.startFromSaved();
+      expect(phone.directory.findById("studio")).toMatchObject({
+        publicKey: again.listed(null).publicKey,
+        pqPublicKey: again.listed(null).pqPublicKey,
+      });
+      await expect(phone.say("studio", "back")).resolves.toEqual({
+        echoed: "back",
+      });
+      expect(openHeldComposerDraft(chat)?.content).toEqual(content);
+      expect(storeHeldComposerDraft(chat, "studio")).toBe(true);
+      expect(readComposerDraftSnapshot(chat).content).toEqual(content);
+    } finally {
+      answer();
+      await phone.directory.refresh();
+      useComposerDraftStore.setState({ drafts: {} });
+    }
+  }
+  it("keeps the computer and draft when its main key changes before numbering", async () => {
     const studio = online(new Computer("studio"));
     service.list("user-1", [studio.listed(null)]);
-    const first = await launch("user-1");
-    await first.directory.start();
-    await first.say("studio", "before");
-
-    // A service that sends no numbers cannot say which of two keys is newer.
+    const phone = await launch("user-1");
+    await phone.directory.start();
+    await phone.say("studio", "before");
+    leaveDraft();
     const again = online(new Computer("studio"));
     service.list("user-1", [again.listed(null)]);
-    await first.directory.refresh();
-    expect(await first.ids()).toEqual([]);
-    first.end();
-    const phone = await launch(null);
-    await phone.startFromSaved();
-    await phone.directory.refresh();
-    expect(await phone.ids()).toEqual([]);
-
-    // The next read carries the number. Nobody signs in or reinstalls.
-    const credentials = [...world.credentials];
-    service.list("user-1", [again.listed("15")]);
     await phone.directory.refresh();
     expect(await phone.ids()).toEqual(["studio"]);
-    await expect(phone.say("studio", "back")).resolves.toEqual({
-      echoed: "back",
-    });
-    expect(again.handshakes).toEqual([HYBRID_MESSAGE]);
-    expect(studio.handshakes).toEqual([HYBRID_MESSAGE]);
-    expect([...world.credentials]).toEqual(credentials);
+    await phone.say("studio", "changed");
+    expect(studio.handshakes).toHaveLength(1);
+    expect(again.handshakes).toHaveLength(1);
+    await restartWithDraft(phone, again);
   });
+  it.each(["complete", "pending"])(
+    "never accepts an omission after the first %s zero",
+    async (kind) => {
+      const old = new Computer("studio");
+      service.list("user-1", [old.listed(null)]);
+      const phone = await launch("user-1");
+      await phone.directory.start();
+      const again = online(new Computer("studio"));
+      const zero = again.listed("0");
+      service.list("user-1", [
+        kind === "pending" ? withoutSecondKey(zero) : zero,
+      ]);
+      await phone.directory.refresh();
+      expect(await phone.ids()).toEqual(kind === "pending" ? [] : ["studio"]);
+      phone.end();
+      service.list("user-1", [new Computer("studio").listed(null)]);
+      const next = await launch(null);
+      await next.directory.start();
+      expect(await next.ids()).toEqual([]);
+      service.list("user-1", [zero]);
+      await next.directory.refresh();
+      await next.say("studio", "numbered");
+    },
+  );
+  it("refuses a different second key under the same unnumbered main key", async () => {
+    const old = online(new Computer("studio")).listed(null);
+    service.list("user-1", [old]);
+    const phone = await launch("user-1");
+    await phone.directory.start();
+    service.list("user-1", [
+      { ...old, pqPublicKey: new Computer("studio").listed(null).pqPublicKey },
+    ]);
+    await phone.directory.refresh();
+    expect(await phone.ids()).toEqual([]);
+    service.list("user-1", [old]);
+    await phone.directory.refresh();
+    await phone.say("studio", "original");
+  });
+  it.each(["sign-out", "newer read"])(
+    "rejects a replacement overtaken by a %s",
+    async (kind) => {
+      const old = online(new Computer("studio")).listed(null);
+      service.list("user-1", [old]);
+      const phone = await launch("user-1");
+      await phone.directory.start();
+      const release = service.holdNext();
+      service.list("user-1", [new Computer("studio").listed(null)]);
+      const reads = service.reads;
+      const late = phone.directory.refresh();
+      await vi.waitFor(() => expect(service.reads).toBe(reads + 1));
+      service.list("user-1", [old]);
+      if (kind === "sign-out") await phone.auth.signOut();
+      else await phone.host.refreshHostFleet();
+      release();
+      await late;
+      expect(acceptedKeyLines).toEqual([]);
+      expect(await phone.ids()).toEqual(kind === "sign-out" ? [] : ["studio"]);
+    },
+  );
 
   it("works as before with a service that sends no numbers", async () => {
     const studio = online(new Computer("studio"));

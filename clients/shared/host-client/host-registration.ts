@@ -65,6 +65,9 @@ export interface RegistrationOffer {
   readonly hostId: string;
   readonly value: Registration;
   readonly minimum: RegistrationHistory | null;
+  /** A reply can still advance a numbered registration after another reader
+   * started. Only the latest list may replace keys without a number. */
+  latestListing?(): boolean;
   current(): boolean;
 }
 

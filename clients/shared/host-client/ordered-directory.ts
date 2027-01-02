@@ -681,6 +681,7 @@ export class DirectoryIssue {
         hostId: id,
         value,
         minimum: null,
+        latestListing: () => scope.ordinary === this.stamp,
         current: () => {
           if (!eligible() || !this.access(row)) return false;
           const right = permission(id, row.owner ?? undefined);
