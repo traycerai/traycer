@@ -567,6 +567,33 @@ describe("EnvironmentPolicy", () => {
     ]);
   });
 
+  it("names nobody when the only admin has no name", async () => {
+    const harness = mountTeamPage(poolSource("viewer"), {
+      "environment.list": listsTheTeam,
+      "environment.configuration.items": () => ({
+        items: [policy(3, "Allow reads")],
+      }),
+      "environment.members": () => ({
+        ...members,
+        members: [{ ...members.members[0], displayName: null }],
+      }),
+    });
+    render(<EnvironmentPolicy />, {
+      wrapper: harness.Wrapper,
+    });
+    // Until the roster answers, nobody is named whoever is in it.
+    await screen.findByRole("textbox", { name: "Approval policy" });
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.members")).not.toEqual([]),
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+    expect(
+      screen.getByText("Editors and admins can change this."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Member can change/)).toBeNull();
+  });
+
   it("keeps an unrecognized team role read-only", async () => {
     const viewerSource = poolSource("viewer");
     if (viewerSource.kind !== "pool")

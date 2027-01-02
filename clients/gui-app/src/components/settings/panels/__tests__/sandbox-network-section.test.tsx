@@ -267,6 +267,37 @@ afterEach(() => {
   resetTeamPageHarness();
 });
 
+/** A Viewer's page over a team of `people`, once every read has answered. */
+async function openAsViewerAmong(
+  people: readonly {
+    readonly name: string | null;
+    readonly role: Exclude<Role, "owner">;
+  }[],
+): Promise<void> {
+  const harness = mountSignedInTeamPage(poolSource("viewer"), {
+    "environment.list": () => ({ environments: [teamRow("viewer")] }),
+    "environment.members": () => ({
+      ...MEMBERS,
+      members: people.map((person, index) => ({
+        ...MEMBERS.members[0],
+        userId: `u-${index}`,
+        displayName: person.name,
+        effectiveRole: person.role,
+      })),
+    }),
+  });
+  new RulesServer().install(harness, "env-a");
+  render(<SandboxNetworkSection configuration={TEAM} shown />, {
+    wrapper: harness.Wrapper,
+  });
+  await screen.findByText("Connections allowed");
+  // Until the roster answers, nobody is named whoever is in it.
+  await waitFor(() =>
+    expect(harness.paramsOf("environment.members")).not.toEqual([]),
+  );
+  await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+}
+
 describe("<SandboxNetworkSection />", () => {
   it("reads the rules only once the tab is shown", async () => {
     const mounted = mount({
@@ -376,6 +407,27 @@ describe("<SandboxNetworkSection />", () => {
       expect(screen.queryByRole("button", { name: "Save rules" })).toBeNull();
     },
   );
+
+  it.each([
+    {
+      team: "whose only admin has no name",
+      people: [{ name: null, role: "admin" as const }],
+      line: "Editors and admins can change these rules.",
+    },
+    {
+      team: "with one named and one nameless person",
+      people: [
+        { name: null, role: "admin" as const },
+        { name: "Lin", role: "editor" as const },
+      ],
+      line: "Lin can change these rules.",
+    },
+  ])("names nobody by a stand-in in a team $team", async ({ people, line }) => {
+    await openAsViewerAmong(people);
+
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.queryByText(/\bMember\b.*can change/)).toBeNull();
+  });
 
   it("saves the trimmed lines and the choice, and says so until something is typed", async () => {
     const { server } = await openForm(new RulesServer());

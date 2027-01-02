@@ -1,3 +1,4 @@
+import { NAMELESS_MEMBER } from "@traycer-clients/shared/environment/configuration-members";
 import {
   useEnvironmentMembersList,
   type EnvironmentMembersListResult,
@@ -7,7 +8,10 @@ import {
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 
-/** Offered only after the complete roster has answered. */
+/**
+ * Offered only after the complete roster has answered. Someone without a name
+ * is left out: what stands in for it names nobody.
+ */
 export function canChangeNames(
   result: EnvironmentMembersListResult,
 ): readonly string[] {
@@ -15,7 +19,8 @@ export function canChangeNames(
   return result.members.flatMap((member) =>
     mayChangeConfiguration(member.effectiveRole) &&
     member.inviteState !== "pending" &&
-    member.displayName !== null
+    member.displayName !== null &&
+    member.displayName !== NAMELESS_MEMBER
       ? [member.displayName]
       : [],
   );
