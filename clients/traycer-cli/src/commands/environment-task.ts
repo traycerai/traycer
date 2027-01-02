@@ -103,7 +103,7 @@ export function matchesInventory(
     : host.owner?.kind === "user" && host.owner.id === binding.owner.userId;
 }
 
-export async function requireVisibleTask(
+export async function findVisibleTask(
   server: EnvironmentSession,
   source: EnvironmentRow,
   taskId: string,
@@ -135,7 +135,15 @@ export async function requireVisibleTask(
       seen.add(cursor);
     }
   } while (cursor !== null);
-  throw missing();
+  return null;
+}
+
+async function requireVisibleTask(
+  server: EnvironmentSession,
+  source: EnvironmentRow,
+  taskId: string,
+) {
+  if (!(await findVisibleTask(server, source, taskId))) throw missing();
 }
 
 export async function selectTaskEnvironment(

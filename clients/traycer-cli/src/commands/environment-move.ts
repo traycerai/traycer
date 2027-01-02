@@ -5,6 +5,12 @@ import {
   confirmReclaim,
   reclaimStatus,
 } from "./environment-reclaim";
+import {
+  personalMoveSchema,
+  personalResult,
+  reviewPersonal,
+} from "./environment-personal-move";
+import { CliError, CLI_ERROR_CODES } from "../runner/errors";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
@@ -43,7 +49,7 @@ import { hostInventory } from "./environment";
 import {
   hostPlacement,
   matchesInventory,
-  requireVisibleTask,
+  findVisibleTask,
 } from "./environment-task";
 import type { EnvironmentCommand } from "./environment";
 
@@ -151,7 +157,16 @@ async function reviewTask(
     throw denied();
   const host = (await hostInventory(session)).get(receiver.hostId);
   if (!host || !matchesInventory(receiver, host)) throw missing();
-  const home = await requireVisibleTask(server, source, input.id);
+  const home = await findVisibleTask(server, source, input.id);
+  if (!home)
+    return reviewPersonal(
+      session,
+      server,
+      pair,
+      input.id,
+      receiver,
+      host.displayName ?? receiver.hostId,
+    );
   const moveId = randomUUID();
   const identity = identify(session, to.owner, {
     home,
@@ -202,8 +217,8 @@ function showReview(
   pair: Endpoints,
   display: {
     preview: z.infer<typeof taskMoveSchema>;
-    gained: number;
-    lost: number;
+    gained: string[];
+    lost: string[];
     hostName: string;
   },
 ): CommandResult {
@@ -229,14 +244,23 @@ function showReview(
       : (session.teams.get(preview.payerId) ?? preview.payerId);
   const lines = [
     source.label + " → " + destination.label + " · " + hostName,
-    gained +
-      (gained === 1 ? " more reader · " : " more readers · ") +
+    gained.length +
+      (gained.length === 1 ? " more reader" : " more readers") +
+      (gained.length ? " (" + gained.join(", ") + ")" : "") +
+      " · " +
       preview.chats.length +
       (preview.chats.length === 1 ? " chat moves" : " chats move") +
       " · " +
       bots,
-    ...(lost
-      ? [lost === 1 ? "1 person loses access." : lost + " people lose access."]
+    ...(lost.length
+      ? [
+          (lost.length === 1
+            ? "1 person loses access"
+            : lost.length + " people lose access") +
+            " (" +
+            lost.join(", ") +
+            ").",
+        ]
       : []),
     "Sandboxes stay in " + source.name + ". " + payer + " pays.",
     "Confirm with traycer task move --confirm " + operationId,
@@ -249,8 +273,10 @@ function showReview(
       from,
       to,
       receiver,
-      readerCount: gained,
-      lostReaderCount: lost,
+      readerCount: gained.length,
+      lostReaderCount: lost.length,
+      gainedReaders: gained,
+      lostReaders: lost,
       chatCount: preview.chats.length,
       pausedBotCount: count,
       pausedChannels: preview.pausedChannels,
@@ -272,7 +298,7 @@ function audience(preview: z.infer<typeof taskMoveSchema>) {
     gainedReaders.length + lostReaders.length !== changedReaders.length
   )
     throw unavailable();
-  return { gained: gainedReaders.length, lost: lostReaders.length };
+  return { gained: gainedReaders, lost: lostReaders };
 }
 function checkStatus(
   preview: z.infer<typeof taskMoveSchema>,
@@ -292,14 +318,18 @@ function checkStatus(
       result.home.homeEnvironmentId !== target.environmentId ||
       BigInt(result.home.homeRevision) !==
         BigInt(preview.home.homeRevision) + 1n ||
-      !same(receiver, result.receiver) ||
-      (result.state === "ready" && result.chats.some((chat) => !chat.adopted)))
+      !same(receiver, result.receiver))
   )
     throw uncertain(operationId);
 
   if (result.state === "ready") {
     const ids = new Set(result.chats.map((chat) => chat.chatId));
-    if (preview.chats.some((id) => !ids.has(id))) throw uncertain(operationId);
+    if (
+      ids.size !== result.chats.length ||
+      ids.size !== preview.chats.length ||
+      preview.chats.some((id) => !ids.has(id))
+    )
+      throw uncertain(operationId);
   }
 }
 async function taskResult(
@@ -354,8 +384,9 @@ async function taskResult(
           taskId +
           " is in " +
           row.label +
-          " on " +
-          receiver.hostId
+          (result.chats.some((chat) => !chat.adopted)
+            ? ". No computer is attached."
+            : " on " + receiver.hostId)
         : result.state),
     exitCode: 0,
   };
@@ -384,15 +415,20 @@ export async function confirmMove(
     if (!same(pair.from, from) || !same(pair.to, to)) throw stalePreview();
     return computerMove(session, pair, hostId, { identity, saved: saved.data });
   }
+  const personal = personalMoveSchema.safeParse(continuation);
+  if (personal.success) {
+    if (
+      identity.fingerprint !==
+      canonicalJsonSha256({ actor: identity.actor, body: personal.data })
+    )
+      throw stalePreview();
+    return personalResult(session, personal.data, operationId, true);
+  }
   const saved = taskConfirmation.safeParse(continuation);
   if (!saved.success) throw missing();
   const { preview } = saved.data;
   const { source, operation, receiver } = preview;
   audience(preview);
-  const pair = endpoints(session, "task", {
-    from: source.environmentId,
-    to: operation.target.environmentId,
-  });
   if (
     identity.fingerprint !==
       canonicalJsonSha256({
@@ -405,6 +441,26 @@ export async function confirmMove(
           moveId: preview.moveId,
         },
       }) ||
+    !same(operation, { ...identity, target: operation.target })
+  )
+    throw stalePreview();
+
+  // A registered Move survives a rename or retirement of its receiver.
+  // Only an absent result may proceed to the checks for a fresh start.
+  try {
+    return await taskResult(session, preview, false);
+  } catch (error) {
+    if (
+      !(error instanceof CliError) ||
+      error.code !== CLI_ERROR_CODES.NOT_FOUND
+    )
+      throw error;
+  }
+  const pair = endpoints(session, "task", {
+    from: source.environmentId,
+    to: operation.target.environmentId,
+  });
+  if (
     !same(pair.from, source) ||
     !same(operation, { ...identity, target: pair.to }) ||
     !same(
@@ -421,6 +477,9 @@ export async function moveStatus(
   saved: { identity: { operationId: string }; continuation?: unknown },
 ): Promise<CommandResult> {
   const { operationId } = saved.identity;
+  const personal = personalMoveSchema.safeParse(saved.continuation);
+  if (personal.success)
+    return personalResult(session, personal.data, operationId, false);
   const task = taskConfirmation.safeParse(saved.continuation);
   if (task.success) {
     if (task.data.preview.operation.operationId !== operationId)

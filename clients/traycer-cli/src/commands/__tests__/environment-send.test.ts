@@ -1198,8 +1198,7 @@ it("requires both Move permissions and server negotiation before looking up a re
   expect(mocks.transport).not.toHaveBeenCalled();
 });
 
-async function taskReview(lostReaders: string[]) {
-  const { command, source, fixture } = await taskMoveSession();
+function moveInventory() {
   respond({
     hosts: [
       {
@@ -1222,6 +1221,10 @@ async function taskReview(lostReaders: string[]) {
       },
     ],
   });
+}
+async function taskReview(lostReaders: string[]) {
+  const { command, source, fixture, session } = await taskMoveSession();
+  moveInventory();
   respond({ rows: [], count: 1, facets: {}, nextCursor: "cursor-2" });
   respond({
     rows: [
@@ -1254,11 +1257,8 @@ async function taskReview(lostReaders: string[]) {
     payerId: "team",
     previousAudienceSize: 3,
     lostReaders,
-    gainedReaders: Array.from({ length: 15 }, (_, index) => String(index)),
-    changedReaders: [
-      ...Array.from({ length: 15 }, (_, index) => String(index)),
-      ...lostReaders,
-    ],
+    gainedReaders: ["Ravi", "Mai"],
+    changedReaders: [...["Ravi", "Mai"], ...lostReaders],
     chats: ["chat-1", "chat-2"],
     pausedChannels: ["Slack #releases"],
   });
@@ -1268,18 +1268,23 @@ async function taskReview(lostReaders: string[]) {
   }));
   const preview = await command(makeCtx());
   const reviewed = review(mocks.transport.mock.calls[4][0].body);
-  return { source, preview, fixture, reviewed };
+  return { source, preview, fixture, reviewed, session };
 }
-it("counts gained readers separately from people losing access", async () => {
+it("names gained and lost readers separately in the preview and JSON", async () => {
   const { preview } = await taskReview(["Meera"]);
   expect(preview.human).toContain(
-    "15 more readers · 2 chats move · 1 bot pauses in Slack #releases\n1 person loses access.",
+    "2 more readers (Ravi, Mai) · 2 chats move · 1 bot pauses in Slack #releases\n1 person loses access (Meera).",
   );
-  expect(preview.data).toMatchObject({ readerCount: 15, lostReaderCount: 1 });
+  expect(preview.data).toMatchObject({
+    readerCount: 2,
+    lostReaderCount: 1,
+    gainedReaders: ["Ravi", "Mai"],
+    lostReaders: ["Meera"],
+  });
 });
 
 it("confirms exactly the Move preview and checks status without issuing another Move when the reply is lost", async () => {
-  const { source, preview, fixture, reviewed } = await taskReview([]);
+  const { source, preview, fixture, reviewed, session } = await taskReview([]);
   const {
     operation: { operationId },
     moveId,
@@ -1291,7 +1296,7 @@ it("confirms exactly the Move preview and checks status without issuing another 
   expect(preview.human).toBe(
     [
       "Acme / Production → Acme / Default · Acme build server",
-      "15 more readers · 2 chats move · 1 bot pauses in Slack #releases",
+      "2 more readers (Ravi, Mai) · 2 chats move · 1 bot pauses in Slack #releases",
       "Sandboxes stay in Production. Acme pays.",
       "Confirm with traycer task move --confirm " + operationId,
     ].join("\n"),
@@ -1301,10 +1306,12 @@ it("confirms exactly the Move preview and checks status without issuing another 
     resource: "task",
     operationId,
   });
+  mocks.transport.mockResolvedValueOnce({ status: 404, text: "{}" });
   respond({ bindings: [{ ...execution, registrationGen: 1 }] });
   await expect(confirm(makeCtx())).rejects.toMatchObject({
     details: { kind: "stalePreview" },
   });
+  mocks.transport.mockResolvedValueOnce({ status: 404, text: "{}" });
   respond({ bindings: [execution] });
   mocks.transport.mockRejectedValueOnce(new Error("lost move reply"));
   const status = {
@@ -1327,32 +1334,229 @@ it("confirms exactly the Move preview and checks status without issuing another 
   respond(status);
   const confirmed = await confirm(makeCtx());
   expect(confirmed.data).toEqual(status);
-  respond({
-    ...status,
-    chats: status.chats.map((chat) => ({ ...chat, adopted: false })),
-  });
-  await expect(
-    buildEnvironmentCommand({ kind: "status", operationId })(makeCtx()),
-  ).rejects.toMatchObject({ details: { kind: "unknown" } });
+  const [sourceRow, destination] = session.rows;
+  if (!destination.entry) throw new Error("Missing destination");
+  session.rows = [
+    sourceRow,
+    {
+      ...destination,
+      label: "Acme / Renamed",
+      entry: { ...destination.entry, directoryRevision: "99" },
+    },
+  ];
   respond(status);
-  const result = await buildEnvironmentCommand({ kind: "status", operationId })(
-    makeCtx(),
-  );
+  const result = await confirm(makeCtx());
   expect(result.human).toBe(
     operationId +
       "   Committed · " +
       fixture.home.taskId +
-      " is in Acme / Default on " +
+      " is in Acme / Renamed on " +
       execution.hostId,
   );
+  const read = {
+    path: "/api/tasks/move/scoped/status",
+    body: { operationId, moveId },
+  };
   expect(
     mocks.transport.mock.calls
-      .slice(7)
-      .map(([req]) => ({ path: new URL(req.url).pathname, body: req.body })),
+      .map(([req]) => ({ path: new URL(req.url).pathname, body: req.body }))
+      .filter(
+        ({ path }) => path.endsWith("/confirm") || path.endsWith("/status"),
+      ),
   ).toEqual([
+    read,
+    read,
     { path: "/api/tasks/move/scoped/confirm", body: reviewed },
-    { path: "/api/tasks/move/scoped/status", body: { operationId, moveId } },
-    { path: "/api/tasks/move/scoped/status", body: { operationId, moveId } },
-    { path: "/api/tasks/move/scoped/status", body: { operationId, moveId } },
+    read,
+    read,
   ]);
 });
+
+it("reports a retired receiver as finished at rest on confirm and status", async () => {
+  const { reviewed, fixture } = await taskReview([]);
+  const {
+    operation: { operationId },
+    moveId,
+  } = reviewed;
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  const status = buildEnvironmentCommand({ kind: "status", operationId });
+  const atRest = {
+    state: "ready",
+    operationId,
+    moveId,
+    receiptId: "receipt",
+    receiver: execution,
+    home: {
+      ...fixture.home,
+      homeEnvironmentId: target.environmentId,
+      homeRevision: "8",
+    },
+    chats: reviewed.chats.map((chatId) => ({
+      chatId,
+      epoch: "2",
+      adopted: false,
+    })),
+  };
+  respond(atRest);
+  const completed = await confirm(makeCtx());
+  expect(completed.human).toContain(
+    "is in Acme / Default. No computer is attached.",
+  );
+  respond(atRest);
+  expect((await status(makeCtx())).data).toEqual(atRest);
+  respond({ ...atRest, chats: atRest.chats.slice(1) });
+  await expect(status(makeCtx())).rejects.toMatchObject({
+    details: { kind: "unknown" },
+  });
+});
+
+it("does not start a Move when the prior status is unavailable", async () => {
+  const { reviewed } = await taskReview([]);
+  const { operationId } = reviewed.operation;
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  mocks.transport.mockResolvedValueOnce({ status: 503, text: "{}" });
+  await expect(confirm(makeCtx())).rejects.toThrow();
+  expect(
+    mocks.transport.mock.calls
+      .slice(5)
+      .map(([req]) => new URL(req.url).pathname),
+  ).toEqual(["/api/tasks/move/scoped/status"]);
+});
+
+async function personalReview() {
+  const { command, session, fixture } = await taskMoveSession();
+  const personal = directoryEntrySchema.parse({
+    ...personalDestination(session.personId),
+    capabilities: ["read", "moveTaskOut"],
+  });
+  session.rows = [
+    {
+      ...personal,
+      entry: personal,
+      discovery: null,
+      label: "Personal / Default",
+    },
+    session.rows[1],
+  ];
+  moveInventory();
+  respond({ rows: [], count: 0, facets: {}, nextCursor: null });
+  const taskId = fixture.home.taskId;
+  const task = {
+    ownerEnvironmentId: personal.environmentId,
+    epic: {
+      light: { id: taskId },
+      permission: {
+        accessType: "direct",
+        role: "owner",
+        userId: session.personId,
+      },
+    },
+  };
+  return { command, session, task, taskId };
+}
+
+it("uses released Move only for the caller’s unstamped Personal task and recovers a lost start", async () => {
+  const { command, session, task, taskId } = await personalReview();
+  const preview = {
+    refusals: [],
+    blockingChats: [{ chatId: "private", reason: "no-synced-copy" }],
+    losesAccess: [],
+    stayingChats: 1,
+    bindingImpacts: [],
+  };
+  respond({ task });
+  respond(preview);
+  const reviewed = await command(makeCtx());
+  const { moveId, operationId } = z
+    .object({ moveId: z.uuid(), operationId: z.uuid() })
+    .parse(reviewed.data);
+  expect(mocks.transport.mock.calls.at(-1)?.[0].url).toMatch(
+    /api\/tasks\/move\/preview$/u,
+  );
+  const confirm = buildEnvironmentCommand({
+    kind: "confirmMove",
+    resource: "task",
+    operationId,
+  });
+  respond({ startsAllowed: true, move: null });
+  respond({ bindings: [execution] });
+  respond({ task });
+  respond(preview);
+  mocks.transport.mockRejectedValueOnce(new Error("reply lost"));
+  const to = { kind: "team", environmentId: target.environmentId };
+  const move = {
+    moveId,
+    from: { kind: "personal", userId: session.personId },
+    to,
+    targetHostId: execution.hostId,
+    state: "done",
+    endReason: "moved",
+    chats: [],
+    requestedByUserId: null,
+    expiresAt: null,
+    pausedThreads: [],
+  };
+  respond({ startsAllowed: true, move });
+  expect((await confirm(makeCtx())).human).toContain(
+    "Committed · " + taskId + " is in Acme / Default",
+  );
+  respond({ startsAllowed: true, move });
+  expect((await confirm(makeCtx())).data).toEqual({ operationId, move });
+  expect(
+    mocks.transport.mock.calls
+      .filter(([req]) => req.url.endsWith("/start"))
+      .map(([req]) => req.body),
+  ).toEqual([
+    {
+      taskId,
+      moveId,
+      plan: {
+        to,
+        targetHostId: execution.hostId,
+        privateChatIds: [],
+        leaveChatIds: [],
+        cloudCopyChatIds: [],
+      },
+    },
+  ]);
+});
+
+it.each(["shared", "stamped"] as const)(
+  "does not use released Move for a %s task absent from the scoped page",
+  async (kind) => {
+    const { command, task, taskId } = await personalReview();
+    respond({
+      task:
+        kind === "shared"
+          ? {
+              ...task,
+              epic: {
+                ...task.epic,
+                permission: { ...task.epic.permission, role: "editor" },
+              },
+            }
+          : {
+              ...task,
+              taskHome: {
+                taskId,
+                homeEnvironmentId: task.ownerEnvironmentId,
+                homeRevision: "1",
+              },
+            },
+    });
+    await expect(command(makeCtx())).rejects.toMatchObject({
+      details: { kind: "notFound" },
+    });
+    expect(mocks.transport.mock.calls.at(-1)?.[0].url).toMatch(
+      /api\/tasks\/context$/u,
+    );
+  },
+);
