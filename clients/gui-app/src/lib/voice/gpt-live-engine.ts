@@ -216,6 +216,7 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
       case "session.output_transcript.delta":
         events.onOutputTranscriptDelta(
           transcriptDeltaOf(event),
+          numberAt(event, "start_ms"),
           numberAt(event, "end_ms"),
         );
         return;

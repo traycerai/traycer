@@ -19,6 +19,7 @@ import {
 } from "./call-controller-harness";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
+import { appLogger } from "@/lib/logger";
 import { FIRST_HAND_OVER_DELAY_MS } from "@/lib/voice/call";
 import { LEVEL_EVERY_MS } from "@/lib/voice/microphone-level-protocol";
 
@@ -152,4 +153,25 @@ export async function readAloud(
   voiceSays(line);
   await pass(Math.ceil(readingMs(line) / LEVEL_EVERY_MS) * LEVEL_EVERY_MS);
   remoteSpeaking(false);
+}
+
+/** What a call logs at its end if there was nothing to count. */
+export const NOTHING_COUNTED = {
+  textsHeld: 0,
+  endedByLimit: 0,
+  longestHoldMs: 0,
+  wasReliable: false,
+  cutReadings: 0,
+  untimedReadings: 0,
+  soundsPastVoice: 0,
+  fencedYeses: 0,
+};
+
+/** The counts that calls log from now on, one entry to a line. */
+export function watchCounts(): () => ReadonlyArray<unknown> {
+  const info = vi.spyOn(appLogger, "info");
+  return () =>
+    info.mock.calls
+      .filter(([message]) => message === "[voice] counted in the call")
+      .map(([, counts]) => counts);
 }

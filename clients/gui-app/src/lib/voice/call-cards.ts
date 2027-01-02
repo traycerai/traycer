@@ -124,6 +124,8 @@ export interface CallCards {
    * has been made of yet, oldest first: it is still theirs to be sent.
    */
   readonly close: () => ReadonlyArray<string>;
+  /** How many yeses were read back though they came after the read-back they are to. */
+  readonly fencedYeses: () => number;
 }
 
 /**
@@ -144,6 +146,8 @@ type ChatStore = Pick<StoreApi<ChatSessionState>, "getState" | "subscribe">;
 interface Heard {
   readonly speechId: string;
   /** Where the person had got to by then, as an input position. */
+  readonly heardAt: number;
+  /** The same, but past the words since whose time may put them before its end. */
   at: number;
   /**
    * When it had said all but its closing, on its session's clock: whoever
@@ -152,6 +156,13 @@ interface Heard {
    */
   readonly endedAt: number;
 }
+
+/**
+ * How words stand to what they answer: begun after it was heard whole, which
+ * they must be to settle anything, or `fenced`, which came after but by their
+ * time may have begun before.
+ */
+type Standing = "after" | "fenced" | "before";
 
 /** What was read back, and the hearing of it that a yes can be to. */
 interface Candidate {
@@ -289,6 +300,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   let outputEndedAt = Infinity;
   /** How far that clock is ahead of this one, at the least, by those words. */
   let clockAhead = -Infinity;
+  let fencedYeses = 0;
   const forgetOutput = (): void => {
     outputEndedAt = Infinity;
     clockAhead = -Infinity;
@@ -337,9 +349,11 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
           soundEndedAt === null
             ? Infinity
             : soundEndedAt + clockAhead - leastSpeechMs(closing ?? "");
+        const heardAt = deps.inputHeard();
         over.onHeard({
           speechId: id,
-          at: deps.inputHeard(),
+          heardAt,
+          at: heardAt,
           endedAt: Math.max(outputEndedAt, closingAt),
         });
       },
@@ -777,24 +791,23 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     const { candidate } = held;
     if (candidate === null) {
       const card = routedCard(held.card, held.fieldIndex);
-      route(held, utterance, card, isTo(utterance, held.heard));
+      route(held, utterance, card, standingOf(utterance, held.heard));
       return;
     }
-    const isToIt = isTo(utterance, heardLast(candidate));
-    const reply = isToIt ? yesOrNo(utterance.said) : null;
+    const standing = standingOf(utterance, heardLast(candidate));
+    const reply = standing === "after" ? yesOrNo(utterance.said) : null;
     if (reply === null) {
-      route(held, utterance, routedReadBack(candidate.words), isToIt);
+      route(held, utterance, routedReadBack(candidate.words), standing);
     } else {
-      confirm(held, candidate, reply === "yes", isToIt);
+      confirm(held, candidate, reply === "yes", standing);
     }
   };
 
-  /** `isToIt`: they were begun after what they answer was heard whole. */
   const route = (
     held: Answerable,
     utterance: CallUtterance,
     card: VoiceAnswerCard,
-    isToIt: boolean,
+    standing: Standing,
   ): void => {
     routing = utterance;
     deps.onRouting(true);
@@ -803,7 +816,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         routing = null;
         if (deps.takesWords()) {
           deps.onRouting(false);
-          apply(held, utterance.said, outcome, isToIt);
+          apply(held, utterance.said, outcome, standing);
         } else {
           // The chat went away meanwhile: they are taken for what it shows
           // once it is back.
@@ -827,7 +840,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     held: Answerable,
     said: string,
     outcome: VoiceAnswerOutcome | null,
-    isToIt: boolean,
+    standing: Standing,
   ): void => {
     if (outcome === null) {
       // Said in place of a reading that is not over yet, the line would be all
@@ -848,7 +861,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         // To a read-back they are to that alone, and it may be all the person
         // has heard of the card.
         if (
-          isToIt &&
+          standing === "after" &&
           (held.wasRead || held.candidate?.choice.kind === "skip")
         ) {
           skip(held);
@@ -859,11 +872,11 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         return;
       case "confirm":
         if (held.candidate === null) askAgain(held);
-        else confirm(held, held.candidate, outcome.yes, isToIt);
+        else confirm(held, held.candidate, outcome.yes, standing);
         return;
       case "answer":
       case "decision":
-        choose(held, said, outcome, isToIt);
+        choose(held, said, outcome, standing);
         return;
     }
   };
@@ -873,13 +886,14 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     held: Answerable,
     candidate: Candidate,
     yes: boolean,
-    isToIt: boolean,
+    standing: Standing,
   ): void => {
     held.askedAgain = false;
     if (!yes) askAnew(held, "");
-    else if (isToIt) settle(held, candidate.choice);
+    else if (standing === "after") settle(held, candidate.choice);
     else {
       const lostYeses = candidate.lostYeses + 1;
+      if (standing === "fenced") fencedYeses += 1;
       if (lostYeses < LOST_YESES_MAX) {
         readBack(held, { ...candidate, lostYeses }, "");
       } else leaveUnsaid(held);
@@ -914,7 +928,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     held: Answerable,
     said: string,
     outcome: AnsweringOutcome,
-    isToIt: boolean,
+    standing: Standing,
   ): void => {
     const choice =
       held.candidate === null
@@ -924,7 +938,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       askAgain(held);
       return;
     }
-    if (!isToIt || needsReadBack(held.card, outcome)) {
+    if (standing !== "after" || needsReadBack(held.card, outcome)) {
       offer(held, choice);
       return;
     }
@@ -1054,12 +1068,13 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       unheard = [];
       return left.map(({ said }) => said);
     },
+    fencedYeses: () => fencedYeses,
   };
 }
 
-/** Whether they were begun after that was heard. */
-function isTo(utterance: CallUtterance, heard: Heard | null): boolean {
-  return heard !== null && !beganBefore(utterance, heard.at);
+function standingOf(utterance: CallUtterance, heard: Heard | null): Standing {
+  if (heard === null || beganBefore(utterance, heard.heardAt)) return "before";
+  return beganBefore(utterance, heard.at) ? "fenced" : "after";
 }
 
 /**
