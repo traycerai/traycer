@@ -3509,24 +3509,47 @@ describe("<SandboxesSettingsPanel />", () => {
       },
     );
 
-    it.each([
-      refusal(409, "sandbox_transition_conflict"),
-      refusal(502, "provider_failed"),
-    ])(
-      "keeps a failed Mac Start ($status) dismissed through a second stop",
-      async (failure) => {
-        mocks.fallbackBinding?.auth.runSandboxVerb.mockResolvedValue(failure);
+    it.each(
+      [
+        refusal(409, "sandbox_transition_conflict"),
+        refusal(502, "provider_failed"),
+      ].flatMap((failure) => [
+        { failure, path: "observed awake", cached: false },
+        { failure, path: "missed awake", cached: false },
+        { failure, path: "missed awake", cached: true },
+      ]),
+    )(
+      "dismisses a failed Mac Start ($failure.status) after $path (cached $cached)",
+      async ({ failure, path, cached }) => {
+        const binding = mocks.fallbackBinding;
+        if (!binding) throw new Error("Expected sandbox binding");
+        binding.auth.runSandboxVerb.mockResolvedValue(failure);
+        const { queryClient } = harness ?? hostPage();
         const panel = showMac(booked);
-        fireEvent.click(
-          within(await openRowMenu(booked.displayName)).getByRole("menuitem", {
-            name: "Start",
-          }),
+        const start = within(await openRowMenu(booked.displayName)).getByRole(
+          "menuitem",
+          { name: "Start" },
         );
+        if (cached) {
+          const userId =
+            useAuthStore.getState().contextMetadata?.userId ?? null;
+          queryClient.setQueryData(
+            sandboxQueryKeys.list(binding.auth, userId),
+            { sandboxes: [booked] },
+          );
+        }
+        fireEvent.click(start);
         await within(rowOf(booked.id)).findByText("Couldn't start");
+        expect(
+          queryClient.getMutationCache().getAll().at(-1)?.state.context,
+        ).toMatchObject({
+          pressedFrom: cached ? "stopped" : null,
+        });
         for (const [state, generation] of [
           ["awake", 3],
           ["stopped", 4],
         ] as const) {
+          if (state === "awake" && path === "missed awake") continue;
           mocks.sandboxes = [
             {
               ...booked,

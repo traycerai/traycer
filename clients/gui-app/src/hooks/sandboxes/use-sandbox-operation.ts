@@ -62,6 +62,7 @@ interface SandboxOperationRecord {
   readonly error: Error | null;
   /** The state at rest it was pressed from; `null` if that is not known. */
   readonly pressedFrom: HostSandboxState | null;
+  readonly macStopAt: number | null;
 }
 
 /** The state at rest a sandbox is in, or is headed for while it moves. */
@@ -94,6 +95,15 @@ function pressedFromOf(context: unknown): HostSandboxState | null {
     (state) => state === context.pressedFrom,
   );
   return from === undefined ? null : restOf(from);
+}
+
+function macStopAtOf(context: unknown): number | null {
+  return typeof context === "object" &&
+    context !== null &&
+    "macStopAt" in context &&
+    typeof context.macStopAt === "number"
+    ? context.macStopAt
+    : null;
 }
 
 /** What this account did to one sandbox, for as long as the cache keeps it. */
@@ -132,6 +142,7 @@ function useSandboxOperationRecords(
       submittedAt: mutation.state.submittedAt,
       error: mutation.state.error,
       pressedFrom: pressedFromOf(mutation.state.context),
+      macStopAt: macStopAtOf(mutation.state.context),
     }),
     [destroyKey],
   );
@@ -198,11 +209,22 @@ export function useSandboxOperation(
 
 /** Where a sandbox stands against the state a failed action was pressed from. */
 function failureStanding(
-  { state, updating }: SandboxSummary,
-  pressedFrom: HostSandboxState | null,
+  summary: SandboxSummary,
+  record: SandboxOperationRecord,
 ): "waiting" | "shown" | "left" {
+  const { state, updating, lastTransitionAt } = summary;
   if (updating || sandboxStateMoving(state)) return "waiting";
-  return pressedFrom === null || pressedFrom === state ? "shown" : "left";
+  if (isMacStart(summary, record.verb)) {
+    // Two stopped snapshots may straddle a wake. The server transition
+    // identifies the stop even when we missed the awake snapshot.
+    if (state !== "stopped") return "left";
+    if (record.macStopAt !== null && record.macStopAt !== lastTransitionAt)
+      return lastTransitionAt > record.macStopAt ? "left" : "waiting";
+    return "shown";
+  }
+  return record.pressedFrom === null || record.pressedFrom === state
+    ? "shown"
+    : "left";
 }
 
 function isMacStart(summary: SandboxSummary, verb: unknown): boolean {
@@ -223,14 +245,9 @@ function leftBehind(
   const later = records.filter(({ order }) => order > record.order);
   if (record.error instanceof SandboxDestroySkippedError)
     return later.length > 0;
-  // A Mac Start can only be pressed from stopped, even if the list cache
-  // no longer held the row when the mutation captured its context.
-  const origin = isMacStart(summary, record.verb)
-    ? "stopped"
-    : record.pressedFrom;
   return (
     later.some(({ status }) => status === "success") ||
-    failureStanding(summary, origin) === "left"
+    failureStanding(summary, record) === "left"
   );
 }
 
@@ -275,8 +292,9 @@ export function useSandboxRowOperation(
     if (!tracked.includes(latest)) return operationOf(latest);
   }
   const operation = operationOf(latest);
-  return operation?.kind === "failed" &&
-    failureStanding(summary, latest?.pressedFrom ?? null) === "waiting"
+  return latest !== null &&
+    operation?.kind === "failed" &&
+    failureStanding(summary, latest) === "waiting"
     ? null
     : operation;
 }

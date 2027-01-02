@@ -280,7 +280,7 @@ function expectGithubLines(lines: readonly string[]): void {
 }
 
 function renderCard(sandbox: HostScopeSandbox): () => void {
-  const refresh = renderCardOnHost(sandbox, null, "online");
+  const { refresh } = renderCardOnHost(sandbox, null, "online");
   return () => refresh(sandbox);
 }
 
@@ -295,7 +295,7 @@ function renderCardOnHost(
   initial: HostScopeSandbox,
   onDestroyed: (() => void) | null,
   hostState: HostHealthState,
-): (next: HostScopeSandbox) => void {
+): { queryClient: QueryClient; refresh: (next: HostScopeSandbox) => void } {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -331,7 +331,7 @@ function renderCardOnHost(
     </QueryClientProvider>
   );
   const view = render(tree(initial));
-  return (next) => view.rerender(tree(next));
+  return { queryClient, refresh: (next) => view.rerender(tree(next)) };
 }
 
 function sandboxOf(
@@ -1847,43 +1847,126 @@ describe("verbs", () => {
     },
   );
 
-  it.each([
-    refusal(409, "sandbox_transition_conflict"),
-    refusal(502, "provider_failed"),
-  ])(
-    "keeps a failed Mac Start ($status) dismissed through a second stop",
-    async (failure) => {
-      const request = mocks.binding?.auth.runSandboxVerb;
-      request?.mockResolvedValue(failure);
+  it.each(
+    [
+      refusal(409, "sandbox_transition_conflict"),
+      refusal(502, "provider_failed"),
+    ].flatMap((failure) => [
+      { failure, path: "observed awake", cached: false },
+      { failure, path: "missed awake", cached: false },
+      { failure, path: "missed awake", cached: true },
+    ]),
+  )(
+    "dismisses a failed Mac Start ($failure.status) after $path (cached $cached)",
+    async ({ failure, path, cached }) => {
+      const binding = mocks.binding;
+      if (!binding) throw new Error("Expected sandbox binding");
+      const request = binding.auth.runSandboxVerb;
+      request.mockResolvedValue(failure);
       setMacCost(covered, "stopped");
-      const refresh = renderCardOnHost(
-        bookedMacAt("stopped", 2),
+      const initial = bookedMacAt("stopped", 2);
+      const { queryClient, refresh } = renderCardOnHost(
+        initial,
         null,
         "online",
       );
+      if (cached)
+        queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, null), {
+          sandboxes: [initial.summary],
+        });
       fireEvent.click(screen.getByTestId("sandbox-card-start"));
       await screen.findByRole("button", { name: "Try again" });
       expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
-      for (const [state, generation] of [
-        ["awake", 3],
-        ["stopped", 4],
-      ] as const) {
-        setMacCost(covered, state);
-        refresh(bookedMacAt(state, generation));
+      expect(
+        queryClient.getMutationCache().getAll().at(-1)?.state.context,
+      ).toMatchObject({
+        pressedFrom: cached ? "stopped" : null,
+      });
+      if (path === "observed awake") {
+        setMacCost(covered, "awake");
+        refresh(bookedMacAt("awake", 3));
         expect(screen.queryByTestId("sandbox-card-operation")).toBeNull();
         expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       }
+      setMacCost(covered, "stopped");
+      refresh(bookedMacAt("stopped", 4));
+      expect(screen.queryByTestId("sandbox-card-operation")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
       expect(request).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("keeps the failed Mac Start on the same stop through a generation change and failed list refresh", async () => {
+    const binding = mocks.binding;
+    if (!binding) throw new Error("Expected sandbox binding");
+    binding.auth.runSandboxVerb.mockResolvedValue(
+      refusal(409, "sandbox_transition_conflict"),
+    );
+    const initial = bookedMacAt("stopped", 2);
+    const { queryClient, refresh } = renderCardOnHost(initial, null, "online");
+    const key = sandboxQueryKeys.list(binding.auth, null);
+    const data = { sandboxes: [initial.summary] };
+    queryClient.setQueryData(key, data);
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    await screen.findByRole("button", { name: "Try again" });
+    const next = bookedMacAt("stopped", 3);
+    if (!initial.summary || !next.summary)
+      throw new Error("Expected listed Mac");
+    refresh({
+      ...next,
+      summary: {
+        ...next.summary,
+        lastTransitionAt: initial.summary.lastTransitionAt,
+      },
+    });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    await act(async () => {
+      await expect(
+        queryClient.fetchQuery({
+          queryKey: key,
+          queryFn: () => Promise.reject(new Error("offline")),
+          retry: false,
+        }),
+      ).rejects.toThrow("offline");
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
+    );
+    expect(queryClient.getQueryData(key)).toEqual(data);
+    expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the failed Mac Start on the same stop across the minute tick at cutoff", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(workCutoffAtMs - 60_000);
+    onTestFinished(() => {
+      clock.mockRestore();
+      vi.useRealTimers();
+    });
+    const request = mocks.binding?.auth.runSandboxVerb;
+    request?.mockResolvedValue(refusal(409, "sandbox_transition_conflict"));
+    mountBookedMac();
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    await screen.findByRole("button", { name: "Try again" });
+    clock.mockReturnValue(workCutoffAtMs);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["linux", "windows"] as const)(
     "keeps the %s card's provider failure across a later stop",
     async (os) => {
       const request = mocks.binding?.auth.runSandboxVerb;
       request?.mockResolvedValue(refusal(502, "provider_failed"));
-      const refresh = renderCardOnHost(
+      const { refresh } = renderCardOnHost(
         sandboxOf("stopped", false, { os }),
         null,
         "online",
