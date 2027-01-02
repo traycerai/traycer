@@ -90,6 +90,11 @@ export const PURCHASE_REQUEST = {
   autoRenew: true,
 } as const;
 
+export const AGENT_PURCHASE_REQUEST = {
+  ...PURCHASE_REQUEST,
+  agentId: "chat-3",
+} as const;
+
 export const REUSE_REQUEST = {
   os: "macos",
   clientRequestId: "3acb28b5-a421-45a8-a8c8-2d2306b8ffb4",
