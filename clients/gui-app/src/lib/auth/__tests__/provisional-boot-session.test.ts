@@ -675,6 +675,59 @@ describe("AuthService provisional boot session", () => {
     ).toBe(true);
   });
 
+  it("keeps a complete directory mounted while refreshing a later page for the same viewer", async () => {
+    const { service, host } = makeService();
+    await signInStoredCredentials(host, "person", "persisted-token");
+    const viewer = authenticatedUser31Schema.parse(JSON.parse(user31Bytes));
+    const page = createDeferredResponse();
+    const requested = Promise.withResolvers<void>();
+    restoreFetch();
+    restoreFetch = installFetch(() =>
+      Promise.resolve(
+        Response.json(
+          { ...viewer, actingAs: null },
+          {
+            headers: {
+              "x-traycer-user-record-version": "3.1",
+              "x-traycer-scoped-methods": "scoped.directory.list@1.0",
+            },
+          },
+        ),
+      ),
+    );
+    await service.start();
+    const before = useAuthStore.getState().contextMetadata?.directory;
+    expect(before).toEqual(directory);
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      if (new URL(String(input)).searchParams.has("cursor")) {
+        requested.resolve();
+        return page.promise;
+      }
+      return Promise.resolve(pagedIdentity());
+    });
+    const refresh = service.fetchAuthenticatedUser();
+    await requested.promise;
+    expect(useAuthStore.getState().contextMetadata?.directory).toBe(before);
+    const sibling = {
+      ...directory.authorized[0],
+      isDefault: false,
+      environmentId: "env_00000000000000000000000009",
+      name: "Analytics",
+      orderKey: "b",
+    };
+    page.resolve(
+      Response.json({
+        ...directory,
+        authorized: [...directory.authorized, sibling],
+      }),
+    );
+    await refresh;
+    expect(
+      useAuthStore.getState().contextMetadata?.directory?.authorized,
+    ).toEqual([...directory.authorized, sibling]);
+  });
+
   it.each(["current", "signed out"])(
     "publishes a late page only to its original session (%s)",
     async (session) => {
