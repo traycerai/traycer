@@ -1,4 +1,7 @@
 import "../../../../../../__tests__/test-browser-apis";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { namedComputerPage } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { notifyManager } from "@tanstack/react-query";
 import {
   act,
@@ -2064,9 +2067,10 @@ async function renderOverviewLinks(
   isLocalSettingsHost: boolean,
   sandbox: HostScopeSandbox | null,
   entries: HostOverrideSummaryHostRead["entries"] | null,
+  role: "viewer" | "editor",
 ): Promise<void> {
   const hostId = OVERVIEW_HOST_ID;
-  const harness = mountSignedInTeamPage(poolSource("editor"), {
+  const harness = mountSignedInTeamPage(poolSource(role), {
     ...providerHandlers(() => []),
     "environment.host.list": () => ({
       hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
@@ -2085,7 +2089,7 @@ async function renderOverviewLinks(
       connecting={false}
       shownFromRow
       hasPageContext
-      canEdit
+      canEdit={role === "editor"}
       environmentId="env-a"
       environmentName="Personal"
       isTeamEnvironment
@@ -2114,6 +2118,48 @@ async function renderOverviewLinks(
 }
 
 describe("Hosts overview settings links", () => {
+  it("lets a Viewer ask to reclaim the exact offline team computer without granting settings edits", async () => {
+    await renderOverviewLinks(false, null, null, "viewer");
+    const button = () => screen.getByTestId("host-environment-move-to");
+    expect(button().hasAttribute("disabled")).toBe(true);
+    const page = namedComputerPage();
+    const owner = { kind: "team" as const, teamId: "team-a" };
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: {
+          userId: TEAM_TEST_VIEWER,
+          username: "Jon",
+          directory: {
+            nextCursor: null,
+            owners: [{ ...page.owners[0], owner, seatId: "seat" }],
+            authorized: [
+              {
+                ...page.authorized[1],
+                owner,
+                environmentId: "env-a",
+                role: "viewer",
+                audience: "chosen",
+                capabilities: ["read", "useComputer"],
+              },
+            ],
+          },
+          scopedMethods: new Map([
+            ["scoped.host.directory", { major: 1, minor: 0 }],
+          ]),
+        },
+      });
+    });
+    onTestFinished(() => useOnePlanMoveStore.getState().close());
+    fireEvent.click(button());
+    expect(useOnePlanMoveStore.getState().request).toMatchObject({
+      hostId: OVERVIEW_HOST_ID,
+      from: "team",
+      sourceEnvironmentId: "env-a",
+      to: null,
+    });
+  });
+
   it("labels native connectors From Personal and orders own providers consistently", async () => {
     const nativeOnly: HostOverrideSummaryHostRead["entries"] = [
       {
@@ -2123,7 +2169,7 @@ describe("Hosts overview settings links", () => {
         effectiveEnvOs: null,
       },
     ];
-    await renderOverviewLinks(false, null, nativeOnly);
+    await renderOverviewLinks(false, null, nativeOnly, "editor");
     expect(
       screen.getByTestId("host-settings-link-providers").textContent,
     ).toContain("From Personal");
@@ -2132,11 +2178,16 @@ describe("Hosts overview settings links", () => {
     ).toContain("From Personal");
 
     cleanup();
-    await renderOverviewLinks(false, null, [
-      ...nativeOnly,
-      { kind: "provider_options", key: "codex", effectiveEnvOs: null },
-      { kind: "provider_options", key: "claude", effectiveEnvOs: null },
-    ]);
+    await renderOverviewLinks(
+      false,
+      null,
+      [
+        ...nativeOnly,
+        { kind: "provider_options", key: "codex", effectiveEnvOs: null },
+        { kind: "provider_options", key: "claude", effectiveEnvOs: null },
+      ],
+      "editor",
+    );
     expect(
       screen.getByTestId("host-settings-link-providers").textContent,
     ).toContain("Own settings: Codex, Claude Code");
@@ -2145,7 +2196,7 @@ describe("Hosts overview settings links", () => {
     ).not.toContain("personal-calendar");
   });
   it("opens the environment's Providers page for a host whose settings are still loading", async () => {
-    await renderOverviewLinks(false, null, null);
+    await renderOverviewLinks(false, null, null, "editor");
     const providers = screen.getByTestId("host-settings-link-providers");
     const variables = screen.getByTestId("host-settings-link-variables");
     expect(screen.getByText("Settings for Studio")).toBeTruthy();
@@ -2204,7 +2255,7 @@ describe("Hosts overview settings links", () => {
         clearModalApi();
       });
       useSettingsHostScopeStore.getState().reset();
-      await renderOverviewLinks(isLocalSettingsHost, sandbox, null);
+      await renderOverviewLinks(isLocalSettingsHost, sandbox, null, "editor");
 
       expect(
         screen.queryByTestId("host-settings-link-providers") !== null,

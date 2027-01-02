@@ -99,6 +99,17 @@ function runFixture(
 }
 
 describe("task create process exit over a local remote host", () => {
+  it("prints one plain refusal and exits after a scoped denial on a remote team computer", async () => {
+    const result = await runFixture("remote-scoped-denied");
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain('"code":"E_FORBIDDEN"');
+    expect(result.output.split("This change needs permission.")).toHaveLength(
+      2,
+    );
+    expect(result.output).not.toContain("task-refused");
+    expect(result.output).not.toContain("exit stalled");
+  }, 20_000);
+
   it.each(["remote-no-close", "remote-ping"])(
     "exits naturally after success when peer mode is %s",
     async (mode) => {

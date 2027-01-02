@@ -24,6 +24,8 @@ export type EnvironmentCommand =
   | { kind: "access" | "request"; environment: string }
   | { kind: "approve"; requestId: string; role: string; revision: string }
   | { kind: "requestStatus"; requestId: string }
+  | { kind: "move"; resource: "host"; id: string; from: string; to: string }
+  | { kind: "confirmMove"; resource: "host"; operationId: string }
   | { kind: "hostList"; environment: string };
 
 export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
@@ -36,6 +38,12 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
     if (input.kind === "list") {
       await discover(session);
       return list(session);
+    }
+    if (input.kind === "move" || input.kind === "confirmMove") {
+      const { move, confirmMove } = await import("./environment-move");
+      return input.kind === "move"
+        ? move(session, input)
+        : confirmMove(session, input.operationId);
     }
     if (input.kind !== "hostList") {
       const { people } = await import("./environment-people");

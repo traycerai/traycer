@@ -51,7 +51,7 @@ import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
-import { TeamTaskChip } from "@/components/epics/team-task-chip";
+import { TaskHomeChip } from "@/components/epics/team-task-chip";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicOwningTeamId } from "@/hooks/epics/use-epic-owning-team";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
@@ -378,7 +378,7 @@ function PanelTaskHeaderRow(props: {
   });
   return (
     <PanelTaskHeaderBody
-      teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
+      teamChip={<TaskHomeChip taskId={props.epicId} teamId={teamId} />}
       testId="epic-sidebar-task-header"
       chip={
         assistantTask ? (

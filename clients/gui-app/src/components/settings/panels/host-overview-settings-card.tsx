@@ -1,3 +1,7 @@
+import {
+  useLocalMovePicker,
+  useTeamMoveSource,
+} from "@/hooks/environment/computer-placement";
 import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
@@ -243,6 +247,7 @@ function PersonalOrLocalHostSettingsRow(props: {
     props;
   const statusText =
     setupText ?? (isLocal ? "Local" : (give.givingLine ?? "Personal"));
+  const choose = useLocalMovePicker();
   const showMoveButton = !(isLocal && upgradeCardShown);
   let control: ReactNode = null;
   if (showMoveButton && isLocal) {
@@ -257,11 +262,11 @@ function PersonalOrLocalHostSettingsRow(props: {
           openMoveDialog({
             hostId: lineProps.hostId,
             from: "local",
-            to: { kind: "personal" },
+            to: choose ? null : { kind: "personal" },
           })
         }
       >
-        Move to Personal…
+        {choose ? "Move to…" : "Move to Personal…"}
       </Button>
     );
   } else if (showMoveButton) {
@@ -405,6 +410,9 @@ function TeamOwnedHostSettingsRow(props: {
   readonly canEdit: boolean;
   readonly onClaimed: (receipt: string) => void;
 }): ReactNode {
+  const source = useTeamMoveSource(
+    props.binding?.environment.environmentId ?? null,
+  );
   const teamLabel = props.owner?.name ?? props.fallback?.label ?? "Team";
   return (
     <div className="shrink-0" data-testid="host-settings-source">
@@ -423,12 +431,13 @@ function TeamOwnedHostSettingsRow(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={!props.canEdit}
+          disabled={!props.canEdit && !source}
           data-testid="host-environment-move-to"
           onClick={() =>
             openMoveDialog({
               hostId: props.hostId,
               from: "team",
+              ...(source ? { sourceEnvironmentId: source } : {}),
               to: null,
             })
           }

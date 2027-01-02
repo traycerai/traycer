@@ -1,3 +1,12 @@
+import { authorizedHomes } from "@/components/environments/authorized-homes";
+import {
+  canInstallComputer,
+  onlyPersonalDefault,
+  computerMethod,
+} from "@/hooks/environment/computer-placement";
+import { scopedIdentity } from "@/hooks/environment/scoped-authn";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { ConnectComputer, ConnectionSelect } from "./connect-computer";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useMemo, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
@@ -76,10 +85,43 @@ export function AddHostDialog(): ReactNode {
   );
 }
 
-function AddHostDialogBody(): ReactNode {
+function useConnectionChoice() {
+  const metadata = useAuthStore((state) => state.contextMetadata);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const directoryExpected =
+    !!metadata?.directory || !!metadata?.directoryIncomplete;
+  const [opening] = useState(() => ({
+    userId: metadata?.userId,
+    scoped: directoryExpected,
+  }));
+  const identity = scopedIdentity(metadata);
+  const [selection, select] = useState<string | null>(null);
+  const defaultOnly = onlyPersonalDefault(identity);
+  const homes =
+    identity &&
+    identity.userId === opening.userId &&
+    (defaultOnly || computerMethod(identity, "scoped.host.directory"))
+      ? authorizedHomes(identity.directory, teams, identity.userId).filter(
+          (home) => canInstallComputer(identity, home.id),
+        )
+      : [];
+  const target = homes.find((home) =>
+    selection === null
+      ? home.personal && home.isDefault
+      : home.id === selection,
+  );
+  const single = selection === null && target?.personal && defaultOnly;
+  const scoped = (opening.scoped || directoryExpected) && !single;
+  return {
+    scoped,
+    target,
+    selector: <ConnectionSelect homes={homes} value={target} select={select} />,
+  };
+}
+
+function useArrivedHost(scoped: boolean) {
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const knownHostIds = useAddHostDialogStore((s) => s.knownHostIds);
-  const closeDialog = useAddHostDialogStore((s) => s.closeDialog);
 
   // Reset the baseline on each open. Use the known hosts if both lists
   // succeeded, or wait for the first complete read so a retry includes
@@ -100,7 +142,7 @@ function AddHostDialogBody(): ReactNode {
     setBaseline(scope.hosts.map((host) => host.hostId));
   }
 
-  const arrived = useMemo(() => {
+  return useMemo(() => {
     if (baseline === null) return null;
     const known = new Set(baseline);
     const openSnapshot = new Set(knownHostIds);
@@ -108,7 +150,12 @@ function AddHostDialogBody(): ReactNode {
       scope.hosts.find((host) => {
         // Present when this dialog opened means not an arrival, however the
         // rest resolves — the person watched it exist before running anything.
-        if (!host.registered || openSnapshot.has(host.hostId)) return false;
+        if (
+          !host.registered ||
+          openSnapshot.has(host.hostId) ||
+          (scoped && host.kind === "sandbox")
+        )
+          return false;
         if (!known.has(host.hostId)) return true;
         // In the baseline, but only because enrollment BEAT the first clean
         // read: a dialog opened during a failed or in-flight list waits for
@@ -125,8 +172,23 @@ function AddHostDialogBody(): ReactNode {
         );
       }) ?? null
     );
-  }, [scope.hosts, baseline, knownHostIds, openedAtMs]);
+  }, [scope.hosts, baseline, knownHostIds, openedAtMs, scoped]);
+}
 
+function AddHostDialogBody(): ReactNode {
+  const { scoped, selector, target } = useConnectionChoice();
+  const arrived = useArrivedHost(scoped);
+  const closeDialog = useAddHostDialogStore((s) => s.closeDialog);
+  if (scoped && arrived)
+    return (
+      <ConnectComputer
+        key={arrived.hostId}
+        hostId={arrived.hostId}
+        name={arrived.name}
+        target={target}
+        selector={selector}
+      />
+    );
   if (arrived !== null) {
     return (
       <>
@@ -216,47 +278,66 @@ function AddHostDialogBody(): ReactNode {
         </DialogDescription>
       </DialogHeader>
 
-      <div className="min-h-0 min-w-0 overflow-y-auto">
-        <ol className="flex min-w-0 flex-col" data-testid="add-host-steps">
-          <Step index={1} title="Install the Traycer CLI">
-            <Tabs defaultValue="npm" className="gap-1.5">
-              <TabsList
-                variant="line"
-                size="sm"
-                aria-label="Install method"
-                className="justify-start"
-              >
-                <TabsTrigger value="npm" className="flex-none">
-                  npm
-                </TabsTrigger>
-                <TabsTrigger value="homebrew" className="flex-none">
-                  Homebrew
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value="npm" className="grid gap-1.5">
-                <CommandBlock command={CLI_NPM_COMMAND} />
-                <StepNote>Requires Node 22.13.0 or newer.</StepNote>
-              </TabsContent>
-              <TabsContent value="homebrew" className="grid gap-1.5">
-                <CommandBlock command={CLI_HOMEBREW_COMMAND} />
-                <StepNote>Available on macOS and Linux.</StepNote>
-              </TabsContent>
-            </Tabs>
-          </Step>
-          <Step index={2} title="Sign in">
-            <CommandBlock command={LOGIN_COMMAND} />
-            <StepNote>
-              Open the link on any device, enter the code, and approve sign-in.
-            </StepNote>
-          </Step>
-          <Step index={3} title="Install and start the host">
-            <CommandBlock command={HOST_ENSURE_COMMAND} />
-            <StepNote>
-              Installs, registers, and starts the host. Safe to run again.
-            </StepNote>
-          </Step>
-        </ol>
-      </div>
+      {scoped ? selector : null}
+      {scoped && !target ? (
+        <p role="status" className="text-ui-sm">
+          Choose an environment for this computer.
+        </p>
+      ) : (
+        <div className="min-h-0 min-w-0 overflow-y-auto">
+          <ol className="flex min-w-0 flex-col" data-testid="add-host-steps">
+            <Step index={1} title="Install the Traycer CLI">
+              <Tabs defaultValue="npm" className="gap-1.5">
+                <TabsList
+                  variant="line"
+                  size="sm"
+                  aria-label="Install method"
+                  className="justify-start"
+                >
+                  <TabsTrigger value="npm" className="flex-none">
+                    npm
+                  </TabsTrigger>
+                  <TabsTrigger value="homebrew" className="flex-none">
+                    Homebrew
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="npm" className="grid gap-1.5">
+                  <CommandBlock command={CLI_NPM_COMMAND} />
+                  <StepNote>Requires Node 22.13.0 or newer.</StepNote>
+                </TabsContent>
+                <TabsContent value="homebrew" className="grid gap-1.5">
+                  <CommandBlock command={CLI_HOMEBREW_COMMAND} />
+                  <StepNote>Available on macOS and Linux.</StepNote>
+                </TabsContent>
+              </Tabs>
+            </Step>
+            <Step index={2} title="Sign in">
+              <CommandBlock command={LOGIN_COMMAND} />
+              <StepNote>
+                Open the link on any device, enter the code, and approve
+                sign-in.
+              </StepNote>
+            </Step>
+            <Step index={3} title="Install and start the host">
+              {target && !target.personal ? (
+                <>
+                  <CommandBlock
+                    command={`traycer host install --environment '${target.id.replaceAll("'", "'\\''")}'`}
+                  />
+                  <StepNote>The team will own this computer.</StepNote>
+                </>
+              ) : (
+                <>
+                  <CommandBlock command={HOST_ENSURE_COMMAND} />
+                  <StepNote>
+                    Installs, registers, and starts the host. Safe to run again.
+                  </StepNote>
+                </>
+              )}
+            </Step>
+          </ol>
+        </div>
+      )}
     </>
   );
 }
