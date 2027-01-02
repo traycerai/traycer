@@ -41,7 +41,6 @@ vi.mock("@/hooks/task-move/use-task-move-teams", async (importOriginal) => ({
   useTaskMoveTeams: () => harness.teams,
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
-  useSendTaskMoveRequest: () => ({ sending: false }),
   useTaskMoveAvailable: (taskId: string | null) => {
     harness.asked.push(taskId);
     return harness.available;
@@ -112,6 +111,76 @@ describe("TaskMoveSubmenu", () => {
     });
     expect(screen.queryByText("Move to…")).toBeNull();
   });
+  const personal: TaskHome = {
+    id: "env-personal",
+    ownerId: "user-me",
+    owner: "Personal",
+    name: "Default",
+    personal: true,
+    isDefault: true,
+    ownerCount: 1,
+    generation: "1",
+    everyone: false,
+    role: "Editor",
+    capabilities: ["read", "moveTaskOut", "moveTaskIn", "useComputer"],
+  };
+  const acme: TaskHome = {
+    ...personal,
+    id: ACME.environmentId,
+    ownerId: ACME.teamId,
+    owner: ACME.name,
+    personal: false,
+  };
+
+  it("keeps the released team overview for an unstamped task in the owner's Personal Default", async () => {
+    await openMenu({
+      teamId: null,
+      permissionRole: "owner",
+      directory: {
+        joined: [
+          personal,
+          acme,
+          {
+            ...acme,
+            id: NORTH.environmentId,
+            ownerId: NORTH.teamId,
+            role: "Viewer",
+          },
+        ],
+        byTask: new Map(),
+      },
+    });
+    await userEvent.setup().click(screen.getByText("Move to…"));
+    expect(screen.queryByText("Northwind")).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Acme" }));
+    expect(useTaskMoveDialogStore.getState().target).toEqual({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: ACME.environmentId,
+      teamName: ACME.name,
+    });
+  });
+
+  it("opens a scoped review without an invitation when the source Admin picks Personal", async () => {
+    harness.teams.adminOf.add(ACME.teamId);
+    await openMenu({
+      teamId: ACME.teamId,
+      permissionRole: "editor",
+      directory: {
+        joined: [personal, acme],
+        byTask: new Map([["task-1", acme]]),
+      },
+    });
+    await userEvent.setup().click(screen.getByText("Move to…"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
+    expect(useTaskMoveDialogStore.getState().target).toMatchObject({
+      sourceEnvironmentId: acme.id,
+      environmentId: personal.id,
+      personalDestinationId: personal.id,
+    });
+    expect(useTaskMoveDialogStore.getState().requestTarget).toBeNull();
+  });
+
   it("moves from Acme Default to another environment of Acme by its exact id", async () => {
     const source: TaskHome = {
       id: ACME.environmentId,
@@ -137,6 +206,7 @@ describe("TaskMoveSubmenu", () => {
       ...production,
       id: "env-lab",
       name: "Lab",
+      role: "Viewer",
       capabilities: ["read"],
     };
     await openMenu({
@@ -151,11 +221,7 @@ describe("TaskMoveSubmenu", () => {
     expect(
       screen.queryByRole("menuitem", { name: "Acme / Default" }),
     ).toBeNull();
-    expect(
-      screen
-        .getByRole("menuitem", { name: "Acme / Lab" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+    expect(screen.queryByRole("menuitem", { name: "Acme / Lab" })).toBeNull();
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Acme / Production" }),
     );

@@ -28,6 +28,7 @@ export interface TaskDestinationPreview {
     readonly id: string;
     readonly name: string;
     readonly channels: string;
+    readonly paused: boolean;
   }[];
   readonly hasSandboxes: boolean;
 }
@@ -35,10 +36,7 @@ export interface TaskDestinationPreview {
 interface MoveDialogProps {
   readonly title: string;
   readonly source: JoinedEnvironment;
-  readonly destinations: readonly (JoinedEnvironment & {
-    readonly restriction: string | null;
-    readonly disabled?: boolean;
-  })[];
+  readonly destinations: readonly JoinedEnvironment[];
   readonly preview: TaskDestinationPreview;
   readonly pending: boolean;
   readonly loading?: boolean;
@@ -66,7 +64,7 @@ function canConfirm(
 
 function canReceive(target: MoveDialogProps["destinations"][number]) {
   return (
-    !target.disabled &&
+    target.capabilities.includes("useComputer") &&
     target.capabilities.includes("read") &&
     target.capabilities.includes("moveTaskIn")
   );
@@ -86,29 +84,22 @@ function MoveDestinations(
       onValueChange={props.onTarget}
       disabled={props.pending || !canLeave}
     >
-      {[{ ...source, restriction: null, disabled: true }, ...destinations].map(
-        (row) => {
-          const current = row.id === source.id;
-          const restricted = !current && !canReceive(row);
-          return (
-            <label key={row.id} className="flex flex-wrap items-center gap-2">
-              <RadioGroupItem
-                value={row.id}
-                disabled={current || restricted || !canLeave || props.pending}
-              />
-              <span
-                className={restricted ? "text-muted-foreground" : undefined}
-              >
-                {environmentLabel(row)}
-              </span>
-              {current ? <Sub>Current</Sub> : null}
-              {restricted && row.restriction ? (
-                <Sub>{row.restriction}</Sub>
-              ) : null}
-            </label>
-          );
-        },
-      )}
+      {[source, ...destinations].map((row) => {
+        const current = row.id === source.id;
+        const restricted = !current && !canReceive(row);
+        return (
+          <label key={row.id} className="flex flex-wrap items-center gap-2">
+            <RadioGroupItem
+              value={row.id}
+              disabled={current || restricted || !canLeave || props.pending}
+            />
+            <span className={restricted ? "text-muted-foreground" : undefined}>
+              {environmentLabel(row)}
+            </span>
+            {current ? <Sub>Current</Sub> : null}
+          </label>
+        );
+      })}
     </RadioGroup>
   );
 }
@@ -134,8 +125,8 @@ function MoveEffects({
         <OverviewRow label="Bots" action={null}>
           {preview.bots.map((bot) => (
             <div key={bot.id}>
-              <p>{bot.name} pauses.</p>
-              {bot.channels ? (
+              <p>{bot.paused ? `${bot.name} pauses.` : bot.name}</p>
+              {bot.paused && bot.channels ? (
                 <Sub>
                   It stops listening in {bot.channels} until you set up the
                   channel again in {destination}.

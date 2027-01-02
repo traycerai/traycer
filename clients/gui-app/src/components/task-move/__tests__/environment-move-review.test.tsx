@@ -113,7 +113,20 @@ async function mount(
   const harness = mountSignedInTeamPage(poolSource("editor"), {});
   await teamPageSignedIn();
   const cloud = harness.auth.environmentCloud();
-  const placements = vi.fn(() => [receiver]);
+  const owner = page.authorized.find(
+    (row) => row.environmentId === target.environmentId,
+  )?.owner;
+  const personal = owner?.kind === "personal";
+  const reviewTarget = personal
+    ? {
+        ...target,
+        teamName: "Personal",
+        personalDestinationId: target.environmentId,
+      }
+    : target;
+  const placements = vi.fn(() => [
+    personal ? { ...receiver, owner, mode: "personal" as const } : receiver,
+  ]);
   vi.spyOn(harness.auth, "environmentCloud").mockReturnValue({
     ...cloud,
     transport: (request) => {
@@ -164,16 +177,18 @@ async function mount(
     move: null,
     startsAllowed: true,
   });
-  useTaskMoveDialogStore.getState().openOverview(target);
+  useTaskMoveDialogStore.getState().openOverview(reviewTarget);
   const opened = Promise.withResolvers<void>();
   render(
     <harness.Wrapper>
       <EnvironmentMoveReview
         sourceId={fixture.source.environmentId}
-        target={target}
+        target={reviewTarget}
         title={target.taskTitle}
         openTask={() => opened.resolve()}
-        onClose={() => useTaskMoveDialogStore.getState().closeOverview(target)}
+        onClose={() =>
+          useTaskMoveDialogStore.getState().closeOverview(reviewTarget)
+        }
       />
     </harness.Wrapper>,
   );
@@ -241,12 +256,10 @@ it("follows the source cursor, confirms the displayed preview once and recovers 
   ).toBeTruthy();
   expect(
     screen.getByText(
-      /1 more person gains access. All 5 people in Production keep access./,
+      /Ravi gains access. All 5 people in Production keep access./,
     ),
   ).toBeTruthy();
-  expect(
-    screen.getByRole("radio", { name: /Staging/ }).hasAttribute("disabled"),
-  ).toBe(true);
+  expect(screen.queryByRole("radio", { name: /Staging/ })).toBeNull();
   const submit = screen.getByRole("button", { name: "Move to Default" });
   act(() => {
     fireEvent.click(submit);
@@ -395,4 +408,127 @@ it("drops a displayed preview as soon as the source loses Move authority", async
     "/api/tasks/scoped/list",
     previewPath,
   ]);
+});
+
+it("refreshes a refused plan before confirming again and opens chats at rest after receiver retirement", async () => {
+  const confirmed: TaskMove[] = [];
+  const paths: string[] = [];
+  const { opened, queryClient, key } = await mount(directory(), (call) => {
+    if (!call) return header;
+    if (call.method === "scoped.work.createTarget")
+      throw new Error("Unexpected quote");
+    paths.push(call.path);
+    switch (call.path) {
+      case "/api/tasks/scoped/list":
+        return { rows: [taskRow], count: 1, facets: {}, nextCursor: null };
+      case previewPath:
+        return {
+          ...response(call),
+          changedReaders: ["Ravi", "Mai"],
+          lostReaders: ["Mai"],
+          pausedBots: [],
+          pausedChannels: [],
+          channels: [],
+          bots: [{ chatId: "chat", name: "Release checklist bot" }],
+        };
+      case "/api/tasks/move/scoped/confirm": {
+        confirmed.push(call.payload);
+        const ids = {
+          operationId: call.payload.operation.operationId,
+          moveId: call.payload.moveId,
+        };
+        return confirmed.length === 1
+          ? { ...ids, state: "cancelled" }
+          : {
+              ...receipt,
+              ...ids,
+              state: "ready",
+              receiver,
+              chats: [{ chatId: "chat", adopted: false, epoch: "1" }],
+            };
+      }
+      default:
+        throw new Error("Unexpected status read");
+    }
+  });
+  await screen.findByText(/Ravi gains access. Mai loses access./);
+  expect(screen.getByText("Release checklist bot")).toBeTruthy();
+  expect(confirmed).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Move to Default" }));
+  await screen.findByText(
+    "The move didn't start. Check it, then press Move again.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await screen.findByText("Release checklist bot");
+  fireEvent.click(screen.getByRole("button", { name: "Move to Default" }));
+  await opened;
+  const attempt = [
+    "/api/tasks/scoped/list",
+    previewPath,
+    "/api/tasks/move/scoped/confirm",
+  ];
+  expect(paths).toEqual([...attempt, ...attempt]);
+  expect(confirmed[1].operation.operationId).not.toBe(
+    confirmed[0].operation.operationId,
+  );
+  expect(confirmed[1].moveId).not.toBe(confirmed[0].moveId);
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+});
+
+it("only writes on confirmation when the Admin reviews a move into their own Personal", async () => {
+  const page = directory();
+  const owner = { kind: "personal" as const, userId: TEAM_TEST_VIEWER };
+  page.owners.push({
+    owner,
+    directoryRevision: fixture.operation.target.directoryRevision,
+    seatId: null,
+    total: 1,
+    capabilities: [],
+  });
+  page.authorized[0].isDefault = true;
+  page.authorized[0].name = "Default";
+  page.authorized[1] = {
+    ...page.authorized[1],
+    owner,
+    role: "owner",
+    audience: "personal",
+  };
+  const sent: ScopedTaskCall[] = [];
+  await mount(page, (call) => {
+    if (!call) return header;
+    sent.push(call);
+    if (call.method === "scoped.epic.list")
+      return { rows: [taskRow], count: 1, facets: {}, nextCursor: null };
+    if (call.method !== "scoped.epic.move")
+      throw new Error("Unexpected request");
+    if (call.path === previewPath)
+      return {
+        ...response(call),
+        transfer: "crossOwner",
+        payerId: TEAM_TEST_VIEWER,
+      };
+    if (call.path !== "/api/tasks/move/scoped/confirm")
+      throw new Error("Unexpected status read");
+    return {
+      state: "cancelled",
+      operationId: call.payload.operation.operationId,
+      moveId: call.payload.moveId,
+    };
+  });
+  await screen.findByText("You pay.");
+  expect(sent.map((call) => call.path)).toEqual([
+    "/api/tasks/scoped/list",
+    previewPath,
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Move to Default" }));
+  await screen.findByText(/The move didn't start/);
+  expect(sent.at(-1)).toMatchObject({
+    path: "/api/tasks/move/scoped/confirm",
+    payload: {
+      operation: {
+        actor: { personId: TEAM_TEST_VIEWER, seatId: null },
+        target: { owner },
+      },
+    },
+  });
 });

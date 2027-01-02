@@ -2,26 +2,42 @@ import type { TaskMove } from "@traycer/protocol/environment/environment-operati
 import type { DirectoryPage } from "@traycer/protocol/environment/directory";
 import type { TaskHome } from "@/components/environments/task-environment-context";
 
+export function moveDestinations(
+  homes: readonly TaskHome[],
+  source: TaskHome,
+  personalDestinationId: string | undefined,
+) {
+  return homes.filter(
+    (row) =>
+      row.id !== source.id &&
+      row.role === "Editor" &&
+      row.capabilities.includes("read") &&
+      (source.personal ||
+        !row.personal ||
+        (row.isDefault && row.id === personalDestinationId)),
+  );
+}
+
 function providerName(value: string) {
   return value.toLowerCase() === "slack" ? "Slack" : value;
 }
 
+const names = new Intl.ListFormat("en");
+
 function accessChanges(
   source: TaskHome,
   previousAudienceSize: number,
-  { gained, lost }: { gained: number; lost: number },
+  { gained, lost }: { gained: readonly string[]; lost: readonly string[] },
   count: number,
 ) {
   const changes: string[] = [];
-  if (gained > 0)
+  if (gained.length)
     changes.push(
-      gained === 1
-        ? "1 more person gains access."
-        : `${gained} more people gain access.`,
+      `${names.format(gained)} ${gained.length === 1 ? "gains" : "gain"} access.`,
     );
-  if (lost > 0)
+  if (lost.length)
     changes.push(
-      lost === 1 ? "1 person loses access." : `${lost} people lose access.`,
+      `${names.format(lost)} ${lost.length === 1 ? "loses" : "lose"} access.`,
     );
   else {
     if (previousAudienceSize > 1)
@@ -87,18 +103,24 @@ export function moveDisclosure(
   else if (!preview.retainedShares.length)
     readersLine = "Only you can read it.";
 
+  const movingBots = new Map(bots?.map((bot) => [bot.chatId, bot.name]));
+  const paused = new Set(preview.pausedBots);
+  for (const id of paused) {
+    if (!movingBots.has(id)) movingBots.set(id, "Bot");
+  }
   return {
     description: moveDescription(source, destination),
     audience: readersLine,
     changes: accessChanges(
       source,
       previousAudienceSize,
-      { gained, lost },
+      { gained: gainedReaders, lost: lostReaders },
       preview.chats.length,
     ),
-    bots: preview.pausedBots.map((id) => ({
+    bots: Array.from(movingBots, ([id, name]) => ({
       id,
-      name: bots?.find((bot) => bot.chatId === id)?.name ?? "Bot",
+      name,
+      paused: paused.has(id),
       channels: (channels ?? [])
         .filter((c) => c.chatId === id)
         .map((c) =>

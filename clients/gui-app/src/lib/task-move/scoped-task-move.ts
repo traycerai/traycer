@@ -262,12 +262,11 @@ function checkedStatus(preview: TaskMove, response: unknown): TaskMoveStatus {
     )
       throw new Error(unavailable);
     if (result.state === "ready") {
-      const adopted = new Set(
-        result.chats.filter((chat) => chat.adopted).map((chat) => chat.chatId),
-      );
+      // A retired receiver leaves chats at rest in the destination.
+      const reported = new Set(result.chats.map((chat) => chat.chatId));
       if (
-        adopted.size !== result.chats.length ||
-        !preview.chats.every((id) => adopted.has(id))
+        reported.size !== result.chats.length ||
+        !preview.chats.every((id) => reported.has(id))
       )
         throw new Error(unavailable);
     }

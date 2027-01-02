@@ -53,7 +53,10 @@ import {
   EnvironmentMoveDialog,
   type TaskDestinationPreview,
 } from "./environment-move-dialog";
-import { moveDisclosure } from "./environment-move-disclosure";
+import {
+  moveDestinations,
+  moveDisclosure,
+} from "./environment-move-disclosure";
 
 interface ReviewProps {
   readonly target: TaskMoveDialogTarget;
@@ -94,7 +97,10 @@ function resolveMoveRoute(
   const { taskId } = target;
   const { identity } = session;
   const source = homes.find((row) => row.id === sourceId);
-  const destination = homes.find((row) => row.id === destinationId);
+  const destinations = source
+    ? moveDestinations(homes, source, target.personalDestinationId)
+    : [];
+  const destination = destinations.find((row) => row.id === destinationId);
   const from = identity.directory.authorized.find(
     (entry) => entry.environmentId === sourceId,
   );
@@ -104,7 +110,6 @@ function resolveMoveRoute(
   const route: MoveRoute | null =
     source &&
     destination &&
-    (source.personal || !destination.personal) &&
     from &&
     to &&
     sourceId !== destinationId &&
@@ -113,7 +118,7 @@ function resolveMoveRoute(
     to.capabilities.includes("useComputer")
       ? { source: from, destination: to, taskId }
       : null;
-  return { source, destination, route };
+  return { source, destination, destinations, route };
 }
 
 interface PreviewInput {
@@ -121,6 +126,7 @@ interface PreviewInput {
   route: MoveRoute | null;
   locked: boolean;
   selectedHostId: string | null;
+  attempt: number;
 }
 
 function useMoveComputers({
@@ -128,6 +134,7 @@ function useMoveComputers({
   route,
   locked,
   selectedHostId,
+  attempt,
 }: PreviewInput) {
   const { identity, sessionKey } = session;
   const key = [
@@ -136,6 +143,7 @@ function useMoveComputers({
     sessionKey,
     identity.actingEnvironmentId,
     route,
+    attempt,
   ];
   const meta = signInReadMeta(identity.userId, null);
   const computers = useQuery(
@@ -179,17 +187,6 @@ function useMovePreview(input: PreviewInput) {
   );
 
   return { computers, review, receiver, options, hostId };
-}
-
-function moveDestinations(homes: readonly TaskHome[], source: TaskHome) {
-  return homes
-    .filter((row) => row.id !== source.id && (source.personal || !row.personal))
-    .map((row) => ({
-      ...row,
-      restriction:
-        row.role === "Viewer" ? `You’re a Viewer in ${row.name}` : null,
-      disabled: !row.capabilities.includes("useComputer"),
-    }));
 }
 
 function reviewDisplay(
@@ -244,13 +241,17 @@ type MoveFormProps = ReviewProps & {
   homes: readonly TaskHome[];
 };
 function MoveForm(props: MoveFormProps) {
-  const { session, homes, target } = props;
+  const { session, target } = props;
+  const [attempt, setAttempt] = useState(0);
   const [selection, pick] = useState<{
     environmentId: string;
     hostId: string | null;
   }>({ environmentId: target.environmentId, hostId: null });
   const destinationId = selection.environmentId;
-  const { source, destination, route } = resolveMoveRoute(props, destinationId);
+  const { source, destination, destinations, route } = resolveMoveRoute(
+    props,
+    destinationId,
+  );
   const slot = useWriteSlot<"confirm">();
   const write = useMutation({
     mutationKey: taskMoveMutationKeys.send(),
@@ -273,6 +274,7 @@ function MoveForm(props: MoveFormProps) {
     route,
     locked: locked || write.isError,
     selectedHostId: selection.hostId,
+    attempt,
   });
   if (write.isSuccess)
     return (
@@ -281,6 +283,10 @@ function MoveForm(props: MoveFormProps) {
         session={session}
         preview={write.variables.preview}
         initial={write.data}
+        retryPreview={() => {
+          write.reset();
+          setAttempt((value) => value + 1);
+        }}
         destination={destination}
       />
     );
@@ -309,7 +315,7 @@ function MoveForm(props: MoveFormProps) {
     <EnvironmentMoveDialog
       title={props.title}
       source={source}
-      destinations={moveDestinations(homes, source)}
+      destinations={destinations}
       pending={locked}
       loading={loading}
       onRetry={
@@ -372,6 +378,7 @@ function MoveFollow(
     session: MoveSession;
     preview: TaskMove;
     initial: TaskMoveStatus | null;
+    retryPreview: () => void;
     destination: TaskHome | undefined;
   },
 ) {
@@ -435,6 +442,14 @@ function MoveFollow(
     viewer,
     openTask,
   ]);
+  if (result?.state === "cancelled")
+    return (
+      <MoveNotice
+        message="The move didn't start. Check it, then press Move again."
+        close={props.onClose}
+        retry={props.retryPreview}
+      />
+    );
   if (!destination || status.isError)
     return (
       <MoveNotice
@@ -449,14 +464,6 @@ function MoveFollow(
         message={readFailure}
         close={props.onClose}
         retry={() => void status.refetch()}
-      />
-    );
-  if (result?.state === "cancelled")
-    return (
-      <MoveNotice
-        message="The move didn't start. Check it, then press Move again."
-        close={props.onClose}
-        retry={null}
       />
     );
   return (
