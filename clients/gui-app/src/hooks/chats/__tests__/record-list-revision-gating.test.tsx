@@ -606,6 +606,17 @@ async function quietWindowAfter(
   }
 }
 
+function useNotifyRecordTestRender(): void {
+  useEffect(() => {
+    const listeners = [...targetRenderListeners];
+    queueMicrotask(() => {
+      for (const listener of listeners) {
+        if (targetRenderListeners.has(listener)) listener();
+      }
+    });
+  });
+}
+
 function useFixturePublicationTargets() {
   const handle = useOpenEpicHandle();
   const chatIds = useEpicChatIds();
@@ -625,14 +636,7 @@ function useFixturePublicationTargets() {
     recordListStore: handle.store,
     enabled: true,
   });
-  useEffect(() => {
-    const listeners = [...targetRenderListeners];
-    queueMicrotask(() => {
-      for (const listener of listeners) {
-        if (targetRenderListeners.has(listener)) listener();
-      }
-    });
-  });
+  useNotifyRecordTestRender();
   return result;
 }
 
@@ -2815,10 +2819,15 @@ describe("publication targets follow the real chat-record revision", () => {
         ? { ...answer, chats: [...answer.chats, teammateRow] }
         : answer;
     };
-    const { result } = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
-      wrapper: fixture.Wrapper,
-    });
-    await vi.waitFor(() => {
+    const { result } = renderHook(
+      () => {
+        const rows = useEpicSyncChatRecords(EPIC_ID);
+        useNotifyRecordTestRender();
+        return rows;
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    await waitForRecordEvent(() => {
       expect(store.getState().poolChatList?.chats).toBe(result.current);
       expect(result.current?.map((row) => row.identity.chatId)).toEqual([
         "chat-a",
@@ -2829,7 +2838,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const snapshot = result.current;
     const answered = store.getState().chatRecordListAnswerSequence.getState();
     repollPoolRecords();
-    await vi.waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(answered);
@@ -2844,7 +2853,7 @@ describe("publication targets follow the real chat-record revision", () => {
       chats: [],
     });
     repollPoolRecords();
-    await vi.waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(result.current).toEqual([]);
       expect(store.getState().poolChatList?.chats).toEqual([]);
     });
