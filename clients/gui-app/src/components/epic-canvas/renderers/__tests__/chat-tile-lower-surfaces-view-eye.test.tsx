@@ -81,6 +81,15 @@ vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
+vi.mock("../use-chat-clone-offer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-chat-clone-offer")>()),
+  useChatCloneOffer: () => ({
+    sourceOwnerUserId: "user-1",
+    sourceTitle: "Review chat",
+    offer: { cloning: false, hasOtherComputer: false, clone: () => undefined },
+  }),
+  useMayMoveChat: () => false,
+}));
 
 import {
   ChatDockWorkspaceControls,
