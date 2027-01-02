@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  LabelledControl,
-  TaskMoveDialogContent,
-} from "@/components/task-move/task-move-views";
+import { LabelledControl } from "@/components/task-move/task-move-views";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -15,6 +13,7 @@ import {
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-mutations";
+import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
 import { useFocusAfterClose } from "./use-focus-after-close";
@@ -50,7 +49,10 @@ export function StopFollowingDialog(props: {
         if (!open && !stop.isPending) onClose();
       }}
     >
-      <TaskMoveDialogContent
+      <DialogContent
+        layout="banded"
+        className="flex max-h-[min(85dvh,48rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
+        onOpenAutoFocus={focusDialogItself}
         closeDisabled={stop.isPending}
         onCloseAutoFocus={focusAfterClose}
       >
@@ -126,7 +128,7 @@ export function StopFollowingDialog(props: {
             Stop following
           </Button>
         </DialogFooter>
-      </TaskMoveDialogContent>
+      </DialogContent>
     </Dialog>
   );
 }

@@ -257,6 +257,64 @@ describe("approval display facts", () => {
     },
   );
 
+  it.each([
+    ["browser", "repl", "Use Traycer's browser?"],
+    [
+      "browser",
+      "request_action_confirmation",
+      "Use Traycer's browser: request action confirmation?",
+    ],
+    ["simulator", "simulator_open", "Use Traycer's simulator: open?"],
+    ["simulator", "simulator_close", "Use Traycer's simulator: close?"],
+    ["simulator", "simulator_list", "Use Traycer's simulator: list?"],
+    [
+      "simulator",
+      "simulator_screenshot",
+      "Use Traycer's simulator: screenshot?",
+    ],
+    [
+      "simulator",
+      "simulator_request_enable",
+      "Use Traycer's simulator: request enable?",
+    ],
+  ])(
+    "names Traycer's %s only with the host's fact for %s",
+    (server, tool, question) => {
+      const call = {
+        toolName: `mcp__traycer-${server}__${tool}`,
+        input: { title: "Check the page", code: "return 1" },
+      };
+      renderQueue(
+        [
+          approval(call),
+          approval({
+            ...call,
+            approvalId: "owned",
+            displayFacts: [
+              { label: "Connected service", value: `Traycer's ${server}` },
+              { label: "Rule", value: "Ask each time" },
+            ],
+          }),
+        ],
+        vi.fn(),
+      );
+      const custom = within(rowFor("approval-1"));
+      expect(custom.getByText("Unverified")).toBeTruthy();
+      expect(
+        custom.getByText(
+          `Use custom server traycer-${server}: ${tool.replaceAll("_", " ")}?`,
+        ),
+      ).toBeTruthy();
+      const own = within(rowFor("owned"));
+      expect(own.getByText(question)).toBeTruthy();
+      expect(own.queryByText("Unverified")).toBeNull();
+      expect(own.getByRole("button", { name: "Allow" })).toBeTruthy();
+      fireEvent.click(own.getByText("Details"));
+      expect(own.queryByText("Connected service")).toBeNull();
+      expect(own.getByText("Ask each time")).toBeTruthy();
+    },
+  );
+
   it("uses the safe Acme Tools fallback for an unverified custom MCP server", () => {
     renderQueue(
       [

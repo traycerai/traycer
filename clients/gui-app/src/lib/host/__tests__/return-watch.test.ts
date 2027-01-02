@@ -1,3 +1,20 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  harness,
+  NEW_HOST_ID,
+  PERSONAL_NEW,
+  row,
+  listOf,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import { waitingSends } from "@/lib/host/send-interest";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
@@ -54,7 +71,11 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { AwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { mountReturnWatch } from "@/lib/host/return-watch";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const sessions = vi.hoisted(() => ({
   acquired: [] as string[],
@@ -66,6 +87,7 @@ const sessions = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/host/host-messenger", () => ({
+  HOST_STATUS_CREDENTIAL_RENEWAL_PROBE: Symbol("probe"),
   buildRawHostMessengerForTarget: (params: {
     readonly target: { readonly hostId: string };
   }) => ({
@@ -164,11 +186,14 @@ function createDirectory(remoteFetcher: RemoteHostFetcher | null) {
 function mount(
   awake: AwakeChatSandboxes,
   kernel: SelectionEvidenceKernel,
+  offlineHostId: string | null,
 ): { readonly dispose: () => void } {
   const directory = createDirectory(null);
   vi.spyOn(directory, "awaitsFirstListing").mockReturnValue(false);
   vi.spyOn(directory, "findById").mockImplementation((hostId) =>
-    sandboxHostEntry(hostId, null),
+    hostId === offlineHostId
+      ? offlineSandboxHost(hostId)
+      : sandboxHostEntry(hostId, null),
   );
   return mountWithDirectory(awake, kernel, directory);
 }
@@ -220,6 +245,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setWebApp(false);
+  setMobileApp(false);
   vi.restoreAllMocks();
 });
 
@@ -308,7 +335,7 @@ it("waits for the first listing when selection publishes the fleet over remember
 describe("the return watch and awake sandboxes with a chat open", () => {
   it("dials one the selection does not name once on mount, and keeps the session once ready", () => {
     const awake = createAwake([SANDBOX]);
-    const watch = mount(awake.sandboxes, createKernel());
+    const watch = mount(awake.sandboxes, createKernel(), null);
     expect(sessions.acquired).toEqual([SANDBOX]);
 
     becomeReady(SANDBOX);
@@ -321,7 +348,7 @@ describe("the return watch and awake sandboxes with a chat open", () => {
 
   it("dials one that appears later, once", () => {
     const awake = createAwake([]);
-    const watch = mount(awake.sandboxes, createKernel());
+    const watch = mount(awake.sandboxes, createKernel(), null);
     expect(sessions.acquired).toEqual([]);
 
     awake.set([SANDBOX]);
@@ -335,7 +362,7 @@ describe("the return watch and awake sandboxes with a chat open", () => {
 
   it("releases a session when its sandbox leaves the set, and the rest on dispose", () => {
     const awake = createAwake([SANDBOX, OTHER_SANDBOX]);
-    const watch = mount(awake.sandboxes, createKernel());
+    const watch = mount(awake.sandboxes, createKernel(), null);
 
     awake.set([OTHER_SANDBOX]);
     expect(sessions.released).toEqual([SANDBOX]);
@@ -345,18 +372,45 @@ describe("the return watch and awake sandboxes with a chat open", () => {
     expect(awake.listeners.size).toBe(0);
   });
 
-  it("still watches a host the selection names when no sandbox is in the set", () => {
+  it("skips the offline preferred computer and starts the fallback immediately on web", () => {
+    setWebApp(true);
     const kernel = createKernel();
     vi.spyOn(kernel, "snapshot").mockReturnValue({
       ...kernel.snapshot(),
-      returnWatchHostIds: [SANDBOX],
+      effectiveHostId: OTHER_SANDBOX,
+      returnWatchHostIds: [SANDBOX, OTHER_SANDBOX],
     });
 
-    const watch = mount(createAwake([]).sandboxes, kernel);
-
+    const watch = mount(createAwake([]).sandboxes, kernel, OTHER_SANDBOX);
     expect(sessions.acquired).toEqual([SANDBOX]);
     watch.dispose();
   });
+
+  it.each([
+    ["web", [SANDBOX, OTHER_SANDBOX], [OTHER_SANDBOX, SANDBOX]],
+    ["web", [OTHER_SANDBOX], [OTHER_SANDBOX]],
+    ["web", [SANDBOX], [SANDBOX]],
+    ["desktop", [SANDBOX, OTHER_SANDBOX], [SANDBOX, OTHER_SANDBOX]],
+    ["mobile", [SANDBOX, OTHER_SANDBOX], [SANDBOX, OTHER_SANDBOX]],
+  ] as const)(
+    "starts all watched hosts immediately on %s with watch list %j",
+    (shell, returnWatchHostIds, expected) => {
+      setWebApp(shell === "web");
+      setMobileApp(shell === "mobile");
+      const kernel = createKernel();
+      vi.spyOn(kernel, "snapshot").mockReturnValue({
+        ...kernel.snapshot(),
+        effectiveHostId: OTHER_SANDBOX,
+        returnWatchHostIds,
+      });
+
+      const watch = mount(createAwake([]).sandboxes, kernel, null);
+      expect(sessions.acquired).toEqual(expected);
+      becomeReady(returnWatchHostIds[0]);
+      expect(sessions.acquired).toEqual(expected);
+      watch.dispose();
+    },
+  );
 });
 
 describe("an idle, reachable fleet", () => {
@@ -897,3 +951,94 @@ it.each(["eligible", "gone"])(
     );
   },
 );
+
+it("starts one normal session during creation without handing off the Send", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const locks = installFakeWebLocks();
+  onTestFinished(locks.restore);
+  const id = crypto.randomUUID();
+  const key = pendingSendSurfaceKey(id);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+  usePendingSandboxSendStore.getState().add(pendingSend({ id }));
+  const owner = holdPendingSandboxSendOwnership(id);
+  await owner.ready;
+  let reads = 0;
+  const directory = createDirectory(() =>
+    Promise.resolve({
+      kind: "hosts",
+      entries: [
+        ++reads <= 2
+          ? offlineSandboxHost(NEW_HOST_ID)
+          : sandboxHostEntry(NEW_HOST_ID, { id: "team", name: "Team" }),
+      ],
+    }),
+  );
+  await directory.start();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([]).sandboxes,
+    kernel,
+    directory,
+  );
+  const context = createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "token",
+  });
+  watch.current.mockReturnValue({
+    ...context,
+    identity: { ...context.identity, userId: "user-1" },
+  });
+  const hold = waitingSends(directory).hold(directory, {
+    sendId: id,
+    userId: "user-1",
+    hostId: NEW_HOST_ID,
+    current: () => true,
+  });
+  onTestFinished(() => {
+    hold.release();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+    useStagedSandboxStore.getState().cancel(key);
+    owner.release();
+    usePendingSandboxSendStore.setState({ sends: {} });
+    useAuthStore.getState().setSignedOut();
+  });
+  hold.observe("eligible");
+  const { deps } = harness(
+    { lists: [listOf(row({ state: "creating" }))] },
+    true,
+    0,
+  );
+  useStagedSandboxStore.getState().stage(key, PERSONAL_NEW);
+  useStagedSandboxStore.getState().report(key, { sendTaken: true });
+  const readSettings = vi.fn(deps.readSettings);
+  void runStagedSandbox(
+    key,
+    false,
+    { taskId: null, resume: false },
+    {
+      ...deps,
+      readSettings,
+      userId: "user-1",
+      directory,
+      now: Date.now,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    },
+  );
+  await vi.advanceTimersByTimeAsync(4_500);
+  expect(sessions.acquired).toEqual([NEW_HOST_ID]);
+  expect(readSettings).not.toHaveBeenCalled();
+  expect(useStagedSandboxStore.getState().bySurface[key]?.phase).toBe(
+    "creating",
+  );
+});

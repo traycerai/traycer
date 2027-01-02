@@ -47,7 +47,7 @@ import {
 const BROWSER_TAB_PARTITION_KEY = persistKey("file-edit-recovery-tab");
 const BROWSER_TAB_CLAIM_CHANNEL = `${PERSIST_PREFIX}:file-edit-recovery-tab-claim:v1`;
 
-function generateBrowserTabId(): string {
+export function generateBrowserTabId(): string {
   // `crypto.randomUUID` throws in a non-secure (plain http) context rather
   // than being merely absent, so a bare feature check is not enough - a tab
   // on such an origin would otherwise always hit the catch below and

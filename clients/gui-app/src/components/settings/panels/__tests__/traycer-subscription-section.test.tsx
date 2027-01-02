@@ -1,3 +1,11 @@
+import { installPayers } from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  fundedUser,
+  legacyUser,
+} from "@/lib/auth/__tests__/credit-left-fixture";
 import type {
   AuthenticatedUser,
   TraycerTeamSubscription,
@@ -15,11 +23,22 @@ import { setMobileApp } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
+vi.mock("@/hooks/host/use-addressable-host-id", () => ({
+  useAddressableHostId: () => "host-1",
+}));
+
 const mocks = vi.hoisted(() => ({
   data: null as AuthenticatedUser | null,
   isError: false,
   refetch: vi.fn(() => Promise.resolve({})),
   openLink: vi.fn(),
+}));
+
+const billingAdmin = vi.hoisted(() =>
+  vi.fn<(id: string | null) => boolean>(() => false),
+);
+vi.mock("@/hooks/sandboxes/use-team-billing-admin", () => ({
+  useTeamBillingAdmin: billingAdmin,
 }));
 
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => mocks.openLink }));
@@ -49,6 +68,10 @@ vi.mock("@/providers/use-runner-host", () => ({
 
 // Pure side-effect hook (subscribes to turn completions to refetch credits);
 // no render output, and it needs a QueryClient this unit harness doesn't set up.
+vi.mock("@/hooks/auth/use-refresh-credits-at-change", () => ({
+  useRefreshCreditsAtChange: () => {},
+}));
+
 vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
 }));
@@ -168,6 +191,30 @@ describe("TraycerSubscriptionSection", () => {
     });
   });
 
+  it("views Personal credit in Settings without moving the previous team payer", async () => {
+    installPayers("host-1", { type: "TEAM", teamId: "team-1" });
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
+    });
+    render(
+      <TooltipProvider>
+        <TraycerSubscriptionSection />
+      </TooltipProvider>,
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Show credit for: acme" }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Personal" }));
+    expect(
+      screen.getByRole("button", { name: "Show credit for: Personal" }),
+    ).toBeTruthy();
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+    ).toBe("traycer:team:team-1");
+  });
+
   it("opens the billing page as an always-external `account` link", () => {
     render(<TraycerSubscriptionSection />);
 
@@ -188,22 +235,28 @@ describe("TraycerSubscriptionSection", () => {
     );
   });
 
-  it("opens the selected team's Billing page by its slug", () => {
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
-    render(<TraycerSubscriptionSection />);
+  it.each([true, false])(
+    "opens the selected team's billing page (admin: %s)",
+    (admin) => {
+      billingAdmin.mockImplementation((id) => id === "team-1" && admin);
+      useAccountContextStore.setState({
+        accountContext: { type: "TEAM", teamId: "team-1" },
+      });
+      render(<TraycerSubscriptionSection />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Manage subscription/ }),
-    );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: admin ? "Manage subscription" : "View team billing",
+        }),
+      );
 
-    expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/team/acme/billing",
-      "account",
-      expect.objectContaining({ type: "click" }),
-    );
-  });
+      expect(mocks.openLink).toHaveBeenCalledWith(
+        "https://traycer.ai/team/acme/billing",
+        "account",
+        expect.objectContaining({ type: "click" }),
+      );
+    },
+  );
 
   it("opens the personal Billing page when the stored team is no longer the user's", () => {
     // The picker falls back to Personal for a team the user left; the link
@@ -224,9 +277,31 @@ describe("TraycerSubscriptionSection", () => {
     );
   });
 
-  it("renders the personal subscription by default", () => {
+  it("keeps plan, bonus and bundle meters without the new balances", () => {
+    mocks.data = legacyUser;
     render(<TraycerSubscriptionSection />);
-    expect(screen.getByText("$30.00 / $100.00")).toBeDefined();
+    expect(screen.getByText("$30.00 / $100.00")).toBeTruthy();
+    expect(screen.getByText("$3.00 / $10.00")).toBeTruthy();
+    expect(screen.getByText("$0.00 / $9.00")).toBeTruthy();
+  });
+
+  it("renders full credit details for the selected account in place of meters", () => {
+    mocks.data = fundedUser;
+    render(<TraycerSubscriptionSection />);
+    expect(screen.getByText("Only for model use")).toBeTruthy();
+    expect(screen.getByText(/\$9\.00 bundle, never ends/)).toBeTruthy();
+    expect(screen.queryByText("Plan")).toBeNull();
+    act(() =>
+      useAccountContextStore
+        .getState()
+        .setAccountContext({ type: "TEAM", teamId: "team-1" }),
+    );
+    expect(screen.getByText("Your credit in acme")).toBeTruthy();
+    expect(screen.getByText("With your seat")).toBeTruthy();
+    expect(
+      screen.getByText(/^Of your \$15\.00 budget\. Starts again on /),
+    ).toBeTruthy();
+    expect(screen.queryByText("For anything")).toBeNull();
   });
 
   it("renders the selected team's subscription", () => {

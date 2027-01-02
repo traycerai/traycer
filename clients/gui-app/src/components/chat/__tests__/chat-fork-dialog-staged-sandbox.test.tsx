@@ -92,7 +92,10 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null, refetch: dialogMocks.refetchAuthUser }),
 }));
 
-vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
+  >()),
   useSandboxCatalogue: () => ({
     data: { providers: [] },
     isFetching: false,
@@ -371,6 +374,11 @@ import {
   readStagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import {
+  chooseAcme,
+  expectAcmeCreate,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   pendingSendSurfaceKey,
@@ -745,10 +753,24 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
 
   it("hands Fork to the task as a pending fork, and sends nothing on the tab's host", async () => {
     dialogMocks.publication = { kind: "covered" };
+    chooseAcme();
+    const checked =
+      Promise.withResolvers<
+        Pick<QueryObserverResult<AuthenticatedUser | null>, "data" | "isError">
+      >();
+    dialogMocks.refetchAuthUser.mockReturnValue(checked.promise);
     renderStaged(NEW_SANDBOX);
     fillTitle();
 
     fireEvent.click(forkButton());
+    expect(dialogMocks.refetchAuthUser).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      checked.resolve({ data: null, isError: false });
+      await checked.promise;
+    });
 
     await waitFor(() => {
       expect(dialogMocks.onOpenChange).toHaveBeenCalledWith(false);
@@ -776,6 +798,9 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     expect(readStagedSandbox(FORK_SURFACE)).toBeNull();
     expect(readStagedSandbox(pendingSendSurfaceKey(send.id))?.target).toEqual(
       NEW_SANDBOX,
+    );
+    await act(async () =>
+      expectAcmeCreate(pendingSendSurfaceKey(send.id), send.epicId),
     );
   });
 

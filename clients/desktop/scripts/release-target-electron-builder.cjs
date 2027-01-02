@@ -130,6 +130,14 @@ const config = {
   win: {
     ...base.win,
     executableName: target.windows.executableName,
+    // A staging build may carry no Authenticode signature. With this off,
+    // electron-builder writes no `publisherName` into app-update.yml, so the
+    // installed staging app accepts an update on the feed's sha512 alone
+    // instead of refusing one its publisher did not sign. Production keeps
+    // the publisher check.
+    ...(target.target === "staging"
+      ? { verifyUpdateCodeSignature: false }
+      : {}),
   },
   linux: {
     ...base.linux,

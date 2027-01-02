@@ -80,7 +80,9 @@ describe("pool drafts", () => {
   it("saves new content over the draft, keeping its target and revision", async () => {
     const draft = chatDraft();
     const { client, upserted } = pool({ listed: [draft] });
-    expect(await savePoolDraft(client, draft, typed("edited"))).toMatchObject({
+    expect(
+      await savePoolDraft(client, draft, typed("edited"), null),
+    ).toMatchObject({
       draftId: "draft-1",
       portable: { content: typed("edited") },
     });
@@ -101,7 +103,7 @@ describe("pool drafts", () => {
       listed: [draft],
       refusal: rpcError("update-required"),
     });
-    expect(await savePoolDraft(client, draft, typed("x"))).toBe(
+    expect(await savePoolDraft(client, draft, typed("x"), null)).toBe(
       "update-required",
     );
     expect(sent()).toEqual(["drafts.upsert"]);
@@ -111,17 +113,19 @@ describe("pool drafts", () => {
     const draft = chatDraft();
     const failure = rpcError("RPC_ERROR");
     const gone = pool({ listed: [], refusal: failure });
-    expect(await savePoolDraft(gone.client, draft, typed("x"))).toBe("gone");
+    expect(await savePoolDraft(gone.client, draft, typed("x"), null)).toBe(
+      "gone",
+    );
 
     const listed = pool({ listed: [draft], refusal: failure });
     await expect(
-      savePoolDraft(listed.client, draft, typed("x")),
+      savePoolDraft(listed.client, draft, typed("x"), null),
     ).rejects.toMatchObject({ code: "RPC_ERROR" });
   });
 
   it("deletes by id and reports the pool's answer", async () => {
     const { client, sent } = pool({ listed: [], deleted: false });
-    expect(await deletePoolDraft(client, "draft-1")).toBe(false);
+    expect(await deletePoolDraft(client, "draft-1", null)).toBe(false);
     expect(sent()).toEqual(["drafts.delete"]);
   });
 });

@@ -1,24 +1,5 @@
 /// <reference types="vite/client" />
 
-/**
- * The dev loopback scaffolding, baked only when the config's environment is
- * `dev`: a 127.0.0.1 host entry plus the dev-server endpoint that re-reads its
- * CURRENT pid.json. Shipped (staging/production) builds carry `null` and use
- * real remote-host discovery instead.
- */
-interface TraycerMobileDevHost {
-  /** Dev-server endpoint returning the host's CURRENT pid.json contents. */
-  readonly devHostPath: string;
-  readonly host: {
-    readonly hostId: string;
-    readonly label: string;
-    readonly kind: "local";
-    readonly websocketUrl: string;
-    readonly version: string;
-    readonly status: "available";
-  };
-}
-
 interface TraycerMobileBakedConfig {
   /**
    * Which backend set this bundle is baked against. Also decides APNs
@@ -41,11 +22,10 @@ interface TraycerMobileBakedConfig {
   readonly signInUrl: string;
   /** The relay's WS attach endpoint, baked the way the desktop bakes its own. */
   readonly relayBaseUrl: string;
-  /**
-   * The server pool's session endpoint, or `""` for the dev loop, which has
-   * no pool.
-   */
+  /** The server pool's session endpoint, empty in the dev loop. */
   readonly poolBaseUrl: string;
+  /** The web app's public address, or `null` in the dev loop. */
+  readonly webAppBaseUrl: string | null;
   /** Device-flow display label authn shows on the sign-in approval page. */
   readonly hostLabel: string;
   /**
@@ -80,7 +60,9 @@ interface TraycerMobileBakedConfig {
    */
   readonly buildCommit: string;
   /** Dev host scaffolding, or `null` in shipped (staging/production) builds. */
-  readonly devHost: TraycerMobileDevHost | null;
+  readonly devHost:
+    | import("@traycer-clients/shared/platform/dev-host").DevHost
+    | null;
 }
 
 declare const __TRAYCER_MOBILE_CONFIG__: TraycerMobileBakedConfig;

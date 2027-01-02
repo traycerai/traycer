@@ -14,6 +14,7 @@ import {
   agentListV102,
   agentListV103,
   agentListV104,
+  agentListV105,
 } from "@traycer/protocol/host/agent/contracts";
 import {
   agentSummarySchemaV102,
@@ -25,6 +26,7 @@ import {
 } from "@traycer/protocol/host/agent/shared";
 import { epicListTaskHostsV10 } from "@traycer/protocol/host/epic/contracts";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { credentialUpdatePayloadSchema } from "../../host-transport/mux";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "../__fixtures__/host-status-golden-fixture";
 import { hostListItemSchema, hostListItemSchemaV10 } from "../host-status";
@@ -42,7 +44,7 @@ import {
 
 /**
  * Wire shapes for the team host: the `principal_mismatch` error code,
- * the `agent.list@10.2` and `@10.3` freezes and `@10.4` head, the host list `owner`, the
+ * the `agent.list@10.2` through `@10.4` freezes and `@10.5` head, the host list `owner`, the
  * sandbox card's member names, the task host row and `epic.listTaskHosts`, and
  * the bearer-only `CREDENTIAL_UPDATE` frame. Each case
  * reads the shape through the schema a peer would, so a missing key, a
@@ -195,7 +197,7 @@ describe("agent.list@10.2 and @10.3", () => {
     });
   });
 
-  it("keeps @10.2 and @10.3 frozen and names the canonical schema on @10.4", () => {
+  it("keeps @10.2 through @10.4 frozen and names the canonical schema on @10.5", () => {
     expect(agentListV100.responseSchema).toBe(listAgentsResponseSchemaV100);
     expect(agentListV101.responseSchema).toBe(listAgentsResponseSchemaV101);
     expect(agentListV102.responseSchema).toBe(listAgentsResponseSchemaV102);
@@ -204,6 +206,8 @@ describe("agent.list@10.2 and @10.3", () => {
     expect(agentListV103.schemaVersion).toEqual({ major: 10, minor: 3 });
     expect(agentListV104.responseSchema).toBe(listAgentsResponseSchema);
     expect(agentListV104.schemaVersion).toEqual({ major: 10, minor: 4 });
+    expect(agentListV105.responseSchema).toBe(listAgentsResponseSchema);
+    expect(agentListV105.schemaVersion).toEqual({ major: 10, minor: 5 });
   });
 
   it("upgrades a 10.1 response by stamping reach: null and hostConnectivity: unknown on every row", () => {
@@ -299,20 +303,46 @@ describe("agent.list@10.2 and @10.3", () => {
     expect(agentListUpgradeV101ToV102.upgradeRequest(request)).toEqual(request);
   });
 
-  it("registers 10.4 as the latest minor of major 10, over the frozen 10.0-10.3 contracts", () => {
+  it("registers 10.5 as the latest minor of major 10, over the frozen 10.0-10.4 contracts", () => {
     const line = hostRpcRegistry["agent.list"][10];
 
-    expect(line.latestMinor).toBe(4);
+    expect(line.latestMinor).toBe(5);
     expect(line.versions[0].contract).toBe(agentListV100);
     expect(line.versions[1].contract).toBe(agentListV101);
     expect(line.versions[2].contract).toBe(agentListV102);
     expect(line.versions[3].contract).toBe(agentListV103);
     expect(line.versions[4].contract).toBe(agentListV104);
     expect(line.versions[4].responseGrowthProjectionGated).toBe(true);
+    expect(line.versions[5].contract).toBe(agentListV105);
   });
 
-  it("starts the 10 -> 9 bridge at 10.4 and drops later keys on the way out", () => {
-    expect(agentListDowngradeV10ToV9.from).toEqual({ major: 10, minor: 4 });
+  it("sends excludeArchived only when both peers support it", () => {
+    const base = { epicId: "epic-1", senderAgentId: "agent-1", scope: "user" };
+    const filtered = { ...base, excludeArchived: true };
+    const current = agentListV105.schemaVersion;
+    const previous = agentListV104.schemaVersion;
+    for (const [client, host, request, expected] of [
+      [current, current, filtered, filtered],
+      [current, previous, filtered, base],
+      [previous, current, base, base],
+      [previous, previous, base, base],
+      [current, { major: 9, minor: 2 }, filtered, base],
+      [current, { major: 8, minor: 0 }, filtered, base],
+    ] as const) {
+      const wire = prepareRequestPayload(
+        hostRpcRegistry["agent.list"],
+        client,
+        host,
+        request,
+        "req-list",
+        "agent.list",
+      );
+      expect(wire.onWirePayload).toEqual(expected);
+    }
+  });
+
+  it("starts the 10 -> 9 bridge at 10.5 and drops later keys on the way out", () => {
+    expect(agentListDowngradeV10ToV9.from).toEqual({ major: 10, minor: 5 });
     expect(agentListDowngradeV10ToV9.to).toEqual({ major: 9, minor: 2 });
 
     const downgraded =

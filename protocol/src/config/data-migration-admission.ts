@@ -1,3 +1,4 @@
+import { isDiskFullError } from "./disk-full";
 import { checkWorkerPath } from "./worker-path";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -426,6 +427,19 @@ function coordinatorLockHandle(
 
 // ---- Admission mutex --------------------------------------------------------
 
+function admissionStorageFull(): MigrationAdmissionError {
+  return new MigrationAdmissionError(
+    "admission-storage-full",
+    "Traycer cannot save its startup record. Free disk space and try again.",
+    null,
+  );
+}
+
+function rethrowAdmissionLockError(error: unknown): never {
+  if (isDiskFullError(error)) throw admissionStorageFull();
+  throw error;
+}
+
 /**
  * Run `fn` holding `admission.lock`. Waits up to `waitMs` for a live holder;
  * overtakes a holder whose pid is proven gone or that has held it longer than
@@ -437,7 +451,9 @@ export async function withAdmissionMutex<T>(input: {
   readonly waitMs: number;
   readonly fn: () => Promise<T>;
 }): Promise<T> {
-  await ensureBootstrapDirExists(input.bootstrapDir);
+  await ensureBootstrapDirExists(input.bootstrapDir).catch(
+    rethrowAdmissionLockError,
+  );
   const path = join(input.bootstrapDir, ADMISSION_MUTEX_FILENAME);
   const holder: BootstrapLockHolder = {
     version: 1,
@@ -450,7 +466,9 @@ export async function withAdmissionMutex<T>(input: {
   const deadline = Date.now() + Math.max(0, input.waitMs);
   for (;;) {
     const attempt = { ...holder, acquiredAt: Date.now() };
-    const result = await tryCreateLock(path, attempt);
+    const result = await tryCreateLock(path, attempt).catch(
+      rethrowAdmissionLockError,
+    );
     if (result === "created") break;
     // A lock pending deletion can deny access. Never infer staleness from it.
     let current: LockRead | null = null;
@@ -618,15 +636,11 @@ export async function admitProcess(input: {
       try {
         await writeFileAtomic(path, `${JSON.stringify(entry)}\n`);
       } catch (error) {
-        if (errorCode(error) !== "ENOSPC") throw error;
+        if (!isDiskFullError(error)) throw error;
         // The rename may have succeeded before the directory sync failed.
         // If removal is also refused, the entry remains a conservative blocker.
         await rm(path, { force: true }).catch(() => undefined);
-        throw new MigrationAdmissionError(
-          "admission-storage-full",
-          "Traycer cannot save its startup record. Free disk space and try again.",
-          null,
-        );
+        throw admissionStorageFull();
       }
       // Write-then-recheck: see the module comment.
       const rechecked = gate();
@@ -655,7 +669,7 @@ export async function admitProcess(input: {
             );
           } catch (error) {
             // Either the original or completed entry continues to block migration.
-            if (errorCode(error) !== "ENOSPC") throw error;
+            if (!isDiskFullError(error)) throw error;
           }
           if (released) await rm(path, { force: true });
         });

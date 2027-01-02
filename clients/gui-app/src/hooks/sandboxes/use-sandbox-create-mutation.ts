@@ -1,3 +1,4 @@
+import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -170,7 +171,7 @@ export function useSandboxCreate(
             sandboxFailureMessageFor(
               result,
               sandboxCreateFailureMessage(result, teamName),
-              { buysTeamCredits, teamName },
+              { buysTeamCredits, teamName, paysForOwn: false },
             ),
             result.kind === "refused" ? result.code : null,
             result.kind === "refused" ? result.reason : null,
@@ -178,9 +179,10 @@ export function useSandboxCreate(
           );
         },
       ),
-    onSuccess: ({ hostId, sandbox }, _variables, context) => {
+    onSuccess: ({ hostId, sandbox }, { request }, context) => {
       if (!settledForStartingAccount(context)) return;
       sayCreateAnswer(sandbox);
+      warnUnconfirmedCreateSettings(request, sandbox);
       const { directory, userId: startedBy } = context;
       if (sandbox.state !== "creating" || binding === null || !directory)
         return;

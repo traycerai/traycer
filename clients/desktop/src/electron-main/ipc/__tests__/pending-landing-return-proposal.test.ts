@@ -112,7 +112,11 @@ describe("pending landing return proposal", () => {
     };
     const parsed: unknown = JSON.parse(source(content, marker, "fix"));
     if (!isFieldRecord(parsed)) throw new Error("invalid pending fixture");
-    const key = { target: STAGED_NEW_TARGET, clientRequestId: "early" };
+    const key = {
+      target: STAGED_NEW_TARGET,
+      clientRequestId: "early",
+      createAccount: { type: "TEAM", teamId: "acme" },
+    };
     const raw = (createTaskId: unknown) =>
       JSON.stringify({
         ...parsed,
@@ -129,6 +133,30 @@ describe("pending landing return proposal", () => {
       userId: "alice",
       createTaskId: null,
     });
+    expect(
+      pendingLandingRowMatch(
+        record,
+        result.draft.id,
+        result.draft,
+        result.draft,
+      ),
+    ).not.toBeNull();
+    const saved = result.draft.returnedSandbox;
+    if (!isFieldRecord(saved)) throw new Error("missing returned sandbox");
+    const { createAccount: _account, ...withoutPayer } = saved;
+    for (const payer of [
+      {},
+      { createAccount: { type: "PERSONAL" } },
+      { createAccount: { type: "TEAM", teamId: "other" } },
+    ] as const) {
+      const changed = {
+        ...result.draft,
+        returnedSandbox: parseJsonValue({ ...withoutPayer, ...payer }),
+      };
+      expect(
+        pendingLandingRowMatch(record, result.draft.id, changed, changed),
+      ).toBeNull();
+    }
     for (const other of [undefined, "some-task"]) {
       const changed = proposal(raw(other));
       if (changed === null) throw new Error("missing alternate proposal");

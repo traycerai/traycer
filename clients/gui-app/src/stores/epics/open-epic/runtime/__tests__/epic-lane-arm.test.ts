@@ -346,6 +346,7 @@ function buildArmRig(): ArmRig {
     getCurrentUserId: () => null,
     isDisposed: () => false,
     onStateLeadSnapshot: () => {},
+    onArtifactDeleteViewRetired: () => {},
     onStateSlices: () => undefined,
     onControlEvent: () => undefined,
     // REJECTS, so the tab-open read the arm now issues on `attach` fails and

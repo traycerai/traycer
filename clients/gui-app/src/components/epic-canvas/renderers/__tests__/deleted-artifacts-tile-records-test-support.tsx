@@ -85,6 +85,8 @@ const state = vi.hoisted(() => ({
   canEdit: true,
   selected: true,
   failPreview: false,
+  /** While set, what a failing list or preview read fails with. */
+  readError: null as Error | null,
   answerRevive: (_params: unknown): Promise<unknown> =>
     Promise.reject(new Error("no revive answer set")),
 }));
@@ -103,7 +105,7 @@ const hostClient = vi.hoisted(() => {
       const cursor = params.cursor ?? null;
       state.listCursors.push(cursor);
       if (state.failingCursors.has(cursor))
-        return Promise.reject(listFailure());
+        return Promise.reject(state.readError ?? listFailure());
       const sentWith = state.answerAtCall
         ? { source: "records", ...state.pages.get(cursor) }
         : null;
@@ -122,7 +124,8 @@ const hostClient = vi.hoisted(() => {
     if (method === "epic.deletedArtifacts.read") {
       state.previewReads.push(params);
       state.onPreviewRead();
-      if (state.failPreview) return Promise.reject(new Error("preview failed"));
+      if (state.failPreview)
+        return Promise.reject(state.readError ?? new Error("preview failed"));
       const read = params as { artifactId: string; deleteId: string };
       return (state.holdPreview ?? Promise.resolve()).then(
         () =>
@@ -361,6 +364,7 @@ export function resetForEachCase(): void {
     state.onPreviewRead = () => {};
     state.holdPreview = null;
     state.failPreview = false;
+    state.readError = null;
     state.canEdit = true;
     state.selected = true;
     queryClient = createAppQueryClient();

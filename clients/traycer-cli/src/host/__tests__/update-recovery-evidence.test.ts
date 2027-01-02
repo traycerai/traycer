@@ -63,7 +63,7 @@ const identityVerdictMock = mocks.identityVerdictMock;
 const callHostRpcMock = mocks.callHostRpcMock;
 
 vi.mock("../../store/process-identity", () => ({
-  getPublishedProcessIdentityVerdict: mocks.identityVerdictMock,
+  probePublishedProcessIdentity: mocks.identityVerdictMock,
 }));
 
 // Use the real sandboxed pid.json unless a test queues snapshots to
@@ -654,7 +654,7 @@ describe("observeAttemptRecoveryEvidence - running evidence: owner-bound vs dead
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
     });
-    identityVerdictMock.mockResolvedValue("indeterminate");
+    identityVerdictMock.mockResolvedValue("liveness");
 
     const evidence = await readAttemptRecoveryEvidence(
       "production",
@@ -1104,7 +1104,7 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     ["a RECYCLED pid", "mismatch", "absent", "host-process-recycled"],
     [
       "an indeterminate verdict",
-      "indeterminate",
+      "comparison",
       "unreadable",
       "pid-identity-indeterminate",
     ],
@@ -1214,14 +1214,11 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     );
 
     expect(observation.runningDiagnosis).toBe("sign-in-rejected");
-    expect(observation.runningRefusal?.startsWith("UNAUTHORIZED: ")).toBe(true);
+    expect(observation.runningRefusal).toBe("UNAUTHORIZED");
     expect(observation.evidence.running).toEqual({ kind: "unreadable" });
   });
 
-  it("Q19: the host's refusal text is CAPPED where it is minted", async () => {
-    // Cap host text at the source. The verify failure reaches writer.fail and
-    // host.status.operation.error without a decoder limit. Fixed GUI copy
-    // cannot bound the durable record.
+  it("keeps only the refusal code at the source", async () => {
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1244,11 +1241,7 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
       "identity-required",
     );
 
-    expect(observation.runningRefusal).not.toBeNull();
-    // The code, a separator, the capped body and the truncation marker.
-    expect(observation.runningRefusal?.length).toBeLessThan(250);
-    expect(observation.runningRefusal?.startsWith("UNAUTHORIZED: ")).toBe(true);
-    expect(observation.runningRefusal?.endsWith("...")).toBe(true);
+    expect(observation.runningRefusal).toBe("UNAUTHORIZED");
   });
 
   it("names a MISSING start stamp rather than lumping it in with an unreadable record", async () => {

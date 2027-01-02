@@ -1,5 +1,6 @@
 import { createStore, get, promisifyRequest, set } from "idb-keyval";
 import { v4 as uuid } from "uuid";
+import { z } from "zod";
 import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
@@ -10,9 +11,12 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   laterTextAfterRemoval,
+  openedText,
   sentBoxText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { contentHasInput } from "@/lib/composer/composer-content";
@@ -24,6 +28,16 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { isWebApp } from "@/lib/mobile-app";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  readOpenWindowRows,
+  readOtherWindowRows,
+  tileInWindowRows,
+  tileOpenInOtherWindowRows,
+} from "@/stores/epics/canvas/canvas-browser-storage";
 import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import { closedTabChatDraftIds } from "@/lib/tab-recovery/history";
 import {
@@ -47,6 +61,11 @@ interface DraftBody {
   crops: AnnotationImageAtom[];
   files: LocalDraftFile[];
   settings: ChatRunSettings | null;
+  /**
+   * Whether the person picked the account the draft is on. Absent for one
+   * shown by default, and in a draft saved by an earlier build.
+   */
+  accountPicked?: boolean;
   workspace: LandingDraftWorkspaceSnapshot | null;
   overrides: ChatRunSettingsOverrideValues;
   overrideMask: ChatSettingsOverrideMask;
@@ -110,6 +129,8 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     /** The box as it was sent. `undefined` in a draft an earlier build sent. */
     typed?: JsonContent;
     files: LocalDraftFile[];
+    /** What the person last picked, once the message arrives. */
+    pick?: ChatRunSettings | null;
     /** `undefined` until the thread's settings are read, and in earlier builds. */
     run?: SentRun;
   } | null;
@@ -170,6 +191,27 @@ function keptHostId(draft: ChatDraft): string | null {
     : draft.hostId;
 }
 
+function freshIds(): Pick<
+  ChatDraft,
+  "id" | "chatId" | "messageId" | "clientActionId"
+> {
+  return {
+    id: `chat-draft:${uuid()}`,
+    chatId: uuid(),
+    messageId: uuid(),
+    clientActionId: uuid(),
+  };
+}
+
+const NEVER_SENT = {
+  attempt: 0,
+  token: null,
+  submission: null,
+  destination: null,
+  transfer: null,
+  issue: null,
+} as const;
+
 type DraftOpening = DraftTarget & { selection?: DraftSelection | null };
 
 /** `start` is a begun paragraph to go on from, or `null` for an empty box. */
@@ -192,10 +234,7 @@ export async function createWrittenChatDraft(
     ...target,
     botHostId: undefined,
     windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
-    id: `chat-draft:${uuid()}`,
-    chatId: uuid(),
-    messageId: uuid(),
-    clientActionId: uuid(),
+    ...freshIds(),
     content,
     selection: target.selection ?? null,
     browserAnnotations: [],
@@ -215,12 +254,7 @@ export async function createWrittenChatDraft(
       ultracode: false,
     },
     revision: 0,
-    attempt: 0,
-    token: null,
-    submission: null,
-    destination: null,
-    transfer: null,
-    issue: null,
+    ...NEVER_SENT,
   };
   await set([draft.userId, draft.id], draft, storage());
   publish(draft.id, draft);
@@ -231,16 +265,34 @@ export async function readChatDraft(
   userId: string,
   id: string,
 ): Promise<ChatDraft | undefined> {
+  changedChannel();
   const draft = await get<ChatDraft>([userId, id], storage());
   publish(id, draft);
   return draft;
 }
 
-/** Compare and write inside one transaction, including between windows. */
+/** Another browser tab that shows the same box shows these, or its chat. */
+function changedForOtherTabs(current: ChatDraft, next: ChatDraft): boolean {
+  return (
+    (current.destination === null && next.destination !== null) ||
+    current.content !== next.content ||
+    current.browserAnnotations !== next.browserAnnotations ||
+    current.crops !== next.crops ||
+    current.files !== next.files
+  );
+}
+
+/**
+ * Compare and write inside one transaction, including between windows. `change`
+ * can save another draft in it too.
+ */
 export async function changeChatDraft(
   address: Pick<ChatDraft, "userId" | "id">,
   change:
-    | ((current: ChatDraft) => ChatDraft | null)
+    | ((
+        current: ChatDraft,
+        save: (other: ChatDraft) => void,
+      ) => ChatDraft | null)
     | {
         /** Null removes the draft. Undefined leaves the window's copy alone. */
         includingMissing: (
@@ -249,6 +301,8 @@ export async function changeChatDraft(
       },
 ): Promise<ChatDraft | undefined> {
   const key = [address.userId, address.id];
+  const told = { now: false };
+  const other = { saved: false };
   const result = await storage()("readwrite", async (store) => {
     const current = await promisifyRequest<ChatDraft | undefined>(
       store.get(key),
@@ -256,27 +310,108 @@ export async function changeChatDraft(
     let next: ChatDraft | null | undefined;
     if (typeof change === "function") {
       if (current === undefined) return null;
-      next = change(current);
+      next = change(current, (draft) => {
+        store.put(draft, [draft.userId, draft.id]);
+        other.saved = true;
+      });
     } else {
       next = change.includingMissing(current);
       if (next === undefined || (current === undefined && next === null))
         return next;
     }
-    if (next === current) return current;
+    if (next === current) {
+      if (other.saved) await promisifyRequest(store.transaction);
+      return current;
+    }
+    told.now =
+      current !== undefined &&
+      next !== null &&
+      changedForOtherTabs(current, next);
     if (next === null) store.delete(key);
     else store.put(next, key);
     await promisifyRequest(store.transaction);
     return next;
   });
   if (result !== undefined) publish(address.id, result ?? undefined);
+  if (told.now)
+    changedChannel()?.postMessage({ userId: address.userId, id: address.id });
   return result ?? undefined;
 }
 
+const changedMessageSchema = z.object({ userId: z.string(), id: z.string() });
+let changes: BroadcastChannel | undefined;
+
+/**
+ * Where the website's tabs say that they saved or sent a box: nothing else
+ * tells another tab that shows the same one. `null` in every other shell.
+ */
+function changedChannel(): BroadcastChannel | null {
+  if (!isWebApp()) return null;
+  if (changes === undefined) {
+    changes = new BroadcastChannel(persistKey(STORE_KEYS.chatDraftSentChannel));
+    changes.addEventListener("message", (event: MessageEvent<unknown>) => {
+      const message = changedMessageSchema.safeParse(event.data);
+      if (!message.success) return;
+      const { userId, id } = message.data;
+      if (useChatDrafts.getState().get(id)?.userId !== userId) return;
+      readChatDraft(userId, id).catch((error: unknown) => {
+        appLogger.warn("[chat-draft] a changed box was not read again", {
+          error: describeLogError(error),
+        });
+      });
+    });
+  }
+  return changes;
+}
+
+/**
+ * Saves an edit of the box and answers the draft that holds it. `seen` is the
+ * text it was made on. On the website another tab can have saved a later one:
+ * that one stays, and the edit starts a draft of its own, which the caller goes
+ * on in. Until a tab shows it, the task opens it (`reopenReleasedDrafts`).
+ */
 export async function editChatDraft(
-  draft: ChatDraft,
-  patch: Partial<DraftBody>,
-): Promise<void> {
-  await changeChatDraft(draft, (current) => editedDraft(current, patch));
+  draft: Pick<ChatDraft, "userId" | "id">,
+  { seen, ...patch }: Partial<DraftBody> & { readonly seen?: JsonContent },
+): Promise<ChatDraft | undefined> {
+  const split: { draft: ChatDraft | null } = { draft: null };
+  const saved = await changeChatDraft(draft, (current, save) => {
+    const text = openedText(current);
+    if (
+      !isWebApp() ||
+      seen === undefined ||
+      current.destination !== null ||
+      jsonValuesEqual(text, seen) ||
+      jsonValuesEqual(text, patch.content)
+    )
+      return editedDraft(current, patch);
+    split.draft = editedDraft(
+      { ...current, ...NEVER_SENT, ...freshIds(), windowId: RELEASED },
+      patch,
+    );
+    save(split.draft);
+    return current;
+  });
+  if (split.draft === null) return saved;
+  publish(split.draft.id, split.draft);
+  return split.draft;
+}
+
+/**
+ * Deletes every saved draft of this browser. A tab that still shows one finds
+ * it gone, and what it has yet to save has no row to go to.
+ */
+export async function clearChatDrafts(): Promise<void> {
+  const cleared = await storage()("readwrite", async (store) => {
+    const drafts = await promisifyRequest<ChatDraft[]>(store.getAll());
+    store.clear();
+    await promisifyRequest(store.transaction);
+    return drafts;
+  });
+  for (const { userId, id } of cleared) {
+    publish(id, undefined);
+    changedChannel()?.postMessage({ userId, id });
+  }
 }
 
 export function editedDraft(
@@ -302,13 +437,21 @@ export async function recordDraftPick(
   draft: ChatDraft,
   pick: Partial<ChatRunSettings>,
   settings: ChatRunSettings,
+  accountPicked: boolean,
 ): Promise<void> {
   await changeChatDraft(draft, (current) => {
     if (current.submission !== null || current.destination !== null) {
       return current;
     }
+    // A refusal that let the draft be changed was of the account it had.
     if (!current.thread) {
-      return { ...current, revision: current.revision + 1, settings };
+      return {
+        ...current,
+        revision: current.revision + 1,
+        settings,
+        accountPicked,
+        issue: null,
+      };
     }
     const overrideMask = { ...current.overrideMask };
     for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
@@ -319,22 +462,52 @@ export async function recordDraftPick(
       revision: current.revision + 1,
       // What the toolbar shows again when the bot has no settings to give.
       settings,
+      accountPicked,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
+      issue: null,
     };
   });
 }
 
-/** An account is one computer's, so a pick of one is not kept across a move. */
-function withoutAccountPick(
+/** Whether the person picked who pays for the draft's Traycer chat. */
+export function picksTraycerPayer(draft: ChatDraft): boolean {
+  const { profileId } =
+    draft.thread === null
+      ? (draft.settings ?? { profileId: null })
+      : draft.overrides;
+  return (
+    draft.accountPicked === true &&
+    typeof profileId === "string" &&
+    accountForTraycerProfileId(profileId) !== null
+  );
+}
+
+/** The Traycer account named in a message that already went out, which pays for it however often it is sent again. */
+export function sentTraycerPayer(draft: ChatDraft): AccountContext | null {
+  const profileId = draft.submission?.request.settings?.profileId ?? null;
+  return profileId === null ? null : accountForTraycerProfileId(profileId);
+}
+
+/**
+ * A sign-in is one computer's, so a pick of one is not kept across a move. Who
+ * pays for a Traycer chat is the same on each, so that pick is.
+ */
+function withoutSignInPick(
   draft: ChatDraft,
 ): Pick<ChatDraft, "settings" | "overrides" | "overrideMask"> {
+  const overrides = { ...draft.overrides };
+  delete overrides.profileBinding;
+  if (picksTraycerPayer(draft))
+    return {
+      settings: draft.settings,
+      overrides,
+      overrideMask: draft.overrideMask,
+    };
   const settings =
     draft.thread === null || draft.settings === null
       ? draft.settings
       : { ...draft.settings, profileId: null };
-  const overrides = { ...draft.overrides };
-  delete overrides.profileBinding;
   // Another provider's thread cannot take the bot's account in its place.
   if (draft.overrideMask.harnessId)
     return {
@@ -387,7 +560,7 @@ export async function setChatDraftHost(
         : { ...current, hostChosenBy: chosenBy };
     return {
       ...current,
-      ...withoutAccountPick(current),
+      ...withoutSignInPick(current),
       hostChosenBy: chosenBy,
       botHostId:
         current.thread === null
@@ -458,14 +631,21 @@ export async function setChatDraftWorkspace(
   });
 }
 
-/** Returns the draft when it is kept. */
+/**
+ * Returns the draft when it is kept. On the website a new browser tab starts
+ * as a copy, so another one can show the same box: its text goes only when
+ * the last of them closes it.
+ */
 export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<ChatDraft | undefined> {
+  const shownElsewhere =
+    isWebApp() &&
+    (await tileOpenInOtherWindowRows(userId, browserTabId(), id)) !== false;
   const deleted: { draft: ChatDraft | null } = { draft: null };
   const remaining = await changeChatDraft({ userId, id }, (current) => {
-    if (keepClosedDraft(current)) return current;
+    if (shownElsewhere || keepClosedDraft(current)) return current;
     deleted.draft = current;
     return null;
   });
@@ -546,6 +726,66 @@ async function visitDrafts(
   });
 }
 
+/** The `windowId` of a draft that no window has. */
+const RELEASED = "";
+
+/**
+ * Makes the account's unsent text no window's own. A website sign-out deletes
+ * every record of what its windows had open, and a browser tab keeps its id
+ * through the sign-in page: without this, its next sweep would take each of
+ * its drafts for one that was closed. The task opens it again
+ * (`reopenReleasedDrafts`). A sent draft that owes nothing goes.
+ */
+export function releaseChatDrafts(userId: string): Promise<void> {
+  return visitDrafts(userId, (draft, entry) => {
+    if (draft.destination === null || keepClosedDraft(draft))
+      entry.update({ ...draft, windowId: RELEASED });
+    else entry.delete();
+    return true;
+  });
+}
+
+/** The released drafts of one task, with those a running sweep releases. */
+export async function readReleasedChatDrafts(
+  userId: string,
+  epicId: string,
+): Promise<ReadonlyArray<ChatDraft>> {
+  await sweeping;
+  const released: ChatDraft[] = [];
+  await visitDrafts(userId, (draft) => {
+    if (draft.windowId === RELEASED && draft.epicId === epicId)
+      released.push(draft);
+    return true;
+  });
+  return released;
+}
+
+/**
+ * Makes a released draft this browser tab's, once the tab's saved layout shows
+ * it. Before that a reload would find it owned and shown nowhere, and delete it;
+ * a released one opens again.
+ */
+export async function adoptReleasedChatDraft(draft: ChatDraft): Promise<void> {
+  const shownIn = readOpenWindowRows();
+  if (!(await tileInWindowRows(draft.userId, browserTabId(), draft.id))) return;
+  // A sign-out released it meanwhile and removes that layout.
+  if (readOpenWindowRows() !== shownIn) return;
+  await changeChatDraft(draft, (current) => ({
+    ...current,
+    windowId: browserTabId(),
+  }));
+}
+
+/** Whether the draft holds text or attachments that no chat has. */
+function holdsUnsentInput(draft: ChatDraft): boolean {
+  return (
+    draft.destination === null &&
+    (draftHasInput(draft) || (draft.later ?? null) !== null)
+  );
+}
+
+let sweeping: Promise<unknown> = Promise.resolve();
+
 /**
  * Removes the account's drafts whose tabs this window no longer has, and
  * returns the kept ones whose later text their chats are still owed. A task
@@ -553,11 +793,26 @@ async function visitDrafts(
  * closed tab can be reopened: neither is gone. `openIds` answers `null` once
  * the layout read is no longer the account's, keeping every draft not judged
  * yet. Removes nothing when other windows or closed tabs cannot be told.
+ *
+ * On the website a saved layout, or none, is no proof that a person closed a
+ * draft: layouts are saved apart from drafts, and a sign-out deletes them. So a
+ * draft with unsent input is never removed here. One that no window shows is
+ * released, and closing it once its task has opened it again deletes it.
  */
-export async function sweepClosedChatDrafts(
+export function sweepClosedChatDrafts(
   userId: string,
   openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
 ): Promise<ReadonlyArray<ChatDraft>> {
+  const sweep = sweepDrafts(userId, openIds);
+  sweeping = sweep.catch(() => undefined);
+  return sweep;
+}
+
+async function sweepDrafts(
+  userId: string,
+  openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
+): Promise<ReadonlyArray<ChatDraft>> {
+  const web = isWebApp();
   const windowId = getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId();
   const readOpenIds = (): ReadonlySet<string> | null =>
     typeof openIds === "function" ? openIds() : openIds;
@@ -568,14 +823,22 @@ export async function sweepClosedChatDrafts(
     const open = readOpenIds();
     if (open === null) return false;
     if (!open.has(draft.id)) {
-      if (draft.windowId === windowId) closed.add(draft.id);
+      // Another window's is judged below, once the windows there are are read.
+      if (
+        draft.windowId === windowId ||
+        (web && draft.windowId !== RELEASED && holdsUnsentInput(draft))
+      )
+        closed.add(draft.id);
     } else if (draft.windowId !== windowId) {
       entry.update({ ...draft, windowId });
     }
     return true;
   });
   if (closed.size === 0) return [];
-  const elsewhere = await epicsOpenInOtherWindows();
+  const others = web ? await readOtherWindowRows(userId, windowId) : null;
+  const elsewhere = web
+    ? (others?.epicIds ?? null)
+    : await epicsOpenInOtherWindows();
   // Read in one step with this window's closed tabs: a tab that comes back or
   // goes later is in one of the two.
   const openThen = readOpenIds();
@@ -590,13 +853,21 @@ export async function sweepClosedChatDrafts(
     if (open === null) return false;
     if (
       !closed.has(draft.id) ||
-      draft.windowId !== windowId ||
       open.has(draft.id) ||
       openThen.has(draft.id) ||
-      reopenable.has(draft.id) ||
-      elsewhere.has(draft.epicId)
+      reopenable.has(draft.id)
     )
       return true;
+    if (others !== null && holdsUnsentInput(draft)) {
+      if (
+        draft.windowId !== RELEASED &&
+        !others.windowIds.has(draft.windowId) &&
+        !others.showTile(draft.id)
+      )
+        entry.update({ ...draft, windowId: RELEASED });
+      return true;
+    }
+    if (draft.windowId !== windowId || elsewhere.has(draft.epicId)) return true;
     if (!keepClosedDraft(draft)) {
       entry.delete();
       removed.push(draft);

@@ -8,3 +8,7 @@ Per-release notes and signed binaries are published on the
 [Releases](https://github.com/traycerai/traycer/releases) page.
 
 ## [Unreleased]
+
+### Changed
+
+- `traycer agent list` now hides archived agents by default in text and JSON. The calling agent stays visible even if archived. Add `--include-archived` to restore the previous listing. Combine it with `--all` to include other people's agents too.

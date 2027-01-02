@@ -33,6 +33,7 @@ import {
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import type { AccountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
+import type { TraycerAccounts } from "@/lib/traycer-accounts/traycer-accounts";
 import { isHarnessRowSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
@@ -127,6 +128,11 @@ export interface ComposerToolbarCatalog {
    */
   readonly keepsUnavailablePick: boolean;
   readonly defaultsSignedOutAccount?: boolean;
+  /**
+   * The accounts a Traycer turn can be paid from where the send runs. Absent on
+   * a surface that starts no chat.
+   */
+  readonly traycerAccounts?: TraycerAccounts;
 }
 
 interface ComposerToolbarDerived {
@@ -184,6 +190,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly onExplicitPick?:
     | ((values: Partial<ChatRunSettings>) => void)
     | undefined;
+  /** The agent or model a person picked, once its model is known. */
+  readonly onModelPick?: ((settings: ChatRunSettings) => void) | undefined;
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
   /** Destination for the carried account validation and whether it awaits a list. */
@@ -357,6 +365,8 @@ export interface CreateComposerToolbarStoreInput {
   /** Seeds `catalog.hostId`; kept in sync at runtime via `setCatalog`. */
   readonly hostId: string | null;
   readonly defaultsSignedOutAccount?: boolean;
+  /** Seeds `catalog.traycerAccounts`; kept in sync via `setCatalog`. */
+  readonly traycerAccounts?: TraycerAccounts;
   /**
    * What an effort the selected model does not advertise clamps to, for
    * display and emit alike (`normalizeReasoningForModel`). Composer surfaces
@@ -382,8 +392,7 @@ export function catalogSettledFor(
     catalog.harnesses !== undefined &&
     (catalog.harnesses.length === 0 ||
       (catalog.modelsLoaded &&
-        catalog.modelsHarnessId === state.selection.harnessId &&
-        catalog.modelsProfileId === state.selection.profileId))
+        catalogMatchesSelection(catalog, state.selection)))
   );
 }
 
@@ -396,17 +405,20 @@ export function createComposerToolbarStore(
     reasoningFallback: input.reasoningFallback,
     holdsModel: false,
     account: null,
+    accountChosen: false,
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
     holdsModel: sandboxHoldsModel(state),
     account: presentedAccount(state),
+    accountChosen: state.accountChosen,
   });
   const initialCatalog: ComposerToolbarCatalog = {
     hostId: input.hostId,
     chatLineCarriesAutoMode: input.chatLineCarriesAutoMode,
     ultracodeCarried: input.ultracodeCarried,
     defaultsSignedOutAccount: input.defaultsSignedOutAccount,
+    traycerAccounts: input.traycerAccounts,
     harnesses: undefined,
     modelsHarnessId: input.values.selection.harnessId,
     modelsProfileId: input.values.selection.profileId,
@@ -854,9 +866,20 @@ export function catalogMatchesSelection(
   catalog: ComposerToolbarCatalog,
   selection: HarnessModelSelection,
 ): boolean {
+  return sharesModelList(
+    {
+      harnessId: catalog.modelsHarnessId,
+      profileId: catalog.modelsProfileId,
+    },
+    selection,
+  );
+}
+
+/** Every Traycer account lists the same models. */
+function sharesModelList(a: SelectionAccount, b: SelectionAccount): boolean {
   return (
-    catalog.modelsHarnessId === selection.harnessId &&
-    catalog.modelsProfileId === selection.profileId
+    a.harnessId === b.harnessId &&
+    (a.harnessId === "traycer" || a.profileId === b.profileId)
   );
 }
 
@@ -922,6 +945,12 @@ function profileIdForRunHistory(
     "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
   >,
 ): string | null | undefined {
+  const { selection } = state;
+  if (selection.harnessId === "traycer") {
+    const own = state.values.selection;
+    const profileId = own.harnessId === "traycer" ? own.profileId : null;
+    return profileId === selection.profileId ? undefined : profileId;
+  }
   const account = presentedAccount(state);
   if (
     account === null ||
@@ -951,6 +980,16 @@ export function showsAnotherPick(
     state.selection.harnessId !== state.values.selection.harnessId ||
     state.selectionHealedForDisplay
   );
+}
+
+/** The account shown to pay for a Traycer pick that names none, else `null`. */
+export function payerShownByDefault(
+  state: Pick<ComposerToolbarState, "values" | "selection">,
+): string | null {
+  return state.selection.harnessId === "traycer" &&
+    state.values.selection.profileId === null
+    ? state.selection.profileId
+    : null;
 }
 
 /**
@@ -1068,6 +1107,7 @@ interface ToolbarSurfacePolicy {
    */
   readonly holdsModel: boolean;
   readonly account: DefaultAccount | null;
+  readonly accountChosen: boolean;
 }
 
 function deriveToolbarState(
@@ -1081,6 +1121,7 @@ function deriveToolbarState(
     values.selection,
     catalog,
     policy,
+    previous,
   );
   // Resolve only against the presented harness and account's catalog.
   const catalogBelongsToSelection = catalogMatchesSelection(
@@ -1281,7 +1322,8 @@ function presentedModel(
 ): ModelOption | null {
   const listed = findSelectedModel(models, selection);
   if (listed !== null || !holdsModel || previous === null) return listed;
-  return sameShownPick(previous.selection, selection)
+  return sharesModelList(previous.selection, selection) &&
+    previous.selection.modelSlug === selection.modelSlug
     ? previous.selectedModel
     : null;
 }
@@ -1355,6 +1397,7 @@ function sameCatalog(
     a.modelsFailed === b.modelsFailed &&
     a.guestModelsAnswered === b.guestModelsAnswered &&
     a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
+    a.traycerAccounts === b.traycerAccounts &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.
@@ -1437,7 +1480,8 @@ function presentedModelSlug(
 function presentedHarnessSelection(
   selection: HarnessModelSelection,
   catalog: ComposerToolbarCatalog,
-  { purpose, account }: ToolbarSurfacePolicy,
+  { purpose, account, accountChosen }: ToolbarSurfacePolicy,
+  previous: ComposerToolbarDerived | null,
 ): HarnessModelSelection {
   if (purpose === "setting") return selection;
   const available = effectiveSelectionFromHarnesses(
@@ -1445,6 +1489,19 @@ function presentedHarnessSelection(
     catalog.harnesses,
     catalog.keepsUnavailablePick,
   );
+  if (available.harnessId === "traycer") {
+    const profileId =
+      catalog.traycerAccounts?.sentPayer ??
+      presentedTraycerAccount(
+        available.profileId,
+        catalog,
+        accountChosen,
+        previous?.selection ?? null,
+      );
+    return profileId === available.profileId
+      ? available
+      : { ...available, profileId };
+  }
   return !catalog.newBotPack?.pending &&
     account !== null &&
     catalog.defaultsSignedOutAccount === true &&
@@ -1453,6 +1510,55 @@ function presentedHarnessSelection(
     available.profileId !== account.profileId
     ? { ...available, profileId: account.profileId }
     : available;
+}
+
+/**
+ * The account this composer's Traycer chat names of its own; `null` while it
+ * shows the one that pays by default.
+ */
+export function ownTraycerProfileId(
+  state: Pick<ComposerToolbarState, "values" | "selection">,
+): string | null {
+  const { selection } = state;
+  const own = state.values.selection;
+  return selection.harnessId === "traycer" &&
+    own.harnessId === "traycer" &&
+    own.profileId === selection.profileId
+    ? own.profileId
+    : null;
+}
+
+/**
+ * The account a Traycer turn is shown with and paid from. One the selection
+ * names stays, usable or not: only the person moves a chat to another. A new
+ * chat's account nobody picked gives way to the default once it cannot pay.
+ * While the accounts load, the one on screen stays there and Send waits.
+ */
+function presentedTraycerAccount(
+  profileId: string | null,
+  catalog: ComposerToolbarCatalog,
+  accountChosen: boolean,
+  shown: HarnessModelSelection | null,
+): string | null {
+  const accounts = catalog.traycerAccounts;
+  const replaceable =
+    catalog.defaultsSignedOutAccount === true && !accountChosen;
+  switch (accounts?.kind) {
+    case undefined:
+      return profileId;
+    case "pending":
+      return (
+        profileId ?? (shown?.harnessId === "traycer" ? shown.profileId : null)
+      );
+    case "older":
+      return replaceable ? null : profileId;
+    case "listed":
+      return profileId === null ||
+        (replaceable &&
+          !accounts.rows.some((row) => row.profileId === profileId))
+        ? accounts.defaultId
+        : profileId;
+  }
 }
 
 function hasReadyAuthStatus(harness: HarnessOption): boolean {
@@ -1509,8 +1615,7 @@ export function currentNewBotPack(
 ): NewBotPack | null {
   const { catalog, selection } = state;
   return catalog.hostId === hostId &&
-    catalog.modelsHarnessId === selection.harnessId &&
-    catalog.modelsProfileId === selection.profileId
+    catalogMatchesSelection(catalog, selection)
     ? (catalog.newBotPack ?? null)
     : null;
 }

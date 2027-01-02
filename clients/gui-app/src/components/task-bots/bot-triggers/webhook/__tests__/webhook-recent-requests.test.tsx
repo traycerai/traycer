@@ -1,6 +1,6 @@
 import { placeFixtureChat } from "@/__tests__/posted-transcript-jump";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { userEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorWebhookRequest } from "@traycer/protocol/environment/connector-webhooks";
 import {
@@ -19,6 +19,15 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  request,
+  refused,
+  openRequests,
+  keep,
+  lines,
+  settled,
+  pass,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-requests-support";
 import {
   ALERTS,
   ALERTS_ID,
@@ -52,62 +61,6 @@ beforeEach(() => {
   jump.mockClear();
   panel.openTaskChat.mockClear();
 });
-
-function request(
-  id: string,
-  title: string | null,
-  outcome: ConnectorWebhookRequest["outcome"],
-): ConnectorWebhookRequest {
-  return {
-    id,
-    at: "2026-12-20T09:00:00.000Z",
-    title,
-    outcome,
-    reason: null,
-    count: 1,
-    cut: false,
-    landed: null,
-    canSend: outcome === "paused" || outcome === "expired",
-  };
-}
-
-function refused(
-  id: string,
-  reason: NonNullable<ConnectorWebhookRequest["reason"]>,
-  count: number,
-): ConnectorWebhookRequest {
-  return { ...request(id, null, "refused"), reason, count };
-}
-
-/** Alerts' recent requests, opened from its ⋯. */
-async function openRequests(
-  requests: ReadonlyArray<ConnectorWebhookRequest>,
-): Promise<{ readonly server: Server; readonly user: UserEvent }> {
-  const webhooks = webhookServer([ALERTS]);
-  webhooks.requests = { [ALERTS_ID]: requests };
-  const server = createServer({ channels: [], webhooks });
-  openDialogAtTab(server, OWNER_ID, false, "triggers");
-  const user = userEvent.setup();
-  await user.click(
-    await screen.findByRole("button", { name: "More for Alerts" }),
-  );
-  await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
-  await screen.findByRole("list");
-  return { server, user };
-}
-
-function lines(): HTMLElement[] {
-  return within(
-    screen.getByRole("region", { name: "Alerts: recent requests" }),
-  ).getAllByRole("listitem");
-}
-
-async function settled(): Promise<void> {
-  await waitFor(() => {
-    expect(dialogState.queryClient.isMutating()).toBe(0);
-    expect(dialogState.queryClient.isFetching()).toBe(0);
-  });
-}
 
 describe("what became of each request", () => {
   it.each<[string, ConnectorWebhookRequest]>([
@@ -194,19 +147,6 @@ describe("how often the list is read", () => {
 
   function listReads(server: Server): number {
     return opsOf(server, "webhooks.list").length;
-  }
-
-  async function pass(milliseconds: number): Promise<void> {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(milliseconds);
-    });
-  }
-
-  function keep(
-    server: Server,
-    requests: ReadonlyArray<ConnectorWebhookRequest>,
-  ): void {
-    server.state.webhooks.requests = { [ALERTS_ID]: requests };
   }
 
   /** Send to bot on the first line, answered that the bot doesn't have it. */

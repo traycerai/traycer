@@ -16,6 +16,7 @@ const bakedConfig = {
   signInUrl: "http://127.0.0.1:1/sign-in",
   relayBaseUrl: "ws://127.0.0.1:1",
   poolBaseUrl: "",
+  webAppBaseUrl: null,
   hostLabel: "Traycer Mobile (vitest)",
   returnScheme: "traycer-dev",
   sentryDsn: "",
@@ -86,5 +87,9 @@ export default defineConfig({
       "__tests__/**/*.test.tsx",
     ],
     globals: false,
+    // Some suites run real git commands and page builds. A CI machine can hold
+    // one of these for over 15 s, although it takes under 2 s alone.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
   },
 });

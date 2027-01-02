@@ -7,15 +7,20 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useStore } from "zustand";
 import { ArrowUpRight, CircleAlert, X } from "lucide-react";
 import {
   providerIdSchema,
   type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
-import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import {
+  useChatTileSession,
+  type ChatTileSessionValue,
+} from "@/components/chat/chat-tile-session-context";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import type {
   ServiceRowBot,
@@ -30,7 +35,7 @@ import {
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { Button } from "@/components/ui/button";
-import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { useChatBillingUrl } from "@/hooks/auth/use-chat-billing-url";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -38,15 +43,21 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import { useOpenLink } from "@/lib/links/open-link";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { cn } from "@/lib/utils";
 import {
   needsYouItemChatId,
   signInRanOut,
   useFiledNeedsYouItems,
 } from "@/stores/notifications/needs-you-items";
+import type {
+  ChatSessionState,
+  ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   useBotServiceNeedsStore,
   type BotServiceNeed,
@@ -73,19 +84,18 @@ export function BotServiceLines(): ReactNode {
   return (
     <BotChatServiceLines
       key={`${session.epicId}\0${chatId}`}
-      epicId={session.epicId}
+      chat={session}
       chatId={chatId}
-      hostId={session.hostId}
     />
   );
 }
 
 function BotChatServiceLines(props: {
-  readonly epicId: string;
+  readonly chat: ChatTileSessionValue;
   readonly chatId: string;
-  readonly hostId: string;
 }): ReactNode {
-  const { epicId, chatId, hostId } = props;
+  const { chat, chatId } = props;
+  const { epicId } = chat;
   const scope = useMemo(() => ({ epicId }), [epicId]);
   const items = useFiledNeedsYouItems(scope);
   const [dismissedStops, setDismissedStops] = useState<ReadonlySet<string>>(
@@ -129,7 +139,7 @@ function BotChatServiceLines(props: {
           disabled={false}
           onDismiss={() => dismissStop(key)}
         >
-          <ServiceStopLine payload={payload} hostId={hostId} />
+          <ServiceStopLine payload={payload} chat={chat} />
         </ServiceLine>
       ))}
       {bot === null || serviceNeeds.kept.length === 0 ? null : (
@@ -251,19 +261,24 @@ function KeptServiceLines(props: {
       look="line"
       server={null}
     >
-      {({ standing, leave, readOnly }) =>
+      {({ standing, leave, below, readOnly }) =>
         readOnly ? (
           standing
         ) : (
-          <KeptServiceLineBody
-            provider={provider}
-            standing={standing}
-            leave={leave}
-            locked={locked}
-            needed={needed.has(provider)}
-            onDismissNeed={onDismissNeed}
-            onSettled={onSettled}
-          />
+          <>
+            <KeptServiceLineBody
+              provider={provider}
+              standing={standing}
+              leave={leave}
+              locked={locked}
+              needed={needed.has(provider)}
+              onDismissNeed={onDismissNeed}
+              onSettled={onSettled}
+            />
+            {below === undefined || below === null ? null : (
+              <div className="max-w-full pl-6">{below}</div>
+            )}
+          </>
         )
       }
     </ServiceRowFor>
@@ -336,16 +351,16 @@ function ServiceLine(props: {
 
 function ServiceStopLine({
   payload,
-  hostId,
+  chat,
 }: {
   readonly payload: HostNotificationBotServicePayload;
-  readonly hostId: string;
+  readonly chat: ChatTileSessionValue;
 }): ReactNode {
   switch (payload.cause) {
     case "credits":
-      return <OutOfCredits />;
+      return <OutOfCredits chat={chat} />;
     case "sign_in":
-      return <AccountStopped payload={payload} hostId={hostId} />;
+      return <AccountStopped payload={payload} hostId={chat.hostId} />;
     // Its card says it.
     case "access_ended":
     case "post_failed":
@@ -358,22 +373,64 @@ function ServiceStopLine({
   }
 }
 
-function OutOfCredits(): ReactNode {
-  const billingUrl = usePlatformBillingUrl();
-  const openLink = useOpenLink();
+function OutOfCredits({
+  chat,
+}: {
+  readonly chat: ChatTileSessionValue;
+}): ReactNode {
+  const handle = useExistingChatSessionHandle(
+    chat.epicId,
+    chat.address,
+    chat.hostId,
+  );
   return (
     <>
       <span className="min-w-0 truncate">Out of credits</span>
-      <ServiceRowButton
-        quiet={false}
-        onClick={(event) => {
-          void openLink(billingUrl, "account", event);
-        }}
-      >
-        Add credits
-        <ArrowUpRight aria-hidden />
-      </ServiceRowButton>
+      {handle === null ? null : (
+        <AddCredits handle={handle} hostId={chat.hostId} />
+      )}
     </>
+  );
+}
+
+/**
+ * What ran out of credits: the failed turn, which keeps its account when the
+ * chat has moved to another since, else the chat as it is now.
+ */
+function settingsOutOfCredits({
+  chat,
+  lastFailedAttempt,
+}: Pick<
+  ChatSessionState,
+  "chat" | "lastFailedAttempt"
+>): ChatRunSettings | null {
+  const failed =
+    lastFailedAttempt?.failure.reason === "billing"
+      ? lastFailedAttempt.failedTuple
+      : null;
+  return namedTraycerAccount(failed) === null
+    ? (chat?.settings ?? null)
+    : failed;
+}
+
+function AddCredits(props: {
+  readonly handle: ChatSessionStoreHandle;
+  readonly hostId: string;
+}): ReactNode {
+  const settings = useStore(props.handle.store, settingsOutOfCredits);
+  const billingUrl = useChatBillingUrl(settings, props.hostId);
+  const openLink = useOpenLink();
+  if (billingUrl === null) return null;
+  return (
+    <ServiceRowButton
+      quiet={false}
+      onClick={(event) => {
+        void openLink(billingUrl, "account", event);
+      }}
+    >
+      Add credits
+      <ArrowUpRight aria-hidden />
+    </ServiceRowButton>
   );
 }
 

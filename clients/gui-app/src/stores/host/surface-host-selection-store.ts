@@ -353,12 +353,12 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
         if (!(surfaceKey in own)) changes.push({ surfaceKey, hostId: null });
       }
       if (changes.length === 0) return;
-      accountPreferenceStorage.setPins({
+      const saved = accountPreferenceStorage.setPins({
         name,
         version: value.version ?? CURRENT_PERSIST_VERSION,
         changes,
       });
-      base = { ...own };
+      if (saved) base = { ...own };
     },
     removeItem: (name) => {
       const result = inner.removeItem(name);

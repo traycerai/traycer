@@ -900,6 +900,31 @@ describe("AssistantMessageBody stopped turn rendering", () => {
     expect(screen.getAllByText("Work").length).toBeGreaterThan(0);
   });
 
+  it("names the recorded Traycer payer and preserves the label on a legacy turn", async () => {
+    const user = userEvent.setup();
+    const body = (profileLabel: string) => (
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT],
+          elapsedStartedAt: 0,
+          completedAt: 5000,
+          meta: { ...META, provider: "traycer", profileLabel },
+        })}
+      />
+    );
+    const view = render(body("Atlas"));
+    await user.tab();
+    expect(await screen.findAllByText("Paid by")).not.toHaveLength(0);
+    expect(screen.getAllByText("Atlas").length).toBeGreaterThan(0);
+    view.unmount();
+    render(body("Local sign-in"));
+    await user.tab();
+    expect((await screen.findAllByText("Profile")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Local sign-in").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Paid by")).toBeNull();
+  });
+
   // Ground truth for "what actually ran this turn". The profile label alone
   // answers that WRONG when a shell env credential outranked the sign-in, which
   // is exactly the state that made the original incident unreadable.
@@ -1526,6 +1551,50 @@ describe("AssistantMessageBody, a bot's message to the person in the Detailed vi
       parentId: null,
     };
   }
+
+  it("copies a finished reply consisting only of a message to the person", () => {
+    const clipboard = installClipboardMock();
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [personSend("answer", "The report is ready.", 1)],
+          completedAt: 5_000,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      "The report is ready.",
+    );
+  });
+
+  it("copies each visible occurrence in order, skipping failed and agent sends", () => {
+    const clipboard = installClipboardMock();
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [
+            TEXT_SEGMENT,
+            personSend("answer", "There are 247 rows.", 1),
+            sendTo("agent-receiver-1"),
+            { ...personSend("failed", "Draft.", 2), status: "errored" },
+            personSend("repeat", TEXT_SEGMENT.markdown, 3),
+            { ...TEXT_SEGMENT, id: "last", markdown: "Done." },
+          ],
+          completedAt: 5_000,
+        })}
+      />,
+    );
+
+    expect(screen.getAllByText(TEXT_SEGMENT.markdown)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      "Here is the answer.\n\nThere are 247 rows.\n\nHere is the answer.\n\nDone.",
+    );
+  });
 
   it("shows the message inline as plain text, beside the turn's own text, with no card", () => {
     render(

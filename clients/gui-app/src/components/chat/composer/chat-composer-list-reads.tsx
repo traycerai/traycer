@@ -7,11 +7,13 @@ import {
   useDeferredStart,
   useSurfaceActivity,
 } from "@/components/home/composer/surface-activity-hooks";
+import type { HarnessModelSelection } from "@/components/home/data/landing-options";
 import { useModelRouteRequest } from "@/components/chat/composer/use-profile-routed-models";
 import {
   useAgentSkillsQuery,
   type AgentSkillsScope,
 } from "@/hooks/harnesses/use-agent-skills-query";
+import type { RunFolder } from "@/components/home/composer/run-folder-context";
 import {
   useGuiHarnessCommandsQuery,
   useGuiHarnessesQueryForClient,
@@ -21,6 +23,8 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useProvidersReadModelRoutesQuery } from "@/hooks/providers/use-providers-read-model-routes-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { GuiHarnessOption } from "@traycer/protocol/host/index";
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { discoveringPackLine } from "@/components/providers/provider-pack-readiness";
 import {
@@ -42,6 +46,7 @@ interface ChatComposerListReadsProps {
   /** The chat's host still asks whether the reader may open it. */
   readonly awaitsAccess: boolean;
   readonly runWorkingDirectory: string | null;
+  readonly runFolder: RunFolder;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly agentSkills: AgentSkillsScope | null;
 }
@@ -79,7 +84,7 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const selectedModel = useStore(toolbarStore, (state) => state.selectedModel);
   const cloudModels = resting && selection.harnessId === "traycer";
   useProvidersListForClient(hostClient, toolbar);
-  useGuiHarnessesQueryForClient(hostClient, toolbar);
+  const harnesses = useGuiHarnessesQueryForClient(hostClient, toolbar);
   // This reader must wake the same model slot the retained box follows.
   const pack = useStore(toolbarStore, (state) =>
     currentNewBotPack(state, props.hostId),
@@ -91,6 +96,13 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     line: pack?.line ?? null,
     enabled: asksHostModels,
     subscribed: asksHostModels,
+  });
+  useAskForRunFolderModels({
+    client: runClient,
+    selection,
+    folder: props.runFolder,
+    harnesses: harnesses.data?.harnesses,
+    asks: asksHostModels,
   });
   useSandboxTraycerModels(toolbarAsks && cloudModels);
   useGuiHarnessCommandsQuery(
@@ -123,4 +135,32 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     asks: boxAsks,
   });
   return null;
+}
+
+/** The list the model picker names Claude's `default` from. */
+function useAskForRunFolderModels(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly selection: HarnessModelSelection;
+  readonly folder: RunFolder;
+  readonly harnesses: ReadonlyArray<GuiHarnessOption> | undefined;
+  readonly asks: boolean;
+}): void {
+  const { selection, folder } = input;
+  const asks =
+    input.asks &&
+    folder !== undefined &&
+    isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
+    input.harnesses?.find((harness) => harness.id === selection.harnessId)
+      ?.available !== false;
+  useGuiHarnessModelsQueryForClient(
+    input.client,
+    selection.harnessId,
+    asks ? folder : null,
+    {
+      profileId: selection.profileId,
+      rereadsWhenDue: true,
+      enabled: asks,
+      subscribed: asks,
+    },
+  );
 }

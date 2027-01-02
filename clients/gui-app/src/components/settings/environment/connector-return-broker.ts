@@ -24,6 +24,7 @@ import {
   deriveCodeChallenge,
   generateCodeVerifier,
 } from "@traycer-clients/shared/auth/pkce";
+import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import {
   ConnectorReturnRefusal,
   type ConnectorReturnAdmission,
@@ -765,16 +766,48 @@ function refusalOf(error: unknown): ConnectorFailure {
 const COPY_REFUSED = "Finish connecting in the browser where you started.";
 const EXHAUSTED = "Too many incorrect codes. Start again from Connectors.";
 const BROWSER_FAILED = "Couldn't open your browser. Try again.";
+/** A browser that blocked the new tab. It stands as the attempt's own status. */
+export const BROWSER_NEEDS_CLICK =
+  "Your browser needs a click to open this. Copy the link instead.";
 /** What the view itself already says by `exhausted` and `browserFailed`. */
 const STATE_LINES: readonly string[] = [
   EXHAUSTED,
   BROWSER_FAILED,
+  BROWSER_NEEDS_CLICK,
   GITHUB_CONNECT_COPY.browserFailed,
 ];
 
 export type ConnectorPreview =
   | { kind: "verified"; label: string | null }
   | { kind: "wrong_code" | "error"; line: string };
+
+export type ReturnCodeNotice =
+  | ConnectorPreview
+  | { kind: "status"; line: string };
+
+function wrongCodeLine(github: boolean): string {
+  return github ? GITHUB_ACCOUNT_COPY.wrongCode : CONNECTOR_LIST_COPY.wrongCode;
+}
+
+/** A refused relaunch can still be waiting for approval or for its return. */
+export function returnCodeNotice(
+  view: ReturnView,
+  asked: boolean,
+): ReturnCodeNotice | null {
+  const line = returnNotice(view);
+  if (line === null) return null;
+  if (line === COPY_REFUSED)
+    return {
+      kind: "status",
+      line: asked
+        ? line
+        : "Return to the approval page. If it shows a code, enter it here.",
+    };
+  return {
+    kind: line === wrongCodeLine(view.github) ? "wrong_code" : "error",
+    line,
+  };
+}
 
 function refuseCapability(error: unknown): never {
   // Older deployments answer the capabilities read with an untyped 404.
@@ -2303,9 +2336,10 @@ class Connection {
     return { samePhase, save };
   }
 
-  private launchFailure(source: ReturnSource): string {
+  private launchFailure(source: ReturnSource, error: unknown): string {
     if (typeof source === "object")
       return this.github ? GITHUB_CONNECT_COPY.failed : CONNECT_FAILED;
+    if (error instanceof LinkNeedsClickError) return BROWSER_NEEDS_CLICK;
     return this.github ? GITHUB_CONNECT_COPY.browserFailed : BROWSER_FAILED;
   }
 
@@ -2355,13 +2389,13 @@ class Connection {
         this.browserFailed = false;
         this.update({ kind: "waiting", copied: copying }, null, null);
       }
-    } catch {
+    } catch (error) {
       if (owned()) {
         this.browserFailed ||= !copying;
         this.update(
           { kind: "waiting", copied: false },
           null,
-          this.launchFailure(source),
+          this.launchFailure(source, error),
         );
       }
     }
@@ -2789,12 +2823,6 @@ class Connection {
     return epoch;
   }
 
-  private wrongCodeLine(): string {
-    return this.github
-      ? GITHUB_ACCOUNT_COPY.wrongCode
-      : CONNECTOR_LIST_COPY.wrongCode;
-  }
-
   private previewFailed(
     error: unknown,
     report: (result: ConnectorPreview) => void,
@@ -2810,7 +2838,7 @@ class Connection {
       error instanceof ConnectorReturnRefusal &&
       error.reason === "wrong_code"
     )
-      report({ kind: "wrong_code", line: this.wrongCodeLine() });
+      report({ kind: "wrong_code", line: wrongCodeLine(this.view.github) });
     else
       report({
         kind: "error",
@@ -2907,7 +2935,7 @@ class Connection {
     }
     if (refusal.reason === "wrong_code") {
       this.proof = null;
-      this.update(state, null, this.wrongCodeLine());
+      this.update(state, null, wrongCodeLine(this.view.github));
       return true;
     }
     return (

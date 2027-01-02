@@ -1,3 +1,4 @@
+import type { PreviewUndo } from "./use-undo-review";
 import { createContext } from "react";
 import type {
   ChatAccess,
@@ -7,6 +8,7 @@ import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreSlot } from "@/stores/chats/chat-session-store";
 
 export interface ChatRestoreContextValue {
+  readonly previewUndo?: PreviewUndo;
   readonly accessRole: ChatAccess["role"] | null;
   readonly activeHostId: string | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;

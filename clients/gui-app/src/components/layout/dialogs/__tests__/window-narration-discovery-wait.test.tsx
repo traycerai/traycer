@@ -193,6 +193,7 @@ const EMPTY_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -281,7 +282,7 @@ function renderNarrator(
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostReadinessControllerContext.Provider value={controller}>
-          <WindowHostModalHost bypassed={false} />
+          <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </RunnerHostProvider>
     </QueryClientProvider>,

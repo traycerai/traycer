@@ -68,6 +68,7 @@ function createChat(renderer: Renderer, dialog: Dialog): void {
         clientActionId: "create",
         content: composerDoc("Sent"),
         settings: PICKED_SETTINGS,
+        accountContext: { type: "PERSONAL" },
         worktreeIntent: null,
       },
     ),

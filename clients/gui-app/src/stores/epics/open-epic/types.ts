@@ -126,6 +126,7 @@ export interface ChatProjection {
    */
   readonly appearance?: ChatAppearance | undefined;
   readonly threadOf?: string | undefined;
+  readonly externalThread?: boolean | undefined;
   readonly external?: ExternalThreadOrigin | null | undefined;
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;

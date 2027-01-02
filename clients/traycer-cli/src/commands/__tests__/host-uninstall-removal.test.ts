@@ -94,7 +94,9 @@ vi.mock("../../service", async (importOriginal) => {
   return {
     ...actual,
     removalSlotEmpty: async (environment: "dev" | "production") =>
-      world.removalSlotEmpty ? actual.removalSlotEmpty(environment) : false,
+      world.removalSlotEmpty
+        ? actual.removalSlotEmpty(environment, null)
+        : false,
     createServiceController: () => ({
       uninstall: async (options: {
         readonly onRemovalStarted?: () => void;

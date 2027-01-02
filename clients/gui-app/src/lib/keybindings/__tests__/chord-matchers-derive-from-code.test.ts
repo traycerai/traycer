@@ -148,6 +148,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape steps the open-as-chat view back one breadcrumb level; a named
   // non-printable key, not a registered shortcut.
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
+  // Enter and Space press a comment's text, which is a `role="button"`: a
+  // button's own activation keys, named, not a registered chord.
+  "gui-app/src/components/chat/use-text-button.ts": 2,
   // The host guard tracks the row reached by arrows, Home, End, Page Up/Down
   // or cmdk's Ctrl+N/J/P/K and checks Enter against it. The letters follow
   // the layout so the guard agrees with cmdk and the pane opener.
@@ -276,6 +279,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // A closed list that saves what is picked swallows a typed letter: any
   // printable key and Space, not registered shortcut identity.
   "gui-app/src/components/task-bots/ignore-typed-letter.ts": 2,
+  // Shift+Tab from the move title wraps focus to the last enabled control.
+  "gui-app/src/components/task-move/task-move-moving.tsx": 1,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,

@@ -6,7 +6,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { RecordedSession } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
-import type { EpicWriteCommandIntent } from "../../epic-write-command";
+import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
+import {
+  readWriteCommandIntent,
+  UNCONFIRMED_WRITE_EXPIRY,
+  type EpicWriteCommandIntent,
+} from "../../epic-write-command";
 import {
   EPOCH,
   LEGACY_ROWS,
@@ -122,9 +128,11 @@ async function leadRecords(
   await worker.settle();
 }
 
-/** An owner's ready whole-list task on one open records stream. */
-async function openWholeList(statusMinor: StatusMinor, taskState: boolean) {
-  const worker = await openWorker(statusMinor, taskState);
+/** Bring an owner's whole-list task up on one open records stream. */
+async function leadWholeList(
+  worker: RecordsWorker,
+  statusMinor: StatusMinor,
+): Promise<RecordedSession> {
   answerStatus(worker, statusMinor, {
     ...SAME,
     securityEpoch: 1,
@@ -138,6 +146,12 @@ async function openWholeList(statusMinor: StatusMinor, taskState: boolean) {
   expect(worker.view().permissionRole).toBe("owner");
   expect(worker.sessions(RECORDS)).toHaveLength(1);
   expect(records.closeCount()).toBe(0);
+  return records;
+}
+
+async function openWholeList(statusMinor: StatusMinor, taskState: boolean) {
+  const worker = await openWorker(statusMinor, taskState);
+  const records = await leadWholeList(worker, statusMinor);
   return { worker, records };
 }
 
@@ -168,7 +182,14 @@ async function enqueue(
   worker: RecordsWorker,
   intent: EpicWriteCommandIntent,
 ): Promise<void> {
-  await worker.handle.port.call("command/enqueue", { intent }, []);
+  const pressed =
+    intent.kind === "delete-artifact"
+      ? {
+          ...intent,
+          artifactDeleteView: worker.view().artifactDeleteView?.id ?? null,
+        }
+      : intent;
+  await worker.handle.port.call("command/enqueue", { intent: pressed }, []);
   await worker.settle();
 }
 
@@ -195,6 +216,119 @@ async function sendTitleDelta(
   );
   await worker.settle();
 }
+
+it.each([
+  { marker: "missing", fields: {} },
+  { marker: "null", fields: { artifactDeleteView: null } },
+])(
+  "refuses a computer Delete whose press marker is $marker",
+  async ({ fields }) => {
+    const { worker } = await openWholeList(4, true);
+    expect(worker.view().artifactDeleteView?.id).toBeTruthy();
+    const answer = await worker.handle.port.call(
+      "command/enqueue",
+      {
+        intent: { kind: "delete-artifact", artifactId: "artifact", ...fields },
+      },
+      [],
+    );
+    await worker.settle();
+    expect(answer).toMatchObject({ outcome: "refused" });
+    expect(worker.writes).toHaveLength(0);
+  },
+);
+
+it("expires an unknown computer Delete when reconnect finds its wall deadline passed", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    selection.taskState = true;
+    const lostReply = Promise.withResolvers<WriteCommandOutcome>();
+    const handedOff = Promise.withResolvers<void>();
+    const unknown = Promise.withResolvers<void>();
+    const worker = await openRecordsWorkerWith(
+      { major: 1, statusMinor: 4, waitForRecordsLead: true },
+      {
+        hostId: "worker-records-host",
+        writeCommand: (_commandId, intent) => {
+          if (readWriteCommandIntent(intent)?.kind === "delete-artifact") {
+            handedOff.resolve();
+            return lostReply.promise;
+          }
+          return Promise.resolve({
+            ok: true,
+            hostId: "worker-records-host",
+            lane: null,
+          });
+        },
+        projection: {
+          apply: ({ writeCommands }) => {
+            if (
+              writeCommands?.some(
+                ({ delivery }) => delivery === "unknown-outcome",
+              )
+            )
+              unknown.resolve();
+          },
+        },
+      },
+    );
+    workers.push(worker);
+    await leadWholeList(worker, 4);
+    const deleteIntent = {
+      kind: "delete-artifact",
+      artifactId: "artifact",
+    } as const;
+    const title = {
+      kind: "update-epic-title",
+      title: "Renamed after wake",
+      updatedAt: 2,
+    } as const;
+    const limit = ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
+    const wallDeadlineMs = Date.now() + limit;
+    await enqueue(worker, deleteIntent);
+    await handedOff.promise;
+    vi.advanceTimersByTime(1_000);
+    lostReply.resolve({
+      ok: false,
+      mayHaveRun: true,
+      failure: { kind: "unknown-outcome", reason: "Lost reply" },
+      deleteExpiry: { wallDeadlineMs, remainingMs: limit - 1_000 },
+    });
+    await unknown.promise;
+    await enqueue(worker, title);
+    expect(worker.writes).toMatchObject([deleteIntent]);
+    await dropStatus(worker);
+
+    // Simulate waking without running the worker's relative timer.
+    vi.setSystemTime(wallDeadlineMs - 1);
+    await recoverStatus(worker, 4, SAME);
+    expect(worker.writes).toMatchObject([deleteIntent]);
+    await dropStatus(worker);
+
+    vi.setSystemTime(wallDeadlineMs);
+    expect(worker.view().writeCommands).toMatchObject([
+      { delivery: "unknown-outcome", mayHaveRun: true },
+      { delivery: "queued" },
+    ]);
+
+    await recoverStatus(worker, 4, SAME);
+    expect(worker.view().artifactRecordMode).toMatchObject({
+      pair: "state1",
+      authorityEpoch: EPOCH,
+    });
+    expect(worker.writes).toMatchObject([deleteIntent, title]);
+    expect(
+      worker
+        .view()
+        .writeCommands?.find(({ intent }) => intent.kind === "delete-artifact"),
+    ).toMatchObject({
+      state: "superseded",
+      resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 const STATUS_MINORS = [3, 4] as const;
 

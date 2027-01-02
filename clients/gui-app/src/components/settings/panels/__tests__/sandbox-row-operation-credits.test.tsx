@@ -229,6 +229,29 @@ describe("sandbox row operations", () => {
     },
   );
 
+  it("names the paying team in History when a private sandbox cannot resume", async () => {
+    mocks.configuration = TEAM_CONFIGURATION;
+    mocks.environmentRole = "editor";
+    const resume = CASES.find((entry) => entry.verb === "resume");
+    if (!resume) throw new Error("Expected the Resume case");
+    const { answer, client, main } = setup(resume, {
+      environmentId: "env-personal",
+      payerTeamId: TEAM_CONFIGURATION.teamId,
+    });
+    const row = await press(resume);
+    await act(async () => {
+      answer.resolve(refusal(402, "sandbox_frozen"));
+      await answer.promise;
+    });
+    await within(row).findByRole("alert");
+    const history = await failureOnPage(main, client);
+    await waitForEnvironmentList(client, "success");
+    expect(history.textContent).toContain(
+      "This sandbox is out of credits. Acme pays for it.",
+    );
+    expect(history.textContent).not.toContain("bundle");
+  });
+
   it("does not call an unknown sandbox's personal-source shortfall yours", async () => {
     mocks.configuration = null;
     const resume = CASES.find((entry) => entry.verb === "resume");
@@ -405,7 +428,7 @@ describe("sandbox row operations", () => {
         within(menu).getByRole("menuitem", { name: "Add credits ↗" }),
       );
       expect(mocks.openLink).toHaveBeenCalledExactlyOnceWith(
-        expect.stringMatching(/\/billing$/),
+        expect.stringMatching(/\/billing\?from=app$/),
         "account",
         null,
       );

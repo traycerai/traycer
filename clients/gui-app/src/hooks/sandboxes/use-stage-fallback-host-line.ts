@@ -1,10 +1,16 @@
+import { useMemo } from "react";
 import {
   findHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
-import { stageFallbackHostLine } from "@/lib/sandboxes/sandbox-strings";
+import { useNoOwnComputer } from "@/hooks/host/use-no-own-computer";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
+import {
+  stageFallbackHostLine,
+  USE_YOUR_OWN_COMPUTER_FREE,
+} from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * The action that takes a stage off a composer, named for `hostId`, the host
@@ -33,4 +39,29 @@ function stageFallbackHostName(
 ): string | null {
   const title = findHostOption(hosts, hostId)?.name ?? null;
   return title === UNNAMED_HOST_LABEL ? null : title;
+}
+
+/**
+ * The way forward beside `Add credits` at a short balance: the surface's own
+ * fallback host, or, for a person with no computer to fall back to, connecting
+ * theirs. The stage and the draft stay while they do. `null` on a surface that
+ * offers no other host.
+ */
+export function useNoCreditsFallback(
+  onChooseAnotherHost: (() => void) | null | undefined,
+  chooseAnotherHostLabel: string,
+): { readonly label: string; readonly onAction: () => void } | null {
+  const noOwnComputer = useNoOwnComputer();
+  const openConnectComputer = useOpenConnectComputer();
+  return useMemo(() => {
+    if (!onChooseAnotherHost) return null;
+    return noOwnComputer
+      ? { label: USE_YOUR_OWN_COMPUTER_FREE, onAction: openConnectComputer }
+      : { label: chooseAnotherHostLabel, onAction: onChooseAnotherHost };
+  }, [
+    chooseAnotherHostLabel,
+    noOwnComputer,
+    onChooseAnotherHost,
+    openConnectComputer,
+  ]);
 }

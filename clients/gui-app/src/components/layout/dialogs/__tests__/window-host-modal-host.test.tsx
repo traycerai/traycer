@@ -115,6 +115,8 @@ import {
   useHostStreamClientBindingFor,
 } from "@/hooks/host/use-host-stream-client-for";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
+import { setWebApp } from "@/lib/mobile-app";
+import { useNoHostAnswersLeftToPage } from "@/stores/host/no-host-answers-store";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
@@ -406,6 +408,7 @@ const EMPTY_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -578,7 +581,7 @@ function renderHostWithController(
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostReadinessControllerContext.Provider value={controller}>
-          <WindowHostModalHost bypassed={bypassed} />
+          <WindowHostModalHost bypassed={bypassed} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </RunnerHostProvider>
     </QueryClientProvider>,
@@ -806,7 +809,7 @@ function renderHostWithRuntimeController(
             {fixture.runnerHost.hostManagement !== null && (
               <HostUpdateBanner className={undefined} />
             )}
-            <WindowHostModalHost bypassed={bypassed} />
+            <WindowHostModalHost bypassed={bypassed} taskOrStartPage={false} />
           </HostReadinessControllerContext.Provider>
         </HostRuntimeContext.Provider>
       </RunnerHostProvider>
@@ -1146,7 +1149,7 @@ describe("<WindowHostModalHost />", () => {
             value={controllerFor(EMPTY_PRESENTATION, GATE_OPEN)}
           >
             <>
-              <WindowHostModalHost bypassed={false} />
+              <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
               <SignOutConfirmDialog />
             </>
           </HostReadinessControllerContext.Provider>
@@ -1266,7 +1269,10 @@ describe("<WindowHostModalHost />", () => {
                     GATE_OPEN,
                   )}
                 >
-                  <WindowHostModalHost bypassed={false} />
+                  <WindowHostModalHost
+                    bypassed={false}
+                    taskOrStartPage={false}
+                  />
                 </HostReadinessControllerContext.Provider>
               </HostCompatibilityProvider>
             </HostRuntimeProvider>
@@ -1919,12 +1925,17 @@ describe("<WindowHostModalHost />", () => {
     // The host ends the connection it admitted at its recheck, refuses the
     // next three opens, then admits one. Nobody presses anything.
     peer.refuseNextOpens([refusal, refusal, refusal]);
+    // The first relay redial waits a random spread under one second: pin it
+    // to 0, for that redial only, so the stopped clock reaches it.
+    const firstRedialSpread = vi.spyOn(Math, "random").mockReturnValue(0);
     await peer.sendSessionFatal(refusal);
-    // The session's own redial is the next dial, at once; no owner rebuilds.
+    // The session's own redial is the next dial; no owner rebuilds.
     await reached(dialed.nth(2));
+    firstRedialSpread.mockRestore();
     expect(log.builtAt).toHaveLength(1);
 
-    // The first redial after an admitted loss is at once. Each one after it
+    // The first redial after an admitted loss waits only the spread, pinned to
+    // 0 above. Each one after it
     // waits its rung, 1s then double, with equal jitter: within [half, whole].
     const rungsMs = [0, 1_000, 2_000, 4_000];
     for (const [index, rungMs] of rungsMs.entries()) {
@@ -3140,7 +3151,9 @@ describe("<WindowHostModalHost />", () => {
     if (firstSocket === undefined || firstSocket.onclose === null) {
       throw new Error("established relay socket had no close handler");
     }
-    // A ready session's first recovery redial uses the immediate rung.
+    // A ready session's first recovery redial waits a random spread under one
+    // second: pin it to 0 so the stopped clock reaches it.
+    vi.spyOn(Math, "random").mockReturnValue(0);
     await act(async () => {
       firstSocket.onclose?.({
         code: 1006,
@@ -3837,6 +3850,10 @@ describe("<WindowHostModalHost />", () => {
   });
 
   it("update-host: offers Update now and Open settings, and no Report issue, when the HOST is the outdated leg", async () => {
+    setWebApp(true);
+    onTestFinished(() => {
+      setWebApp(false);
+    });
     applySnapshot({
       attached: true,
       effectiveHostId: null,
@@ -3854,15 +3871,36 @@ describe("<WindowHostModalHost />", () => {
       ],
     });
 
-    renderHost(
-      {
-        ...EMPTY_PRESENTATION,
-        targetKind: "local",
-        localBootIntent: true,
-        canManageHost: true,
-      },
-      false,
-      undefined,
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RunnerHostProvider
+          runnerHost={
+            new MockRunnerHost({
+              signInUrl: "https://auth.traycer.invalid/sign-in",
+              authnBaseUrl: "http://localhost:5005",
+              localHost: null,
+              hosts: [],
+              workspaceFolderPickerPaths: undefined,
+              hasLocalHost: undefined,
+              traycerCli: undefined,
+            })
+          }
+        >
+          <HostReadinessControllerContext.Provider
+            value={controllerFor(
+              {
+                ...EMPTY_PRESENTATION,
+                targetKind: "local",
+                localBootIntent: true,
+                canManageHost: true,
+              },
+              GATE_OPEN,
+            )}
+          >
+            <WindowHostModalHost bypassed={false} taskOrStartPage />
+          </HostReadinessControllerContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
     );
 
     await waitFor(() => {
@@ -4830,6 +4868,57 @@ describe("<WindowHostModalHost />", () => {
       expect(document.activeElement).toBe(editor);
     });
 
+    it.each([
+      { name: "a task or the start page", web: true, page: true, card: false },
+      { name: "another page", web: true, page: false, card: true },
+      { name: "the desktop app", web: false, page: true, card: true },
+    ])(
+      "leaves an unanswered window to the page only on the website, over $name",
+      async ({ web, page, card }) => {
+        setWebApp(web);
+        onTestFinished(() => {
+          setWebApp(false);
+        });
+        applyNoUsableHost();
+        render(
+          <QueryClientProvider client={new QueryClient()}>
+            <RunnerHostProvider
+              runnerHost={
+                new MockRunnerHost({
+                  signInUrl: "https://auth.traycer.invalid/sign-in",
+                  authnBaseUrl: "http://localhost:5005",
+                  localHost: null,
+                  hosts: [],
+                  workspaceFolderPickerPaths: undefined,
+                  hasLocalHost: undefined,
+                  traycerCli: undefined,
+                })
+              }
+            >
+              <HostReadinessControllerContext.Provider
+                value={controllerFor(
+                  { ...EMPTY_PRESENTATION, targetKind: "remote" },
+                  GATE_OPEN,
+                )}
+              >
+                <WindowHostModalHost bypassed={false} taskOrStartPage={page} />
+                <LeftToPageProbe />
+              </HostReadinessControllerContext.Provider>
+            </RunnerHostProvider>
+          </QueryClientProvider>,
+        );
+
+        await waitFor(() => {
+          expect(screen.getByTestId("left-to-page").textContent).toBe(
+            String(!card),
+          );
+          expect(
+            screen.queryByTestId("window-host-startup-card") !== null,
+          ).toBe(card);
+        });
+      },
+    );
+
     it("a door cover over a mounted app is still the modal", async () => {
       mountApp();
 
@@ -5404,5 +5493,152 @@ describe("<WindowHostModalHost />", () => {
         expect(screen.getByText("No host is available")).toBeTruthy();
       },
     );
+  });
+});
+
+function LeftToPageProbe(): ReactNode {
+  return (
+    <output data-testid="left-to-page">
+      {String(useNoHostAnswersLeftToPage())}
+    </output>
+  );
+}
+
+describe("<WindowHostModalHost /> and a computer that is too old", () => {
+  const overThePage = {
+    name: "a task or the start page",
+    web: true,
+    page: true,
+    card: false,
+  };
+
+  it.each([
+    { ...overThePage, cause: "no-usable-host", lease: "ready" as const },
+    { ...overThePage, cause: "cold-start", lease: "connecting" as const },
+    {
+      name: "another page",
+      web: true,
+      page: false,
+      card: true,
+      cause: "no-usable-host",
+      lease: "ready" as const,
+    },
+    {
+      name: "the desktop app",
+      web: false,
+      page: true,
+      card: true,
+      cause: "no-usable-host",
+      lease: "ready" as const,
+    },
+    {
+      name: "the desktop app",
+      web: false,
+      page: true,
+      card: true,
+      cause: "cold-start",
+      lease: "connecting" as const,
+    },
+  ])(
+    "leaves a listed old version to the page only on the website: $name, $cause",
+    async ({ web, page, card, cause, lease: status }) => {
+      setWebApp(web);
+      onTestFinished(() => {
+        setWebApp(false);
+      });
+      const fixture = await createModalHostRuntimeFixture(
+        remoteHostEntry("1.5.4", "current"),
+        "normal",
+      );
+      applySnapshot({
+        attached: true,
+        effectiveHostId: REMOTE_HOST_ID,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [lease({ hostId: REMOTE_HOST_ID, status, dead: null })],
+      });
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <RunnerHostProvider runnerHost={fixture.runnerHost}>
+            <HostRuntimeContext.Provider value={fixture.binding}>
+              <HostReadinessControllerContext.Provider
+                value={{
+                  ...controllerFor(
+                    { ...EMPTY_PRESENTATION, targetKind: "remote" },
+                    GATE_OPEN,
+                  ),
+                  // A first load: the page opened before any computer did.
+                  startPageAwaitingHost: status === "connecting",
+                }}
+              >
+                <WindowHostModalHost bypassed={false} taskOrStartPage={page} />
+                <LeftToPageProbe />
+              </HostReadinessControllerContext.Provider>
+            </HostRuntimeContext.Provider>
+          </RunnerHostProvider>
+        </QueryClientProvider>,
+      );
+
+      if (card) {
+        const drawn = await screen.findByTestId("window-host-startup-card");
+        expect(drawn.getAttribute("data-cause")).toBe(cause);
+        expect(drawn.getAttribute("data-variant")).toBe("update-host");
+      } else {
+        expect(narratorSurface()).toBeNull();
+      }
+      // The page's "can't reach" line is not for an old computer.
+      expect(screen.getByTestId("left-to-page").textContent).toBe("false");
+    },
+  );
+
+  it("keeps the card over the website's start page when no version is listed", async () => {
+    setWebApp(true);
+    onTestFinished(() => {
+      setWebApp(false);
+    });
+    onTestFinished(() => {
+      clearHostDoorState(LOCAL_HOST_ID);
+    });
+    noteHostDoorState({
+      hostId: LOCAL_HOST_ID,
+      kind: "older-host",
+      detail: null,
+    });
+    applySnapshot({
+      attached: true,
+      effectiveHostId: null,
+      targetHostId: LOCAL_HOST_ID,
+      leases: [],
+    });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RunnerHostProvider
+          runnerHost={
+            new MockRunnerHost({
+              signInUrl: "https://auth.traycer.invalid/sign-in",
+              authnBaseUrl: "http://localhost:5005",
+              localHost: null,
+              hosts: [],
+              workspaceFolderPickerPaths: undefined,
+              hasLocalHost: undefined,
+              traycerCli: undefined,
+            })
+          }
+        >
+          <HostReadinessControllerContext.Provider
+            value={controllerFor(
+              { ...EMPTY_PRESENTATION, targetKind: "local" },
+              GATE_OPEN,
+            )}
+          >
+            <WindowHostModalHost bypassed={false} taskOrStartPage />
+          </HostReadinessControllerContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+
+    const card = await screen.findByTestId("window-host-startup-card");
+    expect(card.getAttribute("data-variant")).toBe("update-host");
   });
 });

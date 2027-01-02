@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { setMobileApp, setPhoneLayoutOnly, setWebApp } from "@/lib/mobile-app";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import type {
   EnvironmentCloud,
@@ -1120,26 +1121,78 @@ describe("a bot's row for a server", () => {
     await waitFor(() => expect(settings()).toEqual([false, false, false]));
   });
 
-  it("puts the keyboard back on the first wait action from the return code form", async () => {
-    discordPage.attempt = waitingAtDiscord();
-    const { server } = discordWith([], []);
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    await user.click(
-      await screen.findByRole("button", { name: "Having trouble?" }),
-    );
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Enter return code" }),
-    );
-    const back = await screen.findByRole("button", { name: "Back" });
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  it.each([false, true])(
+    "shows the code below the website controls (phone layout %s)",
+    async (phone) => {
+      setWebApp(true);
+      setPhoneLayoutOnly(phone);
+      onTestFinished(() => {
+        setWebApp(false);
+        setPhoneLayoutOnly(false);
+      });
+      discordPage.attempt = waitingAtDiscord();
+      const { server } = discordWith([], []);
+      const user = userEvent.setup();
+      mount(server, EDITABLE);
 
-    await user.click(back);
+      const trouble = await screen.findByRole("button", {
+        name: "Having trouble?",
+      });
+      expect(buttonNamed("Cancel").disabled).toBe(false);
+      const input = inputNamed("Return code");
+      expect(document.activeElement).not.toBe(input);
+      expect(
+        trouble.compareDocumentPosition(input) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
-    await waitFor(() =>
-      expect(document.activeElement).toBe(buttonNamed("Open the page again")),
-    );
-  });
+      await user.click(trouble);
+      await screen.findByRole("menuitem", { name: "Copy link" });
+      expect(
+        screen.queryByRole("menuitem", { name: "Enter return code" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each(["desktop", "phone"])(
+    "opens the code on request and restores focus in the %s app",
+    async (app) => {
+      setMobileApp(app === "phone");
+      setPhoneLayoutOnly(app === "phone");
+      onTestFinished(() => {
+        setMobileApp(false);
+        setPhoneLayoutOnly(false);
+      });
+      discordPage.attempt = waitingAtDiscord();
+      const { server } = discordWith([], []);
+      const user = userEvent.setup();
+      mount(server, EDITABLE);
+      const trouble = await screen.findByRole("button", {
+        name: "Having trouble?",
+      });
+      expect(buttonNamed("Cancel").disabled).toBe(false);
+      expect(screen.queryByRole("textbox", { name: "Return code" })).toBeNull();
+      await user.click(trouble);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Enter return code" }),
+      );
+      const back = await screen.findByRole("button", { name: "Back" });
+      expect(document.activeElement).toBe(inputNamed("Return code"));
+      expect(
+        screen.queryByRole("button", { name: "Having trouble?" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
+      await user.click(back);
+
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          buttonNamed(app === "phone" ? "Cancel" : "Open the page again"),
+        ),
+      );
+    },
+  );
 
   it("holds the ways on from a trip while the window holds every control", async () => {
     discordPage.attempt = waitingAtDiscord();

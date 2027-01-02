@@ -53,7 +53,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
 import { useChatLiveMove } from "@/lib/chats/chat-live-move-state";
-import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
+import { useChatLiveTransferTargetHostId } from "@/lib/chats/chat-serving-witness";
 import { useChatPeer } from "@/lib/chats/chat-peer-state";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useChatById, useEpicPermissionRole } from "@/lib/epic-selectors";
@@ -281,7 +281,7 @@ function ActivitySession(
     liveMoveActiveHere: chatMoveActiveHere(
       hostId,
       useChatLiveMove(epicId, chatId),
-      useChatLiveTransferCatchingUp({ epicId, chatId, hostId }),
+      useChatLiveTransferTargetHostId({ epicId, chatId, hostId }) !== null,
     ),
     hostLetsAct,
     canEditTask: isEditableRole(useEpicPermissionRole()),

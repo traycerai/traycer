@@ -1,4 +1,9 @@
+import {
+  withPollBudget,
+  type PollBudget,
+} from "@traycer-clients/shared/host-start-adoption/poll-budget";
 import { randomUUID } from "node:crypto";
+import { STABLE_VERSION_PATTERN } from "@traycer-clients/shared/host-version/release-line";
 import {
   compareHostVersions,
   isValidHostVersion,
@@ -39,6 +44,7 @@ import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-upda
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
 import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
+import type { StartEvidence } from "../service/install-lifecycle";
 import type { ApplyHostOutcome } from "../installer/apply";
 import {
   downloadAndStageHostInSegment,
@@ -3425,6 +3431,7 @@ async function applyArm(
     writer,
     postSwapStartFailure(outcome, input.preSwapWarning),
     leftWithoutService(outcome),
+    outcome.startEvidence,
   );
   return projectApplied(outcome);
 }
@@ -3564,7 +3571,7 @@ async function settleDeliveredByAnotherActor(
       // re-read.
       // No swap and no service start happened on this settlement - the work
       // was already delivered - so there is no start error to report.
-      await verifyUnderClaim(input, writer, null, false);
+      await verifyUnderClaim(input, writer, null, false, undefined);
       return projectNoOp(settled.observed);
     case "delivered-and-running":
     case "left-foreign-runtime":
@@ -3768,6 +3775,7 @@ async function downgradeArm(
     writer,
     postSwapStartFailure(outcome, input.preSwapWarning),
     leftWithoutService(outcome),
+    outcome.startEvidence,
   );
   return projectApplied(outcome);
 }
@@ -3957,7 +3965,7 @@ async function activationArm(
   }
   // The activation arm gates on `restarted` above rather than on an
   // installer-reported start error, so it has none to carry.
-  await verifyUnderClaim(input, writer, null, false);
+  await verifyUnderClaim(input, writer, null, false, undefined);
   // Projected as an UPDATE, not a no-op: `previousVersion` is what was
   // serving, which is what actually happened from the operator's seat. On the
   // `no-live-host` reading there is nothing running to name, so the plan's
@@ -4125,53 +4133,6 @@ async function readClaimRefresh(environment: Environment): Promise<{
   };
 }
 
-/**
- * Whether a refusal proves the host's CREDENTIAL PLANE evaluated us (Q21 fixup).
- *
- * A refusal naming a key set says a token was checked against one, which only a
- * coordination subsystem does. Anything else - a refusal at the handshake, a
- * bare `FORBIDDEN` - proves the host said no, not WHO said it, and the
- * difference is the whole reason this predicate exists: an older host may have
- * no coordination subsystem at all, so telling its operator to re-enrol names a
- * plane that does not exist on their machine.
- *
- * Coordination is absent through 1.1.11 (`release-provenance.json` points
- * to build `5b45e06a60`) and present at `host-v1.2.0-rc.1`. There is no
- * 1.1.12 release. Rely on refusal evidence independent of version.
- *
- * Matching host TEXT is not something this file does elsewhere and it is worth
- * saying why it is acceptable here: the string steers one sentence of prose and
- * nothing else. No decision, no record field, no token and no exit code reads
- * it. A miss costs the weaker of two true messages.
- */
-function refusalNamesCredentialPlane(refusal: string): boolean {
-  const lowered = refusal.toLowerCase();
-  return lowered.includes("json web key set") || lowered.includes("jwks");
-}
-
-/**
- * What to tell the operator when a host refused this client's authenticated
- * call. A stale `host-id` can survive reinstalls, so retrying can
- * repeat the refusal. Recommend updating forward because older hosts
- * may have no enrollment to redo.
- */
-function refusedMessage(target: string, refusal: string): string {
-  const plane = refusalNamesCredentialPlane(refusal)
-    ? `The host's credential plane answered and rejected this client, so retrying cannot change it.`
-    : `The host at this version cannot authenticate this CLI's calls, and retrying cannot change that.`;
-  return `host update: applied ${target} and the host is running it, but it REFUSED this client's authenticated call, so the update could not be verified: ${refusal}. The bytes ARE committed at ${target}. ${plane} Run 'traycer host doctor' to inspect the credential plane; updating forward to a newer host is the recovery.`;
-}
-
-/**
- * What to tell the operator when the host refused this client and the refresh
- * of this client's own sign-in was rejected as well. The update landed and the
- * host runs it; what failed is the CLI's credential, so the remedy is to sign
- * in again, not to update the host.
- */
-function signInRejectedMessage(target: string): string {
-  return `host update: applied ${target} and the host is running it, but this CLI's sign-in was rejected, so the update could not be verified. The bytes ARE committed at ${target}. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.`;
-}
-
 function restartRequiredMessage(target: string): string {
   return `host update: ${target} is installed, but the running host was not restarted because no Traycer host service is registered. To run ${target}, stop that host where it was started and start it again, or stop it and run 'traycer host service install'.`;
 }
@@ -4248,24 +4209,53 @@ async function verifyUnderClaim(
   writer: AttemptRecordWriter,
   startFailure: PostSwapStartFailure | null,
   noServiceToRestart: boolean,
+  startEvidence: StartEvidence | undefined,
 ): Promise<void> {
-  const postSwapError = startFailure === null ? null : startFailure.reason;
-  const { args } = input;
   await writer.phaseWrite("verifying", null);
+  const budgetMs = verifyBudgetFor(
+    startFailure?.reason ?? null,
+    input.args.verifyBudgetMs ?? null,
+  );
+  return withPollBudget(budgetMs, (budget) =>
+    pollHostUnderClaim(
+      input,
+      writer,
+      startFailure,
+      noServiceToRestart,
+      startEvidence,
+      budget,
+    ),
+  );
+}
+
+async function pollHostUnderClaim(
+  input: RunArmInput,
+  writer: AttemptRecordWriter,
+  startFailure: PostSwapStartFailure | null,
+  noServiceToRestart: boolean,
+  startEvidence: StartEvidence | undefined,
+  budget: PollBudget,
+): Promise<void> {
+  const postSwapError = startFailure?.reason ?? null;
+  const { args } = input;
   const home = hostHomeDir(args.environment);
   const target = input.claim.record.targetVersion;
   // Derive the same stamp policy from the target as completion does under
   // lock, or a healthy pre-stamp host can pass polling and fail completion.
   const stampPolicy = decideHostStampPolicy(target, HOST_START_STAMP_FLOOR);
-  const budgetMs = verifyBudgetFor(postSwapError, args.verifyBudgetMs ?? null);
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
-  const deadline = Date.now() + budgetMs;
+  let finalCheck = false;
+  let last: number | null = null;
+  let longestGapMs = 0;
+  let observations = 0;
   let consecutiveRefusals = 0;
   // Set once this run has seen the target installed and healthy. From then on
   // nothing below may stamp `failed`: every end is a commit or
   // `recordNotConcluded`.
   let seenHealthy = false;
   for (;;) {
+    budget.remainingMs();
+    const before = budget.pauses;
     let observation = await observeAttemptRecoveryEvidence(
       args.environment,
       home,
@@ -4284,17 +4274,48 @@ async function verifyUnderClaim(
       seenHealthy = true;
     }
     const { installed, running } = observation.evidence;
+    const now = Date.now();
+    observations++;
+    if (last !== null) longestGapMs = Math.max(longestGapMs, now - last);
+    last = now;
     // Every attempt, at DEBUG: the whole shape the deadline will otherwise
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
     // the pid outcome as a fixed string.
+    const diagnosis = verifyDiagnosisToken(observation, target);
     args.logger.debug("Host update verify leg observed an unhealthy host", {
       environment: args.environment,
       targetVersion: target,
       installedKind: installed.kind,
       runningKind: running.kind,
-      diagnosis: verifyDiagnosisToken(observation, target),
+      diagnosis,
     });
+    const remaining = budget.remainingMs();
+    // A publication between reads or an inconclusive process check can
+    // invalidate an otherwise good answer. Allow one fresh observation,
+    // never a new deadline, and only for the verified target.
+    if (
+      remaining === 0 &&
+      !finalCheck &&
+      installed.kind === "verified" &&
+      installed.version === target &&
+      (budget.pauses !== before ||
+        observation.runningDiagnosis === "host-restarted-during-probe" ||
+        observation.runningDiagnosis === "pid-identity-indeterminate")
+    ) {
+      finalCheck = true;
+      continue;
+    }
+    const verification = {
+      ...startEvidence?.tags,
+      diagnosis,
+      rpcStep: observation.rpcStep ?? "none",
+      longestGapMs,
+      observations,
+      identityStage: observation.identityStage ?? "none",
+      pauseCount: budget.pauses + (startEvidence?.waitPauses?.count ?? 0),
+      pausedMs: budget.pausedMs + (startEvidence?.waitPauses?.ms ?? 0),
+    };
     if (seenHealthy) {
       // A changed install is another actor's work, so only the running half is
       // worth another reading. Refusals do not end this wait early: the host
@@ -4302,16 +4323,17 @@ async function verifyUnderClaim(
       if (
         installed.kind !== "verified" ||
         installed.version !== target ||
-        Date.now() >= deadline
+        remaining === 0
       ) {
         throw noLongerConfirmed(
           args.environment,
           target,
           "host-not-verified",
-          verifyDiagnosisToken(observation, target),
+          diagnosis,
+          verification,
         );
       }
-      await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+      await delay(Math.min(pollMs, remaining));
       continue;
     }
     // Stop early on two consecutive refusals. Even after a bearer retry,
@@ -4326,10 +4348,9 @@ async function verifyUnderClaim(
         ? consecutiveRefusals + 1
         : 0;
     const refused = consecutiveRefusals >= VERIFY_REFUSAL_STREAK_TO_STOP;
-    if (refused || Date.now() >= deadline) {
+    if (refused || remaining === 0) {
       // Use one diagnostic message for the shell and the record's existing
       // error field so the two reports stay in sync.
-      const diagnosis = verifyDiagnosisToken(observation, target);
       // A live host on another version, with nothing registered to restart
       // it. The leg still ran its whole budget, since whatever runs that host
       // may restart it, but this is no health failure: only that restart is
@@ -4338,18 +4359,14 @@ async function verifyUnderClaim(
         noServiceToRestart &&
         postSwapError === null &&
         diagnosis === "running-version-mismatch";
-      // An absent host can mean service start failed or health timed out.
-      // Distinguish service repair from host investigation. For a refusal,
-      // suggest sign-in or updating forward. Point to host doctor for
-      // inspection because host ensure can modify the installation.
       const message = refused
         ? signInRejected
-          ? signInRejectedMessage(target)
-          : refusedMessage(target, observation.runningRefusal ?? diagnosis)
+          ? "Your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host."
+          : "A host refused the status check. Run 'traycer host doctor' to check your sign-in."
         : restartRequired
           ? restartRequiredMessage(target)
           : postSwapError === null
-            ? `host update: applied ${target} but the host did not become healthy at that version: ${diagnosis}`
+            ? verificationMessage(target, diagnosis, observation)
             : `host update: applied ${target} but the service start failed, so the host never came up: ${postSwapError}. The bytes ARE committed at ${target}${startFailure === null || startFailure.remedy === null ? "." : `; ${startFailure.remedy}`} (probe: ${diagnosis})`;
       await writer.fail({
         code: refused
@@ -4361,6 +4378,7 @@ async function verifyUnderClaim(
         phase: "verifying",
       });
       throw cliError({
+        verification,
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:
@@ -4375,15 +4393,40 @@ async function verifyUnderClaim(
           version: target,
           diagnosis,
           postSwapError,
-          // The host's OWN words, which is the only fact here the operator
-          // cannot reconstruct from the token. Null on every other path.
           refusal: observation.runningRefusal,
         },
         exitCode: 1,
       });
     }
-    await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    await delay(Math.min(pollMs, remaining));
   }
+}
+
+function verificationMessage(
+  target: string,
+  diagnosis: string,
+  { evidence: { installed, running } }: AttemptRecoveryEvidenceObservation,
+): string {
+  const check = "Run 'traycer host status' to check again.";
+  if (installed.kind !== "verified" || installed.version !== target)
+    return `Could not confirm the installation of host ${target}. ${check}`;
+  const version = running.kind === "verified" ? running.version : "";
+  const other =
+    version.length <= 20 && STABLE_VERSION_PATTERN.test(version)
+      ? `version ${version}`
+      : "another version";
+  const reasons: Record<string, string> = {
+    "running-version-mismatch": `${other} answered instead`,
+    "running-foreign": "we could not verify which version answered",
+    "host-process-dead": "the host we checked has stopped",
+    "pid-metadata-absent": "we could not find a running host in time",
+    "host-rpc-unreachable": "we could not get its status in time",
+    "host-refuses-authenticated-rpc": "a host refused the status check",
+    "sign-in-rejected": "your sign-in was rejected",
+    "host-not-ready": "we could not confirm that it is running",
+  };
+  const reason = reasons[diagnosis] ?? "we could not identify the running host";
+  return `Host ${target} is installed, but ${reason}. ${check}`;
 }
 
 /** Installed and running both verified at `target`, the host bound to this home. */
@@ -4437,6 +4480,7 @@ async function completeAfterHealthyCheck(
       target,
       "completion-error",
       err instanceof CliError ? err.code : "unexpected-error",
+      undefined,
     );
   }
   if (outcome.kind === "committed" || outcome.kind === "host-not-verified") {
@@ -4465,6 +4509,7 @@ async function completeAfterHealthyCheck(
     `host update: ${target} is installed and the host is running it. The update itself is done - only the completion write for the attempt record was refused${reason === null ? "" : ` (${reason})`}, and the next run will conclude the record.`,
     outcome.kind,
     reason,
+    undefined,
   );
 }
 
@@ -4474,6 +4519,7 @@ function noLongerConfirmed(
   target: string,
   outcome: "host-not-verified" | "completion-error",
   reason: string,
+  verification: CliError["verification"],
 ): CliError {
   const missed =
     outcome === "completion-error"
@@ -4485,6 +4531,7 @@ function noLongerConfirmed(
     `host update: ${target} was installed and the host was running it, but ${missed} (${reason}). The update is not marked as failed, and the next run will conclude the record. Run 'traycer host status' to see the host.`,
     outcome,
     reason,
+    verification,
   );
 }
 
@@ -4497,9 +4544,11 @@ function recordNotConcluded(
     | Exclude<ExecutorCompletionOutcome["kind"], "committed">
     | "completion-error",
   reason: string | null,
+  verification: CliError["verification"],
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+    ...(verification === undefined ? {} : { verification }),
     message,
     details: { environment, version: target, outcome, reason },
     exitCode: 1,

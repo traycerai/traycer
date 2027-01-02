@@ -37,6 +37,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -100,6 +104,7 @@ import type {
   IHostTray,
   IFileDropHost,
   FleetRefreshOutcome,
+  FileSaveRequest,
   IFileSaveHost,
   IHostLifecycleHost,
   IMigrationHost,
@@ -141,7 +146,6 @@ import type {
   DisplaySnapshot,
   DisplayTopology,
   FileDownloadUrlInput,
-  FileSaveInput,
   FileSaveResult,
   HostKeyPinMismatch,
   InstalledFont,
@@ -293,6 +297,7 @@ export interface DesktopPreloadBridge {
   readonly authnBaseUrl: string;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl?: string;
+  readonly webAppBaseUrl?: string;
   // Runtime redirect_uri from main (dev loopback). Empty string when the build
   // uses the compile-time custom-scheme redirect (staging/prod).
   readonly authRedirectUri: string;
@@ -364,6 +369,11 @@ export interface DesktopPreloadBridge {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -615,7 +625,7 @@ export interface DesktopFileDropsBridge {
   }): Promise<string>;
   copyTemporaryFiles(paths: readonly string[]): Promise<readonly string[]>;
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
-  saveFile(input: FileSaveInput): Promise<FileSaveResult | null>;
+  saveFile(input: FileSaveRequest): Promise<FileSaveResult | null>;
   openSavedFile(path: string): Promise<void>;
   downloadUrl(input: FileDownloadUrlInput): Promise<FileSaveResult | null>;
 }
@@ -1058,6 +1068,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ) => Promise<RemoteMcpLoginResult>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
+  readonly webAppBaseUrl: string | null;
   readonly environmentTransport = fetchEnvironmentTransport;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl: string;
@@ -1144,6 +1155,8 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
+    const webAppBaseUrl = options.bridge.webAppBaseUrl ?? "";
+    this.webAppBaseUrl = webAppBaseUrl === "" ? null : webAppBaseUrl;
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
     this.menu = options.bridge.menu;
@@ -1244,6 +1257,7 @@ export class DesktopRunnerHost implements IRunnerHost {
 
     this.notifications = {
       systemSettings: this.bridge.notifications.systemSettings,
+      browserPermission: null,
       show: (
         title,
         body,
@@ -1664,6 +1678,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return this.bridge.skillsRequest(bearerToken, route, body);
+  }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return this.bridge.a2aReviewRequest(bearerToken, route, body);
   }
 
   getSandboxCosts(

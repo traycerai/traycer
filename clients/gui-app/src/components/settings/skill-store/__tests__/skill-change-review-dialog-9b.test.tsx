@@ -446,7 +446,7 @@ describe("a repository's update to a skill edited here", () => {
     expect(
       within(review).queryByRole("button", { name: "Take theirs" }),
     ).toBeNull();
-    within(review).getByText("Waiting for an admin of Acme.");
+    within(review).getByText("Waiting for an admin or editor of Acme.");
   });
 
   it("opens a fresh host-pinned landing draft with the request and leaves it unsent", async () => {

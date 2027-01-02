@@ -89,6 +89,7 @@ import {
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import { artifactSubscribeServerFrameSchemaV110 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { epicIndexExportSelectionServerFrameSchemaV11 } from "@traycer/protocol/host/epic/index-export";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -2857,6 +2858,16 @@ describe("canonical stream frame pairing (artifact stream)", () => {
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
     ).toBe(artifactSubscribeServerFrameSchemaV110);
+  });
+});
+
+describe("canonical stream frame pairing (artifact export plan)", () => {
+  it("keeps the @1.1 entry schema on the @1.2 plan stream", () => {
+    expect(
+      latestStreamServerFrameSchema(
+        hostStreamRpcRegistry["epic.index.exportSelection"],
+      ),
+    ).toBe(epicIndexExportSelectionServerFrameSchemaV11);
   });
 });
 

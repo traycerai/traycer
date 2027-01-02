@@ -3,8 +3,9 @@ import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import {
   classifyLaunchctlPrintResult,
-  launchdJobIsIdle,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
+  parseLaunchctlDisabledServices,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
 import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
@@ -328,12 +329,10 @@ async function readLaunchdJobProcess(
   if (typeof process.getuid !== "function") {
     return { kind: "job-indeterminate" };
   }
+  const target = `gui/${process.getuid()}/${labelId}`;
   let result: ProbeCommandResult;
   try {
-    result = await runAgentPrint(
-      `gui/${process.getuid()}/${labelId}`,
-      PRINT_TIMEOUT_MS,
-    );
+    result = await runAgentPrint(target, PRINT_TIMEOUT_MS);
   } catch {
     return { kind: "job-indeterminate" };
   }
@@ -361,7 +360,10 @@ async function readLaunchdJobProcess(
   ) {
     return { kind: "running", pid: livePid };
   }
-  if (purpose === "teardown" && !launchdJobIsIdle(probe.fields))
+  if (
+    purpose === "teardown" &&
+    launchdJobRemovalState(probe.fields, probe.raw, target) !== "idle"
+  )
     return { kind: "job-indeterminate" };
   return { kind: "none" };
 }
@@ -959,7 +961,7 @@ export type LaunchCompetingRegistrationRepair =
 // A job that has yet to spawn is unknown, not evidence of a wedge.
 export type AgentWedgeProbeResult = "wedged" | "not-wedged" | "unknown";
 
-type AgentPrintRunner = (
+type LaunchctlReadRunner = (
   target: string,
   timeoutMs: number,
 ) => Promise<ProbeCommandResult>;
@@ -967,12 +969,19 @@ type AgentPrintRunner = (
 // Test seam, mirroring `runLaunchctlBootout`'s injected spawn: the suite
 // must never read the developer's real launchd domain. Production always
 // runs the real execFile.
-let agentPrintRunnerOverride: AgentPrintRunner | null = null;
+let agentPrintRunnerOverride: LaunchctlReadRunner | null = null;
+let printDisabledRunnerOverride: LaunchctlReadRunner | null = null;
 
 export function overrideAgentPrintRunnerForTests(
-  runner: AgentPrintRunner | null,
+  runner: LaunchctlReadRunner | null,
 ): void {
   agentPrintRunnerOverride = runner;
+}
+
+export function overridePrintDisabledRunnerForTests(
+  runner: LaunchctlReadRunner | null,
+): void {
+  printDisabledRunnerOverride = runner;
 }
 
 // execFile's rejection shape: numeric `code` for a non-zero exit (output
@@ -990,10 +999,27 @@ function runAgentPrint(
   if (agentPrintRunnerOverride !== null) {
     return agentPrintRunnerOverride(target, timeoutMs);
   }
+  return runLaunchctlRead(["print", target], timeoutMs);
+}
+
+function runPrintDisabled(
+  domain: string,
+  timeoutMs: number,
+): Promise<ProbeCommandResult> {
+  if (printDisabledRunnerOverride !== null) {
+    return printDisabledRunnerOverride(domain, timeoutMs);
+  }
+  return runLaunchctlRead(["print-disabled", domain], timeoutMs);
+}
+
+function runLaunchctlRead(
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<ProbeCommandResult> {
   return new Promise((resolve) => {
     execFile(
       "/bin/launchctl",
-      ["print", target],
+      args,
       { timeout: timeoutMs, encoding: "utf8" },
       (error, stdout, stderr) => {
         if (error === null) {
@@ -1072,17 +1098,59 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
 }
 
 /**
+ * `fallback-disabled` and `fallback-unknown` are given only when everything
+ * else allowed the refresh.
+ */
+export type HostLoginItemRefreshVerdict =
+  | "allowed"
+  | "not-refreshable"
+  | "fallback-disabled"
+  | "fallback-unknown";
+
+/**
  * Only refresh an agent already running under SMAppService. A pending
  * revision or a saved owner can outlive a fallback to the CLI. Starting a
  * second supervisor as a trial is unsafe: it exits successfully when it
  * sees the incumbent, so even a briefly live pid can leave both jobs down.
+ *
+ * The refresh boots the running agent out, and macOS can then report the login
+ * item as enabled without loading a job. Only the CLI-owned service brings the
+ * host back from there, so it has to be startable before the refresh begins.
  */
-export async function canRefreshHostLoginItem(): Promise<boolean> {
-  return (
+export async function probeHostLoginItemRefresh(): Promise<HostLoginItemRefreshVerdict> {
+  const refreshable =
     readHostLoginItemStatus() === "enabled" &&
     (await probeAgentWedgeForRetirement()) === "not-wedged" &&
-    (await probeLaunchdJobProcess(CLI_HOST_LABEL)) === "none"
-  );
+    (await probeLaunchdJobProcess(CLI_HOST_LABEL)) === "none";
+  if (!refreshable) return "not-refreshable";
+  const fallback = await readCliFallbackState();
+  return fallback === "enabled" ? "allowed" : `fallback-${fallback}`;
+}
+
+// An override set with `launchctl disable` survives every bootout. The CLI
+// refuses a takeover when its own label or the agent's is disabled.
+async function readCliFallbackState(): Promise<
+  "enabled" | "disabled" | "unknown"
+> {
+  if (typeof process.getuid !== "function") return "unknown";
+  let result: ProbeCommandResult;
+  try {
+    result = await runPrintDisabled(
+      `gui/${process.getuid()}`,
+      PRINT_TIMEOUT_MS,
+    );
+  } catch {
+    return "unknown";
+  }
+  if (result.exitCode !== 0 || result.timedOut || result.spawnFailed) {
+    return "unknown";
+  }
+  const disabledServices = parseLaunchctlDisabledServices(result.stdout);
+  if (disabledServices === null) return "unknown";
+  const refused =
+    disabledServices.get(CLI_HOST_LABEL) === true ||
+    disabledServices.get(HOST_AGENT_LABEL) === true;
+  return refused ? "disabled" : "enabled";
 }
 
 /**
@@ -1439,6 +1507,27 @@ async function unregisterHostLoginItemUnserialized(
     serviceName: HOST_SERVICE_NAME,
   });
   return true;
+}
+
+/**
+ * Whether macOS says the host's login item is gone, for a removal that read
+ * the status `before`. Stricter than the teardown's own check: `not-found` can
+ * also be a record that this build cannot see, so it counts only when this
+ * build saw the record before. The legacy label reads `not-found` on a Mac
+ * that never registered it, so that answer is enough there. An unloaded
+ * legacy record of an earlier build, which no status shows, stays unseen.
+ */
+export function hostLoginItemRemoved(before: HostLoginItemStatus): boolean {
+  const primary = readLoginItemStatusEvidence(HOST_SERVICE_NAME);
+  const legacy = readLoginItemStatusEvidence(LEGACY_HOST_SERVICE_NAME);
+  if (primary.kind !== "read" || !primary.explicit) return false;
+  if (legacy.kind !== "read" || !legacy.explicit) return false;
+  const seenBefore = before === "enabled" || before === "requires-approval";
+  return (
+    (primary.status === "not-registered" ||
+      (primary.status === "not-found" && seenBefore)) &&
+    (legacy.status === "not-registered" || legacy.status === "not-found")
+  );
 }
 
 function hostLoginItemRegistrationAbsent(serviceName: string): boolean {

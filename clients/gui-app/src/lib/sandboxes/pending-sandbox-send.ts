@@ -10,8 +10,14 @@ import { ownValue } from "@/lib/own-value";
 import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { appLogger } from "@/lib/logger";
 import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import {
+  moveCloudDraftCopies,
+  type CloudDraftCopy,
+} from "@/lib/drafts/cloud-draft-copies";
+import { isWebApp } from "@/lib/mobile-app";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -42,7 +48,10 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4 } from "uuid";
-import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import {
+  pendingSandboxSendChatId,
+  pendingSandboxSendMessageId,
+} from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 export { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 export { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -107,6 +116,7 @@ import {
   type PreparedSandboxDraftReturn,
   reserveDesktopSandboxDraft,
 } from "@/lib/persist/landing-sends-port";
+import { noteSentCanvas } from "@/lib/persist/sent-canvas";
 import {
   desktopUndeliveredSends,
   desktopPendingLandingReturn,
@@ -160,6 +170,7 @@ import {
 import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
+  landingDraftIsSaved,
   type LandingDraftWorkspaceSnapshot,
   landingDraftsUseDesktopProjection,
   useLandingDraftStore,
@@ -180,6 +191,7 @@ import {
   placementPickedSince,
   type ReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
@@ -353,9 +365,13 @@ export interface PendingSandboxSendInput {
   readonly fromSurfaceKey: string;
   /** An admitted landing send can transfer only the stage it checked. */
   readonly expectedStage?: StagedSandbox;
+  /** `pressedCreateAccount`, where the press waited before this. */
+  readonly pressedAccount?: AccountContext;
   readonly stageCurrent?: () => boolean;
   readonly unwindCurrent?: () => boolean;
   readonly recoveryCurrent?: () => boolean;
+  /** Whether the sending composer itself says when main may still hold the message. */
+  readonly reportsRecovery?: () => boolean;
   /** A synchronous, callback-free check of the captured source and write lifetime. */
   readonly landingSourceCurrent?: () => boolean;
   readonly capturePreConsumeUnwind?: (
@@ -369,6 +385,8 @@ export interface PendingSandboxSendInput {
   readonly content: JsonContent;
   /** As {@link PendingSandboxSend.restoreContent}. */
   readonly restoreContent?: JsonContent;
+  /** The draft the message was written in. The send takes over its cloud copy. */
+  readonly draft?: Pick<CloudDraftCopy, "draftId" | "taskId">;
   readonly landingSource?: PendingLandingSourceRef;
   readonly taskHostId?: PendingSandboxSend["taskHostId"];
   readonly sourceMirrorHostId?: PendingSandboxSend["sourceMirrorHostId"];
@@ -672,6 +690,9 @@ function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
       // A composer whose stage did not come back cannot say so.
       if (
         notify &&
+        // A composer that reports this itself shows that main may still hold
+        // the message. The toast's retry would contradict it.
+        context.input.reportsRecovery?.() !== true &&
         readStagedSandbox(context.input.fromSurfaceKey) !== context.stage
       )
         notifyHandFailure(context.input.request.kind);
@@ -714,8 +735,8 @@ function notifyHandFailure(kind: PendingSandboxSendRequest["kind"]): void {
   }
 }
 
-// On the desktop a send main did not save stays the surface's: its stage
-// goes back, nothing is created, and the caller keeps the draft. A desktop
+// On the desktop and the website a send that was not saved stays the
+// surface's: its stage goes back, nothing is created, and the caller keeps the draft. A desktop
 // landing's composer says the message was not sent once its stage is back.
 function abandonHand(context: HandContext, notify: boolean): null {
   if (context.guarded) {
@@ -725,7 +746,8 @@ function abandonHand(context: HandContext, notify: boolean): null {
   }
   forgetPendingSandboxSendHanded(context.id);
   context.ownership.release();
-  if (notify && !context.guarded) notifyHandFailure(context.input.request.kind);
+  if (notify && !context.guarded && context.input.reportsRecovery?.() !== true)
+    notifyHandFailure(context.input.request.kind);
   return null;
 }
 
@@ -795,6 +817,7 @@ function publishHandedSendUnchecked(
       sendTaken: true,
       openTerminal: input.request.kind === "terminal",
     },
+    pressedAccount: input.pressedAccount,
     restoreCurrent: context.guarded
       ? () =>
           input.unwindCurrent?.() === true &&
@@ -844,7 +867,8 @@ function publishHandedSend(context: HandContext): HandPublication | null {
   try {
     return publishHandedSendUnchecked(context);
   } catch (error) {
-    if (!context.guarded && !desktopUndeliveredSends()) throw error;
+    if (!context.guarded && !desktopUndeliveredSends() && !isWebApp())
+      throw error;
     return abandonHand(context, true);
   }
 }
@@ -1405,9 +1429,22 @@ export function handPendingSandboxSend(
   const published = publishHandedSend(context);
   if (published === null) return null;
   if (handPublicationRefused(context)) return abandonHand(context, true);
+  const { request } = input;
+  if (desktopLandingSends() && request.kind === "message")
+    noteSentCanvas(
+      pendingSandboxSendMessageId(context.id),
+      request.browserAnnotations ?? [],
+    );
   const captured = captureHandUnwind(context, published);
   if (handPublicationLost(context, published, captured))
     return abandonHand(context, false);
+  // Before the caller clears the draft, which would end its copy: the send has
+  // the only text until the message arrives.
+  if (input.draft !== undefined && context.userId !== null && isWebApp())
+    moveCloudDraftCopies(context.userId, input.draft.draftId, {
+      draftId: context.id,
+      taskId: input.draft.taskId,
+    });
   return context.id;
 }
 
@@ -1673,6 +1710,27 @@ export function endPendingSandboxSend(id: string): void {
   if (send !== undefined && Object.hasOwn(send, "landingSource")) return;
   if (!canWithdrawPendingSandboxSend(id)) return;
   removePendingSandboxSend(id);
+}
+
+/** Ends a send whose message `to` holds again, which gets its cloud copy back. */
+function endReturnedSend(
+  { id, userId }: PendingSandboxSend,
+  to: Pick<CloudDraftCopy, "draftId" | "taskId"> | null,
+): void {
+  if (to !== null && userId !== null && isWebApp())
+    moveCloudDraftCopies(userId, id, to);
+  endPendingSandboxSend(id);
+}
+
+/** The draft that holds a message given back, `null` when none does. */
+function draftOfReturn(
+  returned: ReturnedPendingSandboxSend,
+): Pick<CloudDraftCopy, "draftId" | "taskId"> | null {
+  if (returned.kind === "landing-draft")
+    return { draftId: returned.draftId, taskId: null };
+  return returned.kind === "task" && typeof returned.draftId === "string"
+    ? { draftId: returned.draftId, taskId: returned.epicId }
+    : null;
 }
 
 /** A terminal opened with its stable identity completes even without Web Locks. */
@@ -2485,16 +2543,14 @@ export type ReturnedSandboxPick =
       readonly target: Extract<StagedSandboxTarget, { kind: "existing" }>;
     };
 
-/** Only an unanswered create carries its original task back to Drafts. */
+/** Only an unanswered create carries what it was sent with back to Drafts. */
 export function returnedDestination(
   pick: ReturnedSandboxPick,
 ): ReturnedSandbox {
   return {
     target: pick.target,
     clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    ...(pick.kind === "stage" && pick.createTaskId !== undefined
-      ? { createTaskId: pick.createTaskId }
-      : {}),
+    ...(pick.kind === "stage" ? stagedCreateOrigin(pick) : {}),
   };
 }
 
@@ -2598,9 +2654,7 @@ export function stagedSandboxDestination(
     return {
       target,
       clientRequestId,
-      ...(clientRequestId !== null && stage.createTaskId !== undefined
-        ? { createTaskId: stage.createTaskId }
-        : {}),
+      ...(clientRequestId === null ? {} : stagedCreateOrigin(stage)),
     };
   }
   return {
@@ -2702,7 +2756,7 @@ function returnPendingChat(
       .catch(() => undefined);
     return returned;
   }
-  endPendingSandboxSend(send.id);
+  endReturnedSend(send, draftOfReturn(returned));
   return returned;
 }
 
@@ -3699,7 +3753,7 @@ async function resumePhoneTaskReturn(
     if (location !== "visible" && location !== "conflict")
       return { kind: "none" };
     const record = deferredReturnRecorder(send);
-    endPendingSandboxSend(id);
+    endReturnedSend(send, { draftId, taskId: epicId });
     if (readPendingSandboxSend(id) !== null) return { kind: "none" };
     // A conflict is safe to retire but does not own the visible editor.
     const visible =
@@ -3795,7 +3849,7 @@ async function preserveOccupiedTask(
   const returned = restoreSavedPendingMessage(send, destination);
   if (returned === null) return { kind: "none" };
   const record = deferredReturnRecorder(send);
-  endPendingSandboxSend(send.id);
+  endReturnedSend(send, draftOfReturn(returned));
   record?.(returned);
   return returned;
 }
@@ -3958,7 +4012,7 @@ function finishCapturedReturn(
   )
     return { kind: "none" };
   const record = deferredReturnRecorder(send);
-  endPendingSandboxSend(send.id);
+  endReturnedSend(send, draftOfReturn(returned));
   if (readPendingSandboxSend(send.id) !== null) return { kind: "none" };
   if (record) record(returned);
   else if (returned.kind === "landing-draft")
@@ -3984,8 +4038,7 @@ function restoreSavedPendingMessage(
   const admission = landingDraftAdmission(draftId);
   if (admission === "unavailable") return null;
   if (admission === "retired") return { kind: "none" };
-  installReturnedLandingDraft(draftId, send, destination, send.content);
-  return { kind: "landing-draft", draftId };
+  return installReturnedLandingDraft(draftId, send, destination, send.content);
 }
 
 /**
@@ -3997,7 +4050,7 @@ function installReturnedLandingDraft(
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
   content: JsonContent,
-): void {
+): ReturnedPendingSandboxSend | null {
   const intro = parseLandingDraftIntro(send.intro);
   useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
@@ -4025,6 +4078,10 @@ function installReturnedLandingDraft(
       : { sandboxSetupStage: send.sandboxSetupStage }),
     durability: "saved",
   });
+  // The message stays with its send until the draft is saved.
+  return landingDraftIsSaved(draftId)
+    ? { kind: "landing-draft", draftId }
+    : null;
 }
 
 /** Preserves an occupied task draft by putting this message in its own closed draft. */
@@ -4098,8 +4155,7 @@ function putMessageAway(
   if (recovery || readOpeningSend(pendingSandboxSendChatId(send.id)) !== null)
     return restoreSavedPendingMessage(send, destination);
   const draftId = allocateLandingDraftId();
-  installReturnedLandingDraft(draftId, send, destination, send.content);
-  return { kind: "landing-draft", draftId };
+  return installReturnedLandingDraft(draftId, send, destination, send.content);
 }
 
 /** With no opening to return to, some messages go to Drafts from any task. */

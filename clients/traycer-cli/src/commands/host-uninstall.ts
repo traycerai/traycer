@@ -1,4 +1,12 @@
 import {
+  removalRetry,
+  macServiceChoice,
+  serviceRecovery,
+  isRemovalAdvice,
+} from "@traycer-clients/shared/host-lifecycle/removal-messages";
+import { readCrashRun, requestCrashExit } from "../host/crash-removal";
+import { crashServiceRecovery } from "../service/removal-recovery";
+import {
   uninstallHost,
   type UninstallHostOptions,
   type UninstallHostResult,
@@ -10,6 +18,7 @@ import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
 import {
   announceRemoval,
+  canRequestCrashExit,
   removalSlotEmpty,
   createServiceController,
   serviceLabelFor,
@@ -50,7 +59,7 @@ import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
 import { hostHomeDir } from "../store/paths";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
-import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { withStopTargetGuard } from "../service/stop-target";
 import {
   earlierTeardownEvidenceUnavailable,
@@ -312,6 +321,15 @@ export async function runHostUninstallWithAttempt(
   }
 }
 
+function removalBlocked(message: string, recovery: boolean): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    message,
+    details: recovery ? { removalAdvice: message } : null,
+    exitCode: 1,
+  });
+}
+
 function hostUninstallDidNotStop(
   args: HostUninstallArgs,
   ctx: RunHostUninstallContext,
@@ -421,7 +439,7 @@ async function removeCheckedHost(
       !current.answered ||
       (current.host !== null &&
         (await observeLiveness(deps, ctx, current.host)) !== "gone") ||
-      !recordedHostSlotIsEmpty(ctx.environment)
+      !removalRecordsClear(ctx.environment)
     )
       throw unconfirmedStop("unknown");
   };
@@ -431,7 +449,42 @@ async function removeCheckedHost(
   if (!entryRead.answered) throw unconfirmedStop("unknown");
   const state =
     published === null ? "gone" : await observeLiveness(deps, ctx, published);
-  if (
+  const crash =
+    !args.requireStopped && state === "gone"
+      ? await readCrashRun(ctx.environment)
+      : null;
+  if (crash !== null) {
+    const recovery = async () =>
+      removalBlocked(
+        await crashServiceRecovery(
+          ctx.environment,
+          crash,
+          args.all || !!args.prepareRemoval,
+          !!args.prepareRemoval,
+        ),
+        true,
+      );
+    if (!crash.supported) throw await recovery();
+    await assertNotInsideHostUnit();
+    if (!(await canRequestCrashExit(ctx.environment, crash.pid)))
+      throw unconfirmedStop("unknown");
+    const outcome = await requestCrashExit(
+      ctx.environment,
+      crash,
+      actuators.verifyMutationCapability,
+      async () => {
+        const current = await readPublishedHostReadOutcome(deps, ctx);
+        return (
+          current.answered &&
+          (current.host === null ||
+            (await observeLiveness(deps, ctx, current.host)) === "gone")
+        );
+      },
+    );
+    if (outcome === "stalled") throw await recovery();
+    if (outcome !== "stopped") throw removalBlocked(removalRetry, true);
+    await actuators.verifyMutationCapability();
+  } else if (
     process.platform === "linux" &&
     state === "gone" &&
     !args.requireStopped &&
@@ -535,8 +588,23 @@ async function removeCheckedHost(
   // Force is consent to stop the identified process only. If it disappeared,
   // no manager call may transfer this consent to a different publisher.
   await ensureStopped();
-  if (!(await removalSlotEmpty(ctx.environment)))
+  let recovery: string | null = null;
+  if (
+    !(await removalSlotEmpty(ctx.environment, {
+      macScheduled: args.prepareRemoval
+        ? serviceRecovery.settings.older
+        : args.all
+          ? serviceRecovery.full.older
+          : macServiceChoice,
+      explain: (message) => {
+        recovery = message;
+      },
+    }))
+  ) {
+    if (recovery !== null)
+      throw removalBlocked(recovery, isRemovalAdvice(recovery));
     throw unconfirmedStop("unknown");
+  }
   if (args.prepareRemoval)
     return { data: { stopped: true }, human: null, exitCode: 0 };
   let retirement: {
@@ -796,7 +864,7 @@ async function removeCheckedHost(
     // exit probes. Re-read last, at each destructive installer edge.
     if (verifyRemovalPublication !== null) await verifyRemovalPublication();
     await ensureStopped();
-    if (!(await removalSlotEmpty(ctx.environment)))
+    if (!(await removalSlotEmpty(ctx.environment, null)))
       throw unconfirmedStop("unknown");
   };
   await verifyRemoval();
@@ -845,23 +913,23 @@ async function removeCheckedHost(
   // Check registration after deregistration for `--all` and before removal
   // by default. A resolved teardown call cannot prove absence.
   const observedService = args.all ? retainedAfterAll : retainedService;
-  // TRI-STATE, and the asymmetry is the point. A positive registration is a
-  // real observation - `launchctl print` naming a loaded label, a systemd unit
-  // reported active. A NEGATIVE one is not: Windows maps every
-  // `schtasks /Query` failure to `not-installed`, Linux re-reads the manifest
-  // this command just deleted, and macOS's `launchctl print` probe tolerates
-  // non-zero while an unloaded SMAppService record is invisible to it. So
-  // `not-installed` earns `null` (unverified), never `false`.
-  const registrationRetained: boolean | null =
-    observedService === null
-      ? null
-      : observedService.state === "not-installed"
-        ? null
-        : true;
-  // An unloaded SMAppService record may respawn at login on macOS <= 25.
-  // Positive readback vetoes deregistration success. Unknown keeps the
-  // request outcome unless a warning confirms the task was left in place.
-  const serviceRegistrationRetained = registrationRetained;
+  // TRI-STATE. A status that names a registration is a real observation.
+  // `not-installed` alone is not: it also stands for another account's task,
+  // and on macOS and Linux for a manifest this command just deleted. Only the
+  // service manager's own answer that the job is gone turns it into `false`.
+  const serviceManagerClear =
+    args.all &&
+    observedService?.state === "not-installed" &&
+    (await readServiceManagerClearBestEffort(ctx));
+  // launchd cannot see a login item that is registered but not loaded, so on
+  // macOS its answer alone stays `null`. The app, which removes that item
+  // itself, reads `serviceManagerClear` beside its own proof.
+  const serviceRegistrationRetained: boolean | null =
+    observedService !== null && observedService.state !== "not-installed"
+      ? true
+      : serviceManagerClear && process.platform !== "darwin"
+        ? false
+        : null;
   // Liveness comes from PROCESS IDENTITY on both paths, never from
   // `ServiceStatus.state`. That field is about REGISTRATION: `busy-check.ts`
   // keys liveness off pid metadata instead, and `externally-managed` (the
@@ -884,7 +952,11 @@ async function removeCheckedHost(
   // and finished everything of this account's; the bare form never touches a
   // registration at all. Either way the removal SUCCEEDED, and this says what
   // it left in place and why.
-  const serviceWarning = await readServiceTaskLeftInPlaceWarning(ctx);
+  // A task just proven gone is nobody's: a second read could only fail and
+  // warn about a task that is not there.
+  const serviceWarning = serviceManagerClear
+    ? null
+    : await readServiceTaskLeftInPlaceWarning(ctx);
   return {
     data: {
       removedRecord: result.removedRecord,
@@ -892,17 +964,14 @@ async function removeCheckedHost(
       removedStagedDir: result.removedStagedDir,
       // Request semantics, VETOED by a positive readback. Desktop's
       // `parseUninstallResult` projects this straight to
-      // `deregisteredService`, whose contract is "actually accomplished", so a
-      // readback that positively found the registration still there must not
-      // be published as success. Unknown (`null`) keeps the request answer:
-      // no platform can verify absence, and reporting failure for every
-      // uninstall would be a different wrong answer. See the tri-state note on
-      // `registrationRetained`. Vetoed too when the registration under this
-      // name is another user's: the uninstall left it in place on purpose,
-      // which is KNOWN non-removal, whatever the status probe reads.
+      // `deregisteredService`, so a readback that positively found the
+      // registration still there must not be published as success. Unknown
+      // (`null`) keeps the request answer. Vetoed too when the registration
+      // under this name is another user's: the uninstall left it in place on
+      // purpose, which is KNOWN non-removal, whatever the status probe reads.
       serviceUninstalled:
         serviceUninstalled &&
-        registrationRetained !== true &&
+        serviceRegistrationRetained !== true &&
         serviceWarning === null,
       deregisterRequested: serviceUninstalled,
       purgedRuntime: result.purgedRuntime,
@@ -911,6 +980,7 @@ async function removeCheckedHost(
       // `serviceUninstalled`. Both are `null` when the platform probe could
       // not answer - see the tri-state note above.
       serviceRegistrationRetained,
+      serviceManagerClear,
       retainedServiceState: observedService?.state ?? null,
       hostStillRunning,
       // Additive: a reader built before it sees the same success.
@@ -920,7 +990,7 @@ async function removeCheckedHost(
       serviceWarning === null
         ? humanSummary({
             removedVersion: result.removedRecord?.version ?? null,
-            // The READBACK, not the request. Saying "deregistered OS service"
+            // The READBACK, not the request. Saying "removed the OS service"
             // while the same result reports `serviceRegistrationRetained:
             // true` had the prose and the payload contradicting each other in
             // one breath, and an unanswerable probe must not count as
@@ -1094,6 +1164,26 @@ async function readServiceStateBestEffort(
   }
 }
 
+// Describes the end state like the read above, so a manager that cannot
+// answer leaves the result unconfirmed and never fails the removal.
+async function readServiceManagerClearBestEffort(
+  ctx: RunHostUninstallContext,
+): Promise<boolean> {
+  try {
+    return await serviceTeardownSettled(
+      serviceLabelFor(ctx.environment),
+      "disable",
+    );
+  } catch (err) {
+    ctx.logger.warn("Host uninstall could not confirm the service is gone", {
+      environment: ctx.environment,
+      errorName: err instanceof Error ? err.name : "Error",
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
 function humanSummary(args: {
   readonly removedVersion: string | null;
   /** The deregistration was requested at all (i.e. this was `--all`). */
@@ -1111,7 +1201,9 @@ function humanSummary(args: {
     parts.push(
       args.serviceRegistrationRetained === true
         ? "requested OS service deregistration, but it is still registered"
-        : "requested OS service deregistration (no platform can verify removal - run 'traycer host service status' to check)",
+        : args.serviceRegistrationRetained === false
+          ? "removed the OS service"
+          : "requested OS service deregistration (could not confirm it is gone - run 'traycer host service status' to check)",
     );
   }
   // Keyed on the liveness evidence, not on the purge - the purge is now always

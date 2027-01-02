@@ -1,5 +1,5 @@
 /**
- * `epic.index.exportSelection@1.0` - what an export of a task, or of a
+ * `epic.index.exportSelection` - what an export of a task, or of a
  * selection, writes, planned by the serving computer.
  *
  * The app sends one request. The serving computer walks its own index once and
@@ -66,6 +66,14 @@
  * `bodyMoved`. It uses an ordinary `artifact.subscribe` open from `@1.2`
  * onward, with an explicit `identityGuard: null` at `@1.7`. This can read a
  * replacement at the same id while keeping the plan's metadata and order.
+ * Since @1.1 an entry may say `hasSavedText`. The serving peer may send
+ * false only if, when it computes this entry, it has never saved a version
+ * and holds no text for this artifact. It must account for every save accepted
+ * by then, including an empty version. If unsure, omit the field. The app
+ * may skip that body if the exporting window had no edit awaiting delivery
+ * between the plan request and body read. A save by another writer after the
+ * entry can appear on the next export.
+ * When the field is absent, the app still reads the body.
  * A missing body is skipped.
  * Losing authority over the task aborts the export.
  *
@@ -75,13 +83,13 @@
  * (transport credits are granted as frames arrive, not as the app finishes with
  * them), so the app grants credits itself, as `host.tunnel.open` does.
  *
- * - The serving computer starts with {@link EPIC_INDEX_EXPORT_WINDOW} credits.
+ * - The serving peer starts with the `creditWindow` of the negotiated minor.
  *   Each `entry` and each `skipped` spends one; `unavailable` and `end` spend
  *   none.
- * - The app grants one credit for each `entry` or `skipped` it is finished
- *   with: its body written, skipped or failed. Credit granted and not yet spent
- *   never exceeds the window; a grant past it is a protocol violation, and the
- *   stream ends. A grant that arrives after `end` is ignored.
+ * - The app grants one credit when it accepts a row into its local plan.
+ *   Body reads begin after `end`. Credit granted and not yet spent never
+ *   exceeds the negotiated window. A grant past it ends the stream, and a
+ *   grant arriving after `end` is ignored.
  * - A stream waiting for credit holds its compact plan and nothing else: no
  *   open transaction, room or body lease. So it waits as long as the app
  *   takes; closing the stream or losing authority releases the plan.
@@ -106,17 +114,11 @@ import {
   refineEncodedWithinFrameTarget,
 } from "@traycer/protocol/host/epic/index-questions";
 
-/**
- * The credit the serving computer starts with, and the most granted and not
- * yet spent. The app reads one body at a time, and each read is at least one
- * round trip to the same serving computer (an `artifact.subscribe` open
- * answered by its seed). With two, the next entry is already in the app when
- * it finishes a body, and the grant for the one after travels while it reads
- * that body, so the credit round trip hides behind a read the app makes
- * anyway. At most two frames wait in the app, and the server holds nothing
- * beyond its plan.
- */
+// The initial grant and outstanding credit cap belong to the negotiated minor.
+/** Initial plan credits for 1.0 and 1.1, also used by older serving code. */
 export const EPIC_INDEX_EXPORT_WINDOW = 2;
+const exportPlanCreditWindowV12 = 256;
+
 /**
  * The opaque guard for a specific artifact incarnation on a guarded
  * `artifact.subscribe` open.
@@ -229,23 +231,70 @@ export type EpicIndexExportSelectionServerFrameV10 = z.infer<
   typeof epicIndexExportSelectionServerFrameSchemaV10
 >;
 
-export const epicIndexExportSelectionClientFrameSchemaV10 = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("credit"),
-      ...epicLaneTextFrameFields,
-      entries: z.number().int().positive().max(EPIC_INDEX_EXPORT_WINDOW),
-    }),
-  ]),
-);
+export const epicIndexExportSelectionServerFrameSchemaV11 = lazySchema(() => {
+  const [unavailable, entry, skipped, end] =
+    epicIndexExportSelectionServerFrameSchemaV10.options;
+  return z.discriminatedUnion("kind", [
+    unavailable,
+    entry.extend({ hasSavedText: z.boolean().optional() }),
+    skipped,
+    end,
+  ]);
+});
+export type EpicIndexExportSelectionServerFrameV11 = z.infer<
+  typeof epicIndexExportSelectionServerFrameSchemaV11
+>;
+
+function exportPlanClientFrameSchema(creditWindow: number) {
+  return lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("credit"),
+        ...epicLaneTextFrameFields,
+        entries: z.number().int().positive().max(creditWindow),
+      }),
+    ]),
+  );
+}
+
+export const epicIndexExportSelectionClientFrameSchemaV10 =
+  exportPlanClientFrameSchema(EPIC_INDEX_EXPORT_WINDOW);
 export type EpicIndexExportSelectionClientFrameV10 = z.infer<
   typeof epicIndexExportSelectionClientFrameSchemaV10
 >;
 
-export const epicIndexExportSelectionV10 = defineStreamRpcContract({
-  method: "epic.index.exportSelection",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  openRequestSchema: epicIndexExportSelectionOpenRequestSchemaV10,
-  serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV10,
-  clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
-});
+export const epicIndexExportSelectionClientFrameSchemaV12 =
+  exportPlanClientFrameSchema(exportPlanCreditWindowV12);
+
+export const epicIndexExportSelectionV10 = {
+  ...defineStreamRpcContract({
+    method: "epic.index.exportSelection",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    openRequestSchema: epicIndexExportSelectionOpenRequestSchemaV10,
+    serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV10,
+    clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
+  }),
+  creditWindow: EPIC_INDEX_EXPORT_WINDOW,
+} as const;
+
+export const epicIndexExportSelectionV11 = {
+  ...defineStreamRpcContract({
+    method: "epic.index.exportSelection",
+    schemaVersion: { major: 1, minor: 1 } as const,
+    openRequestSchema: epicIndexExportSelectionOpenRequestSchemaV10,
+    serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV11,
+    clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
+  }),
+  creditWindow: EPIC_INDEX_EXPORT_WINDOW,
+} as const;
+
+export const epicIndexExportSelectionV12 = {
+  ...defineStreamRpcContract({
+    method: "epic.index.exportSelection",
+    schemaVersion: { major: 1, minor: 2 } as const,
+    openRequestSchema: epicIndexExportSelectionOpenRequestSchemaV10,
+    serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV11,
+    clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV12,
+  }),
+  creditWindow: exportPlanCreditWindowV12,
+} as const;

@@ -2,6 +2,7 @@ import {
   notifyManager,
   type Query,
   type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import {
   movesQueryState,
@@ -909,8 +910,28 @@ export function updateEpicTitleInTaskContextsCaches(
     // the original request the task list would ask again after each patch.
     const request = taskListRequestByAnswer.get(response);
     if (request !== undefined) taskListRequestByAnswer.set(next, request);
-    queryClient.setQueryData<GetTaskContextsResponse>(queryKey, next);
+    patchTaskContexts(queryClient, queryKey, next);
   }
+}
+
+/**
+ * Writes a patched `epic.getTaskContexts` answer. A write marks the query
+ * fresh, but a patch answers only its own field: an entry that waits for a new
+ * read, such as the owner after a move, goes on waiting for it.
+ */
+function patchTaskContexts(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  next: GetTaskContextsResponse,
+): void {
+  const waiting = queryClient.getQueryState(queryKey)?.isInvalidated === true;
+  queryClient.setQueryData<GetTaskContextsResponse>(queryKey, next);
+  if (!waiting) return;
+  void queryClient.invalidateQueries({
+    queryKey,
+    exact: true,
+    refetchType: "none",
+  });
 }
 
 export interface CachedTaskContext {
@@ -1182,12 +1203,17 @@ export function setEpicPinnedInTaskContextsCaches(
   epicId: string,
   pinned: boolean,
 ): void {
-  patchMatchingQueries(
-    queryClient,
-    (query) => epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
-    (response: GetTaskContextsResponse) =>
-      setEpicPinnedInTaskContextsResponse(response, epicId, pinned),
-  );
+  for (const [
+    queryKey,
+    response,
+  ] of queryClient.getQueriesData<GetTaskContextsResponse>({
+    predicate: (query) =>
+      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
+  })) {
+    if (response === undefined) continue;
+    const next = setEpicPinnedInTaskContextsResponse(response, epicId, pinned);
+    if (next !== response) patchTaskContexts(queryClient, queryKey, next);
+  }
 }
 
 /**

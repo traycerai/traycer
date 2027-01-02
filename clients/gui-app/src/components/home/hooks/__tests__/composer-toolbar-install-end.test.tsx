@@ -94,6 +94,7 @@ interface HarnessRead {
   readonly hostId: string;
   /** Answers with every agent available except those named. */
   readonly answer: (cannotRun: ReadonlyArray<GuiHarnessId>) => void;
+  readonly probingPi: () => void;
   readonly fail: () => void;
 }
 
@@ -150,11 +151,22 @@ function buildHostClient(
           new Promise((resolve, reject) => {
             reads.push({
               hostId,
+              probingPi: () =>
+                resolve({
+                  harnesses: [
+                    harnessRow("pi", {
+                      available: false,
+                      availabilityPending: true,
+                    }),
+                  ],
+                }),
               answer: (cannotRun) =>
                 resolve({
                   harnesses: [
                     harnessRow("claude", {}),
-                    harnessRow("pi", { available: !cannotRun.includes("pi") }),
+                    harnessRow("pi", {
+                      available: !cannotRun.includes("pi"),
+                    }),
                     harnessRow("codex", {
                       available: !cannotRun.includes("codex"),
                     }),
@@ -813,6 +825,45 @@ describe("New bot with a remembered Pi model", () => {
     bot.pick("codex");
     expect(bot.shown()).toBe("codex");
   });
+  it("requires a new verdict and catalog when the installed version changes", async () => {
+    const installed = (version: string) => ({
+      providers: [providerRow("pi", { status: "installed", version })],
+    });
+    providerList.value = installed("1.0.0");
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+
+    providerList.value = installed("2.0.0");
+    bot.rerender();
+    await waitFor(() => expect(models).toHaveLength(2));
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    // Activation clears the old verdict. The first probe has no answer yet.
+    act(() => {
+      reads[1].probingPi();
+      models[1](true);
+    });
+    await queriesNotified();
+    expect(bot.toolbar().checkingNewBot).toBe(false);
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => {
+      void bot.queryClient.refetchQueries({
+        predicate: (query) =>
+          query.queryHash.includes("agent.gui.listHarnesses"),
+      });
+    });
+    await waitFor(() => expect(reads).toHaveLength(3));
+    act(() => reads[2].answer([]));
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+
   it("reads Pi once after activation and ignores the pre-install model answer", async () => {
     providerList.value = {
       providers: [providerRow("pi", { status: "downloading", percent: 20 })],

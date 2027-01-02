@@ -68,6 +68,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -243,6 +247,7 @@ import {
   loggableIpcError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   recordAuthServerTime,
   recordRotatedBearer,
@@ -1526,14 +1531,14 @@ export class AuthService
     this.wakeDisposers.push(
       onWakeReconnect(() => {
         this.refreshScheduler.notifyResumed();
-        this.nudgeSessionRecoveryOnWake();
+        this.retrySessionRecovery("wake:network-returned");
         this.nudgeProvisionalValidationOnWake();
       }),
     );
     try {
       const resume = this.runnerHost.onSystemResumed(() => {
         this.refreshScheduler.notifyResumed();
-        this.nudgeSessionRecoveryOnWake();
+        this.retrySessionRecovery("wake:network-returned");
         this.nudgeProvisionalValidationOnWake();
       });
       this.wakeDisposers.push(() => resume.dispose());
@@ -2125,6 +2130,9 @@ export class AuthService
         return;
       }
       if (stored === null || stored.token.length === 0) {
+        // No sign-in can use it, and the one that wrote it can have ended while
+        // no page of the app was open.
+        void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
         useAuthStore.getState().noteNoStoredCredentials();
         return;
       }
@@ -2984,13 +2992,13 @@ export class AuthService
   }
 
   /**
-   * On `online` or OS resume, retry from the one-second floor.
+   * On request, on `online` or on OS resume, retry from the one-second floor.
    *
    * Scoped to `unverified` deliberately. A signed-in session's wake handling
    * is the refresh scheduler's job (above), and a signed-out one has nothing
    * to recover.
    */
-  private nudgeSessionRecoveryOnWake(): void {
+  retrySessionRecovery(trigger: "wake:network-returned" | "manual"): void {
     if (this.disposed) {
       return;
     }
@@ -3013,7 +3021,7 @@ export class AuthService
     }
     // Re-arm from the FLOOR: the accumulated backoff describes how long authn
     // was unreachable, which is exactly the history this event invalidates.
-    this.replaceScheduledSessionRecovery("wake:network-returned");
+    this.replaceScheduledSessionRecovery(trigger);
   }
 
   /** Disarm the loop and reset the backoff - the session state is settled. */
@@ -4111,6 +4119,9 @@ export class AuthService
     if (this.currentProfile === null && clearUnclassified) {
       this.clearUiSession();
     }
+    // The website leaves for its sign-in page only once the store is known to
+    // be empty.
+    if (isWebApp()) useAuthStore.getState().noteNoStoredCredentials();
   }
 
   private clearPendingSignIn(token: string): void {
@@ -4626,6 +4637,22 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
+  // Query keys can serialize the service. A read must not change its own key.
+  #hostsReadVersion = 0;
+
+  /** A later push could join an older Settings read until its slot clears. */
+  idleHostsReadVersion(): number | null {
+    const pending = this.registeredHostsInFlight;
+    const era = this.currentAuthEra();
+    if (
+      pending &&
+      pending.era.identity === era.identity &&
+      pending.era.credentialGeneration === era.credentialGeneration
+    )
+      return null;
+    return this.#hostsReadVersion;
+  }
+
   /**
    * Fetches the signed-in user's host registry + live status via the runner
    * host (`GET /api/v3/hosts`, run in Electron main for CORS). Mirrors
@@ -4659,6 +4686,7 @@ export class AuthService
   async fetchRegisteredHosts(
     era: AuthEra,
     trigger: DirectoryRead | void,
+    independent: true | void,
   ): Promise<RegisteredHostList | null> {
     // Check at the credential read. A commit check alone cannot prevent
     // sending a request under another account.
@@ -4690,6 +4718,13 @@ export class AuthService
     if (bearer === null) {
       return null;
     }
+    // A speculative read must neither join nor occupy the shared slot.
+    if (independent)
+      return this.performFetchRegisteredHosts(
+        bearer,
+        era,
+        "registry-directory:timer",
+      );
     // Two independent callers reach this endpoint: the globally-mounted
     // `HostDirectoryService` poll and the Settings liveness query, plus their
     // event triggers (focus refetch, picker open, context change). They are
@@ -4732,6 +4767,7 @@ export class AuthService
       );
       return inFlight.request;
     }
+    this.#hostsReadVersion++;
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,
@@ -5110,6 +5146,19 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const result = await this.runnerHost.skillsRequest(bearer, route, body);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
+  }
+
+  async a2aReviewRequest(
+    route: A2aReviewRoute,
+    body: object,
+    expectedUserId: string,
+  ): Promise<A2aReviewRequestResult> {
+    this.refuseAnotherAccount(expectedUserId);
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const result = await this.runnerHost.a2aReviewRequest(bearer, route, body);
     this.refuseAnotherAccount(expectedUserId);
     return result;
   }
@@ -7774,7 +7823,6 @@ export class AuthService
     profileOverride: AuthProfile | undefined,
     cleanContinuation: CleanCredentialContinuation | null,
   ): void {
-    this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
     this.applySessionProjection(bearerToken, user, profileOverride, {
       entitlement: "commit",
       cleanContinuation,
@@ -7829,6 +7877,9 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    // The provisional session too: an emptied store ends only the session of an
+    // account remembered here.
+    this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
     // Read BEFORE anything commits: `false` means this call is a PROMOTION
     // into a verified session (from `unverified`, `signing-in` or
     // `signed-out`), rather than a re-validation of one that already held a
@@ -8614,7 +8665,7 @@ export class AuthService
     // live-path intake that reaches a refresh-rejected / account-rejected
     // verdict demotes through this method. The stored-session paths set the
     // latch beside their own `applyUnverifiedSession`; without it here, the
-    // next `online` or resume event passed `nudgeSessionRecoveryOnWake`'s
+    // next `online` or resume event passed `retrySessionRecovery`'s
     // guard and re-spent the credential authn had just refused - and, with
     // the access token still inside its TTL after a PROACTIVE rejection,
     // that recovery could promote the session back to `signed-in` and restart

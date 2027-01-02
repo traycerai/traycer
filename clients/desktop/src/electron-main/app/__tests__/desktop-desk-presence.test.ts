@@ -39,6 +39,7 @@ vi.mock("../logger", () => ({
 
 /** The page of one `BrowserWindow`, as `web-contents-created` announces it. */
 class FakePage {
+  private destroyed = false;
   private readonly listeners = new Map<
     string,
     Set<(...args: unknown[]) => void>
@@ -50,8 +51,13 @@ class FakePage {
     return "window";
   }
 
+  destroy(): void {
+    this.destroyed = true;
+    this.emit("destroyed");
+  }
+
   isDestroyed(): boolean {
-    return false;
+    return this.destroyed;
   }
 
   on(event: string, listener: (...args: unknown[]) => void): void {
@@ -137,6 +143,14 @@ function desk() {
     for (const listener of electron.created) listener({}, page);
     registry.createWithId({ windowId, initialRoute: null, beforeLoad: null });
     const window = created[created.length - 1];
+    Object.assign(window.webContents, {
+      isDestroyed: () => page.isDestroyed(),
+      isCrashed: () => {
+        if (page.isDestroyed())
+          throw new TypeError("Object has been destroyed");
+        return false;
+      },
+    });
     return { window, page };
   }
 
@@ -203,18 +217,40 @@ describe("installDesktopDeskPresence", () => {
     expect(await d.takeStates()).toEqual(["here"]);
 
     await d.registry.closeById("second");
-    second.page.emit("destroyed");
+    second.page.destroy();
     first.window.hide();
     expect(await d.takeStates()).toEqual([]);
 
     await d.registry.closeById("first");
-    first.page.emit("destroyed");
+    first.page.destroy();
     expect(await d.takeStates()).toEqual(["away"]);
 
     const reopened = d.openWindow("reopened");
     expect(await d.takeStates()).toEqual([]);
     reopened.page.finishLoad();
     expect(await d.takeStates()).toEqual(["here"]);
+  });
+
+  it("drops destroyed pages before their windows emit closed", async () => {
+    const d = desk();
+    const first = d.openWindow("first");
+    const second = d.openWindow("second");
+    first.page.finishLoad();
+    second.page.finishLoad();
+    expect((await d.takeStates()).at(-1)).toBe("here");
+
+    second.page.destroy();
+    expect(second.window.isDestroyed()).toBe(false);
+    expect(d.registry.windowIdsByRecency()).toEqual(["first"]);
+    expect(await d.takeStates()).toEqual([]);
+
+    first.page.destroy();
+    expect(d.registry.windowIdsByRecency()).toEqual([]);
+    expect(await d.takeStates()).toEqual(["away"]);
+
+    await d.registry.closeById("second");
+    await d.registry.closeById("first");
+    expect(await d.takeStates()).toEqual([]);
   });
 
   it("goes away when the only page crashes and returns once it has loaded again", async () => {

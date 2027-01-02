@@ -895,7 +895,57 @@ export function useEpicSyncChatRecords(
     recovery,
   ]);
 
-  return poolChats;
+  return poolRouteRows({
+    snapshot: poolChats,
+    hostId,
+    answer,
+    successful: recordListAuthoritative,
+    store,
+    readSnapshotFacts,
+    viewerUserId,
+  });
+}
+
+/**
+ * A conditional pool reply confirms the preceding snapshot. The route still
+ * needs its collaborator rows, which the editable projection omits.
+ */
+function poolRouteRows({
+  snapshot,
+  hostId,
+  answer,
+  successful,
+  store,
+  readSnapshotFacts,
+  viewerUserId,
+}: {
+  readonly snapshot: readonly CloudChatSummaryV14[] | null;
+  readonly hostId: string | null;
+  readonly answer: ChatRecordListAnswer | null;
+  readonly successful: boolean;
+  readonly store: StoreApi<OpenEpicState> | null;
+  readonly readSnapshotFacts: () => string;
+  readonly viewerUserId: string;
+}): readonly CloudChatSummaryV14[] | null {
+  if (
+    snapshot !== null ||
+    hostId !== POOL_HOST_ID ||
+    !successful ||
+    answer?.chats !== null ||
+    answer.listRequest?.sentStamp !== true ||
+    answer.snapshotFacts !== readSnapshotFacts()
+  ) {
+    return snapshot;
+  }
+  const state = store?.getState();
+  const retained = state?.poolChatList;
+  return retained?.viewerUserId === viewerUserId &&
+    !answeredForEarlierRows(
+      answer,
+      state?.chatRecordRefs.viewerGeneration ?? null,
+    )
+    ? retained.chats
+    : null;
 }
 
 function noteAppliedList(

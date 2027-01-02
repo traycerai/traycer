@@ -2,6 +2,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
@@ -31,6 +36,7 @@ vi.mock("@/hooks/task-move/use-task-move-teams", async (importOriginal) => ({
   useTaskMoveTeams: () => harness.teams,
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
+  useSendTaskMoveRequest: () => ({ sending: false }),
   useTaskMoveAvailable: (taskId: string | null) => {
     harness.asked.push(taskId);
     return harness.available;
@@ -101,21 +107,42 @@ describe("TaskMoveSubmenu", () => {
     });
   });
 
-  it("offers a team's task only to an Admin of that team, and not back to the team that owns it", async () => {
-    harness.teams = {
-      targets: [ACME, NORTH],
-      adminOf: new Set(["team-acme"]),
-      known: true,
-    };
-    await openMenu({ teamId: "team-acme", permissionRole: "editor" });
-    const user = userEvent.setup();
-    await user.click(screen.getByText("Move to…"));
-    expect(await screen.findByText("Northwind")).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "Acme" })).toBeNull();
-  });
+  it.each(["context", "dropdown"] as const)(
+    "puts Personal first and omits the owning team in the %s menu for its admin",
+    async (menu) => {
+      harness.teams.adminOf.add(ACME.teamId);
+      const source = { teamId: ACME.teamId, permissionRole: "editor" } as const;
+      if (menu === "context") {
+        render(
+          <ContextMenu>
+            <ContextMenuTrigger>Menu</ContextMenuTrigger>
+            <ContextMenuContent>
+              <TaskMoveSubmenu
+                taskId="task-1"
+                title="Checkout latency"
+                source={source}
+                dropdown={false}
+              />
+            </ContextMenuContent>
+          </ContextMenu>,
+        );
+        fireEvent.contextMenu(screen.getByText("Menu"));
+      } else {
+        await openMenu(source);
+      }
+      await userEvent.setup().click(screen.getByText("Move to…"));
+      const personal = screen.getByRole("menuitem", {
+        name: "Personal",
+      });
+      const items = personal.closest('[role="menu"]')?.children;
+      expect(
+        Array.from(items ?? [], (item) => item.textContent).filter(Boolean),
+      ).toEqual(["You", "Personal", "Teams", "Northwind", "A person…"]);
+    },
+  );
 
   it.each([
-    ["a person who is no Admin of the owning team", ["team-other"]],
+    ["an editor of the owning team", ["team-other"]],
     ["a task whose row gives no role", []],
   ] as const)("is absent for %s", async (_name, admins) => {
     harness.teams = {
@@ -140,7 +167,7 @@ describe("TaskMoveSubmenu", () => {
     expect(screen.queryByText("Move to…")).toBeNull();
   });
 
-  it("offers an Admin of the owning team its other teams and a person of that team, and only them", async () => {
+  it("opens the member picker only for the owning team's admin, even without other teams", async () => {
     harness.teams = {
       targets: [ACME, NORTH],
       adminOf: new Set(["team-acme"]),
@@ -165,6 +192,7 @@ describe("TaskMoveSubmenu", () => {
     await openMenu({ teamId: null, permissionRole: "owner" });
     await user.click(screen.getByText("Move to…"));
     await screen.findByRole("menuitem", { name: "Acme" });
+    expect(screen.queryByRole("menuitem", { name: "Personal" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "A person…" })).toBeNull();
     cleanup();
 

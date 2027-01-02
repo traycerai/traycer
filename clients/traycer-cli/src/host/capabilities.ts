@@ -30,7 +30,8 @@ export const HOST_CAPABILITY_SERVICE_LABEL = "service-label";
 export const HOST_CAPABILITY_HOST_START_ADOPTION_V2 = "host-start-adoption-v2";
 /** `traycer host start --find-adoption-nonce`: the start fetches the nonce
  * itself, so a service wrapper asks once instead of launching the CLI for
- * every step. Implies `service-label` and `host-start-adoption-v2`. */
+ * every step. Implies `service-label`, `host-start-adoption-v2` and
+ * `host-start-retry`. */
 export const HOST_CAPABILITY_HOST_START_FINDS_ADOPTION =
   "host-start-finds-adoption";
 export const HOST_CAPABILITY_HOST_START_RETRY = "host-start-retry";

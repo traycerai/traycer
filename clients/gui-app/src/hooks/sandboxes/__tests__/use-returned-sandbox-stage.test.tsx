@@ -21,6 +21,11 @@ import {
   deleteLandingDraftRow,
   deleteNewChatDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
@@ -66,6 +71,7 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import {
@@ -333,6 +339,7 @@ describe("a draft's record written while no composer shows it", () => {
   });
 
   it("keeps the restored create key when its replay is replaced after unmount", async () => {
+    chooseAcme();
     const requestId = "restored-create-key";
     const returned: ReturnedSandbox = {
       target: PERSONAL_NEW,
@@ -366,6 +373,7 @@ describe("a draft's record written while no composer shows it", () => {
     await running;
 
     expect(pending.auth.requests[0]?.clientRequestId).toBe(requestId);
+    expect(pending.auth.requests[0]).not.toHaveProperty("accountContext");
     expect(stop).not.toHaveBeenCalled();
   });
 });
@@ -531,6 +539,7 @@ describe("useLandingReturnedSandbox", () => {
         [],
       );
     const store = useStagedSandboxStore.getState();
+    chooseAcme();
     store.stage(WINDOW_SURFACE, PERSONAL_NEW);
     store.report(WINDOW_SURFACE, {
       draftStart: true,
@@ -538,6 +547,7 @@ describe("useLandingReturnedSandbox", () => {
     });
     const requestId = store.begin(WINDOW_SURFACE, false, 1_000, false);
     if (requestId === null) throw new Error("Pre-task create did not start");
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     const failedId = await handDraftToTask("failed-task", false);
     const returned = returnPendingSandboxSendOnItsSandbox(failedId);
     if (returned.kind !== "landing-draft")
@@ -563,12 +573,38 @@ describe("useLandingReturnedSandbox", () => {
       { ...built.deps, windowSurfaceKey: () => WINDOW_SURFACE },
     );
     expect(built.auth.requests).toMatchObject([
-      { clientRequestId: requestId, createdByTaskId: null },
+      {
+        clientRequestId: requestId,
+        createdByTaskId: null,
+        accountContext: ACME_ACCOUNT,
+      },
     ]);
     expect(readStagedSandbox(key)?.createdSandboxId).toBe(SANDBOX_ID);
     expect(usePendingSandboxSendStore.getState().sends[id]?.epicId).toBe(
       newEpicId,
     );
+  });
+
+  it("refuses a returned draft whose sandbox settings have a malformed payer", () => {
+    expect(
+      parseReturnedSandbox({
+        ...stored({ target: PERSONAL_NEW, clientRequestId: null }),
+        target: { ...PERSONAL_NEW, account: { type: "TEAM", teamId: "" } },
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses a saved create with a malformed team instead of charging the owner", () => {
+    const saved = stored({
+      target: PERSONAL_NEW,
+      clientRequestId: STORED_CREATE_KEY,
+    });
+    expect(
+      parseReturnedSandbox({
+        ...saved,
+        createAccount: { type: "TEAM", teamId: "" },
+      }),
+    ).toBeNull();
   });
 
   it("takes a deleted draft's restored stage off the composer, so the next draft shown holds none", () => {
@@ -644,6 +680,37 @@ describe("useLandingReturnedSandbox", () => {
     expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
   });
 
+  it.each([719, 720.5, 2147483648, "720", null])(
+    "rejects a returned draft with an invalid Linux period %j",
+    (keepProgramsMinutes) => {
+      const target = {
+        ...STAGED_NEW_TARGET,
+        shape: { ...STAGED_NEW_TARGET.shape, keepProgramsMinutes },
+      };
+      expect(
+        parseReturnedSandbox({
+          target,
+          userId: "user-a",
+          clientRequestId: null,
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("rejects a returned Windows draft with a Linux program period", () => {
+    const target = {
+      ...STAGED_NEW_TARGET,
+      shape: {
+        ...STAGED_NEW_TARGET.shape,
+        os: "windows",
+        keepProgramsMinutes: 720,
+      },
+    };
+    expect(
+      parseReturnedSandbox({ target, userId: "user-a", clientRequestId: null }),
+    ).toBeNull();
+  });
+
   it("never writes the window's host pin when it restores", () => {
     installReturnedDraft("draft-a", RETURNED);
     const before = useSurfaceHostSelectionStore.getState().selections;
@@ -658,7 +725,26 @@ describe("useLandingReturnedSandbox", () => {
 
   it.each([
     { name: "legacy record", task: {} },
-    { name: "pre-task create", task: { createTaskId: null } },
+    ...[720, 4320].map((keepProgramsMinutes) => ({
+      name: `Linux sandbox with ${keepProgramsMinutes} minutes`,
+      task: {
+        target: {
+          ...STAGED_NEW_TARGET,
+          shape: { ...STAGED_NEW_TARGET.shape, keepProgramsMinutes },
+        },
+      },
+    })),
+    {
+      name: "choice before the first create",
+      task: {
+        target: { ...PERSONAL_NEW, account: ACME_ACCOUNT },
+        clientRequestId: null,
+      },
+    },
+    {
+      name: "pre-task create",
+      task: { createTaskId: null, createAccount: ACME_ACCOUNT },
+    },
     { name: "New bot create", task: { createTaskId: EPIC_ID } },
   ])(
     "preserves the original task of a $name through local storage and restore",

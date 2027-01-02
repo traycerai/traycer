@@ -1,10 +1,14 @@
-import { isMobileApp } from "@/lib/mobile-app";
+import type { FirstPartyClientKind } from "@traycer/protocol/framework/index";
+import { getGuiClientIdentity } from "@/lib/host/client-identity";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
 import {
   preloadDraftSurfaceProvider,
   preloadLandingDraftSurface,
 } from "@/stores/tabs/kinds/draft";
 import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
+import { hostedChatSurfaces } from "@/stores/tabs/kinds/surface-code";
+import { preloadHistoryModalContent } from "@/stores/tabs/overlays/history";
+import { preloadSettingsModalContent } from "@/stores/tabs/overlays/settings";
 
 /**
  * Warm tab modules at idle to spare the first open a Vite transform
@@ -15,11 +19,14 @@ import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
  * route render delays a restored task without improving first paint. Settings,
  * History and draft surfaces stay off the phone warm-up list.
  *
+ * The website adds the Start Page and stops there: its chunks come over the
+ * person's network, and the rest is megabytes nobody asked for yet.
+ *
  * On the desktop the first idle moment can come before the window has drawn
  * anything, and code that is here by then is drawn in the same commit as the
  * tabs. The task page is large enough to hold them back, so whatever brings it
- * waits for `releaseTaskPageWarmUp`. A tab in front that needs it asks for it
- * itself when it is drawn, ahead of this.
+ * waits for `releaseTaskPageWarmUp`, on the website too. A tab in front that
+ * needs it asks for it itself when it is drawn, ahead of this.
  */
 let warmed = false;
 let windowDrawn = false;
@@ -51,11 +58,17 @@ const EPIC_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
     module: "@/components/epic-tabs/epic-surface",
     load: () => preloadEpicSurface(),
   },
+  // The layer that draws a task's chats. The task surface waits for it.
+  {
+    module: "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
+    load: () => hostedChatSurfaces.preload(),
+  },
 ];
 
-const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
-  // Preload both halves of the Start Page so the next render can
-  // show the composer without a Suspense fallback.
+const START_PAGE_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
+  // The Start Page's two halves load through their deferred components, which
+  // keep the loaded components: the next Start Page then renders in the
+  // commit that opens it rather than behind a Suspense fallback.
   {
     module: "@/components/home/landing-draft-surface",
     load: () => preloadLandingDraftSurface(),
@@ -64,6 +77,10 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
     module: "@/providers/draft-surface-provider",
     load: () => preloadDraftSurfaceProvider(),
   },
+];
+
+const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
+  ...START_PAGE_WARMERS,
   {
     module: "@/components/epics/history-surface",
     load: () => import("@/components/epics/history-surface"),
@@ -71,6 +88,15 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   {
     module: "@/components/settings/settings-surface",
     load: () => import("@/components/settings/settings-surface"),
+  },
+  // The same two pages as the windows a wide app opens them in.
+  {
+    module: "@/components/epics/history-modal-content",
+    load: () => preloadHistoryModalContent(),
+  },
+  {
+    module: "@/components/settings/settings-modal-content",
+    load: () => preloadSettingsModalContent(),
   },
   // The experimental layout editor's sample workspace (Settings >
   // Appearance). Off by default, and never a phone boot path.
@@ -84,25 +110,34 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
 /** The warmed modules that are the task page, or import it. */
 const TASK_PAGE_MODULES: ReadonlySet<string> = new Set([
   "@/components/epic-tabs/epic-surface",
+  "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
   "@/components/home/landing-draft-surface",
 ]);
 
 export function routeChunkWarmers(
-  mobileApp: boolean,
+  shell: FirstPartyClientKind,
 ): ReadonlyArray<RouteChunkWarmer> {
-  return mobileApp ? EPIC_WARMERS : [...EPIC_WARMERS, ...DESKTOP_ONLY_WARMERS];
+  switch (shell) {
+    case "mobile":
+      return EPIC_WARMERS;
+    case "web":
+      return [...EPIC_WARMERS, ...START_PAGE_WARMERS];
+    case "desktop":
+    case "cli":
+      return [...EPIC_WARMERS, ...DESKTOP_ONLY_WARMERS];
+  }
 }
 
 export function warmRouteChunks(): void {
   if (typeof window === "undefined") return;
-  // The module-level router is created before the mobile entry sets its
-  // platform flag. Read that flag at idle, never while scheduling the work.
+  // The module-level router is created before the shell's entry says which
+  // shell it is. Read that at idle, never while scheduling the work.
   whenIdle(() => {
     if (warmed) return;
     warmed = true;
-    const mobileApp = isMobileApp();
-    const warmers = routeChunkWarmers(mobileApp);
-    if (mobileApp || windowDrawn) {
+    const shell = getGuiClientIdentity().kind;
+    const warmers = routeChunkWarmers(shell);
+    if (shell === "mobile" || windowDrawn) {
       warm(warmers);
       return;
     }

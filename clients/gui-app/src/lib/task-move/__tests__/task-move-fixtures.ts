@@ -30,7 +30,10 @@ export function surroundingsOf(
     agentTitles: new Map([["chat-1", "Find the p99 regression"]]),
     agentAppearances: new Map(),
     agentHosts: new Map([["chat-1", "host-laptop"]]),
+    offlineHostIds: new Set(),
     busyChatIds: new Set(),
+    stoppableChatIds: new Set(),
+    startedHere: false,
     hostLabels: new Map([["host-box", "build-box-01"]]),
     names: new Map(),
     viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
@@ -78,6 +81,9 @@ export function makeServer(input: {
 }
 
 export const INPUTS: MoveInputs = {
+  collaborators: undefined,
+  targetTeamId: null,
+  sourceEnvironmentId: null,
   direction: "personal-to-team",
   teamName: "Acme Platform",
   environmentId: "env-acme",
@@ -188,7 +194,7 @@ export const INPUTS: MoveInputs = {
       sandboxState: null,
     },
   ],
-  viewerUserId: "user-recipient",
+  viewerUserId: "user-me",
   notInPersonal: [],
   preview: {
     refusals: [],

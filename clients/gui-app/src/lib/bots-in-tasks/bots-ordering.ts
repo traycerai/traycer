@@ -1,5 +1,7 @@
 import {
   compareByField,
+  isSortDirection,
+  isSortField,
   SORT_DIRECTION,
   SORT_FIELD,
   type SortField,
@@ -12,6 +14,26 @@ import {
  * the list's own order.
  */
 export type BotsOrdering = SortMode | null;
+
+/** Stored sorts are shared by the layout default and each task's menu. */
+export function isBotsSort(value: unknown): value is SortMode {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "field" in value &&
+    isSortField(value.field) &&
+    "direction" in value &&
+    isSortDirection(value.direction)
+  );
+}
+
+export function sameBotsOrdering(
+  a: BotsOrdering | undefined,
+  b: BotsOrdering | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a?.field === b?.field && a?.direction === b?.direction;
+}
 
 /** The fields the Bots list sorts by, in the order its menu lists them. */
 export const BOTS_ORDERING_FIELDS: ReadonlyArray<SortField> = [

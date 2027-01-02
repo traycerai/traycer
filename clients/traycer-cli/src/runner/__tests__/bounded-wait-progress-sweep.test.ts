@@ -45,6 +45,7 @@ vi.mock("../../store/process-identity", async (importOriginal) => {
   return {
     ...actual,
     getPublishedProcessIdentityVerdict: processIdentityMock.fn,
+    probePublishedProcessIdentity: processIdentityMock.fn,
   };
 });
 

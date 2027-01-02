@@ -47,6 +47,7 @@ import { useAppearancePageStore } from "@/stores/settings/appearance-page-store"
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { searchSettings } from "@/lib/settings-search/settings-search";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const openLayoutEditorMock = vi.hoisted(() => vi.fn());
@@ -139,6 +140,15 @@ function row(id: string): HTMLElement {
 
 function surface(id: string): HTMLElement {
   return screen.getByTestId(`layout-surface-${id}`);
+}
+
+function describedText(control: HTMLElement): string {
+  const id = control.getAttribute("aria-describedby");
+  if (id === null) throw new Error("expected an accessible description");
+  const description = document.getElementById(id);
+  if (description === null) throw new Error(`missing description: ${id}`);
+  expect(description.hidden).toBe(true);
+  return description.textContent;
 }
 
 /**
@@ -1068,6 +1078,35 @@ describe("Settings - Layout", () => {
       expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     });
 
+    it("keeps the three compact Sidebar controls accessibly described", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      await goToSurfaceTab(user, "sidebar");
+      const sidebar = surface("sidebar");
+
+      expect(
+        describedText(
+          within(sidebar).getByRole("switch", { name: "Show workers in Bots" }),
+        ),
+      ).toContain("Lists workers under the bot or thread that started them.");
+      expect(
+        describedText(
+          within(sidebar).getByRole("button", { name: "Bots ordering" }),
+        ),
+      ).toContain("Sorts each task's Bots list.");
+
+      const readings = within(sidebar).getByRole("switch", {
+        name: "Readings on agent rows",
+      });
+      expect(describedText(readings)).toContain(
+        "Shows the metrics chosen under Usage and resources > Resource monitor.",
+      );
+      const chooseMetrics = within(sidebar).getByRole("button", {
+        name: "Choose metrics",
+      });
+      expect(chooseMetrics.hasAttribute("aria-expanded")).toBe(false);
+    });
+
     it("keeps Side tab view usable on the phone with Tracy off", async () => {
       setMobileApp(true);
       setPhoneLayoutOnly(true);
@@ -1137,6 +1176,7 @@ describe("Settings - Layout", () => {
           runnerHost: null,
           featureSettings: null,
           mobileApp: false,
+          webApp: false,
           phoneLayout: false,
           soundtrackOffered: false,
           soundtrackRecordingOffered: false,
@@ -1574,7 +1614,11 @@ describe("Settings - Layout", () => {
         render(
           host(
             <>
-              <SettingsSearch query="tab overflow" onQueryChange={vi.fn()} />
+              <SettingsSearch
+                query="tab overflow"
+                onQueryChange={vi.fn()}
+                environmentPick={PERSONAL_PICK}
+              />
               <Page />
             </>,
           ),

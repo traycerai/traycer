@@ -654,6 +654,7 @@ export class ConnectorListWorld {
     return this.held.length;
   }
 
+  private botMessages: { funny: boolean; revision: number } | null = null;
   private holding: string | null = null;
   private readonly held: Array<() => void> = [];
 
@@ -692,6 +693,10 @@ export class ConnectorListWorld {
         searchParams,
         request.body,
       );
+    if (route === "items" && searchParams.get("kind") === "bot_messages") {
+      const item = this.botMessagesItem();
+      return jsonEnvironmentAnswer({ items: item === null ? [] : [item] });
+    }
     if (request.method === "GET") return this.read(route);
     return this.writeService(route, request);
   }
@@ -737,6 +742,18 @@ export class ConnectorListWorld {
         };
       this.change("pagerduty", { reason: null });
       return jsonEnvironmentAnswer({});
+    }
+    if (route === "items/bot_messages" && request.method === "PUT") {
+      const { value } = z
+        .object({ value: z.object({ funny: z.boolean() }) })
+        .parse(request.body);
+      const revision = (this.botMessages?.revision ?? 0) + 1;
+      this.botMessages = { ...value, revision };
+      return jsonEnvironmentAnswer({
+        item: this.botMessagesItem(),
+        replayed: false,
+        revision,
+      });
     }
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
@@ -1172,6 +1189,19 @@ export class ConnectorListWorld {
         },
       },
     ];
+  }
+
+  private botMessagesItem() {
+    if (this.botMessages === null) return null;
+    return {
+      kind: "bot_messages",
+      key: "messages",
+      os: null,
+      value: { funny: this.botMessages.funny },
+      revision: this.botMessages.revision,
+      updatedAt: 1,
+      writtenBy: { source: "live", hostId: null, hostName: null },
+    };
   }
 
   private item(key: string, serverId: string) {

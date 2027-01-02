@@ -1,3 +1,5 @@
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
+import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
 import { snapshotHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { captureWindowRegion } from "../app/window-capture";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
@@ -123,7 +125,10 @@ import { parseRendererCrashTelemetryInput } from "../../ipc-contracts/renderer-c
  * can call them unconditionally without platform-specific branches.
  */
 export function registerPlatformIpc(
-  bridge: Pick<RunnerIpcBridge, "handleInvoke" | "resolveSenderWindowId">,
+  bridge: Pick<
+    RunnerIpcBridge,
+    "handleInvoke" | "resolveSenderWindowId" | "authSession"
+  >,
 ): void {
   bridge.handleInvoke(RunnerHostInvoke.hostPqKeySignalsSnapshot, () =>
     snapshotHostPqKeySignals(),
@@ -190,6 +195,44 @@ export function registerPlatformIpc(
     },
   );
 
+  const viewerChecks = new Map<
+    string,
+    {
+      readonly sender: WebContents;
+      readonly answer: (current: boolean) => void;
+    }
+  >();
+  bridge.handleInvoke(
+    RunnerHostInvoke.fileSaveViewerResponse,
+    (event, requestId: unknown, current: unknown): void => {
+      if (typeof requestId !== "string") return;
+      const pending = viewerChecks.get(requestId);
+      if (pending?.sender === event.sender) pending.answer(current === true);
+    },
+  );
+
+  async function confirmViewer(
+    sender: WebContents,
+    requestId: string,
+  ): Promise<boolean> {
+    if (sender.isDestroyed() || viewerChecks.has(requestId)) return false;
+    const reply = Promise.withResolvers<boolean>();
+    const cancel = (): void => reply.resolve(false);
+    const deadline = setTimeout(cancel, UNARY_RESPONSE_TIMEOUT_MS);
+    viewerChecks.set(requestId, { sender, answer: reply.resolve });
+    sender.once("destroyed", cancel);
+    try {
+      sender.send(RunnerHostEvent.confirmFileSaveViewer, requestId);
+      return await reply.promise;
+    } catch {
+      return false;
+    } finally {
+      sender.removeListener("destroyed", cancel);
+      viewerChecks.delete(requestId);
+      clearTimeout(deadline);
+    }
+  }
+
   // Every path `fileSave` wrote this process lifetime. `fileOpenSaved` opens
   // only members of this set, so the renderer's "Open file" affordance can
   // reach exactly the files the user just picked in the native dialog and
@@ -200,11 +243,36 @@ export function registerPlatformIpc(
     RunnerHostInvoke.fileSave,
     async (event, input: unknown): Promise<FileSaveResult | null> => {
       const file = parseFileSaveInput(input);
-      const filePath = await pickSavePath(event.sender, file.name, file.type);
-      if (filePath === null) return null;
-      await writeFile(filePath, Buffer.from(new Uint8Array(file.bytes)));
-      savedFilePaths.add(filePath);
-      return { name: path.basename(filePath), path: filePath };
+      const auth = bridge.authSession;
+      const { viewer } = file;
+      if (
+        viewer === null ||
+        (viewer !== undefined && auth.get().profile?.userId !== viewer.userId)
+      )
+        return null;
+      let viewerChanged = false;
+      // A later sign-in cannot revive a save from the viewer who left.
+      const observeViewer = (snapshot: DesktopAuthSessionSnapshot): void => {
+        viewerChanged ||= snapshot.profile?.userId !== viewer?.userId;
+      };
+      if (viewer !== undefined) auth.on("change", observeViewer);
+      try {
+        const filePath = await pickSavePath(event.sender, file.name, file.type);
+        if (filePath === null || viewerChanged) return null;
+        // The originating window can adopt a viewer before main commits it.
+        if (
+          viewer !== undefined &&
+          (!(await confirmViewer(event.sender, viewer.requestId)) ||
+            viewerChanged ||
+            event.sender.isDestroyed())
+        )
+          return null;
+        await writeFile(filePath, Buffer.from(new Uint8Array(file.bytes)));
+        savedFilePaths.add(filePath);
+        return { name: path.basename(filePath), path: filePath };
+      } finally {
+        if (viewer !== undefined) auth.off("change", observeViewer);
+      }
     },
   );
 
@@ -866,7 +934,21 @@ function parseFileSaveInput(input: unknown): FileSaveInput {
   if (!(bytes instanceof ArrayBuffer)) {
     throw new Error("file.save requires ArrayBuffer bytes");
   }
-  return { name, type, bytes };
+  return {
+    name,
+    type,
+    bytes,
+    ...(input.viewer !== undefined && {
+      viewer:
+        isRecord(input.viewer) &&
+        typeof input.viewer.userId === "string" &&
+        input.viewer.userId.length > 0 &&
+        typeof input.viewer.requestId === "string" &&
+        input.viewer.requestId.length > 0
+          ? { userId: input.viewer.userId, requestId: input.viewer.requestId }
+          : null,
+    }),
+  };
 }
 
 interface ClipboardImageInput {

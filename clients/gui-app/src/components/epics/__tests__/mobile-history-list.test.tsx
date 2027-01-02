@@ -535,7 +535,7 @@ function renderPanelWithOpenItem(
   });
   const tabEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-tab-route" />,
   });
   const router = createRouter({
@@ -1718,7 +1718,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(deletingLink.getAttribute("aria-disabled")).toBe("true");
       expect(deletingLink.getAttribute("tabindex")).toBe("0");
       // The neighbour is the control: the same page does render a destination.
-      expect(liveLink.getAttribute("href")).toContain("/epics/epic-two/");
+      expect(liveLink.getAttribute("href")).toContain("/task/epic-two/");
       expect(liveLink.hasAttribute("aria-disabled")).toBe(false);
       expect(liveLink.hasAttribute("tabindex")).toBe(false);
 
@@ -1731,7 +1731,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           screen
             .getByRole("link", { name: "Open task Open from landing" })
             .getAttribute("href"),
-        ).toContain("/epics/epic-from-history/");
+        ).toContain("/task/epic-from-history/");
       });
       const settledLink = screen.getByRole("link", {
         name: "Open task Open from landing",

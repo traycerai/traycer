@@ -4,6 +4,7 @@ import {
   type HistoryState,
   type RouterHistory,
 } from "@tanstack/react-router";
+import { updateTaskAddress } from "@traycer-clients/shared/task-address";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { clearHistorySearchParams, isHistoryPath } from "@/lib/history-search";
 import {
@@ -163,14 +164,17 @@ function loadPersistedState(windowId: string | null): PersistedState | null {
       Math.max(parsed.index, 0),
       parsed.entries.length - 1,
     );
+    // Both lists get the update: where they differ, the entry held a History
+    // filter that waits for its account (`seedEntryOwnership`).
+    const saved = parsed.entries.map(updateTaskAddress);
     return {
-      entries: parsed.entries.map(sharedHistoryHref),
+      entries: saved.map(sharedHistoryHref),
       index: safeIndex,
       account:
         "account" in parsed && typeof parsed.account === "string"
           ? parsed.account
           : null,
-      saved: parsed.entries,
+      saved,
     };
   } catch (error) {
     appLogger.warn("[history] persisted route state load failed", {

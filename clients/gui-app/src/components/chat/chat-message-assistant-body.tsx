@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { approvalSubject } from "./segments/request-card-text";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
@@ -238,6 +239,8 @@ interface AssistantBodyProps {
   autonomousResumeOwed: boolean;
   /** See `ChatMessage.foldedBackgroundEvents`; absent when nothing folded. */
   foldedBackgroundEvents: ReadonlyArray<FoldedBackgroundEvent> | undefined;
+  /** See ChatMessage.splitReplySegments. */
+  splitReplySegments?: ReadonlyArray<MessageSegment> | undefined;
   /** Whether this terminal row should render its elapsed completion footer. */
   showCompletionFooter: boolean;
   /** User-wait time already accumulated during this assistant turn. */
@@ -386,6 +389,7 @@ function assistantTurnClassName(courierSkin: boolean): string {
 
 export function AssistantMessageBody({
   segments,
+  splitReplySegments,
   backgroundToolBlockIds,
   runState,
   messageId,
@@ -472,17 +476,33 @@ export function AssistantMessageBody({
     });
     return drawn;
   }, [partView, segments, timeline, timelineKeys]);
-  // A content-less boundary row's own segments never carry copyable text
-  // (the reply lives on an earlier row in the same turn, before the trailing
-  // steer bubble) - fall back to the turn-wide text `withTurnCompletion`
-  // aggregated onto `stopped` so the copy button still has something to
-  // copy. Every other row (including a stopped row that legitimately has its
-  // own content) keeps using its own segments, unchanged.
-  const boundaryReplySegments = boundaryReplySegmentsOf(segments, stopped);
-  const replyText = useMemo(
-    () => collectAssistantReplyText(boundaryReplySegments ?? segments),
-    [boundaryReplySegments, segments],
+  // A steer can leave earlier words on other rows. Only the terminal
+  // Detailed footer needs the full reply, including for Read Aloud.
+  const boundaryReplySegments = projectedReplySegments(
+    segments,
+    splitReplySegments,
+    stopped,
+    partView.isSplit,
   );
+  const replyText = useMemo(() => {
+    if (
+      courierSkin ||
+      !partView.isLast ||
+      completedAt === null ||
+      !showCompletionFooter
+    )
+      return "";
+    return collectAssistantReplyText(boundaryReplySegments ?? segments);
+  }, [
+    courierSkin,
+    partView.isLast,
+    completedAt,
+    showCompletionFooter,
+    boundaryReplySegments,
+    segments,
+  ]);
+  const hasSplitReply =
+    splitReplySegments !== undefined && replyText.length > 0;
   // A completed turn that is nothing but a background event drew no reply,
   // and its card says how it ended - so the row draws no footer of its own.
   const silentAutonomousResume =
@@ -505,24 +525,16 @@ export function AssistantMessageBody({
     !silentAutonomousResume &&
     showCompletionFooter &&
     shouldShowElapsedFooter({
+      hasSplitReply,
       runState,
       completedAt,
       shownSegments,
       absorbedNoticeId: settled === null ? null : settled.id,
       stopped,
     });
-  // No content yet. While the turn is live (`runState` non-null) show the
-  // in-progress indicator for the pre-first-token gap. Once the turn has
-  // ended (`runState === null`), a genuinely empty stopped turn (no output
-  // anywhere) gets its own note - the transcript must always explain why
-  // there is no reply. A content-less STOPPED row whose turn DID produce
-  // output elsewhere (`stopped.turnHadOutput`) - the boundary marker
-  // synthesized after a trailing steer bubble - falls through to the normal
-  // render below instead: an empty `segments` there renders an empty
-  // timeline plus just the elapsed footer, which is exactly the "Stopped ·
-  // Nm Xs" the turn's true end needs. Any other ended, empty turn renders
-  // nothing, NEVER a "Working…" indicator that would stick. A row holding
-  // only hidden notices is empty here too.
+  // The last row may be empty after a trailing steer or a hidden retry.
+  // Keep the footer for earlier words and the stop marker for prior output.
+  // A genuinely empty turn only needs a running indicator or an empty stop.
   if (shownSegments.length === 0) {
     if (runState !== null) {
       return (
@@ -536,7 +548,7 @@ export function AssistantMessageBody({
         />
       );
     }
-    if (stopped === null || !stopped.turnHadOutput) {
+    if (!hasSplitReply && (stopped === null || !stopped.turnHadOutput)) {
       return stopped === null ? null : <EmptyTurnStop stopped={stopped} />;
     }
   }
@@ -684,13 +696,7 @@ export function AssistantMessageBody({
               showElapsedFooter={showElapsedFooter}
               meta={meta}
               replyText={replyText}
-              // A split turn's earlier parts can be unmounted while its footer is
-              // on screen, so speech projects the reply from the segments instead
-              // of reading the rendered DOM - the same path, and the same reason,
-              // as a stopped boundary row whose reply its earlier rows draw.
-              boundaryReplySegments={
-                boundaryReplySegments ?? (partView.isSplit ? segments : null)
-              }
+              boundaryReplySegments={boundaryReplySegments}
               forkAction={forkAction}
             />
           ) : null}
@@ -1331,6 +1337,7 @@ function AssistantTurnEnding({
  * confusion this indicator exists to fix.
  */
 function shouldShowElapsedFooter({
+  hasSplitReply,
   runState,
   completedAt,
   shownSegments,
@@ -1339,6 +1346,7 @@ function shouldShowElapsedFooter({
 }: {
   runState: ChatMessageRunState | null;
   completedAt: number | null;
+  hasSplitReply: boolean;
   shownSegments: readonly MessageSegment[];
   absorbedNoticeId: string | null;
   stopped: ChatMessageStoppedInfo | null;
@@ -1346,7 +1354,7 @@ function shouldShowElapsedFooter({
   if (runState !== null) return false;
   if (completedAt === null) return false;
   if (stopped !== null) return true;
-  if (shownSegments.every(isConnectorCard)) return false;
+  if (!hasSplitReply && shownSegments.every(isConnectorCard)) return false;
   const last = lastSegmentDrawnOnItsOwn(shownSegments, absorbedNoticeId);
   if (last !== undefined && last.kind === "error") return false;
   return true;
@@ -1690,23 +1698,22 @@ function ReadAloudButton({
 }
 
 /**
- * A content-less boundary row (synthesized after a trailing steer bubble) has
- * no reply of its own; the turn's reply is on its earlier rows. `null` for
- * every row that draws its reply.
+ * Use the whole turn across steers, and the whole row across virtual list
+ * parts. Earlier content can be unmounted in either case. Only a reply
+ * rendered in one piece can read its own DOM (null).
  */
-function boundaryReplySegmentsOf(
+function projectedReplySegments(
   segments: ReadonlyArray<MessageSegment>,
+  splitReplySegments: ReadonlyArray<MessageSegment> | undefined,
   stopped: ChatMessageStoppedInfo | null,
+  splitRow: boolean,
 ): ReadonlyArray<MessageSegment> | null {
-  return segments.length === 0 && stopped !== null && stopped.turnHadOutput
-    ? stopped.turnReplySegments
-    : null;
+  if (splitReplySegments !== undefined) return splitReplySegments;
+  if (segments.length === 0 && stopped?.turnHadOutput)
+    return stopped.turnReplySegments;
+  return splitRow ? segments : null;
 }
 
-/**
- * Speech reads what the reply shows. A row that draws its reply reads its own
- * rendered DOM; a boundary row projects the reply its earlier rows draw.
- */
 function ReplyReadAloudButton({
   boundaryReplySegments,
 }: {
@@ -1726,9 +1733,7 @@ function readRenderedReply(
 }
 
 /**
- * A stopped-boundary row's Play/Stop. Its reply is drawn by earlier rows of
- * the turn, which the virtualized transcript may have unmounted, so it is
- * projected from the same parsed parts those rows render. Id-shaped tokens
+ * Project the same parsed parts the reply's rows render. Id-shaped tokens
  * read as the label their chip shows.
  */
 function BoundaryReplyReadAloudButton({
@@ -1837,7 +1842,7 @@ function AssistantMetaTooltip({
           {meta.profileLabel === null &&
           meta.envCredentialVar === null ? null : (
             <AssistantMetaRow
-              label="Profile"
+              label={namesPayer(meta) ? "Paid by" : "Profile"}
               value={assistantProfileMetaValue(meta)}
             />
           )}
@@ -1885,6 +1890,18 @@ function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
       label="Speed"
       value={meta.serviceTierLabel ?? meta.serviceTier ?? ""}
     />
+  );
+}
+
+/**
+ * A Traycer turn names who paid for it. One from before chats named an account
+ * recorded the computer's sign-in instead.
+ */
+function namesPayer(meta: AssistantTurnMeta): boolean {
+  return (
+    meta.provider === "traycer" &&
+    meta.profileLabel !== null &&
+    meta.profileLabel !== LOCAL_SIGN_IN_LABEL
   );
 }
 

@@ -199,6 +199,8 @@ describe("Reset layout's confirm, in both hosts (L-20, P-6)", () => {
         useLayoutStore.getState().setArrangement({
           ...DEFAULT_ARRANGEMENT,
           tabStripPlacement: "right",
+          showWorkers: true,
+          botsOrdering: { field: "name", direction: "asc" },
         });
       });
       render(
@@ -229,6 +231,8 @@ describe("Reset layout's confirm, in both hosts (L-20, P-6)", () => {
       expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe(
         DEFAULT_ARRANGEMENT.tabStripPlacement,
       );
+      expect(useLayoutStore.getState().arrangement.showWorkers).toBe(false);
+      expect(useLayoutStore.getState().arrangement.botsOrdering).toBeNull();
     },
   );
 });

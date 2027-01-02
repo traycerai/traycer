@@ -17,6 +17,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -34,6 +35,10 @@ import {
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  startAttachedCommentLookUp,
+} from "@/lib/comments/comment-editor-registry";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
   SURFACE_SYNC_RANK,
@@ -1274,6 +1279,27 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
     });
 
+    it("ends a comment's press that still waits when the Split's pane is closed", () => {
+      onTestFinished(clearCommentEditorRegistryForTests);
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      fireEvent.click(screen.getByTestId("mobile-tile-split"));
+      const { signal } = startAttachedCommentLookUp(
+        {
+          epicId: "epic-1",
+          viewTabId: VIEW_TAB_ID,
+          artifactId: "artifact-looked-up",
+          annotationId: "comment-1",
+        },
+        [],
+      );
+      expect(signal.aborted).toBe(false);
+
+      fireEvent.click(screen.getByTestId("mobile-tile-chooser-close"));
+
+      expect(signal.aborted).toBe(true);
+    });
+
     it("offers no Split upright, and keeps one asked for on the side across the turn", () => {
       seed(twoPaneCanvas("pane-A"));
       renderView();
@@ -1322,6 +1348,45 @@ describe("<MobileEpicTileView />", () => {
       pendingOpen.value = { intent: null };
       setPhoneLayoutOnly(false);
     });
+
+    it.each([
+      { web: false, lift: "300px" },
+      { web: true, lift: "" },
+    ])(
+      "pads a terminal above a browser keyboard unless the shell already does (website: $web)",
+      ({ web, lift }) => {
+        Object.defineProperty(document.documentElement, "clientHeight", {
+          value: 800,
+          configurable: true,
+        });
+        Object.defineProperty(window, "visualViewport", {
+          value: Object.assign(new EventTarget(), {
+            height: 500,
+            offsetTop: 0,
+            scale: 1,
+          }),
+          configurable: true,
+        });
+        setWebApp(web);
+        try {
+          seed({
+            root: makePane("pane-A", [terminal(1)], "terminal-inst-1"),
+            activePaneId: "pane-A",
+            tilesByInstanceId: { "terminal-inst-1": terminal(1) },
+            sizesByGroupId: {},
+          });
+          renderView();
+
+          expect(
+            screen.getByTestId("mobile-epic-tile-view").style.paddingBottom,
+          ).toBe(lift);
+        } finally {
+          setWebApp(false);
+          Reflect.deleteProperty(document.documentElement, "clientHeight");
+          Reflect.deleteProperty(window, "visualViewport");
+        }
+      },
+    );
 
     it("draws one tile for a filled slot, and an open replaces it", () => {
       seed(twoPaneCanvas("pane-A"));

@@ -1,3 +1,6 @@
+import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/index";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { currentNewBotPack } from "@/stores/composer/composer-toolbar-store";
@@ -45,6 +48,7 @@ import {
   serviceTierControlForModel,
   standardServiceTierLabel,
   findReasoningOptionsForModel,
+  findSelectedModel,
   modelDisplayLabel,
   type HarnessModelSelection,
   type HarnessOption,
@@ -222,6 +226,13 @@ import {
   runAfterPaneActivationFocusIntent,
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
+import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
+import { namedAccountRefusal } from "@/lib/traycer-accounts/traycer-account-hint";
+import {
+  namedTraycerAccount,
+  traycerAccountRow,
+  type TraycerAccounts,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
@@ -494,6 +505,9 @@ function useUltracodePickerControls(
               selectedModel === null
                 ? selection.modelSlug
                 : modelDisplayLabel(selectedModel),
+              // `offered` is the account's row, which need not be the model
+              // Claude's `default` runs in the chat's project.
+              null,
             ),
             onChange,
           }
@@ -752,7 +766,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     createProfileHostId,
     runTargetHostId,
     terminalLoginSurface,
-    profileAdmission,
     embedding,
   } = props;
   const activityEnabled = useSurfaceActivity();
@@ -920,12 +933,31 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     [ensurePackMutate, hostStarting, targets],
   );
+  // The same accounts the composer resolves its own against.
+  const traycerAccounts = useStore(store, (s) => s.catalog.traycerAccounts);
+  const teams = useAuthStore((s) => s.shareableTeams);
   const profilesByHarnessId = useMemo(
     () =>
-      providersQuery.data === undefined
-        ? EMPTY_PROFILES_BY_HARNESS_ID
-        : profilesByHarnessIdFromProviderStates(providersQuery.data.providers),
-    [providersQuery.data],
+      withTraycerAccounts(
+        providersQuery.data === undefined
+          ? EMPTY_PROFILES_BY_HARNESS_ID
+          : profilesByHarnessIdFromProviderStates(
+              providersQuery.data.providers,
+            ),
+        { accounts: traycerAccounts, selection, teams },
+      ),
+    [providersQuery.data, traycerAccounts, selection, teams],
+  );
+  const unlistedPayer = namedAccountRefusal(selection, traycerAccounts);
+  const profileAdmission = useMemo(
+    () =>
+      unlistedPayer === null
+        ? props.profileAdmission
+        : new Map([
+            ...(props.profileAdmission ?? []),
+            [selection.profileId, { disabled: true, reason: unlistedPayer }],
+          ]),
+    [props.profileAdmission, selection.profileId, unlistedPayer],
   );
   const removedProfilesByHarnessId = useMemo(
     () =>
@@ -999,13 +1031,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       subscribed: lists.subscribed,
     },
   );
+  const claudeDefault = useClaudeDefaultRow({
+    client: runTargetClient,
+    selection,
+    onSandbox: sandboxPick.target !== null,
+    enabled: selectedHarnessRefetchGate,
+    subscribed: lists.subscribed,
+  });
   // Traycer, OpenRouter and Hugging Face fetch their model catalogs over
   // remote HTTP, so
   // `selectedModelsQuery` never touches their managed OpenCode server - only
   // `listCommands` (or chat) does. The intent edges below therefore also
   // refetch this harness's commands purely to prewarm that server; the
   // returned catalog itself is unused here (the composer owns rendering
-  // commands). The picker isn't scoped to any working directory, and an empty
+  // commands). The prewarm needs no working directory, and an empty
   // `workingDirectories` still reaches the adapter/server - every adapter's
   // `listCommands` falls back to a single `{ workingDirectory: null }`
   // request when given none - so it's the simplest correct shape for a
@@ -1043,12 +1082,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // profile the refs already point at that selection's queries by the time the
   // selection edge fires.
   const selectedModelsQueryRef = useRef(selectedModelsQuery);
+  const claudeDefaultRef = useRef(claudeDefault);
   const selectedCommandsQueryRef = useRef(selectedCommandsQuery);
   const asksAccess = use(AsksAccessContext);
   const selectedHarnessRefetchGateRef = useRef(selectedHarnessRefetchGate);
   const presenceRef = useRef(presence);
   useEffect(() => {
     selectedModelsQueryRef.current = selectedModelsQuery;
+    claudeDefaultRef.current = claudeDefault;
     selectedCommandsQueryRef.current = selectedCommandsQuery;
     // Reading a harness's commands starts it, which waits for the chat's host.
     selectedHarnessRefetchGateRef.current =
@@ -1070,17 +1111,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     // The gate stays open behind the screen, where a chat's saved settings can
     // still move the selection.
     if (!presenceRef.current.isOnScreen()) return;
-    const models = selectedModelsQueryRef.current;
-    if (
-      harnessCatalogEntryNeedsRefresh({
-        dataUpdatedAt: models.dataUpdatedAt,
-        isError: models.isError,
-        isFetching: models.isFetching,
-        modelCount: models.data?.models.length ?? null,
-      })
-    ) {
-      void models.refetch();
-    }
+    refetchModelsWhenDue(selectedModelsQueryRef.current);
+    if (claudeDefaultRef.current.query !== null)
+      refetchModelsWhenDue(claudeDefaultRef.current.query);
     const commands = selectedCommandsQueryRef.current;
     if (
       harnessCatalogEntryNeedsRefresh({
@@ -1264,6 +1297,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         ...selectedProfiles,
         models: selectedModels,
         selectedModel,
+        listedModel: claudeDefault.row,
         heldModelName,
         savedLook,
         reasoningFooter,
@@ -1281,6 +1315,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       selected.available,
       selectedModels,
       selectedModel,
+      claudeDefault.row,
       selectedProfiles,
       serviceTierFooter,
       heldModelName,
@@ -1339,15 +1374,25 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // An explicit null is a Terminal pin, distinct from a provider not yet visited.
   const { activeProfileIdByHarnessId, activePanelProfileId } = useMemo(() => {
     const map = new Map<GuiHarnessId, string | null>();
+    const defaultTraycerId =
+      traycerAccounts?.kind === "listed" ? traycerAccounts.defaultId : null;
+    const defaultProfileOf = (harnessId: GuiHarnessId): string | null =>
+      harnessId === "traycer"
+        ? defaultTraycerId
+        : (defaultProfiles?.[harnessId] ?? null);
+    const rememberedProfileOf = (harnessId: GuiHarnessId): string | null =>
+      harnessId === "traycer"
+        ? defaultTraycerId
+        : (rememberedProfiles[harnessId] ?? null);
     for (const [harnessId, profiles] of profilesByHarnessId) {
       map.set(
         harnessId,
         defaultsAccount && harnessId !== selection.harnessId
-          ? (defaultProfiles?.[harnessId] ?? null)
+          ? defaultProfileOf(harnessId)
           : resolveActiveProfileForHarness({
               harnessId,
               profiles,
-              rememberedProfileId: rememberedProfiles[harnessId] ?? null,
+              rememberedProfileId: rememberedProfileOf(harnessId),
               ambientSignedOut: degradedHarnessIds.has(harnessId),
               browsedProfileId: browsedProfiles.get(harnessId),
               selectedProfileId:
@@ -1368,6 +1413,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     browsedProfiles,
     defaultsAccount,
     defaultProfiles,
+    traycerAccounts,
     rememberedProfiles,
     profilesByHarnessId,
     degradedHarnessIds,
@@ -2282,7 +2328,10 @@ function HarnessModelPickerTooltip({
       )}
       {ultracodeRequested ? <span>Ultracode requested</span> : null}
       {profileLabel === null ? null : (
-        <TooltipSummaryRow label="Profile" value={profileLabel} />
+        <TooltipSummaryRow
+          label={selection.harnessId === "traycer" ? "Paid by" : "Profile"}
+          value={profileLabel}
+        />
       )}
       {shortcutLabel === null ? null : (
         <ShortcutHint>
@@ -2604,6 +2653,65 @@ function hostAnswersSelectedHarness(
   return hostAvailable && sandboxPick.models === null;
 }
 
+/**
+ * The row that names what Claude's `default` runs: `null` for any other pick,
+ * and while no list answers for the next run. A project can set its own
+ * default (`ANTHROPIC_DEFAULT_MODEL` in its settings), so the list is the one
+ * read in the run's folder. A surface that cannot tell the folder, a staged or
+ * resting sandbox, whose own lists nobody can read yet, and a failed read have
+ * no name to give.
+ */
+function useClaudeDefaultRow(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly selection: HarnessModelSelection;
+  /** The run is on a staged or resting sandbox, not on `client`'s computer. */
+  readonly onSandbox: boolean;
+  readonly enabled: boolean;
+  readonly subscribed: boolean;
+}): {
+  readonly query: SingleHostQueryResult<ListGuiAgentModelsResponse> | null;
+  readonly row: ModelOption | null;
+} {
+  const { selection } = input;
+  const folder =
+    isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
+    !input.onSandbox
+      ? use(RunFolderContext)
+      : undefined;
+  const named = folder !== undefined;
+  const query = useGuiHarnessModelsQueryForClient(
+    input.client,
+    selection.harnessId,
+    folder ?? null,
+    {
+      profileId: selection.profileId,
+      rereadsWhenDue: true,
+      enabled: useListActivity(input.enabled && named).enabled,
+      subscribed: input.subscribed && named,
+    },
+  );
+  if (!named) return { query: null, row: null };
+  const models = query.isError ? undefined : query.data?.models;
+  return { query, row: findSelectedModel(models ?? EMPTY_MODELS, selection) };
+}
+
+function refetchModelsWhenDue(
+  models: SingleHostQueryResult<ListGuiAgentModelsResponse>,
+): void {
+  if (
+    harnessCatalogEntryNeedsRefresh({
+      dataUpdatedAt: models.dataUpdatedAt,
+      isError: models.isError,
+      isFetching: models.isFetching,
+      modelCount: models.data?.models.length ?? null,
+    })
+  ) {
+    // The account's list and the one that names Claude's `default` are the
+    // same query for a run in no project: the second asker joins the first.
+    void models.refetch({ cancelRefetch: false });
+  }
+}
+
 /** The selected harness's models, from the cloud for a sandbox's Traycer pick. */
 function selectedModelsState(input: {
   readonly sandboxPick: SandboxTraycerPick;
@@ -2767,6 +2875,36 @@ function profilesByHarnessIdFromProviderStates(
       provider.profiles,
     ]),
   );
+}
+
+/**
+ * Traycer's rows are who can pay for its chats, never a login of its own. The
+ * account the chat names keeps a row where the computer does not list it, so
+ * the chat never reads as another's. That row cannot be picked
+ * (`namedAccountRefusal`).
+ */
+function withTraycerAccounts(
+  profiles: ReadonlyMap<GuiHarnessId, ReadonlyArray<ProviderProfile>>,
+  input: {
+    readonly accounts: TraycerAccounts | undefined;
+    readonly selection: HarnessModelSelection;
+    readonly teams: readonly EpicShareableTeam[];
+  },
+): ReadonlyMap<GuiHarnessId, ReadonlyArray<ProviderProfile>> {
+  const { accounts, selection, teams } = input;
+  if (accounts === undefined) return profiles;
+  const listed = accounts.kind === "listed" ? accounts.rows : [];
+  const named = namedTraycerAccount(selection);
+  const rows =
+    named === null ||
+    listed.some((row) => row.profileId === selection.profileId)
+      ? listed
+      : [...listed, traycerAccountRow(named, teams)];
+  if (accounts.kind === "older" && rows.length === 0) return profiles;
+  const next = new Map(profiles);
+  if (rows.length === 0) next.delete("traycer");
+  else next.set("traycer", rows);
+  return next;
 }
 
 function resolveActiveProviderId(input: {

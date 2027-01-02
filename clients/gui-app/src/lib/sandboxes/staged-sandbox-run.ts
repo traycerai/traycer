@@ -1,3 +1,9 @@
+import { watchWaitingHost, type WaitingHost } from "./waiting-sandbox-host";
+import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
+import {
+  creditsOfAccount,
+  sandboxPayerAccount,
+} from "@/lib/sandboxes/sandbox-payer";
 import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -60,7 +66,10 @@ import {
   markSandboxCreate,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  couldntStartLine,
+  requestedSandboxPayerLine,
+} from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
@@ -112,6 +121,7 @@ import {
   isNewConversationDraftBegun,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -126,6 +136,7 @@ import {
   onHandoffOwnerGone,
   markStagedSandboxInUse,
   preparingDraft,
+  pressedCreateAccount,
   rememberTerminalRequestAnchor,
   retireTerminalRequest,
   saveTerminalRequest,
@@ -458,6 +469,21 @@ function prepareStagedPress(
   }
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) return null;
+  if (admission === "shown") {
+    const credits = creditsOfAccount(
+      pressedCreateAccount(stage),
+      useAuthStore.getState().shareableTeams,
+    );
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      phase: "staged",
+      failure: {
+        kind: "refused",
+        message: requestedSandboxPayerLine(credits),
+        freshCreateKey: false,
+      },
+    });
+    return null;
+  }
   // A wake failure still names a usable sandbox, even when the original
   // pick was New. No retry of that wake may replace the sandbox or its key.
   const retryingWake =
@@ -731,8 +757,10 @@ async function drivePreparedRun(
         createAttempt: { budgetMs: prepared.budget.ms, startedAt: budgetFrom },
       });
     }
+    const waiting = waitingHostFor(run, started, deps);
     await settle(
       {
+        waiting,
         surfaceKey,
         clientRequestId,
         started,
@@ -741,7 +769,7 @@ async function drivePreparedRun(
       },
       stage.target.kind === "existing" ? deps.now() : budgetFrom,
       prepared.budget,
-    );
+    ).finally(() => waiting?.dispose());
   } finally {
     if (activeBudgets.get(surfaceKey) === budgetEntry)
       activeBudgets.delete(surfaceKey);
@@ -1082,6 +1110,10 @@ function stagedWakeFailure(
         step: "booting",
         failureCode: answered.detail,
       };
+    if (answered.kind === "credit-gate" && answered.message !== undefined)
+      return { kind: "refused", message: answered.message };
+    if (answered.kind === "credit-gate" && answered.unverified === true)
+      return { kind: "unverified" };
     if (answered.kind === "credit-gate")
       return {
         kind: "credits",
@@ -1187,7 +1219,12 @@ function declineTerminalPress(
     return;
   useStagedSandboxStore.getState().report(surfaceKey, {
     phase: "staged",
-    clientRequestId: unproven ? clientRequestId : before.clientRequestId,
+    ...(unproven
+      ? { clientRequestId }
+      : {
+          clientRequestId: before.clientRequestId,
+          createAccount: before.createAccount,
+        }),
     failure: {
       kind: "refused",
       message: couldntStartLine(before.target.name),
@@ -1326,6 +1363,7 @@ async function startTarget(
     environmentId,
     taskId,
     clientRequestId,
+    readStagedSandbox(surfaceKey)?.createAccount,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   markSandboxCreate(run.createTiming, "boundary");
@@ -1351,9 +1389,11 @@ async function startTarget(
   }
   const { sandboxId, hostId } = result.accepted;
   if (!recordPendingSandboxStageCreated(surfaceKey, sandboxId)) return null;
+  warnUnconfirmedCreateSettings(request, result.accepted.sandbox);
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
+    createdAccount: sandboxPayerAccount(result.accepted.sandbox),
     rateLimit: result.accepted.sandbox.rateLimit ?? null,
     step: "booting",
     stepAt: deps.now(),
@@ -1660,13 +1700,16 @@ function createFailureForLine(
 ): StagedSandboxFailure {
   if (failure.kind === "refused") {
     if (failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) {
-      return failure.reason === "unverified"
-        ? { kind: "unverified" }
-        : {
-            kind: "credits",
-            shortfallMc: failure.shortfallMc,
-            creditSource: failure.creditSource ?? null,
-          };
+      if (failure.reason === "unverified") return { kind: "unverified" };
+      // A refusal the server words itself, such as over a seat in the team that
+      // pays, is not about what the sandbox costs.
+      if (failure.message !== null && failure.message.length > 0)
+        return { kind: "refused", message: failure.message };
+      return {
+        kind: "credits",
+        shortfallMc: failure.shortfallMc,
+        creditSource: failure.creditSource ?? null,
+      };
     }
     if (failure.code === SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED) {
       return { kind: "shape" };
@@ -1694,7 +1737,36 @@ export function createErrorNeedsFreshKey(error: Error): boolean {
   );
 }
 
+function waitingHostFor(
+  run: Omit<StagedRun, "environmentId">,
+  started: StartedSandbox,
+  deps: StagedSandboxRunDeps,
+) {
+  const { surfaceKey, clientRequestId } = run;
+  return started.newSend && run.createTiming && run.session.userId
+    ? watchWaitingHost({
+        directory: deps.directory,
+        userId: run.session.userId,
+        hostId: started.hostId,
+        sandboxId: started.sandboxId,
+        press: run.createTiming,
+        timing: started.newSend.timing,
+        current: () => {
+          const live = readStagedSandbox(surfaceKey);
+          return (
+            live?.failure === null &&
+            live.createdHostId === started.hostId &&
+            live.createdSandboxId === started.sandboxId &&
+            stillCurrent(surfaceKey, clientRequestId) &&
+            sandboxSessionCurrent(run.session, deps.auth)
+          );
+        },
+      })
+    : undefined;
+}
+
 interface SandboxSettlement {
+  readonly waiting?: WaitingHost;
   readonly lifetime: AccountWriteLifetime;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
@@ -1838,6 +1910,41 @@ async function waitForProgress(
   }
 }
 
+function nextRowTrigger(input: SandboxSettlement) {
+  const { surfaceKey, deps } = input;
+  const pause = roundPause(surfaceKey, deps);
+  let remainder: Promise<void> | undefined;
+  return async (
+    settled: PollReason,
+    row: SandboxSummary | null | undefined,
+    returned: boolean,
+  ): Promise<RowTrigger> => {
+    const { waiting } = input;
+    waiting?.observe(settled === "host" ? row : undefined, deps.now());
+    const previous = remainder;
+    remainder = undefined;
+    if (returned) return "registration";
+    if (
+      previous &&
+      settled === "host" &&
+      readStagedSandbox(surfaceKey)?.step !== "applying"
+    )
+      return waitForProgress(input, previous);
+    if (!waiting?.takeMidpoint()) return waitForProgress(input, pause(settled));
+
+    // Keep the original timer running through a slow or failed midpoint.
+    const full = deps.sleep(POLL_INTERVAL_MS);
+    const first = await waitForProgress(
+      input,
+      deps.sleep(POLL_INTERVAL_MS / 2),
+    );
+    if (first !== "sleep") return first;
+    if (!waiting.connected()) return waitForProgress(input, full);
+    remainder = full;
+    return first;
+  };
+}
+
 /**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
@@ -1857,7 +1964,7 @@ async function settle(
   const resumingWake = typeof savedWake === "string" && renew !== null;
   // Read on each turn: a late catalogue answer can raise the budget.
   let from = resumingWake ? deps.now() : budgetFrom;
-  const pause = roundPause(surfaceKey, deps);
+  const next = nextRowTrigger(input);
   setup.observeHostDirectory(deps.directory);
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1869,9 +1976,7 @@ async function settle(
     }
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
-    trigger = returned(settled)
-      ? "registration"
-      : await waitForProgress(input, pause(settled));
+    trigger = await next(settled, row, returned(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {

@@ -5,6 +5,39 @@ description: "Track the latest updates and improvements to Traycer Desktop."
 rss: true
 ---
 
+<Update label="v2.0.2">
+Set Bots sidebar defaults, with fixes for Windows, computers taking over and removing Traycer.
+
+**Bots**
+
+- **Sidebar defaults** - set in **Settings › Appearance › Layout** whether Tasks show workers and how they sort bots. Each Task can still differ. See [Threads and workers](/bots/threads-and-workers).
+- **Avatar sheets** - create them from Personal settings and **Edit bot**, and pick an icon for each bot.
+- **Queued messages** - editing one keeps your draft. See [Message queue](/bots/message-queue).
+- **New Task** - when a message isn't sent, your draft stays and the app tells you.
+- **Models** - your chosen Claude model is no longer swapped for Default, and the chat says when a model was replaced.
+
+**Windows**
+
+- **Account sign-in** - adding a Claude Code or Codex account finishes again.
+- **Host** - it now starts without the command prompt, including on computers where a policy turns it off.
+
+**Host and removal**
+
+- **Missing files** - if files the Host needs to start are missing, the app reinstalls it instead of restarting it again and again.
+- **Removing Traycer in Settings** - Settings shows what is still running. Removal can't start until that work finishes.
+
+**Also new**
+
+- **Provider versions** - delete several old ones at once.
+- **Mentions in comments** now notify the person you name. See [Comments](/panels/comments).
+- **Undo and Revert** show which files they could not restore, and why.
+- **Chats and artifacts** no longer go blank and redraw when a computer takes over.
+- **Artifact deletes** - a delete request that gets no answer no longer holds up later ones.
+- **Worktrees** - a warning appears before you delete one with another inside, or one whose repository can't be found.
+
+See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/desktop-v2.0.2).
+</Update>
+
 <Update label="v2.0.1">
 Organize your Bots list, start a call from a new Task and work with pages directly in chat.
 
@@ -71,7 +104,7 @@ Your agents are now bots. Talk to them from the app, your phone, a call or tools
 - **Supervised** and **Auto-accept edits** are replaced by **Auto**. See [Permissions](/settings/permissions).
 - The **Agents** panel is now **Bots**, and the **Home** tab is now the start page.
 - **Settings** has an **Environment** group in place of **Host**. Layout moved to **Appearance**, and notifications and sounds to **Alerts**.
-- **macOS 13** or later is required. On macOS 12 you can keep using your installed version.
+- **macOS 13** or later is required. On macOS 12, the installed version stops working once its host updates to 2.0, which can happen when you open the app. Update macOS to keep using Traycer.
 
 See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/desktop-v2.0.0).
 </Update>

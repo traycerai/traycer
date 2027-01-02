@@ -1,4 +1,5 @@
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import { parseEpicTabHref } from "@/lib/routes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   collectPanes,
@@ -51,15 +52,5 @@ export function focusedChatTile(): StartupChatTile | null {
 export function restoredChatTile(route: string): StartupChatTile | null {
   const ref = selectHostFocusedRef(useTabsStore.getState());
   if (ref === null || ref.kind !== "epic") return null;
-  const match = /^\/epics\/[^/?#]+\/([^/?#]+)\/?(?:[?#]|$)/.exec(route);
-  if (match === null || decodedSegment(match[1]) !== ref.id) return null;
-  return focusedChatTile();
-}
-
-function decodedSegment(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
+  return parseEpicTabHref(route)?.tabId === ref.id ? focusedChatTile() : null;
 }

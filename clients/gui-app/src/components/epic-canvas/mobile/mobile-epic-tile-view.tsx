@@ -44,6 +44,7 @@ import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { endAttachedCommentLookUp } from "@/lib/comments/comment-editor-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicHostTransportStatus, useEpicShown } from "@/lib/epic-selectors";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
@@ -58,9 +59,11 @@ import {
   useMobileQuestionEditingForTile,
 } from "@/hooks/ui/use-mobile-question-editing";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  surfaceLiftsForKeyboard,
+  useVirtualKeyboardInset,
+} from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
-import { isMobileApp } from "@/lib/mobile-app";
 import { TakesSystemBackContext } from "@/lib/system-back-claims";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
@@ -372,7 +375,11 @@ function SplitChooserPane(props: {
       epicId={epicId}
       tabId={tabId}
       slot="secondary"
-      onClose={chooser.close}
+      onClose={() => {
+        // A comment pressed beside it would open in this pane.
+        endAttachedCommentLookUp(epicId);
+        chooser.close();
+      }}
     />
   );
 }
@@ -665,15 +672,15 @@ function useHasChildren(element: HTMLElement | null): boolean {
  * foot: a terminal's key bar, or what its dock holds. iOS Safari overlays the
  * soft keyboard instead of resizing the page, so the covered strip is padded,
  * which lifts them to the visible bottom and shrinks the terminal through the
- * normal resize sync. Browser-only: the installed app also overlays (iOS
- * `resize: none`), but there the shell's safe-height tokens already subtract
- * `--keyboard-inset`, so padding here again would double it.
+ * normal resize sync. Dev browser tab only: the keyboard also overlays the
+ * installed iOS app and the website, but there the shell's safe-height tokens
+ * already subtract `--keyboard-inset`, so padding here again would double it.
  */
 function coveredByBrowserKeyboard(
   hasFoot: boolean,
   keyboardInset: number,
 ): number {
-  return hasFoot && !isMobileApp() ? keyboardInset : 0;
+  return hasFoot && surfaceLiftsForKeyboard() ? keyboardInset : 0;
 }
 
 interface MobileEmptyEpicPaneProps {

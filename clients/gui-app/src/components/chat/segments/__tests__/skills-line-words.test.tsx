@@ -226,7 +226,7 @@ describe("a proposal whose wait ended undecided", () => {
     await whenHistoryDrawn(shell, harness);
     expect(saidBy(region("first"))).toBe("Proposed a change to notes");
     expect(saidBy(region("second"))).toBe(
-      "Proposed a change to notes · declined by an admin",
+      "Proposed a change to notes · declined by an admin or editor",
     );
   });
 
@@ -489,7 +489,12 @@ describe("who declined a proposal", () => {
   it.each<readonly [string, Declined]>([
     [
       "an admin, for a team's skill",
-      { owner: TEAMS, made: {}, later: BY_A_PERSON, by: " by an admin" },
+      {
+        owner: TEAMS,
+        made: {},
+        later: BY_A_PERSON,
+        by: " by an admin or editor",
+      },
     ],
     [
       "the person, for their own",
@@ -501,7 +506,7 @@ describe("who declined a proposal", () => {
         owner: TEAMS,
         made: IN_PERSONAL,
         later: BY_A_PERSON,
-        by: " by an admin",
+        by: " by an admin or editor",
       },
     ],
     [
@@ -510,7 +515,7 @@ describe("who declined a proposal", () => {
         owner: null,
         made: { operation: "create" },
         later: BY_A_PERSON,
-        by: " by an admin",
+        by: " by an admin or editor",
       },
     ],
     [
@@ -532,7 +537,7 @@ describe("who declined a proposal", () => {
         owner: TEAMS,
         made: {},
         later: [settledBy(ADMIN, { request: "notes-other", by: SCOUT })],
-        by: " by an admin",
+        by: " by an admin or editor",
       },
     ],
     [
@@ -557,7 +562,7 @@ describe("who declined a proposal", () => {
           proposed("notes-newer", SCRIBE, "declined"),
           { ...settledBy(SCOUT, null), version: "notes-settled-2" },
         ],
-        by: " by an admin",
+        by: " by an admin or editor",
       },
     ],
   ])("is %s", async (_who, { owner, made, later, by }) => {
@@ -598,7 +603,7 @@ describe("who declined a proposal", () => {
 
     await waitFor(() =>
       expect(saidBy(region("line"))).toBe(
-        "Updated notes, proposed another change · declined by an admin",
+        "Updated notes, proposed another change · declined by an admin or editor",
       ),
     );
   });

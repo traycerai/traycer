@@ -55,8 +55,17 @@ import {
 } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useMoveChatToAccount } from "@/hooks/chats/use-chat-settings-writes";
+import { useTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { traycerAccountHint } from "@/lib/traycer-accounts/traycer-account-hint";
+import {
+  onlyNamedAccount,
+  settingsOnShownAccount,
+  type TraycerAccounts,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { cn } from "@/lib/utils";
 import type { FallbackChoiceLease } from "@/stores/chats/chat-session-store";
 import {
@@ -67,6 +76,7 @@ import {
 import {
   COUNTDOWN_NOT_PAUSED_LABEL,
   hostUnreachableLabel,
+  describeAccountRefusal,
   describeFallbackOutcome,
   describeManualRungRefusal,
   routingSwitchLine,
@@ -207,6 +217,15 @@ export function RoutingDestinationPicker(props: {
   // would rebuild every memo downstream of it - and the picker with them -
   // once a second.
   const entryTuple = useStableValue(entrySeedTuple(entry), sameRunSettings);
+  const handle = useExistingChatSessionHandle(epicId, chatId, hostId);
+  const { moving, moveTo } = useMoveChatToAccount({ handle, epicId, chatId });
+  const accounts = useRoutingAccounts({
+    client,
+    hostId: tabHostId,
+    open,
+    // Another account ends the routing a live card acts on.
+    keeps: entry.kind === "failed-turn" ? null : entryTuple,
+  });
   const listing = useRoutingListing({
     client,
     epicId,
@@ -227,8 +246,9 @@ export function RoutingDestinationPicker(props: {
   const failedTierName =
     advertisedServiceTierOption(failedTuple.serviceTier ?? "", failedModel)
       ?.label ?? failedTuple.serviceTier;
+  const recommended = recommendedTuple(data, failedTuple);
   const seed = useStableValue(
-    recommendedTuple(data, failedTuple),
+    settingsOnShownAccount(recommended, accounts) ?? recommended,
     sameRunSettings,
   );
   const { store, dropEdits, isSeeded } = useRoutingStore(seed);
@@ -293,6 +313,23 @@ export function RoutingDestinationPicker(props: {
     onTransportError,
   });
 
+  const switchTo = (request: RoutingRequest): void => {
+    const move = moveTo(request.target);
+    if (move === null) {
+      verbs.send(request);
+      return;
+    }
+    void move.then((moved) => {
+      if (moved.kind === "pays") verbs.send(request);
+      else
+        setRefusal({
+          target: request.target,
+          text: describeAccountRefusal(moved.error, chatKind),
+        });
+    });
+  };
+  const busy = moving || verbs.busy;
+
   // Read at click time, through a ref, so the footer's button does not change
   // identity with every frame the countdown card receives.
   const confirm = (): void => {
@@ -304,7 +341,7 @@ export function RoutingDestinationPicker(props: {
       failedTuple,
       leaseToken: lease.token,
     });
-    if (request !== null) verbs.send(request);
+    if (request !== null) switchTo(request);
   };
   const confirmRef = useRef(confirm);
   useEffect(() => {
@@ -328,11 +365,12 @@ export function RoutingDestinationPicker(props: {
         leaseRefused={lease.refused}
         canAct={canAct}
         countdownReady={lease.ready}
-        busy={verbs.busy}
+        busy={busy}
         onConfirm={onConfirm}
       />
     ),
     [
+      busy,
       canAct,
       data,
       failedTuple,
@@ -345,7 +383,6 @@ export function RoutingDestinationPicker(props: {
       onConfirm,
       sameAccount,
       store,
-      verbs.busy,
     ],
   );
 
@@ -381,7 +418,12 @@ export function RoutingDestinationPicker(props: {
 
   return (
     <>
-      <RoutingCatalogSync store={store} client={client} open={open} />
+      <RoutingCatalogSync
+        store={store}
+        client={client}
+        open={open}
+        accounts={accounts}
+      />
       <RoutingModelPicker
         store={store}
         data={data}
@@ -955,10 +997,12 @@ function RoutingCatalogSync({
   store,
   client,
   open,
+  accounts,
 }: {
   readonly store: ComposerToolbarStore;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: boolean;
+  readonly accounts: TraycerAccounts;
 }) {
   const harnessesQuery = useGuiHarnessesQueryForClient(client, {
     enabled: open,
@@ -990,9 +1034,34 @@ function RoutingCatalogSync({
       modelsFailed,
       // A setting, not a run: nothing is swapped here in the first place.
       keepsUnavailablePick: false,
+      traycerAccounts: accounts,
     });
-  }, [store, harnesses, harnessId, profileId, models, modelsFailed]);
+  }, [store, harnesses, harnessId, profileId, models, modelsFailed, accounts]);
   return null;
+}
+
+/** Who can pay for a Traycer destination; only `keeps`' account where it names one. */
+function useRoutingAccounts(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
+  readonly open: boolean;
+  readonly keeps: ChatRunSettings | null;
+}): TraycerAccounts {
+  const { client, hostId, open, keeps } = input;
+  const { data: list } = useProvidersListForClient(client, {
+    enabled: open,
+    subscribed: open,
+  });
+  const accounts = useTraycerAccounts({
+    hostId,
+    list,
+    staged: undefined,
+    resting: undefined,
+  });
+  return useMemo(
+    () => (keeps === null ? accounts : onlyNamedAccount(accounts, keeps)),
+    [accounts, keeps],
+  );
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1281,15 +1350,16 @@ function RoutingConfirmFooter({
       ? null
       : switchLine({ target, selectedModel, labelFor, modelLabelFor });
   const refusal = refusalForTarget(attemptRefusal, target, leaseRefused);
-  const line = refusal ?? destinationLine;
+  const accountHint = useStore(store, traycerAccountHint);
+  const line = refusal ?? accountHint ?? destinationLine;
   const speedNotice = fallbackSpeedNotice(
     failedTuple,
     failedTierName,
     selectedModel,
     target,
   );
-  const disabled =
-    busy || !canAct || !moved || !countdownReady || target === null;
+  const sendable = target !== null && accountHint === null;
+  const disabled = busy || !canAct || !moved || !countdownReady || !sendable;
   return (
     <div className="flex items-center gap-2 border-t px-2 py-1.5">
       {/*

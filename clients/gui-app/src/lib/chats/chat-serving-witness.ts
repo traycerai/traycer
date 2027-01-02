@@ -184,15 +184,15 @@ function isActiveLiveTransferCatchUp(
   );
 }
 
-/**
- * Whether the serving witness currently reports an active live-host transfer
- * catchup for `chat` (used to keep the composer locked cleanly even in windows
- * that did not initiate `chat.continueHere`).
- */
-export function useChatLiveTransferCatchingUp(chat: ChatServingKey): boolean {
+/** During transfer the server names the destination even on the departing tab. */
+export function useChatLiveTransferTargetHostId(
+  chat: ChatServingKey,
+): string | null {
   const serving = useChatServing(chat);
   const chatHost = useHostDirectoryEntry(chat.hostId);
-  return isActiveLiveTransferCatchUp(serving, chatHost);
+  return serving && isActiveLiveTransferCatchUp(serving, chatHost)
+    ? serving.ownerHostId
+    : null;
 }
 
 /** Whether the server says that `chat` is live on its host, or arriving there. */

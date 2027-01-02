@@ -14,7 +14,7 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -255,9 +255,16 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
+  /** The whole-list snapshot that the current delete gestures refer to. */
+  readonly artifactDeleteView: ArtifactDeleteView | null;
   /** Pending and terminal-unacknowledged write commands, in issue order. */
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
   readonly occupiedWriteFields: OccupiedWriteFields;
+}
+
+export interface ArtifactDeleteView {
+  readonly id: string;
+  readonly pendingCommandIds: readonly string[];
 }
 
 export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
@@ -281,6 +288,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   dirtyWatermarkStateVectorBase64: null,
   latestHostStateVectorBase64: null,
   unsyncedQueueSize: 0,
+  artifactDeleteView: null,
   writeCommands: Object.freeze([]),
   occupiedWriteFields: EMPTY_OCCUPIED_WRITE_FIELDS,
 });
@@ -588,7 +596,7 @@ export interface EpicRuntimeProjection
   /** An ordered state-lane notice, consumed before committing the projection. */
   readonly artifactIndexNotice?: {
     readonly cycle: number;
-    readonly frame: EpicArtifactsChanged;
+    readonly frame: EpicArtifactIndexNotice;
   };
   /** A resume acknowledges the old cursor before replay sends its last delta. */
   readonly artifactMembershipNeedsSnapshot: boolean;

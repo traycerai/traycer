@@ -47,6 +47,7 @@ import {
   SETUP_BUILD_REMOVAL_LINE,
   sandboxStoppedUnexpectedly,
   teamPossessive,
+  teamPaysForIt,
 } from "@/lib/sandboxes/sandbox-strings";
 
 /**
@@ -740,8 +741,9 @@ export function unnamedTeamCreditsRanOut(
 export type SandboxHeaderOwnership = "team" | "personal" | "unknown";
 
 /**
- * The host page offers only Destroy when credits run out. Omit wake advice and
- * wait for ownership and, if the team is unnamed, a complete lookup.
+ * The host page offers only Destroy when credits run out, so omit wake advice.
+ * `null` while ownership, or a team's name, is unknown. A person's own sandbox
+ * that a team pays for says only that, and names the team if it can.
  */
 export function sandboxHeaderCreditsLine(
   summary: SandboxSummary | null,
@@ -749,9 +751,15 @@ export function sandboxHeaderCreditsLine(
   teamName: string | null,
   teamsAnswered: boolean,
 ): string | null {
-  if (ownership === "unknown") return null;
+  const teamPays = Boolean(summary?.payerTeamId);
+  if (ownership === "unknown" && !teamPays) return null;
   let credits: string | null = "Your credits ran out";
-  if (ownership === "team") {
+  if (teamPays) {
+    credits =
+      teamName === null
+        ? HOST_FROZEN_WORD
+        : `${HOST_FROZEN_WORD} · ${teamPaysForIt(teamName)}`;
+  } else if (ownership === "team") {
     credits =
       teamName === null
         ? unnamedTeamCreditsRanOut(teamsAnswered)

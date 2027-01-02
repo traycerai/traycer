@@ -170,7 +170,9 @@ export function initCrashReporter(): void {
   });
   installSupportReportSizeGuard();
   installSentryRateLimitObserver();
-  markSentryEnabled();
+  markSentryEnabled((message, context) => {
+    SentryElectron.captureMessage(message, context);
+  });
   log.info("[crash-reporter] sentry initialized", { environment });
 }
 
@@ -212,7 +214,8 @@ export function installProcessGoneListeners(): void {
     log.error("[crash-reporter] render-process-gone", {
       reason: details.reason,
       exitCode: details.exitCode,
-      url: webContents.getURL(),
+      // A destroyed WebContents throws on every native read, its address included.
+      ...(webContents.isDestroyed() ? {} : { url: webContents.getURL() }),
     });
     recoverCrashedRenderer(webContents, details);
   });
@@ -251,7 +254,8 @@ function recoverCrashedRenderer(
   // Never resurrect a renderer during app shutdown: a normal `app.quit()`
   // tears renderers down with reasons like "killed"/"abnormal-exit", and a
   // reload here would spawn a fresh renderer mid-quit.
-  if (appIsQuitting) return;
+  // fromWebContents calls getOwnerBrowserWindow on the native contents.
+  if (appIsQuitting || webContents.isDestroyed()) return;
   const window = BrowserWindow.fromWebContents(webContents);
   if (window === null || window.isDestroyed()) return;
   // Only a window's own renderer - the app shell - is reloaded here.

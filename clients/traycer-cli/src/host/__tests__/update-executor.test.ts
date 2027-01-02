@@ -105,6 +105,7 @@ const rpcMocks = vi.hoisted(() => ({
 }));
 vi.mock("../../store/process-identity", () => ({
   getPublishedProcessIdentityVerdict: rpcMocks.identityVerdict,
+  probePublishedProcessIdentity: rpcMocks.identityVerdict,
 }));
 vi.mock("../../internal/host-rpc", () => ({
   callHostUpdateRpcAtEndpoint: rpcMocks.callHostRpc,

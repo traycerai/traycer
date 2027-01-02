@@ -1,0 +1,204 @@
+[data-slot="task-move-strip"] {
+  max-height: 40%;
+}
+
+[data-slot="move-access-short"] {
+  display: none;
+}
+
+[data-slot="task-move-frame"]:has([data-slot="move-access-short"]) {
+  container: move-picker / size;
+}
+
+@container move-picker (height < 14rem) {
+  [data-slot="dialog-header"] {
+    height: 4rem;
+    padding-top: 0.25rem;
+  }
+}
+
+@container move-picker (height < 24rem) {
+  [data-slot="task-move-strip"] {
+    max-height: none;
+    padding-bottom: 0.125rem;
+  }
+  [data-slot="task-move-strip"] > div {
+    padding: 0.125rem 0.5rem;
+  }
+  [data-slot="move-access-long"] {
+    display: none;
+  }
+  [data-slot="move-access-short"] {
+    display: inline;
+  }
+}
+
+[data-move-review] {
+  container: move-review / size;
+  --warning-top: 0.625rem;
+  --warning-bottom: 0.75rem;
+  --warning-gap: 0.25rem;
+}
+
+@media (27rem < height <= 38rem) {
+  [data-move-review]:has([data-slot="move-warning-band"] [role="checkbox"]) {
+    --warning-top: 0.375rem;
+    --warning-bottom: 0.375rem;
+  }
+}
+
+@media (height <= 27rem) {
+  [data-move-review] {
+    --warning-top: 0.125rem;
+    --warning-bottom: 0.125rem;
+    --warning-gap: 0.125rem;
+  }
+}
+
+:where([data-move-review]) [data-slot="task-move-strip"] {
+  max-height: none;
+  padding-bottom: var(--warning-bottom);
+}
+
+:where([data-move-review]) [data-slot="move-warning-band"] {
+  border-top: 1px solid var(--border);
+  padding-top: var(--warning-top);
+}
+
+[data-slot="move-warning-scroll"]:not(:empty) {
+  margin-bottom: var(--warning-gap);
+}
+
+/* Leave at most 40% or 8rem for the warnings and permanent note together. */
+:where([data-move-review]) [data-slot="move-details"] {
+  min-height: min(60cqh, 100cqh - 8rem);
+}
+
+/* Keep the sender's access warning above the computer check. In a
+   single scrolling pane it stays between the details and the warning. */
+[data-slot="move-flow"]:has(> [data-slot="task-move-strip"]) {
+  [data-slot="move-details"] {
+    min-height: clamp(4rem, 100cqh - 19rem, 50cqh);
+  }
+  [data-slot="task-move-strip"] {
+    border-top: 1px solid var(--border);
+    padding-block: var(--warning-top) var(--warning-gap);
+  }
+  [data-slot="move-warning-band"] {
+    border: none;
+    padding-top: 0;
+  }
+}
+
+@container move-picker (width < 21rem) {
+  [data-slot="move-warning-band"] {
+    container: inline / inline-size;
+  }
+}
+
+[data-shared-scroll] [data-slot="move-flow"] > [data-slot="task-move-strip"] {
+  position: sticky;
+  inset-block: 0;
+  z-index: 1;
+  background: var(--background);
+}
+
+/* A separate strip also needs one row of Details. Switch the scroll owner
+   without replacing any controls when the footer or safe area grows. */
+@container move-review (height < 10.25rem) {
+  [data-slot="move-flow"] {
+    --move-scroll: shared;
+  }
+}
+
+/* Let the resize observer read the outgoing pane's offset before the
+   change to overflow removes its scroll range. */
+:where([data-shared-scroll]) {
+  [data-slot="move-flow"] {
+    display: block;
+    overflow-y: auto;
+    scroll-timeline: --move-content block;
+  }
+
+  [data-slot="move-details"] {
+    position: static;
+    min-height: 0;
+  }
+
+  [data-slot="move-details"] [data-slot="task-move-middle"] {
+    scroll-timeline: none;
+  }
+
+  [data-slot="task-move-middle"],
+  [data-slot="move-warning-scroll"] {
+    height: auto;
+    overflow: visible;
+  }
+
+  [data-slot="move-warning-band"] {
+    container: inline / inline-size;
+    border: none;
+    padding-top: 0;
+  }
+
+  [data-slot="task-move-middle"] > div {
+    padding-bottom: 0.75rem;
+  }
+
+  [data-slot="move-warning-scroll"]:not(:empty) {
+    margin-bottom: 1.25rem;
+  }
+
+  [data-slot="task-move-strip"] {
+    border-top: 1px solid var(--border);
+    padding-bottom: 0;
+  }
+}
+
+@supports (animation-timeline: scroll()) and (timeline-scope: --move-content) {
+  [data-slot="task-move-frame"] {
+    timeline-scope: --move-content;
+  }
+
+  [data-slot="task-move-middle"] {
+    scroll-timeline: --move-content block;
+  }
+
+  [data-slot="task-move-middle"] + svg {
+    animation: move-more-below linear both;
+    animation-timeline: --move-content;
+  }
+
+  [data-slot="move-warning-band"],
+  [data-slot="task-move-strip"],
+  [data-slot="task-move-strip"] > div,
+  [data-slot="task-move-frame"]:not(
+      :has([data-slot="task-move-strip"] > div:not(:empty))
+    )
+    > [data-slot="dialog-footer"] {
+    animation: move-scroll-edge linear both;
+    animation-timeline: --move-content;
+  }
+}
+
+@keyframes move-more-below {
+  0%,
+  95% {
+    visibility: visible;
+    opacity: 1;
+  }
+  100% {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+
+@keyframes move-scroll-edge {
+  0%,
+  95% {
+    border-top-color: var(--muted-foreground);
+  }
+  100% {
+    border-top-color: var(--border);
+  }
+}

@@ -41,7 +41,7 @@ import {
   type StepUpPromptPurpose,
   type StepUpPromptRequest,
 } from "@/lib/auth/step-up-prompt";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import { dashboardUrl } from "@/lib/auth/platform-base-url";
 import { useHostBinding } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
@@ -245,7 +245,7 @@ export function DevicesSessionsPanel() {
     }
     stepUpPrompt.reject(new StepUpSignInAgainError());
     setStepUpPrompt(null);
-    const sessionsUrl = `${resolvePlatformBaseUrl(runnerHost.signInUrl)}/_/sessions`;
+    const sessionsUrl = dashboardUrl(runnerHost.signInUrl, "/_/sessions");
     // The browser didn't open: the address still gets the person there.
     openLink(sessionsUrl, "account", null).catch(() => {
       setActionError(
