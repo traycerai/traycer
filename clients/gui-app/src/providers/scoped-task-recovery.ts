@@ -48,6 +48,7 @@ import {
   useScopedTaskLoss,
   type TaskCheck,
 } from "@/stores/epics/scoped-task-loss";
+import { refreshPhoneEnvironment } from "@/stores/home/phone-environment-return";
 import { unsentTaskText } from "./task-loss-drafts";
 
 export function useOpenTaskHomes() {
@@ -223,9 +224,17 @@ export function observeTaskLoss(handlers: Handlers) {
       stop(taskId);
       return;
     }
+    function sessionMatches() {
+      const current = registry.peek(taskId);
+      // A History reopen can start the read before the tab attaches its session.
+      return (
+        current === handle ||
+        (check.confirmed && handle === null && current?.userId === check.userId)
+      );
+    }
     if (
       cloud.getRequestContextUserId() !== check.userId ||
-      registry.peek(taskId) !== handle ||
+      !sessionMatches() ||
       registry.getDisposalGeneration() !== generation ||
       useAuthStore.getState().status !== "signed-in" ||
       useAuthStore.getState().contextMetadata !== identity ||
@@ -364,7 +373,24 @@ export function observeTaskLoss(handlers: Handlers) {
       if (id && useScopedTaskLoss.getState().entries.has(id)) check(id);
     }
   });
-  const retry = listenForTaskRetry(({ taskId }) => check(taskId));
+  const retry = listenForTaskRetry((entry) => {
+    const auth = getHostBindingSnapshot()?.auth;
+    if (!entry.confirmed || !auth || !handlers.queryClient) {
+      check(entry.taskId);
+      return;
+    }
+    // A restored membership may be missing from the last directory. A new
+    // directory already starts its own check, even before refresh resolves.
+    void refreshPhoneEnvironment(auth, handlers.queryClient).then((ready) => {
+      if (
+        ready &&
+        !disposed &&
+        taskCheckCurrent(entry) &&
+        collectOpenEpicIds().includes(entry.taskId)
+      )
+        check(entry.taskId);
+    });
+  });
   function resume() {
     const { entries } = useScopedTaskLoss.getState();
     if (!entries.size) return;

@@ -69,12 +69,6 @@ function acceptTaskGrant(
 ) {
   const blocked = useScopedTaskLoss.getState().entries.get(taskId);
   if (!blocked) return true;
-  if (
-    blocked !== prior ||
-    blocked.status !== "denied" ||
-    collectOpenEpicIds().includes(taskId)
-  )
-    return false;
   const loss = taskLossFor(
     useTaskLossRegister.getState(),
     blocked.userId,
@@ -82,7 +76,15 @@ function acceptTaskGrant(
     taskId,
   );
   if (loss && (loss.sequence > sequence || loss.loss === "gone")) return false;
-  return allowTask(blocked);
+  // Route to an open tab so the coordinator can verify its placement and
+  // refresh its session. Never clear the tab's denial on the link read alone.
+  if (collectOpenEpicIds().includes(taskId))
+    return (
+      !!prior?.confirmed &&
+      blocked.confirmed &&
+      (blocked === prior || blocked.status === "checking")
+    );
+  return blocked === prior && blocked.status === "denied" && allowTask(blocked);
 }
 
 export interface NotificationActivationController {

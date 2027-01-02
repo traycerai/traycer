@@ -1,3 +1,7 @@
+import {
+  requestTaskCheck,
+  useScopedTaskLoss,
+} from "@/stores/epics/scoped-task-loss";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
@@ -1680,6 +1684,13 @@ export class TabNavigationController {
     navigate: NavigateFn,
     pending: PendingNavigation,
   ): void {
+    // Selecting the current task again doesn't change the open tab list.
+    if (pending.intent?.kind === "epic") {
+      const loss = useScopedTaskLoss
+        .getState()
+        .entries.get(pending.intent.epicId);
+      if (loss?.confirmed) requestTaskCheck(loss);
+    }
     this.pending.set(pending.envelope.token, pending);
     try {
       void navigate(
