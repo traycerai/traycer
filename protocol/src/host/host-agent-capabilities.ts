@@ -14,6 +14,7 @@ import {
   chatKindSchema,
   chatRecordHeadStampSchema,
 } from "@traycer/protocol/host/epic/chat-records";
+import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-description";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
 import { browserSessionReferenceSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -938,9 +939,6 @@ export const hostAgentCreateFromRemoteSenderRequestSchemaV13 = lazySchema(() =>
     senderTaskId: z.string().min(1),
   }),
 );
-export type HostAgentCreateFromRemoteSenderRequest = z.infer<
-  typeof hostAgentCreateFromRemoteSenderRequestSchemaV13
->;
 
 /**
  * The created agent's record as the cloud acknowledged it, relayed by the
@@ -972,9 +970,6 @@ export const hostAgentCreatedRecordSchemaV13 = lazySchema(() =>
     chatKind: chatKindSchema.optional(),
   }),
 );
-export type HostAgentCreatedRecord = z.infer<
-  typeof hostAgentCreatedRecordSchemaV13
->;
 
 /**
  * Whether the cloud held the created agent's record when the owning host
@@ -992,24 +987,96 @@ export const hostAgentCreateAdmissionSchemaV13 = lazySchema(() =>
     z.object({ status: z.literal("pending") }),
   ]),
 );
-export type HostAgentCreateAdmission = z.infer<
-  typeof hostAgentCreateAdmissionSchemaV13
->;
 
 export const hostAgentCreateFromRemoteSenderResponseSchemaV13 = lazySchema(() =>
   createAgentResponseSchema.extend({
     admission: hostAgentCreateAdmissionSchemaV13,
   }),
 );
-export type HostAgentCreateFromRemoteSenderResponse = z.infer<
-  typeof hostAgentCreateFromRemoteSenderResponseSchemaV13
->;
 
 export const hostAgentCreateFromRemoteSenderV13 = defineRpcContract({
   method: "host.agent.createFromRemoteSender",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV13,
   responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV13,
+});
+
+/** An explicit bot is a task root. Omission preserves the sender-task rule. */
+export const hostAgentCreateFromRemoteSenderRequestSchemaV14 = lazySchema(() =>
+  hostAgentCreateFromRemoteSenderRequestSchemaV13.extend({
+    bot: z.object({ description: chatDescriptionSchema }).nullish(),
+  }),
+);
+export type HostAgentCreateFromRemoteSenderRequest = z.infer<
+  typeof hostAgentCreateFromRemoteSenderRequestSchemaV14
+>;
+
+export const hostAgentCreatedRecordSchemaV14 = lazySchema(() =>
+  hostAgentCreatedRecordSchemaV13.extend({
+    description: chatDescriptionSchema.optional(),
+    creatorUserId: z.string().min(1).nullish(),
+  }),
+);
+export type HostAgentCreatedRecord = z.infer<
+  typeof hostAgentCreatedRecordSchemaV14
+>;
+
+export const hostAgentCreateAdmissionSchemaV14 = lazySchema(() =>
+  z.discriminatedUnion("status", [
+    z.object({
+      status: z.literal("admitted"),
+      record: hostAgentCreatedRecordSchemaV14,
+    }),
+    z.object({ status: z.literal("pending") }),
+  ]),
+);
+export type HostAgentCreateAdmission = z.infer<
+  typeof hostAgentCreateAdmissionSchemaV14
+>;
+
+export const hostAgentCreateFromRemoteSenderResponseSchemaV14 = lazySchema(() =>
+  createAgentResponseSchema.extend({
+    admission: hostAgentCreateAdmissionSchemaV14,
+  }),
+);
+export type HostAgentCreateFromRemoteSenderResponse = z.infer<
+  typeof hostAgentCreateFromRemoteSenderResponseSchemaV14
+>;
+
+export const hostAgentCreateFromRemoteSenderV14 = defineRpcContract({
+  method: "host.agent.createFromRemoteSender",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV14,
+  responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV14,
+});
+
+export const hostAgentCreateFromRemoteSenderUpgradeV13ToV14 = defineUpgradePath<
+  typeof hostAgentCreateFromRemoteSenderV13,
+  typeof hostAgentCreateFromRemoteSenderV14
+>({
+  from: hostAgentCreateFromRemoteSenderV13.schemaVersion,
+  to: hostAgentCreateFromRemoteSenderV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** Unchanged on the wire. From 1.5 the host also accepts a bot whose task is
+ * not its sender's task. A 1.4 host refuses one. */
+export const hostAgentCreateFromRemoteSenderV15 = defineRpcContract({
+  method: "host.agent.createFromRemoteSender",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV14,
+  responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV14,
+});
+
+export const hostAgentCreateFromRemoteSenderUpgradeV14ToV15 = defineUpgradePath<
+  typeof hostAgentCreateFromRemoteSenderV14,
+  typeof hostAgentCreateFromRemoteSenderV15
+>({
+  from: hostAgentCreateFromRemoteSenderV14.schemaVersion,
+  to: hostAgentCreateFromRemoteSenderV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /**
@@ -1292,4 +1359,41 @@ export const browserReplRequestApprovalV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: browserReplRequestApprovalRequestSchema,
   responseSchema: browserReplRequestApprovalResponseSchema,
+});
+
+/** A host asks the chat's computer to promote it in place. Omitted details
+ * stay untouched. A repeat on a bot leaves both details unchanged. */
+export const hostAgentMakeBotV10 = defineRpcContract({
+  method: "host.agent.makeBot",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: lazySchema(() =>
+    z.strictObject({
+      epicId: z.string().min(1),
+      senderAgentId: z.string().min(1),
+      senderFacts: z.strictObject({ hostId: z.string().min(1) }),
+      chatId: z.string().min(1),
+      name: z.string().trim().min(1).optional(),
+      description: chatDescriptionSchema.regex(/\S/).optional(),
+    }),
+  ),
+  responseSchema: lazySchema(() =>
+    z.object({ status: z.enum(["changed", "already-there"]) }),
+  ),
+});
+
+/** A host asks the chat's computer to set its title. That computer stamps the
+ * time, so the last rename to arrive stays. */
+export const hostAgentRenameChatV10 = defineRpcContract({
+  method: "host.agent.renameChat",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: lazySchema(() =>
+    z.strictObject({
+      epicId: z.string().min(1),
+      senderAgentId: z.string().min(1),
+      senderFacts: z.strictObject({ hostId: z.string().min(1) }),
+      chatId: z.string().min(1),
+      title: z.string().trim().min(1),
+    }),
+  ),
+  responseSchema: lazySchema(() => z.object({ updated: z.boolean() })),
 });

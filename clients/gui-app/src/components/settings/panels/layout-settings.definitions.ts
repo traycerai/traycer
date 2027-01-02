@@ -163,7 +163,6 @@ export const LAYOUT_MEMBERS = {
     availableWhen: isDesktopLayoutRowAvailable,
     keywords: ["sidebar", "left", "right", "side"],
   },
-  // Layout and the inspector use `SidebarStartCollapsedRow` for new tabs.
   // A tab the user has collapsed or expanded keeps its own state.
   sidebarStartCollapsed: {
     kind: "row",
@@ -201,6 +200,50 @@ export const LAYOUT_MEMBERS = {
       "more",
     ],
   },
+  showWorkers: {
+    kind: "row",
+    group: "sidebar",
+    search: { anchor: "layout-show-workers" },
+    label: "Show workers in Bots",
+    description:
+      "Lists workers under the bot or thread that started them. A task's Bots menu can change it for that task.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "sidebar",
+      "workers",
+      "bots",
+      "threads",
+      "lists",
+      "started",
+      "bot or thread",
+      "task",
+      "bots menu",
+    ],
+  },
+  botsOrdering: {
+    kind: "row",
+    group: "sidebar",
+    search: { anchor: "layout-bots-ordering" },
+    label: "Bots ordering",
+    description:
+      "Sorts each task's Bots list. A task's Bots menu can change it for that task.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "sidebar",
+      "bots",
+      "sort",
+      "sorts",
+      "task",
+      "bots list",
+      "bots menu",
+      "custom",
+      "last updated",
+      "date created",
+      "name",
+      "ascending",
+      "descending",
+    ],
+  },
   /**
    * The resource readings beside each agent and terminal row, drawn by
    * `ResourceReadingsRow` on both hosts. Whether rows print is this switch;
@@ -222,6 +265,9 @@ export const LAYOUT_MEMBERS = {
       "processes",
       "agent rows",
       "terminals",
+      "choose metrics",
+      "chosen",
+      "resource monitor",
     ],
   },
   chat: {

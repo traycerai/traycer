@@ -200,6 +200,10 @@ import { ChatComposerListReads } from "./chat-composer-list-reads";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import {
+  RunFolderContext,
+  type RunFolder,
+} from "@/components/home/composer/run-folder-context";
+import {
   createComposerPickerStore,
   type ComposerPickerStore,
 } from "./picker/composer-picker-store";
@@ -209,6 +213,7 @@ import {
   type TextOnlyAllowListProps,
 } from "./text-only-allow-list";
 import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
+import { ModelStandInNotice } from "@/components/chat/composer/model-stand-in-notice";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -245,9 +250,10 @@ import {
   type ProviderReauthReason,
 } from "./use-provider-reauth-gate";
 import {
-  useComposerPackGate,
+  useAgentPackGate,
   type ComposerPackGate,
 } from "@/components/home/hooks/use-composer-pack-gate";
+import { traycerAccountHint } from "@/lib/traycer-accounts/traycer-account-hint";
 import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
@@ -687,7 +693,7 @@ type ChatComposerToolbarInput = Pick<
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly focused: boolean;
-  readonly resting: boolean;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly awaitsAccess: boolean;
   readonly previewSettings: boolean;
 };
@@ -786,7 +792,8 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       ultracodeCarried:
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
-      sendsToRestingSandbox: input.resting,
+      sendsToRestingSandbox: input.restingSandbox !== null,
+      restingConfiguration: input.restingSandbox?.configuration,
       defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     },
   );
@@ -1023,6 +1030,10 @@ function ChatComposerImpl(
   // published copy and whose sandbox answers nothing until it wakes. Its
   // providers, packs, profiles and limits say nothing about that send.
   const resting = restingSandbox !== null;
+  const runFolder = chatRunFolder(
+    runWorkingDirectory,
+    fallbackToGlobalMentionRoots,
+  );
   const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
   const { uploadAdmission, admitFiles } = useFileAdmission(
@@ -1228,7 +1239,7 @@ function ChatComposerImpl(
     hostClient,
     hostId: tabHostId,
     focused,
-    resting,
+    restingSandbox,
     awaitsAccess,
   });
   const { deferPrestart, handleUserInput } = useChatComposerPrestart({
@@ -1262,7 +1273,8 @@ function ChatComposerImpl(
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
-  const packGate = useComposerPackGate(
+  const accountHint = useStore(toolbarStore, traycerAccountHint);
+  const packGate = useAgentPackGate(
     toolbarStore,
     { hostId: tabHostId, client: runHostClient },
     harnessId,
@@ -1293,6 +1305,7 @@ function ChatComposerImpl(
       profileMissing: reauthGate.reason === "profile_missing",
       packPreparingHint: agentRunGate.hint,
       packBlocked: agentRunGate.blocked,
+      accountHint,
       profileDisabled: profileEligibility.disabled,
       defaultAccountReady,
       sendDisabled,
@@ -1827,6 +1840,11 @@ function ChatComposerImpl(
             harnessId={harnessId}
             pack={packGate.pack}
           />
+          <ModelStandInNotice
+            chatId={taskId}
+            client={runHostClient}
+            toolbarStore={toolbarStore}
+          />
           <SandboxAgentRefusalNotice
             notice={agentRunGate.refusal}
             cancelledMessages={cancelledMessages}
@@ -1837,117 +1855,121 @@ function ChatComposerImpl(
             className="relative flex flex-col gap-3"
             onKeyDownCapture={guardComposerEnter}
           >
-            <ComposerTileIdProvider tileId={taskId}>
-              <ComposerAttachmentDropZone
-                viewTabId={viewTabId}
-                hostId={tabHostId}
-                chatId={taskId}
-                mentionRoots={resolvedMentionRoots}
-                editorRef={editorRef}
-              >
-                <ComposerShell
-                  pickerStore={pickerStore}
-                  onDragOver={frameDrop.onDragOver}
-                  onDrop={frameDrop.onDrop}
-                  onDragEnter={frameDrop.onDragEnter}
-                  onDragLeave={frameDrop.onDragLeave}
-                  dragOverlayVariant={frameDrop.overlayVariant}
-                  utilityRail={null}
-                  expansion={composerExpansion}
-                  attachmentsStrip={
-                    <ChatComposerDraftAttachmentsStrip
-                      draftAddress={draftAddress}
-                      memoryOnly={openingDraft !== undefined}
-                      hostId={tabHostId}
-                      editingQueueItemId={editingQueueItemId}
-                      onCancelQueueEdit={onCancelQueueEdit}
-                      queueEditNote={queueEditNote}
-                      onRemoveImage={removeImage}
-                      onReplaceContent={replaceContent}
-                      locked={false}
-                    />
-                  }
-                  editor={
-                    <ComposerStartupTextContext value={startupText}>
-                      <FileUploadResumeContext value={resumeFileUpload}>
-                        <ChatComposerEditorSlot
-                          ref={editorRef}
-                          epicId={currentEpicId}
-                          chatId={taskId}
-                          pickerStore={pickerStore}
-                          initialContent={editorStart}
-                          initialSelection={editorStartSelection}
-                          slashProviderId={harnessId}
-                          hasPastedImageBytes={hasPastedImageBytes}
-                          ingestPastedComposerImages={
-                            ingestPastedComposerImages
-                          }
-                          isActive={focused}
-                          disabled={false}
-                          onDocumentChange={handleDocumentChangeNotingEdit}
-                          onAuthoredDocumentChange={
-                            handleAuthoredDocumentChange
-                          }
-                          onUserInput={handleEditorInput}
-                          onSelectionChange={saveEditorSelection}
-                          onSubmit={handleSubmitDraft}
-                          steerHintActive={steerHintActive}
-                          introPlaceholder={emptyBoxWords(
-                            openingDraft,
-                            introPlaceholder,
-                          )}
-                          onPaste={onPaste}
-                          onDragOver={onDragOver}
-                          onDrop={onDrop}
-                          onEditorReady={handleEditorReady}
-                          onFocus={handleComposerFocus}
-                        />
-                      </FileUploadResumeContext>
-                    </ComposerStartupTextContext>
-                  }
-                  toolbar={
-                    <ComposerSendNoticeContext value={sendNotice}>
-                      <ComposerCallContext value={callTarget}>
-                        <ChatComposerToolbarSlot
-                          sendOnly={drawsSendOnly(openingDraft)}
-                          store={toolbarStore}
-                          onAttachImages={attachImageFiles}
-                          onAttachFiles={attachFiles}
-                          canSubmit={controls.canSubmit}
-                          activeTurnStatus={controls.activeTurnStatus}
-                          attachmentPending={holdsSend || handover.busy}
-                          onSubmit={handleSubmitFromButton}
-                          stopDisabled={stopDisabled}
-                          onStopTurn={onStopTurn}
-                          composerDisabledHint={sendOffHint}
-                          dictation={dictationControl}
-                          dictationPreparing={dictationPreparing}
-                          settingsLocked={false}
-                          createProfileHostId={tabHostId}
-                          runTargetHostId={tabHostId}
-                          terminalLoginSurface={terminalLoginSurface}
-                          autoPermissionModeProtocolSupported={
-                            autoPermissionModeProtocolSupported
-                          }
-                        />
-                      </ComposerCallContext>
-                    </ComposerSendNoticeContext>
-                  }
-                />
-              </ComposerAttachmentDropZone>
-              <DraftHandoverNotice
-                address={draftAddress}
-                notice={handover.notice}
-              />
-              {workspaceControls !== null ? (
-                <div
-                  hidden={focusLayout ? shortKeyboard : false}
-                  className="contents"
+            <RunFolderContext value={runFolder}>
+              <ComposerTileIdProvider tileId={taskId}>
+                <ComposerAttachmentDropZone
+                  viewTabId={viewTabId}
+                  hostId={tabHostId}
+                  chatId={taskId}
+                  mentionRoots={resolvedMentionRoots}
+                  editorRef={editorRef}
                 >
-                  <ComposerWorkspaceRow workspaceControls={workspaceControls} />
-                </div>
-              ) : null}
-            </ComposerTileIdProvider>
+                  <ComposerShell
+                    pickerStore={pickerStore}
+                    onDragOver={frameDrop.onDragOver}
+                    onDrop={frameDrop.onDrop}
+                    onDragEnter={frameDrop.onDragEnter}
+                    onDragLeave={frameDrop.onDragLeave}
+                    dragOverlayVariant={frameDrop.overlayVariant}
+                    utilityRail={null}
+                    expansion={composerExpansion}
+                    attachmentsStrip={
+                      <ChatComposerDraftAttachmentsStrip
+                        draftAddress={draftAddress}
+                        memoryOnly={openingDraft !== undefined}
+                        hostId={tabHostId}
+                        editingQueueItemId={editingQueueItemId}
+                        onCancelQueueEdit={onCancelQueueEdit}
+                        queueEditNote={queueEditNote}
+                        onRemoveImage={removeImage}
+                        onReplaceContent={replaceContent}
+                        locked={false}
+                      />
+                    }
+                    editor={
+                      <ComposerStartupTextContext value={startupText}>
+                        <FileUploadResumeContext value={resumeFileUpload}>
+                          <ChatComposerEditorSlot
+                            ref={editorRef}
+                            epicId={currentEpicId}
+                            chatId={taskId}
+                            pickerStore={pickerStore}
+                            initialContent={editorStart}
+                            initialSelection={editorStartSelection}
+                            slashProviderId={harnessId}
+                            hasPastedImageBytes={hasPastedImageBytes}
+                            ingestPastedComposerImages={
+                              ingestPastedComposerImages
+                            }
+                            isActive={focused}
+                            disabled={false}
+                            onDocumentChange={handleDocumentChangeNotingEdit}
+                            onAuthoredDocumentChange={
+                              handleAuthoredDocumentChange
+                            }
+                            onUserInput={handleEditorInput}
+                            onSelectionChange={saveEditorSelection}
+                            onSubmit={handleSubmitDraft}
+                            steerHintActive={steerHintActive}
+                            introPlaceholder={emptyBoxWords(
+                              openingDraft,
+                              introPlaceholder,
+                            )}
+                            onPaste={onPaste}
+                            onDragOver={onDragOver}
+                            onDrop={onDrop}
+                            onEditorReady={handleEditorReady}
+                            onFocus={handleComposerFocus}
+                          />
+                        </FileUploadResumeContext>
+                      </ComposerStartupTextContext>
+                    }
+                    toolbar={
+                      <ComposerSendNoticeContext value={sendNotice}>
+                        <ComposerCallContext value={callTarget}>
+                          <ChatComposerToolbarSlot
+                            sendOnly={drawsSendOnly(openingDraft)}
+                            store={toolbarStore}
+                            onAttachImages={attachImageFiles}
+                            onAttachFiles={attachFiles}
+                            canSubmit={controls.canSubmit}
+                            activeTurnStatus={controls.activeTurnStatus}
+                            attachmentPending={holdsSend || handover.busy}
+                            onSubmit={handleSubmitFromButton}
+                            stopDisabled={stopDisabled}
+                            onStopTurn={onStopTurn}
+                            composerDisabledHint={sendOffHint}
+                            dictation={dictationControl}
+                            dictationPreparing={dictationPreparing}
+                            settingsLocked={false}
+                            createProfileHostId={tabHostId}
+                            runTargetHostId={tabHostId}
+                            terminalLoginSurface={terminalLoginSurface}
+                            autoPermissionModeProtocolSupported={
+                              autoPermissionModeProtocolSupported
+                            }
+                          />
+                        </ComposerCallContext>
+                      </ComposerSendNoticeContext>
+                    }
+                  />
+                </ComposerAttachmentDropZone>
+                <DraftHandoverNotice
+                  address={draftAddress}
+                  notice={handover.notice}
+                />
+                {workspaceControls !== null ? (
+                  <div
+                    hidden={focusLayout ? shortKeyboard : false}
+                    className="contents"
+                  >
+                    <ComposerWorkspaceRow
+                      workspaceControls={workspaceControls}
+                    />
+                  </div>
+                ) : null}
+              </ComposerTileIdProvider>
+            </RunFolderContext>
           </div>
           {imagesUnsupported ? <ImageAttachmentWarning /> : null}
         </div>
@@ -1971,11 +1993,20 @@ function ChatComposerImpl(
         resting={resting}
         awaitsAccess={awaitsAccess}
         runWorkingDirectory={runWorkingDirectory}
+        runFolder={runFolder}
         mentionRoots={resolvedMentionRoots}
         agentSkills={agentSkills}
       />
     </>
   );
+}
+
+/** A chat whose folders are not known yet still takes mentions from any. */
+function chatRunFolder(
+  runWorkingDirectory: string | null,
+  foldersUnknown: boolean,
+): RunFolder {
+  return runWorkingDirectory ?? (foldersUnknown ? undefined : null);
 }
 
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
@@ -2248,7 +2279,7 @@ export const ChatComposer = memo(function ChatComposer(
 
 type DraftAttachmentsStripProps = Omit<
   ComponentProps<typeof ChatComposerAttachmentsStrip>,
-  "content" | "draftAddress"
+  "content" | "draftAddress" | "editedComments"
 > & {
   readonly draftAddress: ChatDraftAddress;
 };
@@ -2278,6 +2309,7 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
     <ChatComposerAttachmentsStrip
       {...strip}
       draftAddress={draftAddress}
+      editedComments={null}
       content={held ?? saved}
     />
   );
@@ -2334,6 +2366,7 @@ function resolveSendBlock(args: {
   readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
+  readonly accountHint: string | null;
   readonly profileDisabled: boolean;
   readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
@@ -2350,7 +2383,8 @@ function resolveSendBlock(args: {
     args.sendDisabled === true ||
     args.profileDisabled ||
     args.profileMissing ||
-    args.packBlocked;
+    args.packBlocked ||
+    args.accountHint !== null;
   return {
     sendBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
@@ -2369,6 +2403,7 @@ function resolveSendBlockedHint(args: {
   readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
   readonly packPreparingHint: string | null;
+  readonly accountHint: string | null;
   readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
@@ -2381,7 +2416,10 @@ function resolveSendBlockedHint(args: {
   if (args.profileMissing) return MISSING_PROFILE_MESSAGE;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
-  return args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
+  return (
+    args.accountHint ??
+    (args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT)
+  );
 }
 
 /**

@@ -141,6 +141,7 @@ export const runnerMutationKeys = {
   // OS permission to hold a separate entry for.
   pushRegistrationRetry: () => ["runner.pushRegistration.retry"] as const,
   pushPermissionRequest: () => ["runner.pushPermission.request"] as const,
+  browserPermissionRequest: () => ["runner.browserPermission.request"] as const,
   pushPermissionOpenSettings: () =>
     ["runner.pushPermission.openSettings"] as const,
   pushMutedSeveritiesSet: () => ["runner.pushMutedSeverities.set"] as const,
@@ -358,6 +359,13 @@ export const runnerQueryKeys = {
   // `ensureHost`'s one-shot auto-provision result.
   hostRemovalState: (management: object) =>
     ["runner.host.removalState", management] as const,
+  // What the last removal here left, kept for as long as the app runs. Only
+  // the mutation writes it; the saved removal state does not hold its details.
+  traycerRemoved: (management: object) =>
+    ["runner.host.traycerRemoved", management] as const,
+  // Same no-bridge placeholder contract as `hostInstalledRecordUnavailable`.
+  traycerRemovedUnavailable: () =>
+    ["runner.host.traycerRemoved", "unavailable"] as const,
   /**
    * Stable cache key for the placeholder ServiceStatusSnapshot used by
    * Settings → Host when the shell does not expose `IServiceHost`. The
@@ -418,6 +426,7 @@ export const runnerQueryKeys = {
   // rows). Machine-local and singular - one renderer, one OS switch - so a
   // static key suffices, like `logLevels` and `installedFonts` above.
   pushPermission: () => ["runner.pushPermission"] as const,
+  browserPermission: () => ["runner.browserPermission"] as const,
   // Which severities this phone is pushed for, per signed-in account: the
   // phone keeps one set per account and this cache outlives a sign-out, so an
   // unscoped entry would hand one account's answer to the next.

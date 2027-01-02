@@ -20,6 +20,7 @@ import {
   useLandingDraftRetirements,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -166,6 +167,7 @@ export function parkReconnectDraft(
       content: input.content,
       browserAnnotations: waiting.browserAnnotations,
       settings: input.settings,
+      accountContext: readMessageAccount(input.settings, hostId),
       worktreeIntent: null,
       deliveryPolicy: input.deliveryPolicy,
     })

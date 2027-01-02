@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { AskBeforeBotLeavesRow } from "@/components/settings/ask-before-bot-leaves-row";
+import { AskBeforeRow } from "@/components/settings/ask-before-row";
 import { CloseMigrationWindowRow } from "@/components/settings/close-migration-window-row";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
@@ -37,10 +37,7 @@ import {
 } from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
-import {
-  GENERAL,
-  MOD_ENTER_LABEL,
-} from "@/components/settings/panels/general-settings.definitions";
+import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
@@ -140,7 +137,7 @@ export function GeneralSettingsPanel() {
                   trackGeneralSetting("steerOnModEnterEnabled");
                   setSteerOnModEnterEnabled(value);
                 }}
-                aria-label={`Steer with ${MOD_ENTER_LABEL}`}
+                aria-label={GENERAL.definitions.steerOnModEnter.label}
               />
             }
           />
@@ -194,8 +191,9 @@ export function GeneralSettingsPanel() {
               }
             />
           ) : null}
-          <AskBeforeBotLeavesRow window="archive" />
-          <AskBeforeBotLeavesRow window="delete" />
+          <AskBeforeRow window="archive" />
+          <AskBeforeRow window="delete" />
+          <AskBeforeRow window="inner-worktrees" />
           <CloseMigrationWindowRow />
         </SettingsGroup>
 

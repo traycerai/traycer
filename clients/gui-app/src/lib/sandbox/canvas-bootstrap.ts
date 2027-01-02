@@ -22,6 +22,8 @@ import type {
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
+  /** `StampedSource.isMarked`. A page without markers can hold its own stale ones. */
+  readonly isMarked: boolean;
   readonly styleProperties: readonly string[];
   readonly scrolledListsMax: number;
   readonly scrolledListsMaxBytes: number;
@@ -276,7 +278,10 @@ export function canvasBootstrap(
     const rawMarker = element.getAttribute("data-traycer-pos");
     const number =
       rawMarker === null || !/^\d+$/.test(rawMarker) ? NaN : Number(rawMarker);
-    const marker = Number.isSafeInteger(number) && number >= 0 ? number : null;
+    const marker =
+      config.isMarked && Number.isSafeInteger(number) && number >= 0
+        ? number
+        : null;
     const styles = getComputedStyle(element);
     const labels = (element.getAttribute("aria-labelledby") ?? "")
       .split(/\s+/)
@@ -367,6 +372,8 @@ export function canvasBootstrap(
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
+    // Without markers, a nearer parent in the file looks like one a script made.
+    if (!config.isMarked) return { element: null };
     let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
@@ -1945,17 +1952,22 @@ const PRELUDE_LIMITS = {
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
-export function buildCanvasPrelude(nonce: string): string {
+export function buildCanvasPrelude(nonce: string, isMarked: boolean): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
 
-export function buildHtmlSelectionPrelude(nonce: string): string {
+export function buildHtmlSelectionPrelude(
+  nonce: string,
+  isMarked: boolean,
+): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",

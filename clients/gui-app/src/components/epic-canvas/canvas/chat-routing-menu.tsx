@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { Route } from "lucide-react";
 import type { ChatRouting } from "@traycer/protocol/persistence/epic/foundation";
-import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { chatRoutingSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   ContextMenuRadioGroup,
@@ -13,6 +12,8 @@ import {
 import { useAgentConfigure } from "@/hooks/agent/use-configure-agent-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
   agentConfigureCarriesRouting,
@@ -21,6 +22,7 @@ import {
   CHAT_ROUTING_SETTING_LABEL,
   chatRoutingOf,
 } from "@/lib/chat/chat-routing-setting";
+import { settingsOnShownAccount } from "@/lib/traycer-accounts/traycer-accounts";
 
 interface ChatRoutingRadioGroupProps {
   readonly value: ChatRouting;
@@ -68,7 +70,7 @@ interface ChatRoutingTabMenuProps {
  * the tab already holds and offers nothing when there is none to read or the
  * host's `agent.configure` predates the field. It is shown but not enabled for
  * a chat the person does not own (the host refuses to configure one) and for
- * a chat with no run tuple yet to restate.
+ * a chat with no run tuple yet to restate, or whose account is not known yet.
  */
 export function ChatRoutingTabMenu(props: ChatRoutingTabMenuProps) {
   const { epicId, chatId, hostId } = props;
@@ -85,13 +87,25 @@ export function ChatRoutingTabMenu(props: ChatRoutingTabMenuProps) {
   const client = useHostClientForHostId(hostId);
   const configure = useAgentConfigure(client);
   const version = useHostMethodSchemaVersion(hostId, "agent.configure");
+  const accounts = useTraycerAccounts({
+    hostId,
+    list: useProvidersListForClient(client, {
+      enabled: false,
+      subscribed: true,
+    }).data,
+    staged: undefined,
+    resting: undefined,
+  });
   if (
     chat === null ||
     !agentConfigureCarriesRouting(version, chat.settings?.serviceTier ?? null)
   ) {
     return null;
   }
-  const settings: ChatRunSettings | null = chat.settings;
+  const settings =
+    chat.settings === null
+      ? null
+      : settingsOnShownAccount(chat.settings, accounts);
   return (
     <ChatRoutingContextMenuGroup
       value={chatRoutingOf(chat)}

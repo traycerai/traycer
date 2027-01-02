@@ -86,6 +86,7 @@ import {
   NO_LOCAL_HOST_INSTALL_COMMAND,
   NO_LOCAL_HOST_RUN_HERE_APPLIED,
   NO_LOCAL_HOST_RUN_HERE_LABEL,
+  finishRemovingTraycer,
   hostLifecycleSetRefusalCopy,
 } from "@/lib/host/host-lifecycle-copy";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -734,6 +735,7 @@ function presentationFromLifecycle(args: {
     provisioningError: args.lifecycle.provisioning.error,
     ensureFailure: args.lifecycle.provisioning.ensureFailure,
     provisioning: args.lifecycle.provisioning.isProvisioning,
+    recoveryInFlight: args.lifecycle.provisioning.recoveryInFlight,
     removed: args.lifecycle.provisioning.removed,
     hostBusy: args.lifecycle.provisioning.hostBusy,
     canManageHost:
@@ -921,9 +923,9 @@ function useHostlessSandboxBootstrap(readiness: SurfaceReadiness): boolean {
   const noHost = readiness.kind === "mobile-no-host";
   const staged = useStagedSandbox(useComposerSurfaceHostKey()) !== null;
   const catalogue = useSandboxCatalogue(noHost).data ?? null;
-  if (!noHost) return false;
   return (
-    staged || (catalogue !== null && defaultStageShape(catalogue) !== null)
+    noHost &&
+    (staged || (catalogue !== null && defaultStageShape(catalogue) !== null))
   );
 }
 
@@ -1110,8 +1112,7 @@ function fallbackContent(
       return {
         title: "Traycer was removed",
         // Removal was deliberate. Explain how to finish.
-        message:
-          "You removed Traycer's background components from this device, so the host won't start. Your agents and history are preserved. To finish, quit Traycer and drag it from Applications to the Trash.",
+        message: `You removed Traycer's background components from this device, so the host won't start. Your agents and history are preserved. ${finishRemovingTraycer()}`,
         body: null,
         footer: null,
         actions: [

@@ -1,4 +1,9 @@
 import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -87,6 +92,16 @@ import {
   trustedMarkupSpy,
   viewport,
 } from "./chat-tile-test-support";
+import { cloneChatOnHostSwitch } from "@/lib/commands/actions/clone-chat-on-host-switch";
+import { createCloneSettingsReader } from "@/lib/commands/actions/clone-settings-read";
+import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
+
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   type ChatQueuedItem,
@@ -537,6 +552,111 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("sends the first message of an unnamed Traycer clone on the viewer's default", async () => {
+    const viewer = "owner-1";
+    const preferences = boundAccountPreferences();
+    const target = listedCloneComputer(HOST_ID, viewer);
+    const queryClient = new QueryClient();
+    bindAccountPreferences({ accountId: viewer, legacyEmail: null });
+    onTestFinished(() => {
+      useComposerRunSettingsStore.getState().resetForTests();
+      queryClient.clear();
+      target.requester.dispose();
+      target.spine.dispose();
+      bindAccountPreferences(preferences);
+    });
+    const source = {
+      owner: "another-person",
+      settings: {
+        ...QUEUED_SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:" + birch.teamId,
+      },
+    };
+    // The viewer has also used that model on Birch, but now picks Atlas.
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(target.hostId, source.settings, 1);
+    installPayers(HOST_ID, birch);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+    installResolvedToolbarCatalog();
+    harnessCatalogTestState.harnesses = [
+      {
+        ...harnessCatalogRow({
+          id: "traycer",
+          supportedPermissionModes: ["supervised"],
+        }),
+        models: [modelCatalogRow("traycer", "queued-model")],
+      },
+    ];
+    composerProvidersTestState.traycerProfileScope = "personal-and-seats";
+    composerProvidersTestState.providers = [];
+    const stop = new AbortController();
+    const done = Promise.withResolvers<void>();
+    const cancel = cloneChatOnHostSwitch({
+      epicId: EPIC_ID,
+      tabId: "tab-1",
+      sourceChatId: "source",
+      sourceOwnerUserId: source.owner,
+      sourceHostId: "source-host",
+      sourceTitle: "Build",
+      targetHostId: target.hostId,
+      directory: target.directory,
+      // With the source offline the listing reveals only its harness.
+      readRetryTuple: () => Promise.reject(new Error("Source offline")),
+      listedFallback: {
+        harnessSummary: source.settings.harnessId,
+        viewer: { userId: viewer, generation: currentViewerGeneration() },
+        queryClient,
+        onDefaults: vi.fn(),
+      },
+      sourceReadDeadline: { signal: stop.signal, expiresAt: Infinity },
+      readCloneHostSettings: createCloneSettingsReader(
+        queryClient,
+        viewer,
+        stop.signal,
+      ),
+      signInUnchanged: () => true,
+      globalClient: target.spine,
+      createChat: (request, callbacks) => {
+        void target.requester
+          .request("epic.createChat", createChatRequestSchemaV16.parse(request))
+          .then(callbacks.onSuccess, callbacks.onError);
+      },
+      onProfileFallbackToAmbient: vi.fn(),
+      onPermissionModeUnsupported: vi.fn(),
+      onHistoryUnavailable: vi.fn(),
+      onCloneCreated: () => done.resolve(),
+      onCloneFailed: () => done.reject(new Error("clone refused")),
+      navigateNestedFocus: null,
+    });
+    onTestFinished(() => {
+      cancel();
+      stop.abort();
+    });
+    await done.promise;
+    expect(target.requests).toHaveLength(2);
+    const { settings } = createChatRequestSchemaV16.parse(target.requests[1]);
+    expect(settings).toMatchObject({
+      harnessId: "traycer",
+      model: "queued-model",
+    });
+    if (!settings) throw new Error("Missing clone settings");
+    await openHydratedChat({ ...BLANK_CHAT, settings });
+    await sendDraft();
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toMatchObject([
+      {
+        settings: { harnessId: "traycer", profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      },
+    ]);
+    expect(settings.profileId).toBeNull();
+  });
 
   it("sends a blank chat with its saved Work account when Terminal is signed in", async () => {
     installResolvedToolbarCatalog();

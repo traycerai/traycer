@@ -1,3 +1,7 @@
+import { taskHolderBinding } from "@/providers/__tests__/task-holder-test-binding";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -31,6 +35,30 @@ import {
 
 const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { info: toastInfo } }));
+
+const lookup = vi.hoisted(() => ({ binding: null as object | null }));
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const runtime = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...runtime,
+    getHostBindingSnapshot: () =>
+      lookup.binding ?? runtime.getHostBindingSnapshot(),
+  };
+});
+
+function holdLookup() {
+  const answer = Promise.withResolvers<TaskContextResult>();
+  const respond = vi.fn(() => answer.promise);
+  const computers: HostDirectoryEntry[] = [];
+  const { binding, asked } = taskHolderBinding(FIRST_TASK.epicId, respond, {
+    computers,
+    keptOnComputer: [],
+    directoryRefreshing: false,
+    listTaskHosts: vi.fn(),
+  });
+  lookup.binding = binding;
+  return { answer, asked, computers, respond };
+}
 
 const TAB_REF = { kind: "epic", id: FIRST_TASK.tabId } as const;
 
@@ -76,7 +104,7 @@ function mountCoordinator(): void {
       </>
     ),
   });
-  const routes = ["/", "/epics/$epicId/$tabId"].map((path) =>
+  const routes = ["/", "/task/$epicId/$tabId"].map((path) =>
     createRoute({
       getParentRoute: () => rootRoute,
       path,
@@ -86,7 +114,7 @@ function mountCoordinator(): void {
   const router = createRouter({
     routeTree: rootRoute.addChildren(routes),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${FIRST_TASK.epicId}/${FIRST_TASK.tabId}`],
+      initialEntries: [`/task/${FIRST_TASK.epicId}/${FIRST_TASK.tabId}`],
     }),
   });
   render(
@@ -101,10 +129,11 @@ describe("a task on Traycer cloud whose status carries no role", () => {
   beforeEach(() => toastInfo.mockClear());
   afterEach(() => {
     cleanup();
+    lookup.binding = null;
     useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
-  async function openAndServe(deletion: unknown) {
+  async function openOnCloud() {
     const endpoint = new FakePoolEndpoint("wss://pool.test/no-role", {
       omittedStreamMethods: [],
       acknowledgeOpen: true,
@@ -116,12 +145,71 @@ describe("a task on Traycer cloud whose status carries no role", () => {
       ).toEqual(["epic.status.subscribe"]),
     );
     mountCoordinator();
-    sendStatus(shell.socketAt(0), deletion);
     return shell;
   }
 
-  it("closes the task with the access toast, and never shows the failure card", async () => {
-    const shell = await openAndServe({ state: "none" });
+  it("shows only the lookup while a refused first open is checked", async () => {
+    const shell = await openOnCloud();
+    const { asked, answer } = holdLookup();
+    sendStatus(shell.socketAt(0), { state: "none" });
+    await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
+      FIRST_TASK.tabId,
+    ]);
+    expect(shell.result.container.textContent.trim()).toBe(
+      "Looking for this task on your computers.",
+    );
+    expect(shell.socketAt(0).subscriptions.map(({ method }) => method)).toEqual(
+      ["epic.status.subscribe"],
+    );
+    expect(toastInfo).not.toHaveBeenCalled();
+    answer.resolve({ status: "unknown", reason: "denied" });
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+    );
+  });
+
+  it("closes a task that loses its role after loading without a new search", async () => {
+    const shell = await openOnCloud();
+    const socket = shell.socketAt(0);
+    await shell.serveTask(socket, FIRST_TASK);
+    await waitFor(() => expect(shell.presentationKind()).toBe("ready"));
+    const { asked } = holdLookup();
+    const status = socket.subscriptions.find(
+      ({ method }) => method === "epic.status.subscribe",
+    );
+    assertTestFixture(status, "expected the status subscription");
+    const removed = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "permissionChanged",
+      hasBinaryPayload: false,
+      authorityEpoch: `${FIRST_TASK.epicId}-served`,
+      securityEpoch: 2,
+      permissionRole: null,
+    });
+    if (removed.kind !== "permissionChanged")
+      throw new Error("expected a permission change");
+    act(() => socket.sendStreamFrame(status.streamId, removed, null));
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+    );
+    expect(asked).not.toHaveBeenCalled();
+    expect(toastInfo).toHaveBeenCalledWith(
+      expect.stringContaining("no longer have access"),
+      { id: `epic-access:${FIRST_TASK.epicId}`, cancel: null },
+    );
+  });
+
+  it("closes with the access toast when a computer only remembers the denied cloud task", async () => {
+    const shell = await openOnCloud();
+    const { answer, asked, computers, respond } = holdLookup();
+    computers.push(remoteEntry("host-b", null));
+    respond.mockResolvedValueOnce({ status: "unknown", reason: "denied" });
+    sendStatus(shell.socketAt(0), { state: "none" });
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
+      FIRST_TASK.tabId,
+    ]);
+    answer.resolve({ status: "found", task: { epic: null } });
 
     await waitFor(() =>
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
@@ -140,7 +228,8 @@ describe("a task on Traycer cloud whose status carries no role", () => {
   });
 
   it("still closes a deleted task by the deletion path", async () => {
-    const shell = await openAndServe({
+    const shell = await openOnCloud();
+    sendStatus(shell.socketAt(0), {
       state: "deleted",
       attribution: {
         deletedByDisplayName: "Alice",

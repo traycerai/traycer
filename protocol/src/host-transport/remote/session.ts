@@ -1,4 +1,4 @@
-import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
+import { WithdrawableWrite, WithdrawableWrites } from "./withdrawable-writes";
 import {
   hostDispatchIsCurrent,
   hostWithdrawal,
@@ -100,6 +100,7 @@ import {
   IdempotencyKeyUnsupportedError,
   markMayHaveReachedHost,
   markRequestNotSent,
+  wasRequestNotSent,
   markUpdateRestartRefusedBeforeEntry,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
@@ -138,6 +139,7 @@ import {
   NOISE_HANDSHAKE_TIMEOUT_MS,
   SESSION_OPEN_ACK_TIMEOUT_MS,
   LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
+  RECONNECT_FIRST_SPREAD_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
@@ -1187,6 +1189,7 @@ interface PendingUnary {
   timer: TimerHandle | null;
   readonly detachAbort: () => void;
   readonly abortSignal: AbortSignal | null;
+  readonly withdrawal: WithdrawableWrite | null;
   /**
    * Whether any frame of this request has been sealed. While false the request
    * is still in the queue, so whatever ends the wait can prove the host never
@@ -1310,7 +1313,7 @@ interface ActiveConnection {
    * negotiated.
    */
   readonly ledger: ResumeLedger;
-  readonly withdrawable: WithdrawableStreamWrites;
+  readonly withdrawable: WithdrawableWrites;
   /** Per-frame authorization guards for retained state SUBSCRIBE writes. */
   readonly stateDeclarationWrites: Map<number, GuardedStateDeclaration>;
   /** Both peers advertised `SESSION_CAPABILITY_RESUME`; set at `openAck`. */
@@ -2821,6 +2824,28 @@ export class RemoteSession<
     const streamId = this.allocateStreamId();
     this.traffic?.register(streamId, method, "rpc", prepared.onWirePayload);
     const replaySafe = wireIdempotencyKey !== null;
+    const withdrawal =
+      this.dial.kind === "relay" && connection.resumeNegotiated
+        ? new WithdrawableWrite(abortSignal, (handedOff) => {
+            // The handoff callback may itself change a dispatch guard. Once
+            // taken, only an explicit cancellation or rejection withdraws it.
+            if (
+              abortSignal?.aborted !== true &&
+              (handedOff || hostDispatchIsCurrent(abortSignal))
+            )
+              return false;
+            const failure = handedOff
+              ? new HostRequestAbortedError({
+                  message: "Remote unary was aborted awaiting a response",
+                  requestId,
+                  method,
+                  mayHaveDispatched: true,
+                })
+              : markRequestNotSent(abortedRequestError(requestId, method));
+            this.rejectUnary(streamId, failure);
+            return true;
+          })
+        : null;
     return new Promise<unknown>((resolve, reject) => {
       {
         const timer = setTimeout(() => {
@@ -2861,6 +2886,7 @@ export class RemoteSession<
         this.pendingUnary.set(streamId, {
           detachAbort: () => abortSignal?.removeEventListener("abort", abort),
           abortSignal,
+          withdrawal,
           requestId,
           method,
           clientCanonical,
@@ -3336,7 +3362,7 @@ export class RemoteSession<
         this.enqueueMessageWithSeq(
           connection,
           message,
-          connection.withdrawable.track(signal, connection.ledger, () =>
+          connection.withdrawable.trackStream(signal, connection.ledger, () =>
             this.nextSeq(streamId),
           ),
         );
@@ -4185,7 +4211,7 @@ export class RemoteSession<
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
       stateDeclarationWrites: new Map(),
-      withdrawable: new WithdrawableStreamWrites(),
+      withdrawable: new WithdrawableWrites(),
       cloudVerdictUpdateSupported: false,
       idempotencyKeySupported: false,
       bodyCompressionSupported: false,
@@ -6651,7 +6677,7 @@ export class RemoteSession<
     // and a host that is absent is not healthy. Left armed it would fire mid
     // detach and reset the ladder to rung 0 - so a host whose uplink flaps on
     // a period longer than the probation window would have every failure
-    // after its return redialled immediately, which is the exact behaviour the
+    // after its return skip backoff, which is the exact behaviour the
     // window exists to prevent.
     this.clearStableResetTimer();
     // The stall diagnostic reads "no restore evidence" as a fact about the
@@ -7587,7 +7613,7 @@ export class RemoteSession<
    * an auth-plane round trip before it redials, and the connect-path-threw
    * lander is a pre-dial failure; neither cleared the ladder-reset probation
    * timer, so an ABSENT host went on being counted as sustained health and a
-   * timer that expired mid-outage handed the eventual redial the immediate
+   * timer that expired mid-outage handed the eventual redial the recovery
    * rung. Both facts are properties of the DROP - the ladder reset was not
    * earned, and this is when the outage clock starts - so they belong with the
    * drop rather than with one caller's choice of what to do next.
@@ -8230,44 +8256,25 @@ export class RemoteSession<
    * report the SAME value they actually scheduled (never a second jitter/
    * growth roll purely for the log line).
    *
-   * The delay carries equal jitter. Every client that shares a cause - a relay
-   * deploy, a `window 'online'` event crossing a fleet at once - would
-   * otherwise walk the identical 1/2/4/8/16/30 ladder in lockstep and arrive
-   * back at the relay in a herd, at each rung, indefinitely. Jitter is what
-   * makes the tiers a spread rather than a schedule.
+   * Only relay dials mint a grant. Spread those requests even on the first
+   * recovery after a shared outage. Subsequent attempts and sessions that
+   * never reached ready use the ordinary equal-jitter ladder.
    */
-  private scheduleReconnect(): number {
+  private scheduleReconnect(): { retryInMs: number; firstRecovery: boolean } {
     if (this.phase === "closed") {
-      return 0;
+      return { retryInMs: 0, firstRecovery: false };
     }
     if (this.backoffTimer !== null) {
       clearTimeout(this.backoffTimer);
     }
-    // Rung 0 is IMMEDIATE. On a link that blips for a second, the dominant
-    // cost of recovery used to be a backoff we imposed on ourselves before
-    // even trying - a full second of a ~2 s budget spent waiting to find out
-    // whether anything was wrong. A blip is far more likely than a sick host,
-    // so the first attempt after a stable session pays nothing and the ladder
-    // starts from the SECOND consecutive failure: 0, 1s, 2s, 4s ... 30s. The
-    // counter only returns to rung 0 after RECONNECT_STABLE_RESET_MS of
-    // sustained health, so this cannot become a hot loop against a host that
-    // is genuinely refusing.
-    // The immediate rung is for RECOVERY only - a session that was healthy and
-    // lost its link, where a blip is far likelier than a sick host. A session
-    // that has never connected keeps the original ladder untouched: its
-    // retries are evidence about host liveness, and doubling their rate would
-    // both hammer a host that is legitimately down and accelerate the
-    // death-streak machinery that reads those attempts.
-    // Every non-immediate rung carries equal jitter: clients that share a
-    // cause (a relay deploy, an `online` event crossing a fleet) would
-    // otherwise walk the identical ladder in lockstep and arrive back at the
-    // relay in a herd, at each rung, indefinitely.
-    const immediate = this.reconnectAttempt === 0 && this.hasReachedReadyOnce;
     const rung = this.reconnectAttempt - this.recoveryRungOffset;
-    const delay = immediate
-      ? 0
+    const firstRecovery = rung < 0;
+    const delay = firstRecovery
+      ? this.dial.kind === "relay"
+        ? Math.floor(this.pseudoJitter() * RECONNECT_FIRST_SPREAD_MS)
+        : 0
       : jitteredBackoffFor(
-          Math.max(0, rung),
+          rung,
           RECONNECT_INITIAL_BACKOFF_MS,
           RECONNECT_MAX_BACKOFF_MS,
           () => this.pseudoJitter(),
@@ -8279,14 +8286,14 @@ export class RemoteSession<
     this.backoffFollowsAdmittedLoss = false;
     const now = Date.now();
     this.armBackoffTimer(now, delay, now);
-    return delay;
+    return { retryInMs: delay, firstRecovery };
   }
 
   /**
    * How far `reconnectAttempt` runs AHEAD of the backoff rung it will be
    * spent on.
    *
-   * A session that has reached ready spends its first attempt on the immediate
+   * A session that has reached ready spends its first attempt on the
    * recovery redial, so the exponential ladder starts one attempt later and
    * every rung it reaches is `attempt - 1`. A session that has never connected
    * has no such freebie and its rung IS its attempt.
@@ -8438,7 +8445,7 @@ export class RemoteSession<
       0,
       this.reconnectAttempt - this.recoveryRungOffset + 1,
     );
-    const retryInMs = this.scheduleReconnect();
+    const { retryInMs, firstRecovery } = this.scheduleReconnect();
     this.backoffFollowsAdmittedLoss = armedBy === "admitted-loss";
     this.consumePendingForce(generation);
     const immediate = this.immediateRedial;
@@ -8447,10 +8454,11 @@ export class RemoteSession<
       this.pullRedialToNow(immediate.reason);
     }
     // Classifies the wait for the streams, as armed once every pull above has
-    // applied; it changes no delay. A recovery's own timed redial (a
-    // credential that moved on) and a redial pulled to now are not a wait.
+    // applied. The initial spread, a credential recovery and a forced
+    // redial all count as recovery even when the timer has a positive delay.
     if (
       redial === "backoff" &&
+      !firstRecovery &&
       retryInMs > 0 &&
       this.backoffTimer !== null &&
       this.backoffDelayMs > 0
@@ -8844,6 +8852,12 @@ export class RemoteSession<
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
     const index = connection.ledger.append(plaintext);
+    if (
+      index !== null &&
+      frame.type === MuxFrameType.REQUEST &&
+      pending?.withdrawal
+    )
+      connection.withdrawable.record(index, pending.withdrawal);
     connection.withdrawable.prune(connection.ledger);
     if (index !== null && declaration !== null)
       connection.stateDeclarationWrites.set(index, declaration);
@@ -8851,8 +8865,10 @@ export class RemoteSession<
       this.pruneStateDeclarationWrites(connection);
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
+      // Keep the conservative timeout classification while a write seals.
+      // A replaceable request reports handoff at the actual socket boundary.
       pending.sealed = true;
-      noteHostHandoff(pending.abortSignal);
+      if (pending.withdrawal === null) noteHostHandoff(pending.abortSignal);
     }
     await this.sealAndSend(
       generation,
@@ -9310,8 +9326,6 @@ export class RemoteSession<
       }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
-    if (index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME)
-      connection.withdrawable.handedOff(index);
     // Charged whatever `sendData` answers: the bytes may have left.
     reportSent(
       this.dial.kind === "local" ? sealed.byteLength : muxFrame.byteLength,
@@ -9339,6 +9353,7 @@ export class RemoteSession<
         "request",
         encodedStreamId(muxFrame),
       );
+    if (index !== null) connection.withdrawable.handedOff(index);
     if (!connection.socket.sendData(sealed)) {
       if (inSendersStep) {
         // Losing the leg ends streams, and their listeners may not run inside
@@ -9415,6 +9430,7 @@ export class RemoteSession<
       clearTimeout(entry.timer);
     }
     entry.detachAbort();
+    entry.withdrawal?.releaseCaller();
     this.pendingUnary.delete(streamId);
     // The stream's `outboundSeq` entry is NOT cleared here: `rejectUnary`
     // still has a CLOSE to send on it. Each caller retires the counter itself.
@@ -9436,6 +9452,7 @@ export class RemoteSession<
     if (entry === undefined) {
       return;
     }
+    if (entry.withdrawal !== null) entry.withdrawal.abandoned = true;
     this.clearPendingUnary(streamId);
     this.traffic?.end(streamId, true);
     const nextSeq = this.retireOutboundSeq(streamId);
@@ -9457,7 +9474,9 @@ export class RemoteSession<
       entry.reject(error);
       return;
     }
-    markMayHaveReachedHost(error);
+    // A veto at the first socket write is definite even if the ledger
+    // already owns a slot. CLOSE still follows that slot in sequence.
+    if (!wasRequestNotSent(error)) markMayHaveReachedHost(error);
     if (this.phase === "ready" && connection !== null) {
       this.enqueueMessageWithSeq(
         connection,

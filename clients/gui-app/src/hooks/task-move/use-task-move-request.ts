@@ -21,6 +21,7 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
  */
 export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly checking: boolean;
+  readonly selfRequest: boolean;
   readonly startedByViewer: boolean;
   readonly closedLine: string | null;
   readonly teamName: string | null;
@@ -43,6 +44,7 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   const open = move?.state === "requested" && closedLine === null;
   return {
     checking: !open && closedLine === null && !startedByViewer,
+    selfRequest: Boolean(viewerId) && move?.requestedByUserId === viewerId,
     startedByViewer,
     closedLine,
     ...destination,
@@ -59,8 +61,11 @@ function useHandoffEnvironments(fromId: string | null) {
   const personal = environments.find(
     (environment) => environment.kind === "personal",
   );
+  const label = displayPersonName(team?.label);
+  const teamName =
+    label && label !== fromId && label !== team?.ownerId ? label : "the team";
   return {
-    teamName: team?.label ?? null,
+    teamName: team || !directory.isPending ? teamName : null,
     retryPersonal:
       personal === undefined &&
       !directory.isFetching &&

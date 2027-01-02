@@ -1557,6 +1557,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
               userId: "alice",
               clientRequestId: "first",
               createTaskId: "task",
+              createAccount: { type: "TEAM", teamId: "acme" },
             },
           };
         case "ordinary":
@@ -3241,13 +3242,13 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       ],
       activeTabId: "tab-right",
       tabStripLayout: originalLayout,
-      activeRoute: "/epics/epic-right/tab-right?view=activity",
+      activeRoute: "/task/epic-right/tab-right?view=activity",
     });
     expect(opened.revision).toBe(1);
     await expectDurable(
       ["tab-left", "tab-right"],
       originalLayout,
-      "/epics/epic-right/tab-right?view=activity",
+      "/task/epic-right/tab-right?view=activity",
     );
 
     const thirdOpened = await perWindowState.update("window-a", {
@@ -3262,7 +3263,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await expectDurable(
       ["tab-left", "tab-right", "tab-third"],
       afterThirdOpens,
-      "/epics/epic-right/tab-right?view=activity",
+      "/task/epic-right/tab-right?view=activity",
     );
 
     const closed = await perWindowState.update("window-a", {
@@ -3277,7 +3278,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
 
     const staleLayout = await perWindowState.update("window-a", {
       tabStripLayout: originalLayout,
-      activeRoute: "/epics/epic-right/tab-right?view=activity",
+      activeRoute: "/task/epic-right/tab-right?view=activity",
     });
     expect(staleLayout.revision).toBe(3);
     await expectDurable(["tab-left", "tab-third"], afterClose, null);
@@ -3305,7 +3306,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       activeItemId: "tab:epic:a",
       activationHistory: [tabA],
     };
-    const staleRoute = "/epics/epic-b/b?view=activity";
+    const staleRoute = "/task/epic-b/b?view=activity";
     const expectActiveA = async () => {
       expect(perWindowState.get("window-a")).toMatchObject({
         epicTabs: [{ id: "a" }],
@@ -3788,7 +3789,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         systemTabs: { history: null, settings: null },
         activationHistory: [{ kind: "epic", id: "tab-dup" }],
       },
-      activeRoute: "/epics/epic-a/tab-dup?view=activity",
+      activeRoute: "/task/epic-a/tab-dup?view=activity",
     });
 
     const result = store.reconcileRestoredWindows({

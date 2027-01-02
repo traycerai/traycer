@@ -288,6 +288,7 @@ const hoisted_workspaceRpcTestState = vi.hoisted(() => ({
     readonly method: string;
     readonly params: object | undefined;
   }>,
+  answerProfileWrite: null as (() => Promise<{ updated: boolean }>) | null,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
   answerPutBlob: null as (() => Promise<{ ok: true }>) | null,
@@ -434,6 +435,10 @@ export const chatLocateTestState = hoisted_chatLocateTestState;
  */
 const hoisted_dockChat = vi.hoisted(() => ({ forced: false }));
 export const dockChat = hoisted_dockChat;
+
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 
 // The real wake, watched: a case that asks what starts a sandbox answers it.
 vi.mock(import("@/lib/sandboxes/sandbox-wake"), async (importOriginal) => {
@@ -673,6 +678,24 @@ function requestFromHost(
       initialTurnStarted: true,
     });
   }
+  if (method === "environment.status")
+    return (
+      workspaceRpcTestState.answerEnvironmentStatus?.() ??
+      new Promise<never>(() => {})
+    );
+  return answerChatWrite(hostId, method, params);
+}
+
+function answerChatWrite(
+  hostId: string,
+  method: string,
+  params: HostRequestParams | undefined,
+) {
+  if (
+    method === "epic.updateChatProfile" &&
+    workspaceRpcTestState.answerProfileWrite !== null
+  )
+    return workspaceRpcTestState.answerProfileWrite();
   if (method === "epic.updateChatRunSettings" && params?.chatId !== undefined) {
     workspaceRpcTestState.settingsWrites.push({
       hostId,
@@ -686,11 +709,6 @@ function requestFromHost(
       Promise.resolve({ updated: true })
     );
   }
-  if (method === "environment.status")
-    return (
-      workspaceRpcTestState.answerEnvironmentStatus?.() ??
-      new Promise<never>(() => {})
-    );
   return new Promise(() => {});
 }
 
@@ -1328,7 +1346,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importActual) => ({
 // left as prose. Serve one skill so the gated conversion has something to
 // resolve; unknown names still fall through to the ungated `/` fallback.
 vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
-  const served = () => ({
+  // One answer for good, as a loaded list is.
+  const answer = {
     data: [
       {
         harnessId: "claude",
@@ -1350,7 +1369,8 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(undefined),
-  });
+  };
+  const served = () => answer;
   return {
     // Spread the real module rather than listing exports: the tile also imports
     // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
@@ -1580,6 +1600,7 @@ const hoisted_composerProvidersTestState = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const state = {
     providers: null as ReadonlyArray<ProviderCliState> | null,
+    traycerProfileScope: undefined as "personal-and-seats" | undefined,
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1607,7 +1628,7 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
-    const { useSyncExternalStore } = await import("react");
+    const { useMemo, useSyncExternalStore } = await import("react");
     const removedProfiles: [] = [];
     return {
       ...actual,
@@ -1623,7 +1644,10 @@ vi.mock(
         if (providers === null) return query;
         return {
           ...query,
-          data: { providers },
+          data: {
+            providers,
+            traycerProfileScope: composerProvidersTestState.traycerProfileScope,
+          },
           isLoading: false,
           status: "success" as const,
           isStale: false,
@@ -1639,7 +1663,12 @@ vi.mock(
           composerProvidersTestState.subscribe,
           () => composerProvidersTestState.providers,
         );
-        return providers === null ? accounts : { providers, removedProfiles };
+        // The same answer until a new list comes, as the query's own.
+        const answer = useMemo(
+          () => (providers === null ? null : { providers, removedProfiles }),
+          [providers],
+        );
+        return answer ?? accounts;
       },
     };
   },
@@ -4499,6 +4528,7 @@ export function installChatTileSuiteHooks(): void {
     harnessCatalogTestState.pendingModelsProfileId = null;
     harnessCatalogTestState.failedModelsProfileId = null;
     composerProvidersTestState.providers = null;
+    composerProvidersTestState.traycerProfileScope = undefined;
     draftImageResolverTestState.hash = null;
     draftImageResolverTestState.pending = null;
     draftImageResolverTestState.bytes = null;

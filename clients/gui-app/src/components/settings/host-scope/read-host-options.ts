@@ -22,6 +22,7 @@ import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { signedInTeams } from "@/lib/sandboxes/sandbox-payer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -122,6 +123,7 @@ export function readHostOptions(input: {
     ),
     sandboxes: sandboxes?.sandboxes ?? null,
     sandboxListFailed: queryClient.getQueryState(listKey)?.status === "error",
+    teams: signedInTeams(useAuthStore.getState()),
     nowMs,
   });
 }

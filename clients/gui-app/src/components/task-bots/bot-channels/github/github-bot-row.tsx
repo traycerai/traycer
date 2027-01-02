@@ -9,6 +9,7 @@ import { CopyMessageButton } from "@/components/settings/environment/connector-a
 import { Button } from "@/components/ui/button";
 import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { cn } from "@/lib/utils";
 import { useServiceListening } from "../listening/use-bot-listening";
 import type { ChannelRowMenu } from "../channel-row";
 import {
@@ -42,12 +43,13 @@ export function GithubStatusRow(props: {
   readonly button: ReactNode;
   /** What went wrong with the last press. */
   readonly notice: string | null;
-  /** A form under the line, in place of the button. */
+  /** A form under the line and any buttons. */
   readonly form: ReactNode;
   /** The row's end: its "⋯", or its ✕. */
   readonly children: ReactNode;
 }): ReactNode {
   const phone = useBotEditorSheet();
+  const gap = props.form !== null && "mb-2";
   return (
     <ServiceRow
       provider="github"
@@ -56,12 +58,12 @@ export function GithubStatusRow(props: {
       menu={props.menu}
       below={
         <>
-          {props.form}
           {phone ? (
-            <div className="flex flex-wrap gap-2 empty:hidden">
+            <div className={cn("flex flex-wrap gap-2 empty:hidden", gap)}>
               {props.button}
             </div>
           ) : null}
+          {props.form}
           {props.notice === null ? null : (
             <p role="alert" className="text-ui-xs text-destructive">
               {props.notice}

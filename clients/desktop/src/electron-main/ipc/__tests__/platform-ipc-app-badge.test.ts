@@ -1,3 +1,4 @@
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
@@ -106,6 +107,7 @@ let nextId = 0;
 
 const handlers = new Map<string, InvokeHandler>();
 registerPlatformIpc({
+  authSession: new DesktopAuthSession(),
   handleInvoke: (channel, handler) => {
     handlers.set(channel, handler);
   },

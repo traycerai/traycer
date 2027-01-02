@@ -51,6 +51,10 @@ import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/workt
 import { SANDBOX_DISK_FULL_LINE } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import {
@@ -105,6 +109,8 @@ import {
   flushLandingDraftProjection,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
+  landingDraftChangedInOtherTab,
+  placeSentLandingDraft,
   landingSiblingPending,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -131,6 +137,7 @@ import {
   useInitialChatHandoffStore,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { recordAccountLastPick } from "@/stores/composer/account-last-pick-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   resolveTabIdForEpic,
@@ -183,10 +190,7 @@ import {
   type SendableMessage,
   type SuppliedFiles,
 } from "@/lib/composer/message-files";
-import {
-  landingImagePartition,
-  sessionImageBytes,
-} from "@/lib/composer/landing-image-store";
+import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import {
   requireAccountStorageLock,
   supportsExclusiveDraftWrites,
@@ -200,13 +204,11 @@ import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   captureGuardedRecoveryDraftPrune,
   pruneGuardedRecoveryDraft,
+  tabRecoveryWindowId,
 } from "@/lib/tab-recovery/history";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
-import {
-  placePhoneLandingSend,
-  recordDesktopLandingDraftRetirement,
-} from "@/lib/drafts/landing-draft-retirement";
+import { recordDesktopLandingDraftRetirement } from "@/lib/drafts/landing-draft-retirement";
 import {
   draftImageByteWaitEnded,
   resolveDraftImageBytes,
@@ -255,10 +257,8 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
-import {
-  useAccountContextStore,
-  type AccountContext,
-} from "@/stores/auth/account-context-store";
+import type { AccountContext } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   armEpicCreateSeedHoldTimer,
   clearEpicCreateSeedPending,
@@ -325,6 +325,10 @@ import type {
 } from "./landing-sandbox-send-handoff";
 
 export interface LandingComposerSubmitArgs {
+  /** The button can answer only after the reason mounts. */
+  readonly worktreeWait?: (() => (shown: boolean) => void) | undefined;
+  /** Called where a toast tells the person how this Send ended. */
+  readonly said?: (() => void) | undefined;
   /** The caller-owned draft; null creates one before the exact attempt starts. */
   readonly draftId: string | null;
   readonly onCreated?: ((epicId: string) => void) | undefined;
@@ -408,6 +412,10 @@ function startablePreparedSubmission(
 
 /** A press of Send, before its admission. */
 export interface LandingTaskBeginArgs {
+  /** The button can answer only after the reason mounts. */
+  readonly worktreeWait?: (() => (shown: boolean) => void) | undefined;
+  /** Called where a toast tells the person how this Send ended. */
+  readonly said?: (() => void) | undefined;
   readonly stopDeadline?: number | null;
   readonly runtime: DraftRuntime;
   /** The editor's document at the press. */
@@ -456,10 +464,11 @@ export interface LandingStagedSandboxTaskArgs {
  */
 export interface LandingComposerActions {
   /** One press refused after the worktree changed since the button rendered. */
-  readonly worktreeRefusal: Pick<
-    LandingWorkspaceContext,
-    "hostId" | "draftId"
-  > | null;
+  readonly worktreeRefusal:
+    | (Pick<LandingWorkspaceContext, "hostId" | "draftId"> & {
+        readonly answered?: ((shown: boolean) => void) | undefined;
+      })
+    | null;
   readonly retryingActionId: string | null;
   readonly retryOpening: (handoff: InitialChatHandoff) => Promise<void>;
   readonly resolveOwnerForCreate: (
@@ -541,6 +550,7 @@ function settleRetiredCreateResponse(input: {
     input.recordConfirmedDelivery();
   }
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     runtime.pendingTask.refused(
       attempt,
       response.refusal.kind,
@@ -579,6 +589,7 @@ function settleUncommittedLiveCreateResponse(input: {
     clientActionId,
   } = input;
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     if (response.refusal.kind === "mismatch") {
       keepUnsentLandingContent(attempt);
       useInitialChatHandoffStore
@@ -934,7 +945,7 @@ function settleConfirmedOpening(
   placeConfirmedLandingDraft(draftId, () => {
     const released = releaseConfirmedOpening(row, opening, hostId, userId);
     if (!released) return placeCreatedEpicInBackground(epicId, "");
-    placePhoneLandingSend(draftId, opening.sentLanding, () => {
+    placeSentLandingDraft(draftId, opening.sentLanding, () => {
       if (replaceShownDraft(draftId, epicId, navigate)) return;
       placeCreatedEpicInBackground(epicId, "");
       useLandingDraftStore.getState().deleteDraft(draftId);
@@ -1668,8 +1679,6 @@ export function useLandingComposerActions(
         draftRuntimeRegistry.complete(attempt);
         return;
       }
-      // Global, single-selection billing context captured at create time; it
-      // rides as a sibling of the per-chat settings on the initial message.
       const { introAtSend } = args;
       const accountContext = runtime.pendingTask.billingFor(
         attempt,
@@ -1680,6 +1689,7 @@ export function useLandingComposerActions(
       // there is no "no active device" arm left here - a missing/unusable
       // placement was already refused inline before this ran.
       if (refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId)) {
+        args.said?.();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -1861,6 +1871,14 @@ export function useLandingComposerActions(
         ): void => {
           // The placement takes the Start page away, with what was typed there.
           deliverStartPageOpening(attempt.draftId, sentTask);
+          // Only remember the person's pick when no replacement harness ran.
+          if (toolbar.historyOverride?.harnessId === undefined)
+            applyAccountWrite(workspaceContext.lifetime, () => {
+              recordAccountLastPick({
+                ...settings,
+                ...toolbar.historyOverride,
+              });
+            });
           // The task's surface has shown this tab's record since the press;
           // the placement opens that record rather than a new one.
           const landed = runtime.pendingTask.landed(attempt);
@@ -1890,9 +1908,13 @@ export function useLandingComposerActions(
           // its text and its marker: one marked anew since is still a new
           // task, and stays a draft with its newer marker. A draft
           // that goes goes still marked, so it is never stored as a shared
-          // draft.
+          // draft. Text another browser tab added meanwhile was not sent.
+          const changedElsewhere = landingDraftChangedInOtherTab(
+            attempt.draftId,
+          );
           const asSent =
             settlement.kind === "current" &&
+            !changedElsewhere &&
             introDraftMarkedAs(attempt.draftId, introAtSend);
           if (
             (asSent || settlement.kind === "closed") &&
@@ -1916,6 +1938,8 @@ export function useLandingComposerActions(
             );
             return;
           }
+          const closedAsSent =
+            settlement.kind === "closed" && !changedElsewhere;
           const place = () => {
             args.onCreated?.(epicId);
             if (asSent) {
@@ -1933,11 +1957,11 @@ export function useLandingComposerActions(
             // Keep later edits, but delete a closed row so sent text does not
             // remain as a draft alongside the new epic.
             placeCreatedEpicInBackground(epicId, epicTitle);
-            if (settlement.kind === "closed")
+            if (closedAsSent)
               useLandingDraftStore.getState().deleteDraft(attempt.draftId);
           };
-          if (asSent || settlement.kind === "closed")
-            placePhoneLandingSend(attempt.draftId, sentLanding, place);
+          if (asSent || closedAsSent)
+            placeSentLandingDraft(attempt.draftId, sentLanding, place);
           else place();
         };
 
@@ -2083,6 +2107,7 @@ export function useLandingComposerActions(
                     hostId: activeHostId,
                     userId,
                   });
+                args.said?.();
                 toast.error("Couldn't create task.");
               }
             } finally {
@@ -2161,8 +2186,10 @@ export function useLandingComposerActions(
           )
             return true;
           finish();
-          if (!writePressEnded(input.press) && stagedSubmissionCurrent(args))
+          if (!writePressEnded(input.press) && stagedSubmissionCurrent(args)) {
+            args.said?.();
             reportMessageNotSaved();
+          }
           draftRuntimeRegistry.complete(attempt);
           return false;
         };
@@ -2268,6 +2295,7 @@ export function useLandingComposerActions(
             // until this exact runtime's create reports success. Last-run memory is
             // keyed by the host the chat is created on (`activeHostId`, resolved
             // and null-guarded above).
+            recordModelStandIn(chatId, settings, toolbar.historyOverride);
             const lastRunSettings = { ...settings, ...toolbar.historyOverride };
             applyAccountWrite(workspaceContext.lifetime, () => {
               const preferences = useComposerRunSettingsStore.getState();
@@ -2652,8 +2680,10 @@ export function useLandingComposerActions(
                       ownsDeadline &&
                       createLeftNoAnswer(error) &&
                       currentStagedPresentation()
-                    )
+                    ) {
+                      args.said?.();
                       toastFromHostError(error, "Couldn't create task.");
+                    }
                   });
                   return;
                 }
@@ -2721,6 +2751,7 @@ export function useLandingComposerActions(
                         finish();
                         if (verdict === "absent")
                           runtime.pendingTask.madeNothing(attempt);
+                        args.said?.();
                         toastCreateOutcomeUnknown(error);
                         settleUnlandedLandingEpic(attempt, {
                           epicId,
@@ -2783,6 +2814,7 @@ export function useLandingComposerActions(
                     }
                     if (!leftToDeadline) {
                       finish();
+                      args.said?.();
                       toastCreateOutcomeUnknown(error);
                       settleUnlandedLandingEpic(attempt, {
                         epicId,
@@ -2876,8 +2908,10 @@ export function useLandingComposerActions(
           !attemptAborted(input.attempt) &&
           !writePressEnded(input.press) &&
           stagedSubmissionCurrent(input.args)
-        )
+        ) {
+          input.args.said?.();
           reportMessageNotSaved();
+        }
         draftRuntimeRegistry.complete(input.attempt);
       });
     },
@@ -2933,6 +2967,7 @@ export function useLandingComposerActions(
         draftRuntimeRegistry
           .getOrHydrate(attempt.draftId)
           ?.pendingTask.filesStopped(attempt, messageFilesRefusalText(outcome));
+        input.args.said?.();
         showMessageFilesRefusal(outcome, "message");
         draftRuntimeRegistry.complete(attempt);
       };
@@ -2947,6 +2982,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return;
           }
+          input.args.said?.();
           reportableErrorToast(
             "Could not load setup.",
             {},
@@ -3109,6 +3145,7 @@ export function useLandingComposerActions(
           );
           if (missing.length > 0) {
             pendingTask?.missingImages(attempt, missing);
+            input.args.said?.();
             reportableErrorToast(
               "Couldn't attach an image.",
               { description: "Re-add the image and try sending again." },
@@ -3152,6 +3189,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return;
           }
+          input.args.said?.();
           reportableErrorToast(
             "Couldn't attach an image.",
             { description: "Image storage is unavailable. Please try again." },
@@ -3246,7 +3284,10 @@ export function useLandingComposerActions(
         // Neither a sync nor a subscription picker change while images upload
         // may redirect the first message.
         introAtSend: introDraftMarker(draftId),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(
+          buildChatRunSettings(args.toolbar),
+          hostId,
+        ),
       };
 
       // The live editor content is hash-only (landing pastes hashes, never
@@ -3345,6 +3386,7 @@ export function useLandingComposerActions(
           const missing = hashes.filter((hash) => !bytesByHash.has(hash));
           if (missing.length > 0) {
             runtime.pendingTask.missingImages(attempt, missing);
+            exactArgs.said?.();
             reportableErrorToast(
               "Couldn't attach an image.",
               {
@@ -3381,6 +3423,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return;
           }
+          exactArgs.said?.();
           reportableErrorToast(
             "Couldn't attach an image.",
             {
@@ -3472,6 +3515,7 @@ export function useLandingComposerActions(
       );
       if (workspaceContext.worktreeIntentSuspended) {
         setWorktreeRefusal({
+          answered: args.worktreeWait?.(),
           hostId: workspaceContext.hostId,
           draftId: workspaceContext.draftId,
         });
@@ -4068,6 +4112,7 @@ export function useLandingComposerActions(
       const { runtime, hostId } = input;
       const openingRefusal = unresolvedOpeningRefusal(runtime.draftId);
       if (openingRefusal !== null) {
+        input.said?.();
         toast.error(openingRefusal.message);
         return false;
       }
@@ -4083,7 +4128,11 @@ export function useLandingComposerActions(
         hostId,
       );
       if (workspace.worktreeIntentSuspended) {
-        setWorktreeRefusal({ hostId, draftId: runtime.draftId });
+        setWorktreeRefusal({
+          hostId,
+          draftId: runtime.draftId,
+          answered: input.worktreeWait?.(),
+        });
         return false;
       }
       const launch: NewChatLaunch = {
@@ -4094,7 +4143,7 @@ export function useLandingComposerActions(
         workspaceFolders: workspace.workspaceFolders,
       };
       const userId = useAuthStore.getState().profile?.userId ?? null;
-      const account = useAccountContextStore.getState().accountContext;
+      const account = readMessageAccount(settings, hostId);
       const handoffContent = buildSubmittedChatJSONContent(
         content,
         input.slashCatalog,
@@ -4134,8 +4183,10 @@ export function useLandingComposerActions(
           }),
         stores: pendingTaskStores,
       });
-      if (!begun && runtime.pendingTask.view.getState()?.failed !== false)
+      if (!begun && runtime.pendingTask.view.getState()?.failed !== false) {
+        input.said?.();
         reportMessageNotSaved();
+      }
       return begun;
     },
     [queryClient],
@@ -4252,7 +4303,7 @@ function placeStagedDesktopTask(input: {
   if (!current()) return null;
   const history = captureGuardedRecoveryDraftPrune(
     accountId,
-    landingImagePartition(),
+    tabRecoveryWindowId(),
     draftId,
   );
   if (history === null || !current()) return null;
@@ -4366,7 +4417,7 @@ function openEpicBeforeCreate(
     );
   };
   if (draft && lifetime.accountId && !desktopLandingSends())
-    placePhoneLandingSend(
+    placeSentLandingDraft(
       draft.id,
       captureSentLanding(draft, lifetime.accountId),
       place,
@@ -4554,6 +4605,7 @@ function settleUnlandedLandingEpic(
 ): void {
   keepUnsentLandingContent(attempt);
   discardRetiredLandingEpic(input);
+  dropModelStandIn(input.chatId);
   useInitialChatHandoffStore
     .getState()
     .markFailed(

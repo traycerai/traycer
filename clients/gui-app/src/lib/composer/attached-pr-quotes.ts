@@ -16,6 +16,8 @@ export interface AttachedPrQuote {
   readonly text: string;
   /** What it is of, after the pull request: who said it, the file and line. */
   readonly origin: string | null;
+  /** The quote as it was written, a line each. */
+  readonly lines: ReadonlyArray<string>;
 }
 
 /**
@@ -38,9 +40,19 @@ export function attachedPrQuote(node: JsonContent): AttachedPrQuote | null {
     .trimEnd();
   const origin = [kind, ...about].filter((line) => line.length > 0).join(" · ");
   if (said.length > 0) {
-    return { slug, text: said, origin: origin.length === 0 ? null : origin };
+    return {
+      slug,
+      text: said,
+      origin: origin.length === 0 ? null : origin,
+      lines,
+    };
   }
-  return { slug, text: origin.length === 0 ? first : origin, origin: null };
+  return {
+    slug,
+    text: origin.length === 0 ? first : origin,
+    origin: null,
+    lines,
+  };
 }
 
 /**

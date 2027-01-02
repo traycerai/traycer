@@ -4,7 +4,7 @@
 // the session becomes admitted, the route hands off to the SAME tab-controller
 // Settings intent the admitted command uses. This file pins that behavior.
 //
-// Sibling-bridge stubs mirror `routes/__tests__/epics-tab-route.test.tsx`
+// Sibling-bridge stubs mirror `routes/__tests__/task-tab-route.test.tsx`
 // (same boundary: keep the router and its root route real, stub everything
 // that would otherwise need its own provider tree) - EXCEPT
 // `MenuCommandListener` stays REAL here, since it is the thing under test.

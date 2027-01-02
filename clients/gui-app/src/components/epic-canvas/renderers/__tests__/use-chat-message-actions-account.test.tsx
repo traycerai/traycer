@@ -144,6 +144,7 @@ function openEdit(imageHash: string): InlineEditState {
     originalMessage: original,
     initialContent: doc("before", null),
     currentContent: doc("edited", imageHash),
+    comments: null,
     revision: 0,
     dirty: true,
     pendingClientActionId: null,
@@ -268,6 +269,7 @@ describe("inline edit Save across an account change", () => {
           queuedCount: 0,
           supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported: () => true,
+          getEditCommentsSupported: () => false,
         }),
       {
         wrapper: ({ children }: { readonly children: ReactNode }) => (

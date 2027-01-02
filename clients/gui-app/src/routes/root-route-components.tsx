@@ -13,6 +13,7 @@ import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-ho
 import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
+import { readActiveEpicIdFromPath, readDraftIdFromPath } from "@/lib/routes";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
 import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
@@ -56,10 +57,14 @@ import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sh
 import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
 import { TabDetachOwner } from "@/components/layout/tabs/tab-detach-owner";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
+import { HostedSignInGate } from "@/components/auth/hosted-sign-in-gate";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import {
   useShellLocalPlaneAdmission,
   type ShellAdmissionRefusal,
 } from "@/hooks/auth/use-shell-local-plane-admission";
+import { HostBootSurface } from "@/components/host/host-boot-surface";
+import { useTourWaitsForAccount } from "@/hooks/account-settings/use-account-settings-sync";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
 import { leaveWhatsNew } from "@/stores/onboarding/whats-new-progress-store";
@@ -105,6 +110,11 @@ export function RootComponent() {
   const isHostIndependentRoute = useRouterState({
     select: (state) =>
       state.location.pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
+  });
+  const isTaskOrStartPage = useRouterState({
+    select: ({ location: { pathname } }) =>
+      readDraftIdFromPath(pathname) !== null ||
+      readActiveEpicIdFromPath(pathname) !== null,
   });
   // A signed-in user who hasn't finished the setup gets it on any route, in the
   // tour (`WhatsNewTour`). Deliberately `signed-in` and not `admitsLocalPlane`:
@@ -185,7 +195,10 @@ export function RootComponent() {
       {/* Keep the modal outside the gate so it can explain cold starts. Mount
           it only while admitted. */}
       {admission.admitted ? (
-        <WindowHostModalHost bypassed={isHostIndependentRoute} />
+        <WindowHostModalHost
+          bypassed={isHostIndependentRoute}
+          taskOrStartPage={isTaskOrStartPage}
+        />
       ) : null}
       {/* The local-store repair. Mounted BESIDE the window narrator rather
           than inside any composer: it answers a refused `epic.create`, and the
@@ -287,7 +300,7 @@ export function RootSurface(props: {
    * It is handled here rather than left to the route bodies because it has to
    * hold for EVERY route, and only `/`, `/draft` and `/settings` render
    * `RootLandingPage` at all. Without this arm an `unverified` phone deep-linked
-   * into `/epics/…` sat in a standalone shell rendering an epic route that no
+   * into `/task/…` sat in a standalone shell rendering an epic route that no
    * host could serve - the same empty screen, minus even the app chrome.
    *
    * `null` covers signed-out and signing-in, which reach the standalone shell
@@ -328,7 +341,7 @@ export function RootSurface(props: {
 }
 
 /**
- * Which of the standalone bodies this is, in precedence order: a shell refusal
+ * Which of the standalone bodies this is, in precedence order: the website sign-in gate, the account wait, a shell refusal
  * (no `signed-in` user has one, so none can coexist with the setup), the moment
  * before the What's new tour, the tour or the setup or both, and otherwise the
  * route's own body - which for a signed-out user is `RootLandingPage` and its
@@ -339,6 +352,16 @@ function StandaloneBody(props: {
   readonly whatsNew: WhatsNewLaunch;
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
+  const { admitted } = useShellLocalPlaneAdmission();
+  const tourWaits = useTourWaitsForAccount(props.showOnboarding);
+  if (hostedSignIn() && !admitted) return <HostedSignInGate />;
+  if (tourWaits) {
+    return (
+      <div className="flex min-h-full items-center justify-center bg-background p-6">
+        <HostBootSurface testId="tour-waits-launch-mark" />
+      </div>
+    );
+  }
   if (props.admissionRefusal !== null) {
     return <AuthLandingPage refusal={props.admissionRefusal} />;
   }

@@ -9,6 +9,7 @@ import {
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
+  signOutSessionViaHttp,
 } from "../devices-sessions-fetcher";
 import {
   removeNativeAbortHelpers,
@@ -298,6 +299,22 @@ describe("devices/sessions authn fetcher", () => {
       response: { expires_in: 900 },
     });
   });
+
+  it.each([true, false])(
+    "sends the sign-out with keepalive %s when asked",
+    async (keepalive) => {
+      const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, {}));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await signOutSessionViaHttp(
+        "https://authn.example",
+        "refresh-token",
+        keepalive,
+      );
+
+      expect(fetchMock.mock.calls[0]?.[1]?.keepalive).toBe(keepalive);
+    },
+  );
 
   describe("mintHostCredentialViaHttp", () => {
     const request = {

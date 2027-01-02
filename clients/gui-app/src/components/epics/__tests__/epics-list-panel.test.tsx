@@ -804,6 +804,22 @@ async function openRowMenu(): Promise<void> {
   await screen.findByRole("menu");
 }
 
+/** The web app's address the shell gives, for the "Copy link" case. */
+const copyLink = vi.hoisted(() => ({ webAppBaseUrl: null as string | null }));
+vi.mock("@/providers/use-runner-host", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/providers/use-runner-host")>();
+  return {
+    ...original,
+    useRunnerHostOrNull: () => {
+      const real = original.useRunnerHostOrNull();
+      return copyLink.webAppBaseUrl === null
+        ? real
+        : { webAppBaseUrl: copyLink.webAppBaseUrl };
+    },
+  };
+});
+
 function renderPanel(variant: EpicsListPanelVariant, initialEntry: string) {
   return renderPanelWithOpenItem(variant, initialEntry, null);
 }
@@ -833,12 +849,12 @@ function renderPanelWithOpenItem(
   });
   const oldEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     component: () => <div data-testid="old-epic-route" />,
   });
   const tabEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-tab-route" />,
   });
   const router = createRouter({
@@ -1268,7 +1284,7 @@ describe("<EpicsListPanel />", () => {
       expect(deletingLink.getAttribute("aria-disabled")).toBe("true");
       expect(deletingLink.getAttribute("tabindex")).toBe("0");
       // The neighbour is the control: the same page does render a destination.
-      expect(liveLink.getAttribute("href")).toContain("/epics/epic-two/");
+      expect(liveLink.getAttribute("href")).toContain("/task/epic-two/");
       expect(liveLink.hasAttribute("aria-disabled")).toBe(false);
       // The list is one Tab stop, which the first row holds.
       expect(liveLink.getAttribute("tabindex")).toBe("-1");
@@ -1282,7 +1298,7 @@ describe("<EpicsListPanel />", () => {
           screen
             .getByRole("link", { name: "Open task Open from landing" })
             .getAttribute("href"),
-        ).toContain("/epics/epic-from-history/");
+        ).toContain("/task/epic-from-history/");
       });
       const settledLink = screen.getByRole("link", {
         name: "Open task Open from landing",
@@ -1513,7 +1529,7 @@ describe("<EpicsListPanel />", () => {
         .resolveTabIdForEpic("epic-from-history");
       expect(tabId).not.toBeNull();
       expect(router.state.location.pathname).toBe(
-        `/epics/epic-from-history/${tabId}`,
+        `/task/epic-from-history/${tabId}`,
       );
     });
     expect(screen.queryByTestId("old-epic-route")).toBeNull();
@@ -1545,7 +1561,7 @@ describe("<EpicsListPanel />", () => {
         .resolveTabIdForEpic("epic-from-history");
       expect(tabId).not.toBeNull();
       expect(router.state.location.pathname).toBe(
-        `/epics/epic-from-history/${tabId}`,
+        `/task/epic-from-history/${tabId}`,
       );
     });
   });
@@ -2365,7 +2381,7 @@ describe("<EpicsListPanel />", () => {
         .resolveTabIdForEpic("epic-from-history");
       expect(tabId).not.toBeNull();
       expect(router.state.location.pathname).toBe(
-        `/epics/epic-from-history/${tabId}`,
+        `/task/epic-from-history/${tabId}`,
       );
     });
   });
@@ -3224,6 +3240,27 @@ describe("<EpicsListPanel />", () => {
     expect(row.querySelector("time")?.getAttribute("datetime")).toBe(shown);
   });
 
+  it("copies the task's web address from a row's menu", async () => {
+    copyLink.webAppBaseUrl = "https://app.test";
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    try {
+      renderPanel("page", "/");
+
+      fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        "https://app.test/task/epic-from-history",
+      );
+    } finally {
+      copyLink.webAppBaseUrl = null;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers both context-menu actions for an epic row", async () => {
     enableDesktopBridge();
     renderPanel("page", "/");
@@ -3738,13 +3775,13 @@ describe("<EpicsListPanel />", () => {
     });
     const epicRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: () => <div data-testid="epic" />,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([landingRoute, epicRoute]),
       history: createMemoryHistory({
-        initialEntries: ["/epics/epic-1/tab-1"],
+        initialEntries: ["/task/epic-1/tab-1"],
       }),
     });
     try {
@@ -4069,13 +4106,13 @@ describe("<EpicsListPanel />", () => {
     });
     const epicRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: () => <div data-testid="epic" />,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([landingRoute, epicRoute]),
       history: createMemoryHistory({
-        initialEntries: ["/epics/epic-1/tab-1"],
+        initialEntries: ["/task/epic-1/tab-1"],
       }),
     });
     try {

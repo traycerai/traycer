@@ -15,6 +15,7 @@ toolchain and pre-commit hooks: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - [`clients/gui-app/AGENTS.md`](clients/gui-app/AGENTS.md)
 - [`clients/desktop/AGENTS.md`](clients/desktop/AGENTS.md)
 - [`clients/mobile/AGENTS.md`](clients/mobile/AGENTS.md)
+- [`clients/web/AGENTS.md`](clients/web/AGENTS.md)
 - [`mintlify/AGENTS.md`](mintlify/AGENTS.md) — public docs site
   (docs.traycer.ai); every page there is published
 
@@ -27,6 +28,7 @@ toolchain and pre-commit hooks: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 | `clients/shared/`      | `@traycer-clients/shared`      | Transport / auth / formatting    |
 | `clients/gui-app/`     | `@traycer-clients/gui-app`     | GUI renderer                     |
 | `clients/desktop/`     | `@traycer-clients/desktop`     | Electron shell                   |
+| `clients/web/`         | `@traycer-clients/web`         | Website shell                    |
 | `mintlify/`            | —                              | Public docs site (Mintlify)      |
 
 ## Commands

@@ -86,6 +86,7 @@ import { settingsHostHandlers } from "./settings-modal-handlers";
 import { SettingsModalLayer } from "./settings-modal-support";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { readActiveEpicTabIdFromPath } from "@/lib/routes";
 
 /**
  * EDITING A BOT FROM SETTINGS > CONNECTORS, in real Chrome: the real Settings
@@ -417,8 +418,7 @@ function Layers(): ReactNode {
 /** Stands in for the top-level tab host: the task's tab, kept once shown. */
 function TaskSurface(): ReactNode {
   const shownTab = useRouterState({
-    select: ({ location }) =>
-      /^\/epics\/[^/]+\/([^/]+)/.exec(location.pathname)?.[1] ?? null,
+    select: ({ location }) => readActiveEpicTabIdFromPath(location.pathname),
   });
   const [keptTab, setKeptTab] = useState(shownTab);
   if (shownTab !== null && shownTab !== keptTab) setKeptTab(shownTab);
@@ -503,7 +503,7 @@ const router = createRouter({
     }),
     createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       // `TaskSurface` draws the task.
       component: () => null,
     }),

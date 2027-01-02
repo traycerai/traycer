@@ -37,7 +37,7 @@ export function staleField<T>(value: T): CapturedField<T> {
  * what the user was doing right before it.
  */
 export interface SupportContextSnapshot {
-  /** Route template, e.g. `/epics/$epicId/$tabId` - never a full URL/path. */
+  /** Route template, e.g. `/task/$epicId/$tabId` - never a full URL/path. */
   readonly routeTemplate: CapturedField<string>;
   /** The app-wide effective host - NOT the host a chat tab is bound to. */
   readonly hostId: CapturedField<string>;

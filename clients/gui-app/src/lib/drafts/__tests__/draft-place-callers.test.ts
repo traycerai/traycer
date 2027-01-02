@@ -46,6 +46,7 @@ const ALLOWED_REQUESTS = {
   // The stream that says the person's cloud drafts changed.
   "lib/drafts/cloud-draft-changes.ts": ["drafts.subscribeChanges"],
   // Traycer cloud's own drafts, which no computer keeps.
+  "lib/drafts/cloud-draft-copy-sync.ts": ["drafts.mutateWhole"],
   "lib/drafts/pool-drafts.ts": [
     "drafts.delete",
     "drafts.list",

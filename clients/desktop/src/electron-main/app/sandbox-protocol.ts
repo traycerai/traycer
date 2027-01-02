@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { net, protocol, type CustomScheme } from "electron";
 import { isDevBuild } from "../../config";
 import { devRendererOriginFromEnv } from "../../ipc-contracts/dev-renderer-origin";
+import { SANDBOX_CONTENT_SECURITY_POLICY } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { log } from "./logger";
 
 /**
@@ -41,16 +42,6 @@ export const SANDBOX_SCHEME_PRIVILEGES: CustomScheme = {
     corsEnabled: true,
   },
 };
-
-/**
- * The base policy every sandbox document runs under, sent as a header named
- * exactly `Content-Security-Policy` so a future header hook that writes the
- * same key REPLACES it visibly instead of intersecting it silently. The
- * loader's own `<meta>` carries the same text, and a page's stricter policy
- * is added on top as another meta.
- */
-export const SANDBOX_CONTENT_SECURITY_POLICY =
-  "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; base-uri 'none'";
 
 /**
  * Permissions a sandbox loader URL may declare in `?perm=`, mapped to the
@@ -215,6 +206,8 @@ export function installSandboxProtocolHandler(
     return new Response(body, {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
+        // Named exactly so: a future header hook that writes the same key then
+        // REPLACES it visibly instead of intersecting it silently.
         "Content-Security-Policy": SANDBOX_CONTENT_SECURITY_POLICY,
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-cache",

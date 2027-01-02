@@ -148,6 +148,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape steps the open-as-chat view back one breadcrumb level; a named
   // non-printable key, not a registered shortcut.
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
+  // Enter and Space press a comment's text, which is a `role="button"`: a
+  // button's own activation keys, named, not a registered chord.
+  "gui-app/src/components/chat/use-text-button.ts": 2,
   // The host guard tracks the row reached by arrows, Home, End, Page Up/Down
   // or cmdk's Ctrl+N/J/P/K and checks Enter against it. The letters follow
   // the layout so the guard agrees with cmdk and the pane opener.

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -6,7 +6,6 @@ import { PoolReplacementAbandonedWriteError } from "@/lib/local-epic-write-outco
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "../store";
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
-import type { DeleteAdoptionWitness } from "../runtime/epic-write-adoption-baseline";
 import { openPoolWriteAdoptionFixture } from "../test-support/pool-write-adoption-fixture";
 
 const TASK_ID = "dependent-write-adoption-task";
@@ -92,6 +91,48 @@ beforeEach(() => {
 afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   useAuthStore.getState().setSignedOut();
+});
+
+it("does not carry a queued selection delete into a replacement pool session", async () => {
+  const successorWrite = vi.fn(() => Promise.resolve({ hostId: POOL_HOST_ID }));
+  const source = openFixture(
+    "selection-source",
+    [PARENT_ID],
+    undefined,
+    undefined,
+  );
+  const successor = openFixture(
+    "selection-successor",
+    [PARENT_ID],
+    successorWrite,
+    undefined,
+  );
+  __getOpenEpicRegistryForTests().acquire(TASK_ID, () => source.handle);
+  try {
+    source.pause();
+    const commandId = await submit(source.handle, {
+      kind: "delete-artifact",
+      artifactId: PARENT_ID,
+      fromSelection: true,
+    });
+    const outcome = source.handle.store
+      .getState()
+      .waitForWriteCommand(commandId);
+    const abandoned = expect(outcome).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
+    source.fence();
+    swapPoolSession(source.handle, successor.handle);
+
+    await abandoned;
+    expect(successorWrite).not.toHaveBeenCalled();
+    expect(
+      successor.handle.store.getState().artifacts.byId[PARENT_ID],
+    ).toBeDefined();
+  } finally {
+    source.handle.dispose();
+    successor.handle.dispose();
+  }
 });
 
 const structuralPairs: readonly {
@@ -1180,71 +1221,6 @@ it("retries a carried Delete on the same successor after an unrelated Move lands
         intent: { kind: "delete-artifact", artifactId: PARENT_ID },
       },
     ]);
-  } finally {
-    source.handle.dispose();
-    successor.handle.dispose();
-  }
-});
-
-it("keeps the delete witness confirmed before the worker sees a newer subtree", async () => {
-  const sent: SentWrite[] = [];
-  const artifactIds = [PARENT_ID, CHILD_ID];
-  const initialParents = { [CHILD_ID]: PARENT_ID };
-  const source = openFixture(
-    "confirmed-witness-source",
-    artifactIds,
-    undefined,
-    initialParents,
-  );
-  const successor = openFixture(
-    "confirmed-witness-successor",
-    artifactIds,
-    (commandId, intent) => {
-      sent.push({ commandId, intent });
-      return Promise.resolve({ hostId: POOL_HOST_ID });
-    },
-    initialParents,
-  );
-  const registry = __getOpenEpicRegistryForTests();
-  registry.acquire(TASK_ID, () => source.handle);
-  try {
-    source.pause();
-    const confirmedWitness: DeleteAdoptionWitness = {
-      kind: "delete-artifact",
-      taskId: TASK_ID,
-      artifact: { id: PARENT_ID, kind: "spec", createdAt: 10 },
-      parentId: null,
-      descendants: [],
-    };
-    const deleteId = await submit(source.handle, {
-      kind: "delete-artifact",
-      artifactId: PARENT_ID,
-      confirmedWitness,
-    });
-    const outcome = source.handle.store
-      .getState()
-      .waitForWriteCommand(deleteId);
-    source.fence();
-    expect(
-      source.handle.store.getState().poolReplacementWriteEvidence,
-    ).toMatchObject([
-      {
-        command: { commandId: deleteId },
-        dispatch: "not-sent",
-        baseline: null,
-        ended: null,
-      },
-    ]);
-    swapPoolSession(source.handle, successor.handle);
-    const settled = await outcome.then(
-      (value) => ({ status: "fulfilled" as const, value }),
-      (reason: unknown) => ({ status: "rejected" as const, reason }),
-    );
-    expect(settled.status).toBe("rejected");
-    const refusal: unknown =
-      settled.status === "rejected" ? settled.reason : null;
-    expect(refusal).toBeInstanceOf(PoolReplacementAbandonedWriteError);
-    expect(sent).toEqual([]);
   } finally {
     source.handle.dispose();
     successor.handle.dispose();

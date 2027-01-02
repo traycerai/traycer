@@ -101,6 +101,7 @@ const PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -190,7 +191,7 @@ function buildRouter(initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
   const settingsRoute = createRoute({

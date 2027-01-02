@@ -6882,6 +6882,147 @@ describe("Windows controller — installService launcher-restore behavior", () =
     LAUNCHER_RESTORE_FAILURE.rm = null;
   });
 
+  describe("install over a stuck launcher", () => {
+    const label = serviceLabelFor("win-install-stuck-launcher");
+    const cli = { command: testCliCommandFor(label), args: [] };
+    const launcherPath = hiddenHostLauncherPathForTest(label);
+    const oldLauncher = Buffer.from(
+      '\uFEFFnonceFile = "host-start-nonce-fixture.tmp"',
+      "utf16le",
+    );
+    const currentLauncher = buildWindowsHiddenHostLauncherBytes(cli, label);
+    let verbs: string[];
+
+    beforeEach(() => {
+      useOwnedTaskFixture(label);
+      verbs = [];
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () =>
+            verbs.filter((verb) => verb === "/Run").length === 2
+              ? {
+                  kind: "starting-marker",
+                  reason: "retry started the host",
+                  marker: null,
+                  pid: null,
+                }
+              : null,
+        }),
+        sleep: async () => undefined,
+        verifyTimeoutMs: 5,
+        verifyPollMs: 1,
+      });
+    });
+
+    afterEach(async () => {
+      await rm(launcherPath, { force: true });
+    });
+
+    async function install(
+      previous: Buffer,
+      authorityLoss: {
+        readonly at: "/Run" | "/End";
+        readonly error: ServiceMutationAuthorityError;
+      } | null,
+    ): Promise<void> {
+      await mkdir(dirname(launcherPath), { recursive: true });
+      await writeFile(launcherPath, previous);
+      const runner: ProcessRunner = async (command, args) => {
+        if (command !== "schtasks") {
+          expect(args.at(-1)).toContain("$task.State");
+          verbs.push("ready");
+          return success("3");
+        }
+        const verb = args[0] ?? "";
+        verbs.push(verb);
+        if (authorityLoss?.at === verb) throw authorityLoss.error;
+        return success(verb === "/Query" ? "Last Run Result: 1" : "");
+      };
+      await createWindowsController(runner, noTimingDeps).install({
+        windowsBootRunLevel: null,
+        label,
+        cli,
+        enableLinger: false,
+      });
+    }
+
+    it("ends the old task once and retries with the new launcher", async () => {
+      await install(oldLauncher, null);
+      expect(verbs).toEqual([
+        "/Create",
+        "/Run",
+        "/Query",
+        "/End",
+        "ready",
+        "/Run",
+      ]);
+      expect(await readFile(launcherPath)).toEqual(currentLauncher);
+    });
+
+    it("returns the initial timeout for a current launcher without ending or retrying", async () => {
+      await expect(install(currentLauncher, null)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        details: { registrationCommitted: true },
+      });
+      expect(verbs).toEqual(["/Create", "/Run", "/Query"]);
+    });
+
+    it("does not end or retry after losing mutation authority on the first run", async () => {
+      const lost = new ServiceMutationAuthorityError(
+        new Error("lost authority"),
+      );
+      await expect(
+        install(oldLauncher, { at: "/Run", error: lost }),
+      ).rejects.toBe(lost);
+      expect(verbs).toEqual(["/Create", "/Run"]);
+    });
+
+    it("does not end a task enabled during staging if publication refuses the first run", async () => {
+      const xml = ownedTaskXml(label);
+      let first = true;
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml: async () => {
+          const task = first
+            ? xml.replace("<Enabled>true", "<Enabled>false")
+            : xml;
+          first = false;
+          return { kind: "xml", xml: task };
+        },
+      });
+      const refused = new Error("publication refused");
+      await expect(
+        runWithLeaseAtServiceSpawnEdge(
+          async () => {
+            throw refused;
+          },
+          () => install(oldLauncher, null),
+        ),
+      ).rejects.toBe(refused);
+      expect(verbs).toEqual(["/Create"]);
+    });
+
+    it("waits for the first launch if authority is lost at /End", async () => {
+      const lost = new ServiceMutationAuthorityError(
+        new Error("lost authority"),
+      );
+      const lease = {
+        waitForSpawn: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+      };
+      await expect(
+        runWithLeaseAtServiceSpawnEdge(
+          async () => lease,
+          () => install(oldLauncher, { at: "/End", error: lost }),
+        ),
+      ).rejects.toBe(lost);
+      expect(verbs).toEqual(["/Create", "/Run", "/Query", "/End"]);
+      expect(lease.waitForSpawn).toHaveBeenCalledOnce();
+      expect(lease.cancel).toHaveBeenCalledOnce();
+    });
+  });
+
   // `onCreate` runs as `/Create` is issued - after staging has written the
   // launcher - so a gate it arms fails only the restore that follows.
   function createFailingRunner(onCreate: () => void): {

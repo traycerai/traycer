@@ -222,12 +222,107 @@ export function parseLaunchdRunState(raw: string): LaunchdRunState {
 
 /** A plist path proves registration only. Removal needs positive evidence
  * that launchd has no process to interrupt, including during a respawn. */
-export function launchdJobIsIdle(fields: ReadonlyMap<string, string>): boolean {
+export function launchdJobRemovalState(
+  fields: ReadonlyMap<string, string>,
+  raw: string,
+  target: string,
+): "idle" | "scheduled" | "unknown" {
+  const state = fields.get("state")?.toLowerCase();
+  const jobState = fields.get("job state")?.toLowerCase();
   const pid = fields.get("pid");
-  if (pid !== undefined && pid !== "0") return false;
-  const state = fields.get("state") ?? fields.get("job state");
-  if (state === undefined) return pid === "0";
-  return ["waiting", "not running", "exited"].includes(state.toLowerCase());
+  if (pid !== undefined && pid !== "0") return "unknown";
+  const states = [state, jobState].filter((value) => value !== undefined);
+  const scheduled = states.includes("spawn scheduled");
+  const failed = states.some((value) => /^spawn ?failed$/.test(value));
+  const requiresReport = failed || scheduled || states.length === 2;
+  if (states.length === 0 && pid !== "0") return "unknown";
+  if (
+    states.some(
+      (value) =>
+        !/^(?:spawn ?failed|spawn scheduled|not running|exited)$/.test(value) &&
+        !(value === "waiting" && jobState === undefined),
+    )
+  )
+    return "unknown";
+
+  // The advisory parser keeps the first nonempty value. For removal inspect
+  // the original top-level keys too, including those after nested blocks.
+  const lines = raw.trim().split("\n");
+  if (requiresReport || lines[0]?.trim().endsWith(" = {")) {
+    if (
+      lines.shift()?.trim() !== target + " = {" ||
+      lines.pop()?.trim() !== "}"
+    )
+      return "unknown";
+  }
+  let depth = 0;
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const text = line.trim();
+    if (text === "}") {
+      if (--depth < 0) return "unknown";
+      continue;
+    }
+    const key = text.split("=", 1)[0]?.trim().toLowerCase();
+    if (
+      depth === 0 &&
+      key &&
+      /pending|requested launch|launch request/.test(key)
+    )
+      return "unknown";
+    const evidence =
+      key &&
+      [
+        "state",
+        "job state",
+        "pid",
+        "path",
+        "active count",
+        "type",
+        "managed_by",
+      ].includes(key);
+    if (/=\s*\{$/.test(text)) {
+      if (depth === 0 && evidence) return "unknown";
+      depth++;
+      continue;
+    }
+    if (depth !== 0 || !evidence) continue;
+    if (seen.has(key) || !fields.has(key)) return "unknown";
+    seen.add(key);
+    if ((key === "pid" || key === "active count") && fields.get(key) !== "0")
+      return "unknown";
+  }
+  if (
+    depth !== 0 ||
+    (state !== undefined && !seen.has("state")) ||
+    (jobState !== undefined && !seen.has("job state")) ||
+    (pid !== undefined && !seen.has("pid"))
+  )
+    return "unknown";
+  if (!requiresReport) return "idle";
+
+  // A scheduled launch still blocks removal. Only a complete report for
+  // the requested job can justify suggesting service removal.
+  const label = target.split("/").at(-1);
+  const path = fields.get("path");
+  if (!seen.has("path") || !path) return "unknown";
+  if (/^\(submitted by smd\.[1-9]\d*\)$/.test(path)) {
+    if (
+      fields.get("type") !== SERVICE_MANAGEMENT_JOB_TYPE ||
+      fields.get("managed_by") !== SERVICE_MANAGEMENT_MANAGED_BY ||
+      fields.get("active count") !== "0" ||
+      !seen.has("managed_by") ||
+      !seen.has("type") ||
+      !seen.has("active count")
+    )
+      return "unknown";
+  } else if (
+    !path.startsWith("/") ||
+    !path.endsWith("/Library/LaunchAgents/" + label + ".plist")
+  ) {
+    return "unknown";
+  }
+  return scheduled ? "scheduled" : "idle";
 }
 
 function evidenceString(
@@ -324,6 +419,31 @@ export function classifyLaunchctlPrintResult(
     ownership,
     runState,
   };
+}
+
+/**
+ * Parse a complete `launchctl print-disabled` listing into label -> disabled.
+ * `null` when any part of it is not understood: a label missing from the
+ * listing means "enabled" only when the whole listing was read.
+ */
+export function parseLaunchctlDisabledServices(
+  output: string,
+): ReadonlyMap<string, boolean> | null {
+  const body = /^disabled services\s*=\s*\{([\s\S]*)\}$/u.exec(
+    output.trim(),
+  )?.[1];
+  if (body === undefined) return null;
+  const entries = new Map<string, boolean>();
+  for (const line of body.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = /^"([^"]+)"\s*=>\s*(disabled|enabled|true|false)$/u.exec(
+      line.trim(),
+    );
+    const key = entry?.[1];
+    if (entry === null || key === undefined || entries.has(key)) return null;
+    entries.set(key, entry[2] === "disabled" || entry[2] === "true");
+  }
+  return entries;
 }
 
 /**

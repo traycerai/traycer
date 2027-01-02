@@ -16,15 +16,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type * as HostWorkspaceSelector from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -225,6 +228,9 @@ vi.mock("@/providers/use-runner-host", () => ({
     fileDrops: {},
   }),
 }));
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
 }));
@@ -242,7 +248,9 @@ import {
   CANVAS_CHIP_NAME,
   CANVAS_COMMENT,
   onlyTileOf,
+  PAGE_NOTE,
   PAY_BUTTON,
+  readThroughIndexLane,
   showArtifactSurface,
   showTaskRecords,
   tilesOf,
@@ -472,6 +480,46 @@ describe("a New bot dialog with an attached comment", () => {
     ]);
   });
 
+  it("closes with the large view from its Open, and opens the artifact at the comment's place", async () => {
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [
+      PAGE_NOTE,
+      CANVAS_COMMENT,
+    ]);
+    mountDialog();
+    await screen.findByRole("textbox");
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Open picture: Check the header/ }),
+    );
+    const listed = await screen.findByRole("navigation", {
+      name: "Attachments",
+    });
+
+    await userEvent.click(
+      within(listed).getByRole("button", {
+        name: "Open in Checkout: Make this bigger, Pay now",
+      }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+    const surface = showArtifactSurface({
+      epicId: EPIC_ID,
+      artifactId: CANVAS_ARTIFACT_ID,
+      tileInstanceId: onlyTileOf(viewTabId, CANVAS_ARTIFACT_ID).instanceId,
+    });
+    disposers.push(surface.dispose);
+    expect(surface.places).toEqual([
+      {
+        boardPath: CANVAS_COMMENT.source.boardPath,
+        element: PAY_BUTTON,
+        servedSha256: null,
+      },
+    ]);
+  });
+
   it.each(CLOSINGS)(
     "keeps the words and every choice when it is closed by $closing and opened again",
     async ({ close, opensArtifact }) => {
@@ -587,6 +635,140 @@ describe("a New bot dialog with an attached comment", () => {
           sandbox: NEW_SANDBOX,
         }),
       );
+    },
+  );
+});
+
+describe("a press in a New bot dialog that still waits for its look-up", () => {
+  async function mountThroughIndexLane(
+    records: ReadonlyArray<BrowserAnnotationRecord>,
+  ) {
+    setNewConversationAnnotations(EPIC_ID, USER_ID, records);
+    const index = await readThroughIndexLane(EPIC_ID);
+    disposers.push(() => index.session.dispose());
+    mountDialog();
+    await screen.findByRole("textbox");
+    return index;
+  }
+
+  const pressChip = (): Promise<void> =>
+    userEvent.click(screen.getByRole("button", { name: CANVAS_CHIP_NAME }));
+
+  async function pressInLargeView(): Promise<void> {
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Open picture: Check the header/ }),
+    );
+    const listed = await screen.findByRole("navigation", {
+      name: "Attachments",
+    });
+    await userEvent.click(
+      within(listed).getByRole("button", {
+        name: "Open in Checkout: Make this bigger, Pay now",
+      }),
+    );
+  }
+
+  const attachmentList = () =>
+    within(screen.getByRole("group", { name: "Attachments" }));
+
+  async function pressInList(): Promise<void> {
+    await userEvent.click(
+      screen.getByRole("button", { name: /2 comments in 2/ }),
+    );
+    await userEvent.click(
+      attachmentList().getByRole("button", {
+        name: "Open in Checkout: Make this bigger, Pay now",
+      }),
+    );
+  }
+
+  it.each([
+    { closedBy: "Escape", closeList: () => userEvent.keyboard("{Escape}") },
+    {
+      closedBy: "Done",
+      closeList: () =>
+        userEvent.click(attachmentList().getByRole("button", { name: "Done" })),
+    },
+  ])(
+    "opens nothing, and stays, once the list the press was made in is closed by $closedBy",
+    async ({ closeList }) => {
+      const error = vi.spyOn(toast, "error");
+      const index = await mountThroughIndexLane([PAGE_NOTE, CANVAS_COMMENT]);
+
+      await pressInList();
+      await closeList();
+      expect(screen.queryByRole("group", { name: "Attachments" })).toBeNull();
+      await index.answer();
+
+      expect(index.asked()).toEqual([CANVAS_ARTIFACT_ID]);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(tilesOf(viewTabId, CANVAS_ARTIFACT_ID)).toEqual([]);
+      expect(error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("opens nothing, and says nothing, once the dialog was closed", async () => {
+    const error = vi.spyOn(toast, "error");
+    const index = await mountThroughIndexLane([CANVAS_COMMENT]);
+
+    await pressChip();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await index.answer();
+
+    expect(index.asked()).toEqual([CANVAS_ARTIFACT_ID]);
+    expect(tilesOf(viewTabId, CANVAS_ARTIFACT_ID)).toEqual([]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      from: "the chip",
+      records: [CANVAS_COMMENT],
+      press: pressChip,
+      close: () => userEvent.keyboard("{Escape}"),
+    },
+    {
+      from: "the large view",
+      records: [PAGE_NOTE, CANVAS_COMMENT],
+      press: pressInLargeView,
+      close: async () => {
+        await userEvent.keyboard("{Escape}");
+        await userEvent.click(screen.getByRole("button", { name: "Close" }));
+      },
+    },
+    {
+      from: "the list",
+      records: [PAGE_NOTE, CANVAS_COMMENT],
+      press: pressInList,
+      close: () =>
+        userEvent.click(screen.getByRole("button", { name: "Close" })),
+    },
+  ])(
+    "leaves a dialog opened again alone after a press from $from, and takes a press made in it",
+    async ({ records, press, close }) => {
+      const error = vi.spyOn(toast, "error");
+      const index = await mountThroughIndexLane(records);
+
+      await press();
+      await close();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      openDialog();
+      await screen.findByRole("textbox");
+      await index.answer();
+
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(tilesOf(viewTabId, CANVAS_ARTIFACT_ID)).toEqual([]);
+      expect(error).not.toHaveBeenCalled();
+
+      await press();
+      await index.answer();
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(tilesOf(viewTabId, CANVAS_ARTIFACT_ID)).toHaveLength(1);
     },
   );
 });

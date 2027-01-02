@@ -1,5 +1,6 @@
 import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-send-operations";
 
+import { taskAddressPath } from "@traycer-clients/shared/task-address";
 import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
@@ -44,6 +45,10 @@ export {
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { normalizeDesktopAuthSession } from "../auth/desktop-auth-session";
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
 import type { UpdateHostVersionPolicyInput } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import {
   SANDBOX_VERB_GESTURES,
@@ -323,8 +328,7 @@ export function buildEpicInitialRoute(
   epicId: string,
   tabId: string | null,
 ): string {
-  const epicPath = `/epics/${encodeURIComponent(epicId)}`;
-  return `${epicPath}/${encodeURIComponent(tabId ?? epicId)}`;
+  return taskAddressPath(epicId, tabId ?? epicId);
 }
 
 /** Mirrors the renderer's `draftPathname` (`/draft/{draftId}`). */
@@ -616,6 +620,16 @@ export function parseUpdateHostVersionPolicyInput(
   return { updatePolicy, desiredVersion, force };
 }
 
+function programPeriodField(
+  value: unknown,
+): Pick<SandboxCreateRequest, "keepProgramsMinutes"> {
+  if (value === undefined) return {};
+  const minutes = requirePositiveInteger(value, "keepProgramsMinutes");
+  if (minutes < 720 || minutes > 2147483647)
+    throw new Error("Invalid program retention period");
+  return { keepProgramsMinutes: minutes };
+}
+
 /**
  * Parses the renderer-supplied `POST /api/sandboxes` body. Unlike the version
  * policy above there is no safe degrade for a malformed create - a guessed
@@ -658,6 +672,7 @@ export function parseSandboxCreateRequest(
       obj.displayName,
       "createSandbox.request.displayName",
     ),
+    ...programPeriodField(obj.keepProgramsMinutes),
     idleMinutes: nullOr(obj.idleMinutes, (v) =>
       requirePositiveInteger(v, "createSandbox.request.idleMinutes"),
     ),
@@ -684,7 +699,25 @@ export function parseSandboxCreateRequest(
     clientRequestId: nullOr(obj.clientRequestId, (v) =>
       requireNonEmptyString(v, "createSandbox.request.clientRequestId"),
     ),
+    ...accountContextField(
+      obj.accountContext,
+      "createSandbox.request.accountContext",
+    ),
   };
+}
+
+/**
+ * The account a sandbox request names. Left out where the renderer named none,
+ * and refused where it is malformed: dropping it would charge another account.
+ */
+function accountContextField(
+  value: unknown,
+  name: string,
+): { readonly accountContext?: AccountContext } {
+  if (value === undefined) return {};
+  const parsed = accountContextSchema.safeParse(value);
+  if (!parsed.success) throw new Error(`${name} must be an account`);
+  return { accountContext: parsed.data };
 }
 
 /**
@@ -699,6 +732,14 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
   }
   const obj = value as Record<string, unknown>;
   const request: SandboxPatchRequest = {
+    ...(obj.renewRestingMinutes === undefined
+      ? {}
+      : {
+          renewRestingMinutes: requireNonNegativeInteger(
+            obj.renewRestingMinutes,
+            "patchSandbox.request.renewRestingMinutes",
+          ),
+        }),
     ...(obj.hideDiskWarningForStopId === undefined
       ? {}
       : {
@@ -710,6 +751,7 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
     displayName: nullOr(obj.displayName, (v) =>
       requireNonEmptyString(v, "patchSandbox.request.displayName"),
     ),
+    ...programPeriodField(obj.keepProgramsMinutes),
     idleMinutes: nullOr(obj.idleMinutes, (v) =>
       requirePositiveInteger(v, "patchSandbox.request.idleMinutes"),
     ),
@@ -718,6 +760,10 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
         v,
         "patchSandbox.request.destroyAfterRestingMinutes",
       ),
+    ),
+    ...accountContextField(
+      obj.accountContext,
+      "patchSandbox.request.accountContext",
     ),
   };
   // The protocol's bounds too (an idle floor, the name's length), so this

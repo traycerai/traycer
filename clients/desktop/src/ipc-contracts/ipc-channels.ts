@@ -125,6 +125,7 @@ export const RunnerHostInvoke = {
   taskMove: "runnerHost:tasks:move",
   // The Skills settings page's calls to the skill store (`/api/skills/<route>`), same reason.
   skillsRequest: "runnerHost:skills:request",
+  a2aReviewRequest: "runnerHost:a2a-review:request",
   getSandboxCosts: "runnerHost:sandboxes:costs",
   getSandboxCost: "runnerHost:sandboxes:cost",
   getSandbox: "runnerHost:sandboxes:get",
@@ -177,6 +178,7 @@ export const RunnerHostInvoke = {
   fileDropReadNativeClipboardPaths:
     "runnerHost:fileDrops:readNativeClipboardPaths",
   fileSave: "runnerHost:file:save",
+  fileSaveViewerResponse: "runnerHost:file:saveViewerResponse",
   // Opens a file `fileSave` wrote earlier in this process lifetime with the
   // OS default app (the "Open file" action on the saved toast). Main keeps
   // the allowlist of paths it saved, so the renderer can only ever open what
@@ -593,6 +595,7 @@ export const RunnerHostEvent = {
   quitRequestWithdrawn: "runnerHost:event:quitRequestWithdrawn",
   appUpdateInstallRequested: "runnerHost:event:appUpdateInstallRequested",
   getFreshUnsyncedSnapshot: "runnerHost:event:getFreshUnsyncedSnapshot",
+  confirmFileSaveViewer: "runnerHost:event:confirmFileSaveViewer",
   windowsChange: "runnerHost:event:windows:change",
   ownershipChange: "runnerHost:event:windows:ownership:change",
   epicVisibilityChange: "runnerHost:event:windows:epicVisibility:change",

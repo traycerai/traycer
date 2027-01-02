@@ -14,6 +14,7 @@ function save(taskId: string, commandId: string): BotOrderSave {
     entries: ["me:b", "me:a"],
     shownBefore: ["me:a", "me:b"],
     sorted: false,
+    orderingAtDrop: undefined,
   };
 }
 
@@ -277,7 +278,7 @@ describe("createBotOrderEdits after the host took a save", () => {
   it("is not settled at its answer by a view from before the newest one", () => {
     const edits = createBotOrderEdits();
     const onKept = vi.fn<(value: BotOrderSave) => void>();
-    edits.onSortedDropKept(onKept);
+    edits.onDropKept(onKept);
     edits.shown(["task-a"]);
     edits.begin(sorted);
     edits.settle(view([], [], []));
@@ -346,7 +347,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     const onFailed = vi.fn<(value: BotOrderSave) => void>();
     const onKept = vi.fn<(value: BotOrderSave) => void>();
     edits.onFailed(onFailed);
-    edits.onSortedDropKept(onKept);
+    edits.onDropKept(onKept);
     edits.shown(["task-a"]);
     edits.begin(sorted);
     return { edits, onFailed, onKept };

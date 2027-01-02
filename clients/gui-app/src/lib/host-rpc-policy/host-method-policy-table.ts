@@ -799,6 +799,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // an older one, and it is deliberately never polled: the live
   // `chat.subscribe` snapshot pushes summary freshness while the UI fetches
   // bodies only for the file the person opens.
+  "chat.previewUndo": { ...LATEST_SCHEDULING, poll: null },
   "chat.readAccumulatedFileChange": { ...LATEST_SCHEDULING, poll: null },
   // Where a cross-tile jump target sits, asked once when the target row is
   // cold. Latest-wins for the same reason as the read above - a newer jump
@@ -1219,6 +1220,16 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.agent.makeBot": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.agent.renameChat": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A pure read of whether an import run is in flight. `latest` because only
   // the newest answer means anything to the surface that shows it, and no
   // fixed poll: the wizard subscribes to `sessionImport.run` while it is open,
@@ -1240,6 +1251,12 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "epic.getSpendLimit": { ...LATEST_SCHEDULING, poll: null },
+  "epic.setSpendLimit": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A move's facts are read once per overview.
   "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
@@ -2986,6 +3003,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // what delivers that (see `autoJudge.set` above - two bodies are two queue
   // keys); `autoPolicyWriteScope` on `useAutoPolicySetMutation` is.
   "autoPolicy.set": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // The settings that follow the account, never polled: another device's change
+  // can wait for the next read.
+  "userSettings.get": { ...LATEST_SCHEDULING, poll: null },
+  // Each body holds its own changes, so no merge may stand in for another.
+  "userSettings.merge": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

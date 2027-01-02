@@ -2013,8 +2013,8 @@ function registerHostCommands(program: Command): void {
           "  default  Installed + staged host bytes and the install record are removed.",
           "           The service stays registered. Run 'traycer host install' to reinstall.",
           "  --all    After the host stops, request service deregistration and remove the install.",
-          "           serviceRegistrationRetained is true if the service is still registered",
-          "           and null if its status could not be confirmed.",
+          "           serviceRegistrationRetained is true if the service is still registered,",
+          "           false if it is gone and null if its status could not be confirmed.",
           "Close all terminals and finish work first. Run from outside Traycer.",
           "Save your changes and tell other people using the host before stopping it.",
           "Both 'traycer host stop' and --force can end work and lose unsaved changes.",
@@ -2796,7 +2796,10 @@ function registerProfileCommands(program: Command): void {
       .description(
         "List provider profiles with their account, state and cached limit status",
       )
-      .argument("[provider]", `${providerArgument}. Omit to list every one.`),
+      .argument(
+        "[provider]",
+        `${providerArgument}. For traycer: who can pay. Omit to list every one.`,
+      ),
     (_opts, args) => buildProfileListCommand({ provider: args[0] ?? null }),
   );
 
@@ -3112,7 +3115,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or a 'traycer:team:<id>' from 'traycer profile list traycer'. Omit to use Personal, or the team on a team's computer. With --sandbox and no --team, that account pays for the sandbox too.",
       )
       .option(
         "--idempotency-key <key>",
@@ -3270,11 +3273,11 @@ function registerAgentCommands(program: Command): void {
     : "";
   const harnessHelp = `Harness id: ${AGENT_FACING_HARNESS_ID_LIST}`;
   const profileHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'. Omit to use the same one as the agent that creates it.";
   // Rate-limit reads and configuration resolve no last-used fallback - they
   // act on the one profile the caller names - so `--profile` is required there.
   const profileRequiredHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'.";
   // Fork inherits the source profile, so it cannot reuse create's
   // ambient-default wording.
   const forkProfileHelp =
@@ -3288,12 +3291,12 @@ function registerAgentCommands(program: Command): void {
   withRunner(
     agent
       .command("list")
-      .description("List every agent in this Task")
-      .option(
-        "-a, --all",
-        "List all agents in this Task, not just agents belonging to this user",
+      .description(
+        "List your agents in this Task. Hide archived agents except the caller.",
       )
-      .option("--live", "Hide archived agents")
+      .option("-a, --all", "Include other people's agents")
+      .option("--include-archived", "Include archived agents, too")
+      .addOption(new Option("--live").hideHelp().conflicts("includeArchived"))
       .option(
         "--compact",
         "One short line per agent, without folders, model or session detail",
@@ -3303,6 +3306,7 @@ function registerAgentCommands(program: Command): void {
         epicId: null,
         senderAgentId: null,
         all: opts.all === true,
+        includeArchived: opts.includeArchived === true,
         live: opts.live === true,
         compact: opts.compact === true,
       }),

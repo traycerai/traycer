@@ -1,3 +1,11 @@
+import {
+  ACME_ACCOUNT,
+  chooseAcme,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { harness } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { onTestFinished } from "vitest";
 import { useDraftSandboxStart } from "@/components/composer/use-draft-sandbox-start";
 import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
@@ -140,6 +148,83 @@ describe("a staged New sandbox on a draft", () => {
       sendTaken: false,
       openTerminal: false,
     });
+  });
+
+  function recordNextCreate(surface: string) {
+    const { auth, directory, deps } = harness(
+      { createSandbox: () => ({ kind: "network-error", detail: "offline" }) },
+      true,
+      1_000_000,
+    );
+    onTestFinished(() => directory.dispose());
+    let done = Promise.resolve();
+    run.mockImplementationOnce((fresh) => {
+      done = runStagedSandbox(
+        surface,
+        fresh,
+        { taskId: null, resume: false },
+        deps,
+      );
+    });
+    return async () => {
+      await act(async () => {
+        await done;
+      });
+      expect(auth.requests.map((request) => request.accountContext)).toEqual([
+        ACME_ACCOUNT,
+      ]);
+    };
+  }
+
+  it("sends the account shown on Start once even when Settings changes during sign-in", async () => {
+    chooseAcme();
+    const check = Promise.withResolvers<ComposerHostNoticeState | null>();
+    beforeSend.mockReturnValueOnce(check.promise);
+    const sent = recordNextCreate("draft-a");
+    mount("draft-a", STAGED_NEW_TARGET, EMPTY);
+    await type();
+    expect(line().getByText(/Acme/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Start once" }));
+    expect(beforeSend).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      check.resolve(null);
+      await check.promise;
+    });
+    await sent();
+  });
+
+  it("asks again before typing spends Acme credits, then remembers that payer", async () => {
+    useSandboxShapeMemoryStore.getState().setAutoStart("user-a", true);
+    const first = mount("draft-a", STAGED_NEW_TARGET, EMPTY);
+    act(() => chooseAcme());
+    await type();
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(
+      line().getByRole("button", { name: "Always start when I type" }),
+    );
+    first.unmount();
+    const sent = recordNextCreate("draft-b");
+    mount("draft-b", STAGED_NEW_TARGET, EMPTY);
+    await type();
+    await sent();
+  });
+
+  it("cancels a typing start when the payer changes during sign-in", async () => {
+    useSandboxShapeMemoryStore.getState().setAutoStart("user-a", true);
+    const check = Promise.withResolvers<ComposerHostNoticeState | null>();
+    beforeSend.mockReturnValueOnce(check.promise);
+    mount("draft-a", STAGED_NEW_TARGET, EMPTY);
+    await type();
+    expect(beforeSend).toHaveBeenCalledOnce();
+    act(() => chooseAcme());
+    await act(async () => {
+      check.resolve(null);
+      await check.promise;
+    });
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("starts once on Start once and does not remember the choice", async () => {

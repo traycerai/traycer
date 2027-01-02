@@ -26,9 +26,12 @@ import {
 } from "@/stores/home/landing-draft-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { FileAttachmentUploadClient } from "@/lib/composer/file-attachment-upload";
+import type { LandingPlacementRefusal } from "@/components/home/hooks/use-landing-composer-actions";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import * as idb from "idb-keyval";
 import { localEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 
 interface DictationMock {
   state: "idle" | "requesting" | "recording" | "transcribing";
@@ -66,8 +69,12 @@ const mocks = vi.hoisted(() => ({
   /** The placement host's client; `null` leaves the composer with nowhere to upload. */
   placementClient: null as FileAttachmentUploadClient | null,
   submit: vi.fn<
-    (args: { readonly editor: ComposerPromptEditorHandle }) => null
+    (args: {
+      readonly editor: ComposerPromptEditorHandle;
+    }) => LandingPlacementRefusal | null
   >(() => null),
+  /** The computers the composer lists; filled before the mount. */
+  hosts: [] as HostScopeOption[],
   /** The `drafts.putBlob` request the placement client received. */
   putBlob: vi.fn<FileAttachmentUploadClient["requestWithOptions"]>(),
   /** The image the toolbar's attach-image button hands over, as the picker does. */
@@ -76,6 +83,8 @@ const mocks = vi.hoisted(() => ({
       type: "image/png",
     }),
   },
+  /** The directory row of the computer a test names; `null` for no directory. */
+  computer: { row: null as HostDirectoryEntry | null },
   /** The dictation state every mounted composer reads. */
   dictation: ((): DictationMock => ({
     state: "idle",
@@ -88,7 +97,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  const options = hostOptionsFixture({ hosts: [] });
+  const options = hostOptionsFixture({ hosts: mocks.hosts });
   return { useHostOptions: () => options };
 });
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
@@ -508,7 +517,9 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
   return {
     ...actual,
     useHostDirectoryEntry: (hostId: string | null) =>
-      mocks.dictation.real ? localEntry : actual.useHostDirectoryEntry(hostId),
+      mocks.dictation.real
+        ? localEntry
+        : (mocks.computer.row ?? actual.useHostDirectoryEntry(hostId)),
   };
 });
 
@@ -782,6 +793,7 @@ beforeEach(async () => {
   mocks.capturedHandle.current = null;
   mocks.dictation.state = "idle";
   mocks.dictation.sessionOpen = false;
+  mocks.computer.row = null;
   mocks.dictation.real = false;
   speech.FakeSpeechStreamClient.instances = [];
   mocks.projectHostDraftFocus.mockClear();
@@ -796,6 +808,7 @@ beforeEach(async () => {
   mocks.placementClient = null;
   mocks.putBlob.mockReset();
   mocks.submit.mockClear();
+  mocks.hosts.length = 0;
   window.localStorage.clear();
   setLandingDraftDesktopProjectionBridge(null);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

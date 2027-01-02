@@ -9,10 +9,13 @@ import { persistRouted } from "@/lib/persist/routed-persist";
 /** The two windows that ask before a bot goes, each with a choice of its own. */
 export type BotLeaveWindow = "archive" | "delete";
 
+/** `inner-worktrees` asks before a worktree goes with the ones inside it. */
+export type ConfirmWindow = BotLeaveWindow | "inner-worktrees";
+
 /**
- * Who isn't asked by the Archive or the Delete bot window, on this device: a
- * key for each person and window. "Don't ask again" in the window adds it, and
- * the window's switch in Settings adds it and takes it away.
+ * Who isn't asked by one of these windows, on this device: a key for each
+ * person and window. "Don't ask again" or "always allow" in the window adds it,
+ * and the window's switch in Settings adds it and takes it away.
  */
 interface BotRulesListState {
   readonly skipped: Readonly<Record<string, true>>;
@@ -20,7 +23,7 @@ interface BotRulesListState {
 
 const PERSIST_KEY = persistKey(STORE_KEYS.botRulesListHidden);
 
-function skippedKey(viewerUserId: string, window: BotLeaveWindow): string {
+function skippedKey(viewerUserId: string, window: ConfirmWindow): string {
   return `${viewerUserId}:${window}`;
 }
 
@@ -49,7 +52,7 @@ installCrossWindowRehydrate(useBotRulesListStore, PERSIST_KEY);
 
 export function botConfirmSkipped(
   viewerUserId: string,
-  window: BotLeaveWindow,
+  window: ConfirmWindow,
 ): boolean {
   return selectBotConfirmSkipped(
     viewerUserId,
@@ -59,7 +62,7 @@ export function botConfirmSkipped(
 
 export function selectBotConfirmSkipped(
   viewerUserId: string,
-  window: BotLeaveWindow,
+  window: ConfirmWindow,
 ): (state: BotRulesListState) => boolean {
   return (state) =>
     Object.hasOwn(state.skipped, skippedKey(viewerUserId, window));
@@ -67,7 +70,7 @@ export function selectBotConfirmSkipped(
 
 export function setBotConfirmSkipped(
   viewerUserId: string,
-  window: BotLeaveWindow,
+  window: ConfirmWindow,
   skip: boolean,
 ): void {
   const { [skippedKey(viewerUserId, window)]: _removed, ...others } =

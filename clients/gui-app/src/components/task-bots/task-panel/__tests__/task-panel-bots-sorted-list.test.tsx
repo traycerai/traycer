@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
@@ -19,6 +19,10 @@ import {
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -41,17 +45,15 @@ function teammate(chatId: string, title: string) {
 
 /** The names the bot rows show, top to bottom. */
 function botNames(): string[] {
-  const names = ["Amy", "New bot", "Zed", "Abe", "Ted", "Cal", "Yara"];
+  const title = /^(Audit|Check|Inspect|New bot|Review|Triage|Validate|Verify)$/;
   return screen
     .getAllByTestId(/^task-panel-(bot|teammate-bot|archived-bot)-row$/)
-    .map(
-      (row) =>
-        names.find((name) => row.textContent.includes(name)) ?? row.textContent,
-    );
+    .map((row) => within(row).getByText(title).textContent);
 }
 
 beforeEach(() => {
   resetBotsListBeforeEach();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   act(() => {
     useLeftPanelStore
       .getState()
@@ -62,9 +64,64 @@ beforeEach(() => {
 afterEach(() => {
   cleanupBotsListAfterEach();
   useLeftPanelStore.getState().setBotsOrdering(EPIC_ID, null);
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
 describe("a sorted task's bot groups", () => {
+  it("lets an untouched task follow the live layout default", () => {
+    act(() => {
+      useLeftPanelStore.setState({ botsOrderingByEpicId: {} });
+      useLayoutStore.setState({
+        ...DEFAULT_LAYOUT_SNAPSHOT,
+        arrangement: {
+          ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
+          botsOrdering: { field: "name", direction: "asc" },
+        },
+      });
+    });
+    mountBotsList([
+      named("verify-task", "Verify"),
+      named("audit-task", "Audit"),
+      named("review-task", "Review"),
+    ]);
+
+    expect(botNames().slice(0, 3)).toEqual(["Audit", "Review", "Verify"]);
+
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: {
+          ...state.arrangement,
+          botsOrdering: { field: "name", direction: "desc" },
+        },
+      }));
+    });
+
+    expect(botNames().slice(0, 3)).toEqual(["Verify", "Review", "Audit"]);
+  });
+
+  it("lets an explicit task sort win over the layout default", () => {
+    act(() => {
+      useLayoutStore.setState((state) => ({
+        arrangement: {
+          ...state.arrangement,
+          botsOrdering: { field: "name", direction: "desc" },
+        },
+      }));
+      useLeftPanelStore.setState({
+        botsOrderingByEpicId: {
+          [EPIC_ID]: { field: "name", direction: "asc" },
+        },
+      });
+    });
+    mountBotsList([
+      named("verify-task", "Verify"),
+      named("audit-task", "Audit"),
+      named("review-task", "Review"),
+    ]);
+
+    expect(botNames().slice(0, 3)).toEqual(["Audit", "Review", "Verify"]);
+  });
+
   it.each<{
     readonly served: string;
     readonly botOrders: OrganizationView["botOrders"];
@@ -73,25 +130,25 @@ describe("a sorted task's bot groups", () => {
     {
       served: "no order served: own bots, then teammates'",
       botOrders: undefined,
-      live: ["Amy", "New bot", "Zed", "Abe", "Ted"],
+      live: ["Audit", "New bot", "Verify", "Check", "Inspect"],
     },
     {
       served: "an order served: own and teammates' together",
       botOrders: [{ taskId: EPIC_ID, version: "1", entries: [] }],
-      live: ["Abe", "Amy", "New bot", "Ted", "Zed"],
+      live: ["Audit", "Check", "Inspect", "New bot", "Verify"],
     },
   ])("sorts inside each group, archived apart ($served)", (input) => {
     botsListState.teammates = teammateTaskBots(
-      [teammate("ted", "Ted"), teammate("abe", "Abe")],
+      [teammate("inspect-task", "Inspect"), teammate("check-task", "Check")],
       new Set(),
     );
     const mounted = mountBotsList([
-      named("zed", "Zed"),
-      named("amy", "Amy"),
-      // Sorted by the name its row shows, not by its empty title.
+      named("verify-task", "Verify"),
+      named("audit-task", "Audit"),
+      // A blank title sorts under its displayed name, New bot.
       named("untitled", ""),
-      archived(named("yara", "Yara")),
-      archived(named("cal", "Cal")),
+      archived(named("validate-task", "Validate")),
+      archived(named("triage-task", "Triage")),
     ]);
     mounted.view.rerender(
       <OrganizationBotOrderFixture botOrders={input.botOrders}>
@@ -100,7 +157,7 @@ describe("a sorted task's bot groups", () => {
     );
     setShowArchived(true);
 
-    expect(botNames()).toEqual([...input.live, "Cal", "Yara"]);
+    expect(botNames()).toEqual([...input.live, "Triage", "Validate"]);
   });
 });
 
@@ -129,6 +186,24 @@ function linkedThread(
     },
   });
 }
+
+it("shows a retained thread by its own name until the session returns", () => {
+  botsListState.starters = { one: OWNER };
+  const { view, panelTree } = mountBotsList([
+    named("host", "Host"),
+    linkedThread("one", "Alpha outage", "Zeta", false),
+  ]);
+  const row = () => screen.getByTestId("task-panel-thread-row");
+  expect(row().textContent).toContain("Zeta");
+
+  view.rerender(panelTree("without-session"));
+  expect(row().textContent).toContain("Alpha outage");
+  expect(screen.queryByRole("img", { name: "Slack" })).toBeNull();
+
+  view.rerender(panelTree("visible"));
+  expect(row().textContent).toContain("Zeta");
+  expect(screen.getByRole("img", { name: "Slack" })).toBeTruthy();
+});
 
 /** The names the thread rows show, top to bottom. */
 function threadNames(testId: string): string[] {

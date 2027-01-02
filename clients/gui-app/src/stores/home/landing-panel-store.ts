@@ -6,6 +6,7 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { basePersistOptions, landingTerminalsKey } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 import { kiroLoginTarget } from "@/lib/terminals/provider-login-target";
 import { selectPlainTerminalViewModel } from "@/lib/terminals/plain-terminal-authority";
 
@@ -1177,7 +1178,7 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
     }),
     {
       ...basePersistOptions(landingTerminalsKey(null)),
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => settingStorage),
       partialize: (state): PersistedLandingPanelState => ({
         tabs: state.tabs,
         activeInstanceId: state.activeInstanceId,

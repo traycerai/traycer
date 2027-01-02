@@ -13,7 +13,10 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { flushFile, flushRename } from "../installer/flush-tree";
 import { hashFileSha256 } from "../installer/sha256";
-import { downloadToFile } from "../registry/fetch-resource";
+import {
+  downloadCliAsset,
+  withCliDownloadSignals,
+} from "../registry/download-cli";
 import {
   cliAssetVersion,
   currentCliPlatformKey,
@@ -34,6 +37,7 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   CLI_ERROR_CODES,
   CliError,
+  CommandCancelled,
   cliError,
   isErrnoException,
 } from "../runner/errors";
@@ -436,46 +440,48 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           message: `downloading cli ${targetVersion} for ${platformKey}`,
           percent: 0,
           bytes: 0,
-          totalBytes: asset.sizeBytes,
+          totalBytes: asset.gzip?.sizeBytes ?? asset.sizeBytes,
           workUnits: null,
         });
         try {
-          await downloadToFile({
-            url: asset.url,
-            destPath: stagedBinaryPath,
-            expectedSizeBytes: asset.sizeBytes,
-            expectedSha256: asset.sha256,
-            onProgress: ({ downloadedBytes, totalBytes }) =>
-              ctx.progress({
-                stage: "download",
-                message: `downloading cli ${targetVersion}`,
-                percent:
-                  totalBytes > 0
-                    ? Math.round((downloadedBytes / totalBytes) * 100)
-                    : null,
-                bytes: downloadedBytes,
-                totalBytes,
-                workUnits: null,
-              }),
-            onHeartbeat: (heartbeat) =>
-              ctx.progress({
-                stage: `registry-cli-${heartbeat.phase}`,
-                message:
-                  heartbeat.phase === "watchdog"
-                    ? "CLI download stalled; retrying"
-                    : `CLI download ${heartbeat.phase} ${heartbeat.attempt}`,
-                percent: null,
-                // Attempt counters are not a transfer measurement. Feeding
-                // them to the byte fields made the progress bar redraw as
-                // "1 of 200" on every retry; all three stay null so the
-                // renderer holds the last real download values.
-                bytes: null,
-                totalBytes: null,
-                workUnits: null,
-              }),
-            signal: null,
-          });
+          await withCliDownloadSignals((signal) =>
+            downloadCliAsset(asset, {
+              livePath: manifest.binaryPath,
+              environment: ctx.runtime.environment,
+              destPath: stagedBinaryPath,
+              onProgress: ({ downloadedBytes, totalBytes }) =>
+                ctx.progress({
+                  stage: "download",
+                  message: `downloading cli ${targetVersion}`,
+                  percent:
+                    totalBytes > 0
+                      ? Math.round((downloadedBytes / totalBytes) * 100)
+                      : null,
+                  bytes: downloadedBytes,
+                  totalBytes,
+                  workUnits: null,
+                }),
+              onHeartbeat: (heartbeat) =>
+                ctx.progress({
+                  stage: `registry-cli-${heartbeat.phase}`,
+                  message:
+                    heartbeat.phase === "watchdog"
+                      ? "CLI download stalled; retrying"
+                      : `CLI download ${heartbeat.phase} ${heartbeat.attempt}`,
+                  percent: null,
+                  // Attempt counters are not a transfer measurement. Feeding
+                  // them to the byte fields made the progress bar redraw as
+                  // "1 of 200" on every retry; all three stay null so the
+                  // renderer holds the last real download values.
+                  bytes: null,
+                  totalBytes: null,
+                  workUnits: null,
+                }),
+              signal,
+            }),
+          );
         } catch (cause) {
+          if (cause instanceof CommandCancelled) throw cause;
           ctx.runtime.logger.error(
             "CLI upgrade download failed",
             {

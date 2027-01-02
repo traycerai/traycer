@@ -16,6 +16,8 @@
  * every seam behind them into the worker chunk; the deep imports below are
  * what keep this bundle to what it runs.
  */
+// First: before any module that builds a schema.
+import "./worker-page-rules";
 import { resolveWorkerScopeTransport } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import { startEpicRuntimeWorkerHost } from "./epic-runtime-worker-host";
 import {

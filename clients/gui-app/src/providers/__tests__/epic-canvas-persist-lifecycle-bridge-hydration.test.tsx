@@ -64,7 +64,7 @@ vi.mock("@/lib/tab-recovery/history", () => ({
 }));
 
 vi.mock("@/lib/runner-error-toast", () => ({
-  toastFromRunnerError: vi.fn(),
+  toastFromRunnerErrorWithOptions: vi.fn(),
 }));
 
 const ALICE_EMAIL = "alice@example.com";

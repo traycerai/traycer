@@ -18,6 +18,8 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   beginChatLiveMove,
+  type NumberedChatStay,
+  observeNumberedChatRecord,
   clearChatLiveMoveForOperation,
   completeChatLiveMoveRequest,
   failChatLiveMove,
@@ -71,7 +73,7 @@ export function invalidateTaskLists(
   queryClient: QueryClient,
   epicId: string,
   methods: ReadonlyArray<string>,
-): void {
+): Promise<void> {
   const filters = {
     predicate: (query: { readonly queryKey: readonly unknown[] }) => {
       const key = query.queryKey;
@@ -88,7 +90,7 @@ export function invalidateTaskLists(
       );
     },
   };
-  void queryClient
+  return queryClient
     .cancelQueries(filters)
     .then(() => queryClient.invalidateQueries(filters));
 }
@@ -230,6 +232,11 @@ function movePreview(
   };
 }
 
+export type ChatMoveResult =
+  | { kind: "moved"; alreadyThere?: boolean }
+  | { kind: "checking" }
+  | { kind: "failed" | "unconfirmed"; reason: string };
+
 /**
  * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
  * asks the chat's host to hand it over and takes the saved copy when nobody
@@ -239,6 +246,10 @@ function movePreview(
  * A sleeping `target` is woken first, and the move starts once it answers.
  */
 export function useChatMove(args: {
+  /** A group move owns the progress display and only swaps existing tabs. */
+  readonly onResult?: (result: ChatMoveResult) => void;
+  /** Check a queued selection after waking the target, before starting its operation. */
+  readonly beforeSend?: (send: (stay: NumberedChatStay | null) => void) => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
@@ -266,6 +277,8 @@ export function useChatMove(args: {
     name,
     target,
     refusalMessage,
+    onResult,
+    beforeSend,
     onClose,
   } = args;
   const targetHostId = target?.hostId ?? null;
@@ -290,9 +303,14 @@ export function useChatMove(args: {
   useEffect(() => () => wakeWaitRef.current?.abort(), []);
   const refuse = (reason: ChatMoveRefusal, operationId: string): void => {
     clearChatLiveMoveForOperation(epicId, chatId, operationId);
+    if (onResult) {
+      onResult({ kind: "failed", reason: refusalMessage(reason) });
+      return;
+    }
     if (dialogRef.current === null) toast(refusalMessage(reason));
     else setRefusal(reason);
   };
+  const failed = (reason: string) => onResult?.({ kind: "failed", reason });
   const mutation = useHostMutationWithResponseTimeout({
     client: targetClient,
     method: "chat.continueHere",
@@ -305,7 +323,7 @@ export function useChatMove(args: {
       readonly operationId: string;
       readonly press: number;
       readonly worktreeIntent: WorktreeIntent | undefined;
-      readonly retry: () => void;
+      readonly retry: (() => void) | null;
       readonly publicId: string | null;
     }) => ({
       epicId,
@@ -333,6 +351,7 @@ export function useChatMove(args: {
             variables.press,
           )
         ) {
+          failed("Another move started.");
           return;
         }
         if (answer.kind === "refused" && answer.reason !== "already-moved") {
@@ -345,6 +364,13 @@ export function useChatMove(args: {
             return;
           }
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
+          if (onResult) {
+            onResult({
+              kind: "failed",
+              reason: `This ${noun} has nothing saved to continue from.`,
+            });
+            return;
+          }
           toast(`This ${noun} has nothing saved to continue from.`);
           dialogRef.current?.close();
           return;
@@ -373,6 +399,10 @@ export function useChatMove(args: {
           })
         ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
+          onResult?.({
+            kind: "unconfirmed",
+            reason: "Couldn’t confirm the move.",
+          });
           return;
         }
         evictStaleNotVisibleChatSessions(epicId, chatId, ownerHostId);
@@ -392,20 +422,30 @@ export function useChatMove(args: {
           sourceHostId,
           ownerHostId,
         });
-        invalidateTaskLists(queryClient, epicId, TASK_LIST_METHODS);
-        if (
-          replaceMovedChatTabsInEpic({
-            epicId,
-            chatId,
-            publicId: variables.publicId,
-            sourceHostId,
-            ownerHostId,
-            ownerUserId,
-            name,
-          })
-        ) {
+        void invalidateTaskLists(queryClient, epicId, TASK_LIST_METHODS);
+        const replaced = replaceMovedChatTabsInEpic({
+          epicId,
+          chatId,
+          publicId: variables.publicId,
+          sourceHostId,
+          ownerHostId,
+          ownerUserId,
+          name,
+        });
+        if (onResult) {
+          if (ownerHostId !== targetHostId)
+            onResult({ kind: "failed", reason: "The chat moved elsewhere." });
+          // Only an already-moved refusal naming the requested host can
+          // advance the queue. This request did not move that chat.
+          else
+            onResult(
+              answer.kind === "accepted"
+                ? { kind: "checking" }
+                : { kind: "moved", alreadyThere: answer.kind === "refused" },
+            );
           return;
         }
+        if (replaced) return;
         openTile(
           {
             node: makeBoundChatTileRef({
@@ -440,6 +480,7 @@ export function useChatMove(args: {
             variables.press,
           )
         ) {
+          failed("Another move started.");
           return;
         }
         if (
@@ -448,6 +489,10 @@ export function useChatMove(args: {
           dialogRef.current !== null
         ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
+          onResult?.({
+            kind: "failed",
+            reason: "A folder or worktree is unavailable.",
+          });
           setRejectedHost(targetHostId);
           return;
         }
@@ -471,6 +516,14 @@ export function useChatMove(args: {
         } else {
           toastFromHostError(error, `Couldn't continue this ${noun} here.`);
         }
+        onResult?.(
+          inlineErrorMessage === null
+            ? {
+                kind: "unconfirmed",
+                reason: "Couldn’t reach the new computer or confirm the move.",
+              }
+            : { kind: "failed", reason: inlineErrorMessage },
+        );
         failChatLiveMove({
           epicId,
           chatId,
@@ -487,7 +540,7 @@ export function useChatMove(args: {
   });
   const { mutate, isPending } = mutation;
   const start = useCallback(
-    function sendMove() {
+    function sendMove(sourceStay: NumberedChatStay | null) {
       if (targetHostId === null) return;
       // After a reload the task may still list the destination as owner
       // from an earlier stay. The move starts from the tab's bound host.
@@ -495,6 +548,7 @@ export function useChatMove(args: {
       evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
       // An id is sent once: a press after a lost answer is a new request.
       const operationId = crypto.randomUUID();
+      const retry = onResult ? null : () => sendMove(null);
       const press = beginChatLiveMove({
         epicId,
         chatId,
@@ -503,27 +557,30 @@ export function useChatMove(args: {
         targetHostId,
         targetLabel,
         ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
-        retry: sendMove,
+        retry,
       });
-      resolveCurrentChatOwnerHostId({
-        queryClient,
-        epicId,
-        chatId,
-        staleHostId: sourceHostId,
-        ownerUserId: undefined,
-        publicId: sourcePublicId,
-      });
+      if (sourceStay) observeNumberedChatRecord(epicId, chatId, sourceStay);
+      else if (!onResult)
+        resolveCurrentChatOwnerHostId({
+          queryClient,
+          epicId,
+          chatId,
+          staleHostId: sourceHostId,
+          ownerUserId: undefined,
+          publicId: sourcePublicId,
+        });
       setRejectedHost(null);
       mutate({
         operationId,
         press,
         publicId: sourcePublicId ?? null,
         worktreeIntent: args.worktreeIntent,
-        retry: sendMove,
+        retry,
       });
     },
     [
       args.worktreeIntent,
+      onResult,
       chatId,
       epicId,
       mutate,
@@ -541,8 +598,12 @@ export function useChatMove(args: {
   }, [targetHostId]);
   const move = useCallback(() => {
     if (target === null) return;
+    const send = () => {
+      if (beforeSend) beforeSend(start);
+      else start(null);
+    };
     if (hostAnswersNow(target)) {
-      start();
+      send();
       return;
     }
     const wait = new AbortController();
@@ -551,9 +612,11 @@ export function useChatMove(args: {
     void wakeSandboxOnPickAndReach(target, wait.signal).then((reached) => {
       if (wait.signal.aborted) return;
       setWaking(false);
-      if (reached && currentTarget.current === target.hostId) start();
+      if (reached && currentTarget.current === target.hostId) send();
+      else
+        onResult?.({ kind: "failed", reason: "Couldn’t wake the computer." });
     });
-  }, [start, target]);
+  }, [start, target, onResult, beforeSend]);
   return {
     move,
     waking,

@@ -414,6 +414,8 @@ beforeEach(() => {
   answers.tabHostId = "serving-host";
   answers.fallbackCanAct = null;
   answers.submit = null;
+  useAuthStore.setState({ status: "signed-in", shareableTeams: [] });
+  installHostDirectoryRows([sandboxHostEntry("p3-host", null)]);
 });
 
 afterEach(() => {

@@ -14,13 +14,11 @@ export const SANDBOX_RUNWAY_WARNING_MINUTES = 120;
 export const SANDBOX_RUNWAY_CRITICAL_MINUTES = 30;
 
 /**
- * The balance sandboxes are charged against, in millicredits: the PERSONAL
- * subscription's remaining plan, bonus and bundle credits - the account the
- * control plane's gate and meter charge (`requireBillingSubscription` with a
- * personal context), whichever account the credits card is showing. `null`
- * when the user or their subscription has not loaded.
+ * The PERSONAL subscription's remaining plan, bonus and bundle credits, in
+ * millicredits, whichever account the credits card is showing. Claimed offers
+ * are not in it. `null` when the user or their subscription has not loaded.
  */
-export function sandboxBalanceMc(
+export function accountBalanceMc(
   user: AuthenticatedUser | null,
 ): number | null {
   const subscription = user?.userSubscription ?? null;
@@ -31,6 +29,27 @@ export function sandboxBalanceMc(
     breakdown.totalAvailable - breakdown.totalConsumed,
   );
   return Math.floor(remaining * MC_PER_CREDIT);
+}
+
+/**
+ * The balance sandboxes are charged against, in millicredits: the personal
+ * account's credits (`accountBalanceMc`), the account the control plane's
+ * gate and meter charge (`requireBillingSubscription` with a personal
+ * context), plus what is left of each claimed offer that pays a sandbox's
+ * running time. An offer's amount for the day may already be spent, so this
+ * can read higher than what the next minute can draw; the server decides.
+ */
+export function sandboxBalanceMc(
+  user: AuthenticatedUser | null,
+): number | null {
+  const account = accountBalanceMc(user);
+  if (account === null || user === null) return null;
+  const offerCredits = (user.campaignCredits ?? []).reduce(
+    (sum, credit) =>
+      credit.paysSandboxes === true ? sum + credit.remainingCredits : sum,
+    0,
+  );
+  return account + Math.floor(offerCredits * MC_PER_CREDIT);
 }
 
 /**

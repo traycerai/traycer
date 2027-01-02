@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { commentAnchorStatus } from "../index";
+import { commentAnchorStatus, HtmlSource, setTextContent } from "../index";
 
 // A comment anchor outlives edits to the file it points into, so the status is
 // recomputed from the current bytes: it answers whether the thing the comment
@@ -115,6 +115,102 @@ describe("commentAnchorStatus", () => {
       expect(
         commentAnchorStatus(SOURCE, textAnchor("title", "onboarding flow")),
       ).toBe("missing");
+    });
+
+    it.each([
+      {
+        what: "words across several inline elements and uneven whitespace",
+        page: `<p data-tid="t"><em>One</em>  \n  <b>two  <i>three</i></b>\n<span>  four</span></p>`,
+        quote: "One two three four",
+        expected: "present",
+      },
+      {
+        what: "entities and a non-breaking space, quoted as plain characters",
+        page: `<p data-tid="t">Price&nbsp;&lt;&nbsp;10 &mdash; caf&eacute; &#x263a;</p>`,
+        quote: "Price < 10 \u2014 caf\u00e9 \u263a",
+        expected: "present",
+      },
+      {
+        what: "an emoji of several code points and a combining accent",
+        page: `<p data-tid="t">\u{1F469}\u{1F3FD}\u200D\u{1F4BB} cafe\u0301</p>`,
+        quote: "\u{1F469}\u{1F3FD}\u200D\u{1F4BB} cafe\u0301",
+        expected: "present",
+      },
+      {
+        what: "the single-character form of a letter written with a combining accent",
+        page: `<p data-tid="t">cafe\u0301</p>`,
+        quote: "caf\u00e9",
+        expected: "missing",
+      },
+      {
+        what: "the text of a style and a script inside the element",
+        page: `<div data-tid="t"><style>p { color: red }</style>\n<script>let total = 1;</script></div>`,
+        quote: "color: red } let total",
+        expected: "present",
+      },
+      {
+        what: "the text of a template inside the element",
+        page: `<div data-tid="t">Shown <template><p>Kept aside</p></template></div>`,
+        quote: "Kept aside",
+        expected: "missing",
+      },
+      {
+        what: "an element inside a template",
+        page: `<div><template><p data-tid="t">Kept aside</p></template></div>`,
+        quote: "Kept aside",
+        expected: "present",
+      },
+      {
+        what: "a template itself",
+        page: `<div><template data-tid="t"><p>Kept aside</p></template></div>`,
+        quote: "Kept aside",
+        expected: "present",
+      },
+      {
+        what: "an SVG text element",
+        page: `<svg><text data-tid="t" x="0" y="10">Axis label</text></svg>`,
+        quote: "Axis label",
+        expected: "present",
+      },
+      {
+        what: "words that go on in the element after it",
+        page: `<p data-tid="t">Alpha beta</p>\n<p>gamma</p>`,
+        quote: "beta gamma",
+        expected: "missing",
+      },
+    ])("answers $expected for $what", ({ page, quote, expected }) => {
+      expect(commentAnchorStatus(page, textAnchor("t", quote))).toBe(expected);
+    });
+
+    it("answers for the old words before an edit and the new words after it", () => {
+      const before = new HtmlSource(`<p data-tid="t">Old words</p>`);
+      const oldWords = textAnchor("t", "Old words");
+      const newWords = textAnchor("t", "New words");
+      expect(commentAnchorStatus(before, oldWords)).toBe("present");
+      const edit = setTextContent(
+        before,
+        { kind: "tid", tid: "t" },
+        "New words",
+      );
+      if (!edit.ok) throw new Error(`edit refused: ${edit.reason}`);
+
+      expect(commentAnchorStatus(edit.after, oldWords)).toBe("missing");
+      expect(commentAnchorStatus(edit.after, newWords)).toBe("present");
+      expect(commentAnchorStatus(before, oldWords)).toBe("present");
+      expect(commentAnchorStatus(before, newWords)).toBe("missing");
+    });
+
+    it("answers the same after the source is released", () => {
+      const source = new HtmlSource(SOURCE);
+      const held = textAnchor("body", "measure the");
+      const absent = textAnchor("body", "retire the flow");
+      expect(commentAnchorStatus(source, held)).toBe("present");
+      expect(commentAnchorStatus(source, absent)).toBe("missing");
+
+      source.release();
+
+      expect(commentAnchorStatus(source, held)).toBe("present");
+      expect(commentAnchorStatus(source, absent)).toBe("missing");
     });
   });
 });

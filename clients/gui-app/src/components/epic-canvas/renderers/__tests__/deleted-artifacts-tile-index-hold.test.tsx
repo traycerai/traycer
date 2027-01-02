@@ -472,6 +472,18 @@ function openPagedDeletedTile() {
         deletedIds: [],
         deletionsOverflowed: false,
       }),
+    noticeRestored: (includeRestored: boolean) =>
+      attachment.notice({
+        authorityEpoch,
+        kind: "artifactsChanged",
+        hasBinaryPayload: false,
+        revision: { published: 2, edits: 0 },
+        deletedIds: [],
+        ...(includeRestored
+          ? { restoredIds: [NEWEST.artifactId, FRESH.artifactId] }
+          : {}),
+        deletionsOverflowed: false,
+      }),
     dispose() {
       view.unmount();
       readers.dispose();
@@ -482,6 +494,38 @@ function openPagedDeletedTile() {
 }
 
 describe("showing the Deleted tab on a paged task", () => {
+  it.each([2, 1])(
+    "refreshes Deleted for a restored parent and child on 2.%s",
+    async (minor) => {
+      // Parent P and independently deleted child R are listed; restoring R
+      // also restores P, while sibling S remains deleted and becomes its own list row.
+      host.pages.set(null, { entries: [NEWEST], nextCursor: "next" });
+      host.pages.set("next", { entries: [FRESH], nextCursor: null });
+      const tile = openPagedDeletedTile();
+      try {
+        await findPreview("Newest");
+        fireEvent.click(loadMoreButton());
+        await findPreview("Fresh");
+        expect(host.listCursors).toEqual([null, "next"]);
+        host.pages.set(null, { entries: [OLDER], nextCursor: null });
+        await runPastListRetry(() =>
+          act(() => tile.noticeRestored(minor === 2)),
+        );
+        if (minor === 2) {
+          await waitFor(() =>
+            expect(host.listCursors).toEqual([null, "next", null]),
+          );
+          expect(listedTitles()).toEqual(["Older"]);
+        } else {
+          expect(listedTitles()).toEqual(["Newest", "Fresh"]);
+          expect(host.listCursors).toEqual([null, "next"]);
+        }
+      } finally {
+        tile.dispose();
+      }
+    },
+  );
+
   it("refreshes each loaded page once when shown again within the freshness window", async () => {
     host.pages.set(null, { entries: [NEWEST, FRESH], nextCursor: "next" });
     host.pages.set("next", { entries: [OLDER], nextCursor: null });

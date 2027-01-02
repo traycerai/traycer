@@ -69,20 +69,22 @@ export const LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS = 10_000;
 /** Budget for a single unary `response` after its `request` frame is sent. */
 export const UNARY_RESPONSE_TIMEOUT_MS = 30_000;
 
+/** Spread the first grant requests after a shared relay outage. */
+export const RECONNECT_FIRST_SPREAD_MS = 1_000;
+
 /** Reconnect backoff bounds for the whole session (per-channel ready boundary reset). */
 export const RECONNECT_INITIAL_BACKOFF_MS = 1_000;
 export const RECONNECT_MAX_BACKOFF_MS = 30_000;
 
 /**
  * How long a session must stay READY before its backoff ladder is considered
- * paid off and resets to the immediate rung.
+ * paid off and resets to the first recovery attempt.
  *
  * Previously the ladder reset the instant the ready boundary was reached,
  * which is the classic flapping bug: a host that accepts a session and drops
  * it two seconds later gets re-dialled at the fastest rung forever, because
  * every doomed attempt "succeeded" long enough to clear the counter. Requiring
- * sustained health instead means a genuine one-off blip still recovers at the
- * immediate rung, while a genuinely sick host backs off exactly as intended.
+ * sustained health means a flapping host keeps climbing the ladder.
  *
  * The reset timer is armed at the ready boundary and cancelled on any
  * connection loss: `dropConnection` covers socket/session drops, while

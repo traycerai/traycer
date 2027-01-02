@@ -85,6 +85,7 @@ import {
   chatSubscribeV181,
   chatSubscribeV182,
   chatSubscribeV183,
+  chatSubscribeV184,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
@@ -318,6 +319,7 @@ const CHAT_SUBSCRIBE_LINES = [
   { label: "1.81", contract: chatSubscribeV181 },
   { label: "1.82", contract: chatSubscribeV182 },
   { label: "1.83", contract: chatSubscribeV183 },
+  { label: "1.84", contract: chatSubscribeV184 },
 ] as const;
 
 // The client offers `auto` by predicate and the host parses it by schema.

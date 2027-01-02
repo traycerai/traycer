@@ -38,6 +38,7 @@ import {
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
 import type { AttachedPrQuote } from "@/lib/composer/attached-pr-quotes";
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import {
   useCardFind,
   useOpenedByFind,
@@ -171,6 +172,7 @@ function SentShelfWithComments(props: {
   readonly findUnitId: string;
   readonly prQuotes: SentPrQuotes | null;
 }): ReactNode {
+  const epicId = useMaybeOpenEpicId();
   return (
     <SentShelf
       prQuotes={props.prQuotes}
@@ -181,6 +183,7 @@ function SentShelfWithComments(props: {
         findUnitId: props.findUnitId,
         imageFetcher: useChatImageFetcher(true),
         sessionObjectUrl: noSessionObjectUrl,
+        opensIn: epicId === null ? null : { epicId, covers: [] },
       }}
     />
   );
@@ -258,8 +261,10 @@ function SentShelf({
       <AttachmentReader
         images={images}
         comments={annotations}
+        open={viewer.open}
         shownKey={viewer.shownKey}
         onShow={(shownKey) => setViewer({ open: true, shownKey })}
+        onClose={() => setViewer((current) => ({ ...current, open: false }))}
         // Focus returns to the tile of the image last shown, which after
         // stepping through the set is not the one that opened it.
         onCloseAutoFocus={(event) => {
@@ -284,7 +289,7 @@ function SentComments(props: {
   readonly annotations: SentAnnotations;
   readonly onOpen: (annotationId: string) => void;
 }): ReactNode {
-  const { records, findUnitId, imageFetcher, sessionObjectUrl } =
+  const { records, findUnitId, imageFetcher, sessionObjectUrl, opensIn } =
     props.annotations;
   const [listed, setListed] = useOpenedByFind(
     useCardFind(findUnitId),
@@ -316,9 +321,11 @@ function SentComments(props: {
           layout="card"
           record={record}
           onRemove={null}
+          locked={false}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
-          opensIn={null}
+          opensIn={opensIn}
+          pictureApart
           onOpenPicture={() => props.onOpen(record.annotationId)}
         />
       ))}
@@ -347,7 +354,13 @@ function SentQuotes({ quotes, findUnitId }: SentPrQuotes): ReactNode {
       onShowLess={quotes.length > 1 ? () => setListed(false) : null}
     >
       {[...quotes.entries()].map(([index, quote]) => (
-        <PrQuoteCard key={index} quote={quote} layout="card" onRemove={null} />
+        <PrQuoteCard
+          key={index}
+          quote={quote}
+          layout="card"
+          onRemove={null}
+          locked={false}
+        />
       ))}
     </SentCards>
   );
@@ -366,8 +379,9 @@ function SentCards(props: {
       className={cn(
         "grid gap-2",
         onShowLess === null
-          ? "min-w-[min(100%,15rem)] flex-1"
-          : "w-full min-w-0",
+          ? "min-w-[min(100%,15rem)] max-w-max flex-1"
+          : // Listed cards share the width of the widest.
+            "w-fit max-w-full min-w-[min(100%,15rem)] *:max-w-none",
       )}
     >
       {props.children}

@@ -9,13 +9,13 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
 import { twoTabArtifactTiles } from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
+import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
@@ -131,8 +131,9 @@ describe("self-delete subtree marking", () => {
   let opened: OpenedStoreForTest | null = null;
   let queryClient: QueryClient;
   let driver: LaneSessionDriver;
+  let initialDeleteView: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     deleteState.mutate.mockReset();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     queryClient = new QueryClient({
@@ -190,6 +191,10 @@ describe("self-delete subtree marking", () => {
         ],
       }),
     );
+    await opened.flush();
+    const view = opened.store.getState().artifactDeleteView;
+    if (view === null) throw new Error("expected a whole-list view");
+    initialDeleteView = view.id;
     const artifacts = buildFolderArtifacts();
     const chats = { allIds: [] as string[], byId: {} };
     opened.store.setState({
@@ -233,7 +238,11 @@ describe("self-delete subtree marking", () => {
 
   function settleDelete(outcome: "acknowledged" | "refused") {
     expect(deleteState.mutate).toHaveBeenCalledExactlyOnceWith(
-      { epicId: EPIC_ID, artifactId: "folder-1" },
+      {
+        epicId: EPIC_ID,
+        artifactId: "folder-1",
+        artifactDeleteView: initialDeleteView,
+      },
       expect.any(Object),
     );
     const [, callbacks] = deleteState.mutate.mock.calls[0];
@@ -405,9 +414,144 @@ describe("self-delete subtree marking", () => {
     },
   );
 
+  describe.each(["sidebar", "mobile"] as const)(
+    "%s Delete success",
+    (surface) => {
+      it.each([
+        { arrival: "same tile", name: "closes the tile open at the press" },
+        {
+          arrival: "fresh tile",
+          name: "leaves a newly opened restored tile open",
+        },
+        {
+          arrival: "reopened preview",
+          name: "leaves a restored preview reopened by Back open",
+        },
+      ] as const)("$name", async ({ arrival }) => {
+        const task = opened;
+        if (task === null) throw new Error("expected an open task");
+        await task.flush();
+        const artifactId = "folder-1";
+        const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "other-tab");
+        tiles.open([artifactId]);
+        const first = findOpenArtifactInTab(TAB_ID, artifactId);
+        if (first === null) throw new Error("expected an open artifact");
+        const readCanvas = useEpicCanvasStore.getState;
+        const tile =
+          readCanvas().canvasByTabId[TAB_ID]?.tilesByInstanceId[
+            first.instanceId
+          ];
+        if (tile === undefined)
+          throw new Error("expected the tile at the press");
+
+        if (surface === "sidebar") {
+          const { result } = renderHook(
+            () =>
+              useArtifactRenameDelete({
+                epicId: EPIC_ID,
+                tabId: TAB_ID,
+                nodeId: artifactId,
+                nodeName: "Folder",
+                canMutate: true,
+              }),
+            { wrapper: Wrapper },
+          );
+          act(() => result.current.performDelete());
+        } else {
+          render(
+            <SwitcherRowActions
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              kind="artifact"
+              nodeId={artifactId}
+              name="Folder"
+              artifactType="spec"
+              pressHandle={null}
+            />,
+            { wrapper: Wrapper },
+          );
+          fireEvent.pointerDown(screen.getByTestId("switcher-more-folder-1"), {
+            button: 0,
+          });
+          fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
+        }
+        expect(deleteState.mutate).toHaveBeenCalledOnce();
+
+        if (arrival === "same tile") {
+          settleDelete("acknowledged");
+          expect(findOpenArtifactInTab(TAB_ID, artifactId)).toBeNull();
+        } else {
+          await act(async () => {
+            driver.deliverStateDelta({
+              ...NO_LANE_STATE_CHANGES,
+              artifactTombstones: [
+                {
+                  id: artifactId,
+                  kind: "spec",
+                  title: "Folder",
+                  deletedAt: "2026-12-27T15:00:00.000Z",
+                  revision: 2,
+                },
+              ],
+            });
+            await task.flush();
+          });
+          expect(
+            task.store.getState().artifacts.byId[artifactId],
+          ).toBeUndefined();
+          act(() =>
+            readCanvas().closeCanvasTab(TAB_ID, first.paneId, first.instanceId),
+          );
+          expect(findOpenArtifactInTab(TAB_ID, artifactId)).toBeNull();
+          await act(async () => {
+            driver.serve(
+              laneTask({
+                authorityEpoch: "restored-epoch",
+                title: "Self delete",
+                artifactRecords: [
+                  laneArtifactRecord({
+                    id: artifactId,
+                    kind: "spec",
+                    title: "Restored folder",
+                    parentId: null,
+                    revision: 3,
+                  }),
+                ],
+              }),
+            );
+            await task.flush();
+          });
+          const reopenedId =
+            arrival === "fresh tile" ? "reopened-folder" : first.instanceId;
+          act(() => {
+            if (arrival === "fresh tile") {
+              readCanvas().openTileInTab(TAB_ID, {
+                ...tile,
+                instanceId: reopenedId,
+              });
+            } else {
+              readCanvas().restoreClosedTilePreview(TAB_ID, first.paneId, tile);
+            }
+          });
+          expect(findOpenArtifactInTab(TAB_ID, artifactId)?.instanceId).toBe(
+            reopenedId,
+          );
+          settleDelete("acknowledged");
+          expect(task.store.getState().artifacts.byId[artifactId]?.title).toBe(
+            "Restored folder",
+          );
+          expect(findOpenArtifactInTab(TAB_ID, artifactId)?.instanceId).toBe(
+            reopenedId,
+          );
+        }
+        expect(tiles.stateOf(artifactId).openInOtherTab).toBe(true);
+      });
+    },
+  );
+
   it.each(["acknowledged", "refused"] as const)(
     "settles the open child's card when mobile Delete is %s",
-    async (outcome) => {
+    (outcome) => {
       const { child } = openChildTab();
       render(
         <SwitcherRowActions
@@ -428,9 +572,6 @@ describe("self-delete subtree marking", () => {
       fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
       expect(screen.queryByRole("dialog")).toBeNull();
 
-      await waitFor(() => {
-        expect(deleteState.mutate).toHaveBeenCalledTimes(1);
-      });
       expect(
         useEpicCanvasStore
           .getState()

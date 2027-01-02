@@ -178,7 +178,7 @@ function AttemptRow(
         )
       }
       button={
-        code.view === null ? (
+        !code.asked ? (
           <AttemptWaysOn
             view={view}
             look="row"

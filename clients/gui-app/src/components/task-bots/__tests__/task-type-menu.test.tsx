@@ -68,6 +68,7 @@ function taskListed(overrides: Partial<ListedTask> | undefined): ListedTask {
       localHostId: null,
       draft: false,
     },
+    keptLocally: false,
     reading: false,
     failed: false,
     hostId: "host-a",

@@ -9,9 +9,9 @@ import {
   parseNestedFocusTargetFromSearch,
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
-import { hrefPathname } from "@/lib/routes";
+import { parseEpicTabHref } from "@/lib/routes";
 import { getHistoryController } from "@/lib/persistent-history";
-import { requestNestedRoutePrimaryEditorFocus } from "@/lib/nested-route-dom-focus";
+import { requestNestedRouteDomFocus } from "@/lib/nested-route-dom-focus";
 import {
   beginNestedFocusNavigation,
   markExplicitNestedFocusIntent,
@@ -127,7 +127,7 @@ function navigateNestedFocusWithDomRestore(
   if (typeof provenance === "object") {
     controller?.prune(
       (href) =>
-        isCurrentEpicTabRoute(hrefPathname(href), epicId, tabId) &&
+        isCurrentEpicTabRoute(href, epicId, tabId) &&
         parseNestedFocusTargetFromHref(href)?.tileInstanceId ===
           provenance.retiredTileInstanceId,
     );
@@ -146,13 +146,16 @@ function navigateNestedFocusWithDomRestore(
     return target;
   }
 
-  if (restorePrimaryEditor) {
-    requestNestedRoutePrimaryEditorFocus(epicId, tabId, target);
-  }
+  requestNestedRouteDomFocus(
+    epicId,
+    tabId,
+    target,
+    restorePrimaryEditor ? "primary-editor" : "tile",
+  );
   beginNestedFocusNavigation(epicId, tabId, target);
 
   void router.navigate({
-    to: "/epics/$epicId/$tabId",
+    to: "/task/$epicId/$tabId",
     params: { epicId, tabId },
     search: (prev) => ({
       ...prev,
@@ -178,12 +181,10 @@ function navigateNestedFocusWithDomRestore(
  * Exported because `use-epic-route-synchronization` gates the same write.
  */
 export function isCurrentEpicTabRoute(
-  pathname: string,
+  href: string,
   epicId: string,
   tabId: string,
 ): boolean {
-  const parts = pathname.split("/");
-  if (parts.length !== 4) return false;
-  const [_root, scope, routeEpicId, routeTabId] = parts;
-  return scope === "epics" && routeEpicId === epicId && routeTabId === tabId;
+  const route = parseEpicTabHref(href);
+  return route?.epicId === epicId && route.tabId === tabId;
 }

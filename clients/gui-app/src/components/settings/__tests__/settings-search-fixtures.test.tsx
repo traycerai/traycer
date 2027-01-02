@@ -18,6 +18,7 @@ import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
+import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
@@ -27,7 +28,7 @@ import { SandboxesSettingsPanel } from "@/components/settings/environment/sandbo
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
 import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
-import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly, setWebApp } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -38,6 +39,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 // Layout's provider list is read through the WATCHED host's scope. It carries
@@ -92,7 +94,7 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => Promise.resolve(),
 }));
 
-// Only Permissions and Sandboxes mount a host runtime. The connecting
+// Permissions, Members and Sandboxes mount a host runtime. The connecting
 // Overview has no stream binding and withholds import and migration rows.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
@@ -187,6 +189,7 @@ const MOUNTS: {
   readonly [Section in SettingsSearchFixtureSection]: ReactNode;
 } = {
   "getting-started": <GettingStartedSettingsPanel />,
+  members: <MembersSettingsPanel />,
   general: <GeneralSettingsPanel />,
   appearance: <AppearanceSettingsPanel />,
   "opening-behavior": <OpeningBehaviorPanel />,
@@ -204,7 +207,9 @@ const executed = new Set<string>();
 afterEach(() => {
   cleanup();
   hostScopeState.current = null;
+  useSettingsEnvironmentPickStore.getState().setPick(null);
   setMobileApp(false);
+  setWebApp(false);
   setPhoneLayoutOnly(false);
   (globalThis as { runnerHost?: unknown }).runnerHost = undefined;
   vi.unstubAllEnvs();
@@ -223,6 +228,12 @@ describe("settings search fixtures", () => {
     for (const shell of fixture.shells) {
       it(`${fixture.section} lands every result with ${shell.name}`, () => {
         hostScopeState.current = fixture.hostScope;
+        if (fixture.section === "members") {
+          useSettingsEnvironmentPickStore.getState().setPick({
+            kind: "team",
+            environmentId: "env-team",
+          });
+        }
         let mounted: SettingsAvailabilityContext | null = null;
         const container = mountInShell(
           shell.context,
@@ -230,7 +241,9 @@ describe("settings search fixtures", () => {
           (context) => {
             mounted = context;
           },
-          fixture.section === "permissions" || fixture.section === "sandboxes",
+          fixture.section === "permissions" ||
+            fixture.section === "sandboxes" ||
+            fixture.section === "members",
         );
 
         // The context the contract is judged by must be the shell the panel
@@ -304,6 +317,7 @@ function mountInShell(
   needsHostRuntime: boolean,
 ): HTMLElement {
   setMobileApp(context.mobileApp);
+  setWebApp(context.webApp);
   setPhoneLayoutOnly(context.phoneLayout);
   setWindowBridges(context);
   useSettingsStore.setState({

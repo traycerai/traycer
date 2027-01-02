@@ -1,4 +1,7 @@
-import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
+import {
+  buildDraftInitialRoute,
+  buildEpicInitialRoute,
+} from "../ipc/ipc-parsers";
 import type { PerWindowSnapshot } from "../../ipc-contracts/window-types";
 import type { PerWindowState } from "../windows/per-window-state";
 import { isLandingDraftOpenHere } from "../windows/landing-layout";
@@ -40,9 +43,7 @@ export function initialRouteForWindowSnapshot(
   }
 
   if (activeTab !== null) {
-    return `/epics/${encodeURIComponent(activeTab.epicId)}/${encodeURIComponent(
-      activeTab.id,
-    )}`;
+    return buildEpicInitialRoute(activeTab.epicId, activeTab.id);
   }
 
   return "/";

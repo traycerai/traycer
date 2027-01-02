@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
+import {
   HOST_SANDBOX_STATES,
   hostUpdatePolicySchema,
   type HostSandboxState,
@@ -289,10 +293,17 @@ export interface SandboxSummary {
   readonly createdBy: SandboxMember | null;
   /**
    * The member paying for the current wake and its resting storage on a team
-   * sandbox; `null` on a personal sandbox (its owner pays), before any wake,
-   * and from a server before it.
+   * sandbox; `null` before any wake and from a server before it. A person's
+   * own sandbox has no such member: {@link SandboxSummary.payerTeamId} says
+   * who pays for it.
    */
   readonly wakePayer: SandboxMember | null;
+  /**
+   * The team that pays for a person's own sandbox now, which its owner can
+   * change after the create. `null` when the owner pays, and on a team's
+   * sandbox, which its team pays for; absent from a server before the field.
+   */
+  readonly payerTeamId?: string | null;
   /**
    * The member who kept a sandbox an agent created, turning it into one that
    * waits for its owner (`burst` false); `null` on a row nobody kept and from
@@ -312,6 +323,8 @@ export interface SandboxSummary {
    * means never, and is also what a server before the clock sends.
    */
   readonly destroyAfterRestingMinutes: number | null;
+  /** Linux program retention from Suspend. Omit on older servers. */
+  readonly keepProgramsMinutes?: number;
   /**
    * When the resting clock destroys the row (epoch milliseconds), as the
    * server computes it from `restingSince` and the period; `null` while not
@@ -371,6 +384,9 @@ export interface SandboxSummary {
   readonly withdrawalEndsAt: number | null;
   /** When the suspended session is lost; absent on older servers. */
   readonly suspendedSessionEndsAt?: number | null;
+  /** Server cutoff in epoch milliseconds, already limited by earlier deletion. */
+  readonly programsUntil?: number | null;
+  readonly programState?: "saved" | "pending" | "files-only";
   /**
    * The row's Give and Return offer (see {@link SandboxHandoffOffer}); absent
    * from a server before handoffs, and when the server sends none, the row
@@ -625,6 +641,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // Read as `null` when absent, so a server that predates them parses.
     createdBy: sandboxMemberSchema.nullable().default(null),
     wakePayer: sandboxMemberSchema.nullable().default(null),
+    payerTeamId: z.string().min(1).nullable().optional(),
     keptBy: sandboxMemberSchema.nullable().default(null),
     restingSince: z.number().nullable().default(null),
     destroyAfterRestingMinutes: z
@@ -644,6 +661,13 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     regionLabel: z.string().nullable().default(null),
     withdrawalEndsAt: z.number().nullable().default(null),
     suspendedSessionEndsAt: z.number().nullable().optional(),
+    // Newer servers can add program states. Keep the row and its other fields readable.
+    keepProgramsMinutes: z.number().int().min(720).optional().catch(undefined),
+    programsUntil: z.number().nullable().optional().catch(undefined),
+    programState: z
+      .enum(["saved", "pending", "files-only"])
+      .optional()
+      .catch(undefined),
     // An unreadable offer (a verb newer than this build) must not fail the
     // row; the row then offers neither verb.
     handoff: sandboxHandoffOfferSchema.optional().catch(undefined),
@@ -1064,6 +1088,8 @@ export const sandboxCatalogueProviderSchema: z.ZodType<SandboxCatalogueProvider>
 
 /** `GET /api/sandboxes/catalogue`. */
 export interface SandboxCatalogue {
+  /** Presence advertises support for choosing a Linux program period. */
+  readonly keepProgramsMaxMinutes?: number;
   readonly providers: readonly SandboxCatalogueProvider[];
   /** Legacy agent list accepted from older servers. The destination host reports availability. */
   readonly offeredAgents?: readonly string[];
@@ -1073,6 +1099,13 @@ export const sandboxCatalogueSchema: z.ZodType<SandboxCatalogue> = lazySchema(
   () =>
     z.object({
       providers: z.array(sandboxCatalogueProviderSchema),
+      keepProgramsMaxMinutes: z
+        .number()
+        .int()
+        .min(720)
+        .max(2147483647)
+        .optional()
+        .catch(undefined),
       offeredAgents: z.array(z.string()).optional().catch(undefined),
     }),
 );
@@ -1111,6 +1144,8 @@ export interface SandboxCreateRequest {
    * on a patch, and `null` takes the configuration's default.
    */
   readonly destroyAfterRestingMinutes: number | null;
+  /** Linux program retention from Suspend. Omit on older servers. */
+  readonly keepProgramsMinutes?: number;
   /** The task the sandbox is created for; `null` when it is for none. */
   readonly createdByTaskId: string | null;
   /**
@@ -1119,15 +1154,27 @@ export interface SandboxCreateRequest {
    * sandbox. `null` when the caller does not retry.
    */
   readonly clientRequestId: string | null;
+  /**
+   * The account that pays for a sandbox created into the caller's own
+   * environment: their own, or a team they are a member of. Absent means
+   * their own, which is what a caller before the field always meant. A team
+   * environment's sandbox is paid by its team whatever this says.
+   */
+  readonly accountContext?: AccountContext;
 }
 
+/** The server stores resting periods in signed INT columns. */
+export const MAX_SANDBOX_PERIOD_MINUTES = 2_147_483_647;
+
 /**
- * `PATCH /api/sandboxes/:id` body: rename the row and change its idle and
- * resting periods. Each `null` leaves that setting unchanged. A changed
- * resting period restarts the resting clock from the save. The answer is
- * `200 { sandbox }`, or `sandbox_not_found`.
+ * `PATCH /api/sandboxes/:id` body: rename the row, change its idle and
+ * resting periods, and change who pays for it. Each `null` leaves that
+ * setting unchanged. A changed resting period restarts the resting clock from
+ * the save. The answer is `200 { sandbox }`, or `sandbox_not_found`.
  */
 export interface SandboxPatchRequest {
+  /** A person's renewal of a resting agent sandbox. Sent alone, 0 means Never. Only 204 confirms it. */
+  readonly renewRestingMinutes?: number;
   /** Sent alone with null settings. Only 204 confirms dismissal. */
   readonly hideDiskWarningForStopId?: string;
   /** 1 to 191 characters, or `null` to keep the name. */
@@ -1139,15 +1186,31 @@ export interface SandboxPatchRequest {
    * `null` can keep meaning unchanged), or `null` to keep the period.
    */
   readonly destroyAfterRestingMinutes: number | null;
+  /** Linux program retention from Suspend. Omit on older servers. */
+  readonly keepProgramsMinutes?: number;
+  /**
+   * The account that pays for a personal sandbox from now on, as on a create;
+   * absent means no change. Only its owner may send it, and only while the
+   * sandbox does not run. The row answers it as `payerTeamId`.
+   */
+  readonly accountContext?: AccountContext;
 }
 
 export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
   lazySchema(() =>
     z.object({
+      renewRestingMinutes: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(MAX_SANDBOX_PERIOD_MINUTES)
+        .optional(),
       hideDiskWarningForStopId: z.string().min(1).max(191).optional(),
       displayName: z.string().min(1).max(191).nullable(),
       idleMinutes: z.number().int().min(2).nullable(),
       destroyAfterRestingMinutes: z.number().int().nonnegative().nullable(),
+      keepProgramsMinutes: z.number().int().min(720).max(2147483647).optional(),
+      accountContext: accountContextSchema.optional(),
     }),
   );
 

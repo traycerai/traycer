@@ -1,0 +1,53 @@
+{
+  "name": "@traycer-clients/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Traycer website's shell. Mounts gui-app in a browser tab with an IRunnerHost that answers inside the page.",
+  "type": "module",
+  "scripts": {
+    "compile": "node ../../scripts/tsrs.mjs -p tsconfig.json --singleThreaded --incremental --tsBuildInfoFile node_modules/.tmp/compile.tsbuildinfo",
+    "build": "TRAYCER_WEB_ENV=${TRAYCER_WEB_ENV:-production} vite build --config vite.config.ts",
+    "dev": "vite --config vite.config.ts",
+    "dev:bundled": "bun scripts/dev-bundled.ts",
+    "lint": "bun run lint:files .",
+    "lint:files": "oxlint -c oxlint.config.ts --fix --deny-warnings --no-error-on-unmatched-pattern",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@sentry/browser": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@rolldown/plugin-babel": "catalog:",
+    "@sentry/vite-plugin": "catalog:",
+    "@tailwindcss/vite": "catalog:",
+    "@tanstack/router-plugin": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@typescript-eslint/eslint-plugin": "catalog:",
+    "@typescript-eslint/parser": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "eslint": "catalog:",
+    "fake-indexeddb": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  },
+  "nx": {
+    "implicitDependencies": [
+      "@traycer/protocol",
+      "@traycer-clients/shared",
+      "traycer-clients-gui-app",
+      "@traycer-clients/mobile"
+    ],
+    "targets": {
+      "build": {
+        "dependsOn": []
+      }
+    }
+  }
+}

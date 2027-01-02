@@ -1162,6 +1162,11 @@ export interface ChatMessage {
    */
   showCompletionFooter?: boolean;
   /**
+   * Only on the terminal assistant row when earlier assistant rows belong to
+   * this turn. Copy and speech need their segments even when rows unmount.
+   */
+  splitReplySegments?: ReadonlyArray<MessageSegment>;
+  /**
    * Wall-clock time the assistant turn finished, in ms. Non-null only for
    * completed assistant rows. It records terminal state; the optional
    * `showCompletionFooter` flag controls whether that state also renders a

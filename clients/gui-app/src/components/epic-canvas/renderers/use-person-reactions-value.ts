@@ -19,6 +19,7 @@ import type {
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ShownPayer } from "@/lib/traycer-accounts/shown-payer";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
 import {
   personReactionContent,
@@ -42,6 +43,7 @@ export function usePersonReactionsValue(input: {
   /** The chat's own serving host. */
   readonly hostId: string;
   readonly settings: ChatRunSettings | null;
+  readonly payer: ShownPayer;
   /** The right to write that a typed send needs. */
   readonly canSend: boolean;
   /**
@@ -59,6 +61,7 @@ export function usePersonReactionsValue(input: {
     viewerUserId,
     hostId,
     settings,
+    payer,
     canSend,
     sendWaitsRefusal,
     chatActions,
@@ -79,16 +82,17 @@ export function usePersonReactionsValue(input: {
   const servesReactions = useHostServesPersonReactions(hostId);
   // Every bubble holds the callback, so what each snapshot renews is read at
   // the press.
-  const latest = useRef({ settings, chatActions });
+  const latest = useRef({ settings, payer, chatActions });
   useLayoutEffect(() => {
-    latest.current = { settings, chatActions };
-  }, [settings, chatActions]);
+    latest.current = { settings, payer, chatActions };
+  }, [settings, payer, chatActions]);
   const sendReaction = useCallback(
     (reaction: PersonReactionWrite): void => {
       const press = latest.current;
       if (!canSend || viewerUserId === null || press.settings === null) return;
       if (!hostServesPersonReactions(hostId)) return;
-      const waits = sendWaitsRefusal();
+      const waits =
+        sendWaitsRefusal() ?? press.payer.accountRefusal(press.settings);
       if (waits !== null) {
         toast(waits);
         return;
@@ -102,7 +106,7 @@ export function usePersonReactionsValue(input: {
       press.chatActions.sendMessage({
         content,
         sender: { type: "user", userId: viewerUserId },
-        settings: press.settings,
+        settings: press.payer.onShownAccount(press.settings) ?? press.settings,
         attachments: [],
         deliveryPolicy: activeTurn === null ? "auto" : "after_safe_point",
         restore: null,

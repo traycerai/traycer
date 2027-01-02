@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  BlockedSendContext,
   CancelAccountWaitContext,
   ComposerSendNoticeContext,
   type ComposerSendNotice,
@@ -230,6 +231,7 @@ function SendOffTooltip(props: {
   readonly children: (off: SendOffControl) => ReactNode;
 }): ReactNode {
   const { joined, reason, children } = props;
+  const recover = use(BlockedSendContext);
   const reasonId = useId();
   const [shown, setShown] = useState<SendOffShown>("closed");
   const asked = typeof shown === "object" ? shown : null;
@@ -278,6 +280,7 @@ function SendOffTooltip(props: {
             // The tooltip closes on a click of its trigger unless it is
             // prevented.
             event.preventDefault();
+            recover?.();
             ask();
           },
           reasonId,

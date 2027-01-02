@@ -458,7 +458,7 @@ function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
   return (
     <SandboxStatusRow
       name={sandbox.displayName}
-      pills={sandboxStatusPills(sandbox)}
+      pills={sandboxStatusPills(sandbox, false)}
       timer={sandboxStatusTimer(sandbox, null)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       actions={

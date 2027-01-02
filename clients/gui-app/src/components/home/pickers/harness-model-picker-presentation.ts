@@ -30,14 +30,22 @@ import {
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
 import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
+import { claudeDefaultLabel } from "@/lib/model-label";
 
+/**
+ * Claude's `default` names the model it runs only from `listed`, its row in the
+ * list that answers for where the send runs. A saved or carried name can be
+ * another account's or computer's, so it is never shown for it.
+ */
 export function modelPickerLabel(
   selection: HarnessModelSelection,
   label: string,
+  listed: ModelOption | null,
 ): string {
-  return isClaudeDefaultModel(selection.harnessId, selection.modelSlug)
-    ? "Claude’s choice"
-    : label;
+  if (!isClaudeDefaultModel(selection.harnessId, selection.modelSlug)) {
+    return label;
+  }
+  return listed === null ? "Default" : claudeDefaultLabel(listed);
 }
 
 /** A tier no list has named is a faster one than the model's own. */
@@ -47,6 +55,8 @@ interface HarnessModelPickerPresentationInput {
   readonly selection: HarnessModelSelection;
   readonly models: ReadonlyArray<ModelOption>;
   readonly selectedModel?: ModelOption | null;
+  /** The pick's row in the list of where the send runs; `null` without one. */
+  readonly listedModel: ModelOption | null;
   /** The name a pick sent to a sandbox is held under, which `models` may not
    *  list; empty when the send runs on the host, or with no pick to name. */
   readonly heldModelName: string;
@@ -139,6 +149,7 @@ export function deriveHarnessModelPickerPresentation(
     heldModelName.length > 0
       ? heldModelName
       : findModelLabel(models, selection),
+    input.listedModel,
   );
   const source = chipSource(input);
   const { selectedModel, maxModeContext } = source;

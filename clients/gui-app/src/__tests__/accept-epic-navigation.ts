@@ -1,6 +1,11 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { NavigateOptions } from "@tanstack/react-router";
 import { tabNavigationController } from "@/lib/tab-navigation";
+import { epicPathname } from "@/lib/routes";
+import type { FileRouteTypes } from "@/routeTree.gen";
+
+/** Typed against the route tree, so moving the task route fails the type check. */
+const TASK_ROUTE: FileRouteTypes["to"] = "/task/$epicId/$tabId";
 
 type EpicNavigation = Pick<NavigateOptions, "state" | "replace"> & {
   readonly to?: unknown;
@@ -12,7 +17,7 @@ type EpicNavigation = Pick<NavigateOptions, "state" | "replace"> & {
 export function acceptEpicNavigation(navigation: EpicNavigation): void {
   const { to, params, state, search, replace } = navigation;
   if (
-    to !== "/epics/$epicId/$tabId" ||
+    to !== TASK_ROUTE ||
     typeof params !== "object" ||
     params === null ||
     !("epicId" in params) ||
@@ -25,7 +30,10 @@ export function acceptEpicNavigation(navigation: EpicNavigation): void {
 
   tabNavigationController.observeLocation(
     {
-      pathname: `/epics/${params.epicId}/${params.tabId}`,
+      pathname: epicPathname({
+        epicId: params.epicId,
+        tabId: params.tabId,
+      }),
       state: state({
         __TSR_index: 0,
         __TSR_key: "test-navigation",

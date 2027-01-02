@@ -320,7 +320,7 @@
 }
 
 /* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
-   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   opacity from the shared clock in `lib/animation/status-animation-clock.ts` rather than
    a compositor CSS animation, which otherwise submits every display refresh
    and holds a one-frame-behind Viz state after a long main-thread task. Do not
    add `animation:` back to `[data-pip]`. */
@@ -423,7 +423,10 @@
   .connector-actions:has(
     > [data-connector-count]:only-child,
     > [data-connector-count]:first-child
-      + :is([data-connector-menu], [data-connector-add])
+      + :is([data-connector-menu], [data-connector-add]):last-child,
+    > [data-connector-count]:first-child
+      + [data-connector-add]
+      + [data-connector-menu]:last-child
   ) {
   display: grid;
   --add-width: 5.5rem;
@@ -1756,6 +1759,26 @@ html[data-chips-as-twins]
 }
 
 /*
+ * The website on a touch screen: an iPhone's browser zooms in on a text box
+ * under 16px and never back out. The `text-ui` steps follow the person's text
+ * size, 15px by default, so none of them reaches it by itself. Outside any
+ * layer, so it wins over those utilities. `data-web-app` is on the root element
+ * of the website alone: the phone app caps the zoom instead.
+ */
+@media (pointer: coarse) {
+  html[data-web-app]
+    :is(
+      input,
+      textarea,
+      select,
+      [contenteditable="true"],
+      [contenteditable=""]
+    ) {
+    font-size: max(16px, 1em);
+  }
+}
+
+/*
  * Device safe-area insets, named once so no surface ever writes a raw `env()`.
  *
  * The phone shell runs with `viewport-fit=cover`, so the web view spans the
@@ -1772,13 +1795,14 @@ html[data-chips-as-twins]
 
   /*
    * Soft-keyboard inset, in the same spirit as the env() reads above: named
-   * once, 0 everywhere except the one shell that drives it. The installed
+   * once, 0 everywhere except the two shells that drive it. The installed
    * mobile app runs the iOS keyboard in overlay mode (`resize: none`) and its
    * native bridge writes the height here from `keyboardWillShow` - which
    * fires BEFORE the keyboard animates, so the safe-height tokens below can
-   * glide in sync with it instead of jumping after it. Android and every
-   * browser resize their own viewport for the keyboard, so `100dvh` already
-   * shrinks and this stays 0.
+   * glide in sync with it instead of jumping after it. iPhone browsers
+   * overlay it too, and the website measures it there
+   * (`startBrowserKeyboardInset`). Android resizes the viewport for the
+   * keyboard, so `100dvh` already shrinks and this stays 0.
    */
   --keyboard-inset: 0px;
 
@@ -2468,17 +2492,36 @@ html[data-chips-as-twins]
      `tab-strip-item.tsx`) still fits the close control whole beside the
      icon, the title giving up its room. A `min-width: 7rem` container gate
      here predated shrink-to-fit and hid the close on every shrunk tab. */
-  .group\/tab:hover .header-tab-title {
-    padding-inline-end: calc(1.25rem + var(--spacing) * 1.5);
+  @media (hover: hover) {
+    .group\/tab:hover .header-tab-title {
+      padding-inline-end: calc(1.25rem + var(--spacing) * 1.5);
+    }
+
+    .group\/tab:hover .header-tab-trailing-slot {
+      width: 1.25rem;
+      opacity: 1;
+    }
+
+    .group\/tab:hover .header-tab-close-button {
+      pointer-events: auto;
+    }
   }
 
-  .group\/tab:hover .header-tab-trailing-slot {
-    width: 1.25rem;
-    opacity: 1;
-  }
+  /* With no hover, the selected tab carries the close control: showing it
+     under a finger instead makes Safari keep the tap's click back. */
+  @media (hover: none) {
+    .group\/tab[aria-selected="true"] .header-tab-title {
+      padding-inline-end: calc(1.25rem + var(--spacing) * 1.5);
+    }
 
-  .group\/tab:hover .header-tab-close-button {
-    pointer-events: auto;
+    .group\/tab[aria-selected="true"] .header-tab-trailing-slot {
+      width: 1.25rem;
+      opacity: 1;
+    }
+
+    .group\/tab[aria-selected="true"] .header-tab-close-button {
+      pointer-events: auto;
+    }
   }
 
   .header-tab-label[data-leader-visible="true"] .header-tab-title {

@@ -17,6 +17,12 @@ import {
   type FakeSynth,
 } from "@/components/chat/__tests__/fake-speech-synthesis";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import {
+  choiceField,
+  questionInput,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -192,6 +198,74 @@ describe("reply read-aloud button", () => {
     expect(synth.cancelCount()).toBe(cancelsBeforeStop + 1);
     expect(button.getAttribute("aria-label")).toBe("Read reply aloud");
   });
+
+  it("can read and stop a reply consisting only of a send", () => {
+    const synth = createSynth([LOCAL_VOICE]);
+    installSpeech(synth);
+    render(
+      <ReplyBody
+        messageId="assistant:a"
+        segments={[personSend("answer", "The report is ready.", 1)]}
+        stopped={null}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Read reply aloud" }));
+    expect(spokenText(synth)).toBe("The report is ready.");
+    const cancels = synth.cancelCount();
+    fireEvent.click(screen.getByRole("button", { name: "Stop reading" }));
+    expect(synth.cancelCount()).toBe(cancels + 1);
+  });
+
+  it.each(["mounted", "stopped boundary"])(
+    "reads the %s reply once in order, skipping failed sends, questions and tools",
+    (row) => {
+      const synth = createSynth([LOCAL_VOICE]);
+      installSpeech(synth);
+      const segments: MessageSegment[] = [
+        textSegment("intro", "I counted the rows."),
+        { ...personSend("failed", "Draft.", 1), status: "errored" },
+        {
+          ...personSend("question", "Which file?", 2),
+          request: stampOf(
+            "request",
+            questionInput("Which file?", [choiceField("file", {})]),
+            null,
+          ),
+        },
+        {
+          ...personSend("tool", "", 3),
+          toolName: "Read",
+          agentMessageSend: null,
+        },
+        personSend("answer", "There are **247** rows.", 4),
+        textSegment("end", "Done."),
+      ];
+      const boundary = row === "stopped boundary";
+      render(
+        <ReplyBody
+          messageId="assistant:a"
+          segments={boundary ? [] : segments}
+          stopped={
+            boundary
+              ? {
+                  stoppedAt: 5_000,
+                  reason: "Stop requested by owner.",
+                  turnHadOutput: true,
+                  turnReplySegments: segments,
+                }
+              : null
+          }
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("assistant-reply-read-aloud"));
+      act(() => synth.finishAll());
+      expect(spokenText(synth)).toBe(
+        "I counted the rows. There are 247 rows. Done.",
+      );
+    },
+  );
 
   it("returns to Play when the reply finishes", () => {
     const synth = createSynth([LOCAL_VOICE]);

@@ -179,6 +179,45 @@ describe("<RevertOnEditDialog /> while its exit plays out", () => {
     },
   );
 
+  it("keeps only the visible warning through the exit animation", async () => {
+    const pending = Promise.withResolvers<{ changes: [] }>();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        changes: [{ filePath: "notes/draft.md", artifact: null }],
+      })
+      .mockReturnValue(pending.promise);
+    const question = (open: boolean, artifacts: boolean) => (
+      <RevertOnEditDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        revertArtifacts={artifacts}
+        onRevertArtifactsChange={vi.fn()}
+        onRevert={onRevert}
+        onDontRevert={onDontRevert}
+        artifactCount={1}
+        queuedCount={0}
+        targetMessageId="earlier"
+        previewUndo={read}
+      />
+    );
+    const view = render(question(true, true));
+    await screen.findByText("notes/draft.md");
+    animation = "exit";
+    view.rerender(question(false, true));
+    expect(screen.getByText("notes/draft.md")).toBeDefined();
+    endExit();
+
+    animation = "enter";
+    view.rerender(question(true, false));
+    expect(screen.queryByText("notes/draft.md")).toBeNull();
+    animation = "exit";
+    view.rerender(question(false, false));
+    expect(screen.getByTestId("revert-on-edit-dialog")).toBeDefined();
+    expect(screen.queryByText("notes/draft.md")).toBeNull();
+    endExit();
+  });
+
   it("still confirms with Enter while it is open", () => {
     render(<TileQuestion />);
     openQuestion();
@@ -291,3 +330,106 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
     expect(label).not.toMatch(/also revert \d+ artifact/i);
   });
 });
+
+afterEach(cleanup);
+it("checks the edited message again on Enter and cancels without sending", async () => {
+  vi.clearAllMocks();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ changes: [] })
+    .mockResolvedValue({
+      changes: [{ filePath: "notes/draft.md", artifact: null }],
+    });
+  await act(async () => {
+    render(
+      <RevertOnEditDialog
+        open
+        onOpenChange={onOpenChange}
+        revertArtifacts
+        onRevertArtifactsChange={vi.fn()}
+        onRevert={onRevert}
+        onDontRevert={onDontRevert}
+        artifactCount={0}
+        queuedCount={0}
+        targetMessageId="earlier"
+        previewUndo={read}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(read).toHaveBeenCalledWith({
+    fromMessageId: "earlier",
+    checkpointId: null,
+    filePaths: null,
+    revertArtifacts: true,
+  });
+  await act(async () => {
+    fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+      key: "Enter",
+    });
+    await Promise.resolve();
+  });
+  expect(screen.getByText("notes/draft.md")).toBeDefined();
+  expect(onRevert).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Cancel"));
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(onDontRevert).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "remembers early Enter unless a warning appears (%s)",
+  async (changed) => {
+    vi.clearAllMocks();
+    const check = Promise.withResolvers<{
+      changes: { filePath: string; artifact: null }[];
+    }>();
+    const opening = Promise.withResolvers<{ changes: [] }>();
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(opening.promise)
+      .mockReturnValue(check.promise);
+    render(
+      <RevertOnEditDialog
+        open
+        onOpenChange={onOpenChange}
+        revertArtifacts
+        onRevertArtifactsChange={vi.fn()}
+        onRevert={onRevert}
+        onDontRevert={onDontRevert}
+        artifactCount={0}
+        queuedCount={0}
+        targetMessageId="earlier"
+        previewUndo={read}
+      />,
+    );
+    const press = () =>
+      fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+        key: "Enter",
+      });
+    press();
+    expect(onRevert).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      check.resolve({
+        changes: changed
+          ? [{ filePath: "notes/draft.md", artifact: null }]
+          : [],
+      });
+      await check.promise;
+    });
+    // The opening answer was already on its way when Enter was pressed.
+    await act(async () => {
+      opening.resolve({ changes: [] });
+      await opening.promise;
+    });
+    if (changed) {
+      expect(screen.getByText("notes/draft.md")).toBeDefined();
+      expect(onRevert).not.toHaveBeenCalled();
+      await act(async () => {
+        await Promise.resolve();
+        press();
+      });
+    }
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
+  },
+);

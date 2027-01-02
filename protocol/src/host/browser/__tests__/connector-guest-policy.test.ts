@@ -22,10 +22,13 @@ describe("connector guest callback policy", () => {
     "https://authn.dev.traycer.ai/api/connector-returns/%63allback/github",
     "https://authn.dev.traycer.ai/api/connector-returns/callback/other?code=fixture",
     "traycer://connector/return?code=fixture",
+    "https://app.traycer.ai/connect/launch?state=fixture",
+    "https://app.dev.traycer.ai/connect%2Flaunch#fixture",
     "traycer://connector/retry#fixture",
     "traycer-staging://connector/retry#fixture",
     "traycer://connector/%72etry/#fixture",
     "https://traycer.ai/connect/launch#fixture",
+    "https://app.traycer.ai/connect/return?code=fixture",
   ])("denies a private connector return route: %s", (url) => {
     expect(connectorGuestAction(url, CONFIGURED_DEV)).toBe("deny");
     expect(guestVisibleUrl(url, CONFIGURED_DEV)).not.toContain("fixture");
@@ -63,6 +66,9 @@ describe("connector guest callback policy", () => {
     "https://dev.traycer.ai/connector/oauth/callback/github#github_return=synthetic-test",
     "https://traycer.ai/github#github_return=synthetic-test",
     "https://traycer.ai/github#tab=home&github%5Flegacy=synthetic-test&source=fixture",
+    "https://app.traycer.ai/connector/oauth/callback/slack?code=synthetic-test",
+    "https://app.dev.traycer.ai/mcp/oauth/callback?code=synthetic-test",
+    "https://app.traycer.ai/github?github_return=synthetic-test",
   ])(
     "refuses private callback data when sent across a transport: %s",
     (url) => {
@@ -130,6 +136,12 @@ describe("connector guest callback policy", () => {
     expect(
       patterns.some((pattern) => pattern.includes("https://dev.traycer.ai")),
     ).toBe(true);
+    expect(patterns).toEqual(
+      expect.arrayContaining([
+        "https://app.traycer.ai/*",
+        "https://app.dev.traycer.ai/*",
+      ]),
+    );
     expect(
       patterns.some((pattern) => pattern.includes("unrelated.example")),
     ).toBe(false);

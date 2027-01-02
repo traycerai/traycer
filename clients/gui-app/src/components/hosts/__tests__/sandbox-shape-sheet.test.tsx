@@ -32,6 +32,52 @@ import { fireEvent, screen } from "@testing-library/react";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 
 describe("<SandboxShapeSheet />", () => {
+  it("offers 12 hours on Linux, keeps deletion separate and sends the chosen program period", () => {
+    state.catalogueInUse = { ...CATALOGUE, keepProgramsMaxMinutes: 10080 };
+    const onUseShape = vi.fn();
+    renderSheetWithInitialShape(onUseShape, {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4 * GIB,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: 1440,
+    });
+    const picker = screen.getByTestId("sandbox-shape-sheet-programs");
+    expect(picker.textContent).toContain("12 hours");
+    expect(
+      screen.getByText("After 12 hours, only files are kept."),
+    ).toBeTruthy();
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: "72 hours" }));
+    expect(
+      screen.getByText("Scheduled deletion limits this sleep to 1 day."),
+    ).toBeTruthy();
+    const use = screen.getByRole("button", { name: USE_THESE_SETTINGS });
+    fireEvent.click(use);
+    expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
+      keepProgramsMinutes: 4320,
+      destroyAfterRestingMinutes: 1440,
+    });
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: "Custom" }));
+    fireEvent.change(screen.getByLabelText("Custom duration"), {
+      target: { value: "169" },
+    });
+    expect(use.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("omits program settings without the server capability", () => {
+    const onUseShape = vi.fn();
+    renderSheet(onUseShape);
+    expect(screen.queryByTestId("sandbox-shape-sheet-programs")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
+    expect(onUseShape.mock.calls[0]?.[0]).not.toHaveProperty(
+      "keepProgramsMinutes",
+    );
+  });
+
   it.each([
     { warm: 2, measured: SERVED_MS, text: READY_SENTENCE },
     { warm: 0, measured: SERVED_MS, text: durationSentence(SERVED_MS) },
@@ -254,6 +300,8 @@ describe("<SandboxShapeSheet />", () => {
           defaults={null}
           initialShape={null}
           initialName=""
+          initialAccount={null}
+          chatAccount={null}
           context={{
             audience: "private",
             reachHost: null,
@@ -288,6 +336,8 @@ describe("<SandboxShapeSheet />", () => {
         defaults={null}
         initialShape={null}
         initialName=""
+        initialAccount={null}
+        chatAccount={null}
         context={{ audience: "private", reachHost: null }}
         onUseShape={() => undefined}
       />,

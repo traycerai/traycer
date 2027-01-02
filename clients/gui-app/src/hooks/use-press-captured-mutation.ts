@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useInsertionEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -69,6 +70,14 @@ export function usePressCapturedMutation<
       observer.setOptions(options);
     }
   }, [observer, options]);
+  // Activity disconnects the React subscription when a panel hides. If
+  // that was the last listener, TanStack drops the pending write's result
+  // and callbacks. Keep opted-in saves subscribed until actual removal.
+  const keepWhileHidden = options.meta?.keepWhileHidden === true;
+  useInsertionEffect(() => {
+    if (keepWhileHidden) return observer.subscribe(() => {});
+    return undefined;
+  }, [keepWhileHidden, observer]);
   const result = useSyncExternalStore(
     useCallback(
       (onStoreChange) =>

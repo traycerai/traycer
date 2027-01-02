@@ -10,7 +10,8 @@
         "default",
         "^production",
         "sharedGlobals",
-        { "env": "SENTRY_AUTH_TOKEN" }
+        { "env": "SENTRY_AUTH_TOKEN" },
+        { "env": "TRAYCER_WEB_ENV" }
       ]
     },
     "compile": {

@@ -87,7 +87,7 @@ describe("a skill's switch", () => {
       who: "an editor",
       role: "editor",
       mode: "self_evolving",
-      why: "Only admins change this.",
+      why: "Only admins and editors change this.",
     },
     {
       who: "a viewer",
@@ -99,7 +99,7 @@ describe("a skill's switch", () => {
       who: "a viewer",
       role: "viewer",
       mode: "supervised",
-      why: "Only admins change this.",
+      why: "Only admins and editors change this.",
     },
   ] as const)(
     "is greyed for $who on a $mode skill, says why, and a press does nothing",

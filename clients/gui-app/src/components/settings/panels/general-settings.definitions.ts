@@ -1,4 +1,5 @@
 import { modLabel } from "@/lib/keybindings/platform";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   alwaysAvailable,
   isAgentFeedbackRowAvailable,
@@ -13,9 +14,12 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
  * The composer's steering chord, and the only General copy that is
  * platform-derived. The row's label and description are built from it here, so
  * the result a search shows and the row it lands on print the same chord; the
- * panel imports it too, for the switch's accessible name.
+ * panel names its switch by that label. Read per call: the website's flag, which
+ * decides whether an iPhone counts as a Mac, is set after this file loads.
  */
-export const MOD_ENTER_LABEL = `${modLabel()}+Enter`;
+function modEnterLabel(): string {
+  return `${modLabel()}+Enter`;
+}
 
 export const GENERAL = defineSettingsSection("general", {
   page: {
@@ -82,8 +86,13 @@ export const GENERAL = defineSettingsSection("general", {
     group: "chatComposer",
     search: { anchor: "general-voice-input" },
     label: "Voice input",
-    description:
-      "Dictate prompts with the mic button or its shortcut. The microphone opens only while you are dictating, and turning this off closes it. Audio never leaves this device.",
+    // A getter, so it answers after the shell's entry has set its flag.
+    get description(): string {
+      const audio = isWebApp()
+        ? "Audio is sent to your computer to be written down."
+        : "Audio never leaves this device.";
+      return `Dictate prompts with the mic button or its shortcut. The microphone opens only while you are dictating, and turning this off closes it. ${audio}`;
+    },
     availableWhen: isVoiceInputRowAvailable,
     keywords: ["dictation", "dictate", "speech", "microphone", "mic", "audio"],
   },
@@ -112,8 +121,12 @@ export const GENERAL = defineSettingsSection("general", {
     kind: "row",
     group: "chatComposer",
     search: { anchor: "general-steer-on-mod-enter" },
-    label: `Steer with ${MOD_ENTER_LABEL}`,
-    description: `While a turn is running on a supported harness, ${MOD_ENTER_LABEL} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`,
+    get label(): string {
+      return `Steer with ${modEnterLabel()}`;
+    },
+    get description(): string {
+      return `While a turn is running on a supported harness, ${modEnterLabel()} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`;
+    },
     availableWhen: alwaysAvailable,
     keywords: [
       "steer",
@@ -244,6 +257,16 @@ export const GENERAL = defineSettingsSection("general", {
       "When off, one press deletes the bot for good and removes its triggers and channels.",
     availableWhen: alwaysAvailable,
     keywords: ["delete", "remove", "confirm", "don't ask again"],
+  },
+  askBeforeDeletingInnerWorktrees: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-deleting-inner-worktrees" },
+    label: "Ask before deleting a worktree inside another one",
+    description:
+      "When off, deleting a worktree in Settings also deletes the ones inside it, even when work in them would be lost.",
+    availableWhen: alwaysAvailable,
+    keywords: ["delete", "nested", "confirm", "always allow"],
   },
   closeMigrationWindowWhenDone: {
     kind: "row",

@@ -60,6 +60,9 @@ import {
   boundAccountPreferences,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setWebApp } from "@/lib/mobile-app";
+import { landingDraftKey } from "@/lib/persist/keys";
+import { landingDraftRowKey } from "@/stores/home/landing-draft-rows";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
@@ -896,6 +899,30 @@ describe("a draft closed while its create is out", () => {
       .find((tab) => tab?.epicId === task.reservation.epicId);
     expect(placed).toBeDefined();
     expect(placed?.tabId).not.toBe(task.reservation.tabId);
+  });
+
+  it("keeps the draft when another browser tab added text while the create was out", async () => {
+    // Only the website shares its drafts between tabs.
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const { answer } = await closeWhileCreateIsOut();
+    // The other tab's write, as this one finds it in the shared storage.
+    const owner = useAuthStore.getState().contextMetadata?.userId ?? null;
+    const key = landingDraftRowKey(landingDraftKey(owner), DRAFT_ID, true);
+    const row = localStorage.getItem(key);
+    if (row === null) throw new Error("the draft has no saved row");
+    localStorage.setItem(key, row.replace('"hello"', '"hello and more"'));
+    expect(localStorage.getItem(key)).not.toBe(row);
+
+    await act(async () => {
+      answer.resolve({ roomInfo: null });
+      await answer.promise;
+    });
+    await advance(0);
+
+    expect(
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+    ).toContain(DRAFT_ID);
   });
 
   it("returns what was typed in the task to the draft when the create later fails", async () => {

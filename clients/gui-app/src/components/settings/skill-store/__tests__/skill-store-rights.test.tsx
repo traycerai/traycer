@@ -65,7 +65,9 @@ describe("what a member may not change", () => {
       });
 
       expect(whoGetsIt.getAttribute("aria-disabled")).toBe("true");
-      expect(await tooltipOf(whoGetsIt)).toBe("Only admins change this.");
+      expect(await tooltipOf(whoGetsIt)).toBe(
+        "Only admins and editors change this.",
+      );
     },
   );
 

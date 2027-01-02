@@ -230,7 +230,7 @@ export async function fetchBytesFromOrigins<T>(
     for (let cycle = 0; cycle < 2; cycle += 1) {
       if (cycle > 0 && retryable.size > 0) {
         emitHeartbeat(opts.onHeartbeat, "backoff", attempt, urls.length * 4);
-        await waitForRetry(NETWORK_RETRY_BACKOFF_MS);
+        await waitForRetry(NETWORK_RETRY_BACKOFF_MS, signal);
       }
       for (const url of urls) {
         if (cycle > 0 && !retryable.has(url)) continue;
@@ -243,7 +243,7 @@ export async function fetchBytesFromOrigins<T>(
               attempt,
               urls.length * 4,
             );
-            await waitForRetry(NETWORK_RETRY_BACKOFF_MS);
+            await waitForRetry(NETWORK_RETRY_BACKOFF_MS, signal);
           }
           attempt += 1;
           emitHeartbeat(opts.onHeartbeat, "attempt", attempt, urls.length * 4);
@@ -435,6 +435,7 @@ async function downloadWithRetries(
     // complete, 200 range-ignored -> restart), which is what makes the
     // validator-less resume safe.
     const offset = await partialSize(opts.destPath);
+    opts.signal?.throwIfAborted();
     emitHeartbeat(opts.onHeartbeat, "attempt", attempt, null);
     // Show resumes and rewinds before a stalled fetch can delay the UI.
     opts.onProgress({
@@ -521,7 +522,7 @@ async function downloadWithRetries(
     }
     if (stalledAttempts >= MAX_DOWNLOAD_STALL_ATTEMPTS) break;
     emitHeartbeat(opts.onHeartbeat, "backoff", attempt, null);
-    await waitForRetry(downloadRetryBackoffMs(stalledAttempts));
+    await waitForRetry(downloadRetryBackoffMs(stalledAttempts), opts.signal);
   }
   // The partial file deliberately SURVIVES an exhausted budget: the next
   // invocation resumes it from `destPath` (registry/download-cache.ts keeps
@@ -635,6 +636,7 @@ async function downloadAttempt(
     }
     const writer = createWriteStream(opts.destPath, {
       flags: offset > 0 ? "a" : "w",
+      signal: opts.signal ?? undefined,
     });
     // A write can fail while the next chunk is awaited, with nobody else
     // listening: unheard, it would end the process.
@@ -795,9 +797,21 @@ function createWatchdog(opts: {
   };
 }
 
-async function waitForRetry(delayMs: number): Promise<void> {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
+async function waitForRetry(
+  delayMs: number,
+  signal: AbortSignal | null,
+): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delayMs);
+    function abort(): void {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -1013,7 +1027,9 @@ async function downloadFileScheme(
   }
   let downloadedBytes = 0;
   await new Promise<void>((resolve, reject) => {
-    const reader = createReadStream(sourcePath);
+    const reader = createReadStream(sourcePath, {
+      signal: opts.signal ?? undefined,
+    });
     const writer = createWriteStream(opts.destPath);
     reader.on("data", (chunk) => {
       downloadedBytes += chunk.length;
@@ -1035,6 +1051,7 @@ async function downloadFileScheme(
   });
   const sha256 = await hashFileSha256(opts.destPath, null);
   if (sha256 !== opts.expectedSha256) {
+    await discardPartial(opts.destPath);
     throw cliError({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: `host registry: ${opts.url} sha256=${sha256} but manifest declared ${opts.expectedSha256}`,

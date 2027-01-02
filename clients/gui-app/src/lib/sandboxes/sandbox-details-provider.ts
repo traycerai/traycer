@@ -11,6 +11,7 @@ import type {
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxPayerLost } from "@/lib/sandboxes/sandbox-payer";
 import {
   HOST_FROZEN_WORD,
   sandboxRowStateWord,
@@ -40,6 +41,7 @@ import {
   sandboxShapeLine,
   sandboxSupportReferenceLine,
   sandboxWakeCancelled,
+  sandboxFrozenWord,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   KEPT_UNTIL_YOU_DESTROY_IT,
@@ -113,6 +115,8 @@ export interface SandboxDetailsInput {
    * started by them. Otherwise an unnamed creator is left unsaid.
    */
   readonly personal: boolean;
+  /** The viewer is no longer in the team that pays for it. */
+  readonly payerLost: boolean;
   readonly now: number;
 }
 
@@ -268,9 +272,10 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   if (destroyedOn !== null) {
     rows.push({ label: "Destroyed on", value: destroyedOn });
   }
-  if (summary.frozen && summary.frozenAt !== null) {
+  const frozenWord = sandboxFrozenWord(summary, input.payerLost);
+  if (frozenWord !== null && summary.frozenAt !== null) {
     rows.push({
-      label: HOST_FROZEN_WORD,
+      label: frozenWord,
       value: `since ${formatSandboxDate(summary.frozenAt, true)}; destroyed on ${formatSandboxDate(frozenDestroyAt(summary.frozenAt), true)}`,
     });
   }
@@ -625,7 +630,11 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   const current = currentOperationEvent(input);
   if (current !== null) events.push(current);
   if (summary.frozenAt !== null) {
-    events.push({ at: summary.frozenAt, label: HOST_FROZEN_WORD, value: "" });
+    events.push({
+      at: summary.frozenAt,
+      label: sandboxFrozenWord(summary, input.payerLost) ?? HOST_FROZEN_WORD,
+      value: "",
+    });
   }
   if (summary.keptBy !== null) {
     // Later transitions overwrite lastTransitionAt, so it cannot date Kept.
@@ -741,21 +750,28 @@ async function freshAnswers(
 }
 
 /** Why the sandbox needs attention, or `null` when nothing does. */
-function sandboxReason(summary: SandboxSummary): string | null {
+function sandboxReason(
+  summary: SandboxSummary,
+  payerLost: boolean,
+): string | null {
   if (summary.state === "failed") {
     return sandboxFailedToStart(summary.failureCode);
   }
-  if (summary.frozen) return HOST_FROZEN_WORD;
+  const frozenWord = sandboxFrozenWord(summary, payerLost);
+  if (frozenWord !== null) return frozenWord;
   if (summary.guestConfigured === false) return "Settings didn't apply";
   return null;
 }
 
-function detailsStatus(summary: SandboxSummary): DetailsStatus {
+function detailsStatus(
+  summary: SandboxSummary,
+  payerLost: boolean,
+): DetailsStatus {
   const state =
     sandboxCapacityWait(summary) === null
       ? sandboxRowStateWord(summary)
       : WAITING_FOR_CAPACITY;
-  const reason = sandboxReason(summary);
+  const reason = sandboxReason(summary, payerLost);
   return {
     summary: [state, sandboxShapeLine(summary), sandboxRegionLabel(summary)]
       .filter((part): part is string => part !== null)
@@ -847,6 +863,8 @@ export async function sandboxDetailsProvider(
   if (summary === undefined) {
     throw new Error("This sandbox is no longer listed: it was destroyed.");
   }
+  const { status: signedIn, shareableTeams } = useAuthStore.getState();
+  const payerLost = sandboxPayerLost(summary, signedIn, shareableTeams);
   const entry = sandboxDetailsEntry({
     summary,
     cost,
@@ -855,9 +873,10 @@ export async function sandboxDetailsProvider(
     // The configuration is not known here: an unnamed creator is left
     // unsaid rather than called "you".
     personal: false,
+    payerLost,
     now: Date.now(),
   });
-  const status = detailsStatus(summary);
+  const status = detailsStatus(summary, payerLost);
   const history = detailsHistory(entry);
   return {
     subject,

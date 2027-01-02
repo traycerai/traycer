@@ -183,6 +183,15 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
     profileId,
 }));
 
+// Who owns the computer is a signed-in read these cases have no use for.
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
+
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -297,6 +306,7 @@ function inactiveWrapper(props: { children: ReactNode }) {
     </SurfaceActivityProvider>
   );
 }
+import * as lastPick from "@/stores/composer/account-last-pick-store";
 
 describe("useComposerToolbarStore selection reconciliation", () => {
   beforeEach(() => {
@@ -2399,5 +2409,116 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     expect(after({ status: "installed" })).toBe(false);
     expect(after({ status: "downloading", percent: 10 })).toBe(true);
     expect(after(FAILED_WITH_RETRY)).toBe(false);
+  });
+});
+
+describe("useComposerToolbarStore and the account's last pick", () => {
+  const PICK = {
+    harnessId: "codex",
+    model: "picked-model",
+    reasoningEffort: null,
+    serviceTier: null,
+  } as const;
+
+  beforeEach(() => {
+    seedDefault("claude");
+    harnessesData.value = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    providerListData.value = undefined;
+    modelsDataByProfile.clear();
+    failedModelProfiles.clear();
+    modelsData.value = {
+      models: [
+        modelOption("claude", "saved-model"),
+        modelOption("codex", "first-model"),
+        modelOption("codex", "picked-model"),
+      ],
+    };
+    useComposerHarnessMemoryStore.getState().resetForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function renderBox(
+    startPick: ComposerToolbarCatalogScope["startPick"],
+    onSettingsChange: (() => void) | null,
+  ) {
+    return renderHook(
+      (props: {
+        readonly startPick: ComposerToolbarCatalogScope["startPick"];
+      }) =>
+        useComposerToolbarStore(null, { kind: "none" }, onSettingsChange, {
+          ...catalogScope(),
+          startPick: props.startPick,
+        }),
+      { initialProps: { startPick } },
+    );
+  }
+
+  it("takes a pick that arrives after it opened, and records nothing for it", async () => {
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    const { result, rerender } = renderBox(undefined, vi.fn());
+
+    rerender({ startPick: PICK });
+
+    await waitFor(() =>
+      expect(result.current.getState().selection).toMatchObject({
+        harnessId: "codex",
+        modelSlug: "picked-model",
+      }),
+    );
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("does not move once the person has chosen something in it", async () => {
+    const { result, rerender } = renderBox(null, vi.fn());
+    await waitFor(() =>
+      expect(result.current.getState().selectionCatalogConfirmed).toBe(true),
+    );
+
+    act(() => {
+      result.current.getState().setReasoning("high");
+    });
+    rerender({ startPick: PICK });
+
+    expect(result.current.getState().selection.harnessId).toBe("claude");
+  });
+
+  it("records a model the person picks", async () => {
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    const { result } = renderBox(null, vi.fn());
+    await waitFor(() =>
+      expect(result.current.getState().selectionCatalogConfirmed).toBe(true),
+    );
+
+    act(() => {
+      registeredComposerControls.at(-1)?.selectModel("codex", "picked-model");
+    });
+
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ harnessId: "codex", model: "picked-model" }),
+    );
+  });
+
+  it("passes over a model this computer's list does not have", async () => {
+    modelsData.value = {
+      models: [modelOption("codex", "first-model")],
+    };
+
+    const { result } = renderBox({ ...PICK, model: "gone-model" }, null);
+
+    await waitFor(() =>
+      expect(result.current.getState().selection).toMatchObject({
+        harnessId: "codex",
+        modelSlug: "first-model",
+      }),
+    );
   });
 });

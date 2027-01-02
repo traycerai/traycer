@@ -12,6 +12,7 @@ import {
 import {
   closeRestoreDetails,
   showRestoreResultToast,
+  showEditRevertDetails,
 } from "./chat-tile-session-state";
 
 interface ChatTileRestoreResultToastsProps {
@@ -41,7 +42,16 @@ export function ChatTileRestoreResultToasts(
       completionKey,
       MAX_DELIVERED_RESTORE_COMPLETIONS,
     );
-    showRestoreResultToast(restore.results);
+    if (restore.fromEdit) {
+      const entries = handle.store.getState().worktreeBinding?.entries;
+      const root = entries?.length === 1 ? entries[0] : null;
+      showEditRevertDetails(
+        restore.results,
+        root?.worktreePath ?? root?.workspacePath ?? null,
+      );
+    } else {
+      showRestoreResultToast(restore.results);
+    }
   }, [handle, restore]);
   useActivePaneEffect(syncCompletedRestore);
   useVisiblePaneEffect(closeDetailsOnLeave);

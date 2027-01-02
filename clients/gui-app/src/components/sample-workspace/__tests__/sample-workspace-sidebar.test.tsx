@@ -314,13 +314,17 @@ describe("the sample sidebar's body", () => {
     }
   });
 
-  it("lists the sample workers under Bots, and draws no Workers panel of its own", () => {
+  it("shows the sample workers and nested dependency under Bots when enabled", () => {
+    useLayoutStore.setState((state) => ({
+      arrangement: { ...state.arrangement, showWorkers: true },
+    }));
     render(<SampleWorkspaceSidebar />);
 
     const body = within(sidebarBody());
     for (const agent of SAMPLE_SIDEBAR_AGENTS) {
       expect(body.getByText(agent.title)).not.toBeNull();
     }
+    expect(body.getByText("Check dependencies")).not.toBeNull();
     expect(screen.queryByLabelText("Workers")).toBeNull();
   });
 

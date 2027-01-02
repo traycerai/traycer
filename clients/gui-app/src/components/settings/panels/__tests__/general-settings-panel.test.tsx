@@ -514,12 +514,20 @@ describe("GeneralSettingsPanel", () => {
   it.each([
     { window: "archive" as const, name: "Ask before archiving a bot" },
     { window: "delete" as const, name: "Ask before deleting a bot" },
+    {
+      window: "inner-worktrees" as const,
+      name: "Ask before deleting a worktree inside another one",
+    },
   ])(
     "brings the $window window back for this person only, and stores it",
     async ({ window: asks, name }) => {
-      const other = asks === "archive" ? "delete" : "archive";
+      const others = (["archive", "delete", "inner-worktrees"] as const).filter(
+        (other) => other !== asks,
+      );
       setBotConfirmSkipped("owner-test", asks, true);
-      setBotConfirmSkipped("owner-test", other, true);
+      for (const other of others) {
+        setBotConfirmSkipped("owner-test", other, true);
+      }
       setBotConfirmSkipped("someone-else", asks, true);
       onTestFinished(() => {
         useBotRulesListStore.setState({ skipped: {} });
@@ -533,7 +541,9 @@ describe("GeneralSettingsPanel", () => {
       await useBotRulesListStore.persist.rehydrate();
       expect(toggle.getAttribute("aria-checked")).toBe("true");
       expect(botConfirmSkipped("owner-test", asks)).toBe(false);
-      expect(botConfirmSkipped("owner-test", other)).toBe(true);
+      for (const other of others) {
+        expect(botConfirmSkipped("owner-test", other)).toBe(true);
+      }
       expect(botConfirmSkipped("someone-else", asks)).toBe(true);
 
       fireEvent.click(toggle);
@@ -731,7 +741,7 @@ describe("GeneralSettingsPanel", () => {
     }
 
     const voice = screen.getByText("Voice input");
-    const preventSleep = screen.getByText("Prevent sleep while running");
+    const branchPrefix = screen.getByText("Worktree branch prefix");
     const snapshots = screen.getByText("Local app state");
 
     const chatHeading = headings[0];
@@ -750,15 +760,15 @@ describe("GeneralSettingsPanel", () => {
     );
 
     expect(voice.closest("div.rounded-lg")).not.toBe(
-      preventSleep.closest("div.rounded-lg"),
+      branchPrefix.closest("div.rounded-lg"),
     );
-    expect(preventSleep.closest("div.rounded-lg")).not.toBe(
+    expect(branchPrefix.closest("div.rounded-lg")).not.toBe(
       snapshots.closest("div.rounded-lg"),
     );
 
     expect(chatHeading.closest("section")).toBe(voice.closest("section"));
     expect(agentsHeading.closest("section")).toBe(
-      preventSleep.closest("section"),
+      branchPrefix.closest("section"),
     );
     expect(dangerHeading.closest("section")).toBe(snapshots.closest("section"));
     expect(chatHeading.closest("section")).not.toBe(
@@ -775,7 +785,7 @@ describe("GeneralSettingsPanel", () => {
 
     const voice = screen.getByText("Voice input");
     const quote = screen.getByText("Quote reply on text selection");
-    const preventSleep = screen.getByText("Prevent sleep while running");
+    const branchPrefix = screen.getByText("Worktree branch prefix");
     const snapshots = screen.getByText("Local app state");
 
     expect(documentPosition(chat, voice)).toBe("before");
@@ -783,11 +793,8 @@ describe("GeneralSettingsPanel", () => {
     expect(documentPosition(quote, agents)).toBe("before");
 
     // Agents rows sit between that header and Danger Zone.
-    expect(documentPosition(agents, preventSleep)).toBe("before");
-    expect(documentPosition(preventSleep, danger)).toBe("before");
-    // Prevent sleep is not still in Messages & composer.
-    expect(documentPosition(chat, preventSleep)).toBe("before");
-    expect(documentPosition(preventSleep, agents)).not.toBe("before");
+    expect(documentPosition(agents, branchPrefix)).toBe("before");
+    expect(documentPosition(branchPrefix, danger)).toBe("before");
 
     expect(documentPosition(danger, snapshots)).toBe("before");
   });
@@ -825,7 +832,9 @@ describe("GeneralSettingsPanel", () => {
       onChange: () => ({ dispose: () => undefined }),
       quit: null,
     };
-    const runnerHost = createFakeRunnerHost({ hostLifecycle });
+    const runnerHost = Object.assign(createFakeRunnerHost({ hostLifecycle }), {
+      power: { setSleepBlocked: () => Promise.resolve() },
+    });
     (globalThis as { runnerHost?: unknown }).runnerHost = {
       platform: { featureSettings },
     };
@@ -886,6 +895,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost: null,
         featureSettings: null,
         mobileApp: false,
+        webApp: false,
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -912,6 +922,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost: null,
         featureSettings,
         mobileApp: false,
+        webApp: false,
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -930,6 +941,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost: null,
         featureSettings: null,
         mobileApp: true,
+        webApp: false,
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -957,6 +969,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost,
         featureSettings: null,
         mobileApp: true,
+        webApp: false,
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,

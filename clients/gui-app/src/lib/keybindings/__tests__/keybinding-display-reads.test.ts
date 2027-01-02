@@ -33,6 +33,8 @@ const ALLOWED_RAW_READERS: Readonly<Record<string, string>> = {
     "matches key events for the dictation hotkey",
   "hooks/notifications/use-notification-center.ts":
     "matches key events with the raw chord and returns advertisedChord for display",
+  "lib/account-settings/settings-table.ts":
+    "saves the person's own bindings with the account and puts them back",
   "lib/commands/sources/actions.source.ts":
     "reads all bindings and passes every row through advertisedChord",
   "lib/keybindings/dispatch.ts":

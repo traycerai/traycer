@@ -1,3 +1,8 @@
+/** Whether the text contains a letter or number the voice can read. */
+export function hasSpokenWords(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
 /** Scripts written without spaces, which do not show where a word ends. */
 const UNSPACED_LETTER_RE =
   /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/gu;

@@ -66,11 +66,12 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `environment.communicationGraph.readPage` and `.readPairPage`, and the
  *   text and origin of their rows, `.readDetails`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`), a person's drafts
- *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
- *   the files of their cloud drafts (`drafts.readFile`), so all of them work
- *   with no computer of the team running. And the titles of artifacts in any of
- *   a person's tasks (`epic.getArtifactTitles`): the request alone names those
+ *   agent guide (`environment.configuration.guide.*`), a person's drafts for
+ *   a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`), the
+ *   files of their cloud drafts (`drafts.readFile`) and the settings that
+ *   follow the account (`userSettings.*`), so all of them work with no
+ *   computer of the team running. And the titles of artifacts in any of a
+ *   person's tasks (`epic.getArtifactTitles`): the request alone names those
  *   tasks, which a computer shared with a team must not learn. Always the pool
  *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
@@ -652,6 +653,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.mcpApp.callTool": "target-host",
   "chat.mcpApp.readResource": "target-host",
   "chat.mcpApp.updateModelContext": "target-host",
+  "chat.previewUndo": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
   "chat.find": "target-host-live-pool-at-rest",
   "chat.listWaitingRequests": "target-host",
@@ -909,6 +911,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.setCommentThreadResolved": "addressed-peer",
   "epic.setPinned": "addressed-peer",
   "epic.setTaskKind": "target-host",
+  "epic.getSpendLimit": "target-host",
+  "epic.setSpendLimit": "target-host",
   // The task move asks each computer about its own chats and folders.
   "epic.move.sourceFacts": "target-host",
   "courier.lastSends": "target-host",
@@ -923,6 +927,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.getFileDiffs": "target-host",
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
+  "host.agent.makeBot": "target-host",
+  "host.agent.renameChat": "target-host",
   "host.chatFork.get": "target-host",
   // A page follows the feed it resumes: the same peer serves both, and the
   // text and origin of the page's rows.
@@ -1111,6 +1117,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "terminal.plain.rename": "target-host",
   "terminal.readOutput": "target-host",
   "terminal.rename": "target-host",
+  // The settings that follow the account: read and written with no computer.
+  "userSettings.get": "pool-only",
+  "userSettings.merge": "pool-only",
   "workspace.browseFolders": "target-host",
   "workspace.mentionFiles": "target-host",
   "workspace.mentionFolders": "target-host",
