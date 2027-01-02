@@ -93,7 +93,13 @@ function wordTokens(text: string): string[] {
   return text.match(SPOKEN_WORD_RE) ?? [];
 }
 
-/** Apostrophes, variation selectors and keycap marks add nothing to a word. */
+/**
+ * An accent can be written in its letter or after it. Apostrophes, variation
+ * selectors and keycap marks add nothing to a word.
+ */
 function normalizeReadingText(text: string): string {
-  return text.toLowerCase().replace(/['’]|\uFE0E|\uFE0F|\u20E3/gu, "");
+  return text
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/['’]|\uFE0E|\uFE0F|\u20E3/gu, "");
 }

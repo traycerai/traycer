@@ -372,6 +372,8 @@ interface SpokenText {
   attempts: number;
   /** Some of it sounded before a lost connection cut it off. */
   heard: boolean;
+  /** The voice sounded for as long as it takes, and the transcript did not show that it was read. */
+  soundedUnread: boolean;
   /** A lost connection gave it an attempt back, as it does once. */
   refunded: boolean;
 }
@@ -410,6 +412,7 @@ interface InFlight {
   transcript: string;
   /** When each part of the transcript came, and how long it was by then. */
   readonly arrivals: { readonly at: number; readonly length: number }[];
+  readonly handedOverAt: number;
   /** Until when the voice is waited on to say any of it. */
   readonly awaitedUntil: number;
   /** When the last of the voice's words since the append came. */
@@ -733,6 +736,18 @@ export function createSpeechScheduler(
     else queued.item.onGivenUp?.(text.heard);
   };
 
+  /**
+   * Until when a text is waited on that the voice has not spoken for. A reply
+   * is given less once the voice was heard: it has said something else instead.
+   */
+  const unspokenUntil = (current: InFlight): number => {
+    const { queued, soundAt, unwatched, handedOverAt, awaitedUntil } = current;
+    const wasHeard = levelDetection && !unwatched && soundAt !== null;
+    return queued.item.closing === null && wasHeard
+      ? handedOverAt + CONFIRM_WINDOW_MS
+      : awaitedUntil;
+  };
+
   /** Whether the voice is done with the text in flight; if not yet, when to ask again. */
   const isDoneWith = (current: InFlight): boolean => {
     if (isSaidThrough(current)) {
@@ -745,7 +760,7 @@ export function createSpeechScheduler(
     const spoken = current.withdrawn ? spokeAt !== null : isSpokenFor(current);
     const pausedUntil = spokeAt === null ? 0 : spokeAt + READING_PAUSE_MS;
     const waitMs =
-      Math.max(pausedUntil, spoken ? 0 : current.awaitedUntil) - deps.now();
+      Math.max(pausedUntil, spoken ? 0 : unspokenUntil(current)) - deps.now();
     if (waitMs > 0) {
       armInFlight(waitMs);
       return false;
@@ -768,8 +783,12 @@ export function createSpeechScheduler(
     // An interruption ends the text in flight once any of that text has sounded.
     // Where only something else was heard, the person spoke over that: the text
     // was never read, and goes again.
-    if (isSaidEnough(current)) finishText(current);
-    else goAgainOrGiveUp(current);
+    if (isSaidEnough(current)) {
+      finishText(current);
+      return;
+    }
+    current.text.soundedUnread ||= soundsInFull(current, 0);
+    goAgainOrGiveUp(current);
   };
 
   /** The connection was lost during a text: what its sound had not reached is left. */
@@ -846,6 +865,7 @@ export function createSpeechScheduler(
       acknowledges: line !== null,
       transcript: "",
       arrivals: [],
+      handedOverAt: deps.now(),
       awaitedUntil: deps.now() + awaitedMs,
       wordsAt: null,
       soundBeganAt: null,
@@ -1139,7 +1159,14 @@ function spokenText(
   text: string,
   confirmWords: ReadonlyArray<string>,
 ): SpokenText {
-  return { text, confirmWords, attempts: 0, heard: false, refunded: false };
+  return {
+    text,
+    confirmWords,
+    attempts: 0,
+    heard: false,
+    soundedUnread: false,
+    refunded: false,
+  };
 }
 
 /** What proves that one text of several was said. */
@@ -1244,26 +1271,72 @@ function isSpokenFor(current: InFlight): boolean {
 /**
  * Whether a text nobody spoke over was read: enough of its words were
  * transcribed, or the voice sounded for as long as the text takes on top of
- * what else was transcribed, as words can come late or never. Where its words
- * do not tell, it counts once it sounded.
+ * what else was transcribed, as words can come late or never. What else there
+ * is can be the text in another spelling or script, so the second time the
+ * voice sounds for that long, it counts as read. Where its words do not tell,
+ * it counts once it sounded.
  */
 function isRead(current: InFlight): boolean {
-  const { transcript, text, soundMs } = current;
   if (!isToldByWords(current)) return hasSounded(current, null);
   if (isReadThrough(current)) return true;
-  const words = tellingWords(text.text);
-  const others = tellingWords(transcript);
-  const said = words.filter((word) => {
-    const at = others.indexOf(word);
-    if (at !== -1) others.splice(at, 1);
-    return at !== -1;
-  });
-  if (said.length >= words.length * READ_SHARE) return true;
-  const otherLetters = lettersOf(transcript) - lettersOf(said.join(" "));
+  const words = tellingWords(current.text.text);
+  const transcript = current.transcript.normalize("NFC");
+  const { found, saying } = findWords(words, tellingWords(transcript));
+  if (found >= words.length * READ_SHARE) return true;
+  const otherLetters = current.text.soundedUnread
+    ? 0
+    : lettersOf(transcript) - lettersOf(saying.join(" "));
+  return soundsInFull(current, otherLetters);
+}
+
+/** Whether the voice sounded for as long as the text takes, and for so many letters of something else. */
+function soundsInFull(
+  { text, soundMs }: InFlight,
+  otherLetters: number,
+): boolean {
   return (
     soundMs - otherLetters * OTHER_SOUND_MS_PER_LETTER >=
-    leastSoundMs(text.text)
+    leastSoundMs(text.text.normalize("NFC"))
   );
+}
+
+/**
+ * How many of a text's `words` were said, and which of the words `said` say
+ * them: one as it is, in pieces or as a part of one ("sign up", "signup"), or
+ * in full ("Monday" for "Mon"). No letter that was said counts twice.
+ */
+function findWords(
+  words: ReadonlyArray<string>,
+  said: ReadonlyArray<string>,
+): { readonly found: number; readonly saying: ReadonlyArray<string> } {
+  const starts: number[] = [];
+  let unused = "";
+  for (const word of said) {
+    starts.push(unused.length);
+    unused += word;
+  }
+  const use = (word: string, at: number): boolean => {
+    if (at === -1) return false;
+    const after = unused.slice(at + word.length);
+    unused = unused.slice(0, at) + " ".repeat(word.length) + after;
+    return true;
+  };
+  const startOf = (word: string): number =>
+    starts.find((at) => unused.startsWith(word, at)) ?? -1;
+  const whole = (word: string): number =>
+    starts.find(
+      (at, index) => said[index] === word && unused.startsWith(word, at),
+    ) ?? -1;
+  const missing = words
+    .filter((word) => !use(word, whole(word)))
+    .filter((word) => word.length < 4 || !use(word, unused.indexOf(word)))
+    .filter((word) => word.length < 3 || !use(word, startOf(word)));
+  return {
+    found: words.length - missing.length,
+    saying: said.filter(
+      (word, index) => !unused.startsWith(word, starts[index]),
+    ),
+  };
 }
 
 /**

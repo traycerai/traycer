@@ -1805,6 +1805,13 @@ describe("a reply the voice did not read", () => {
     "Here is the plan:\nFix the sidebar.\nShip the search change.\nWrite the notes.";
   /** How long after the hand-over a recorded sound begins. */
   const SOUND_BEGINS_MS = 900;
+  const LONG_REPLY = "The build finished without any errors. "
+    .repeat(31)
+    .trim();
+  const RUSSIAN =
+    "Счет оплатили вчера, а следующий платеж будет только в марте.";
+  const RUSSIAN_IN_LATIN =
+    "Schet oplatili vchera, a sleduyushchiy platezh budet tolko v marte.";
 
   function replyThenAnother(
     text: string,
@@ -1876,6 +1883,28 @@ describe("a reply the voice did not read", () => {
       event.run();
     }
     return now;
+  }
+
+  /** The whole of `text` sounds, and is transcribed as `heardAs`. */
+  function soundedWhole(text: string, heardAs: string): Recording {
+    return {
+      heardAs,
+      text,
+      pieces: [[600, heardAs]],
+      soundMs: text.normalize("NFC").length * 67,
+      personSpeaks: false,
+    };
+  }
+
+  /** A moment's sound, transcribed as `words`. */
+  function onlySaid(text: string, words: string): Recording {
+    return {
+      heardAs: words,
+      text,
+      pieces: [[600, words]],
+      soundMs: 300,
+      personSpeaks: false,
+    };
   }
 
   it.each<Recording>([
@@ -1972,6 +2001,27 @@ describe("a reply the voice did not read", () => {
       soundMs: 300,
       personSpeaks: false,
     },
+    {
+      heardAs: "its first two fifths and no more",
+      text: TEXT,
+      pieces: [[600, "The invoice was paid yesterday. The next"]],
+      soundMs: 2_300,
+      personSpeaks: false,
+    },
+    {
+      heardAs: "a hi, to a reply of four words",
+      text: "Nothing changed since yesterday.",
+      pieces: [[429, "Hi."]],
+      soundMs: 300,
+      personSpeaks: false,
+    },
+    {
+      heardAs: "a hi, to a reply of five words",
+      text: "Nothing important changed since yesterday.",
+      pieces: [[429, "Hi."]],
+      soundMs: 300,
+      personSpeaks: false,
+    },
   ])(
     "goes again before any other reply when all that was heard is $heardAs",
     (recording) => {
@@ -1981,11 +2031,7 @@ describe("a reply the voice did not read", () => {
       replyThenAnother(text, onDelivered, onGivenUp);
 
       const lastAt = play(recording);
-      const dueAt = Math.max(
-        CONFIRM_WINDOW_MS,
-        estimateSpeechMs(text),
-        lastAt + READING_PAUSE_MS,
-      );
+      const dueAt = Math.max(CONFIRM_WINDOW_MS, lastAt + READING_PAUSE_MS);
       clock.advance(dueAt - lastAt);
       expect(appendedTexts()).toEqual([text, text]);
 
@@ -2108,6 +2154,122 @@ describe("a reply the voice did not read", () => {
     clock.advance(1);
 
     expect(appendedTexts()).toEqual([TEXT, "reply b"]);
+  });
+
+  it.each([
+    {
+      way: "days in full",
+      text: "Mon 9am, Tue 2pm, Wed 3pm: standup.",
+      heardAs: "Monday 9 a.m., Tuesday 2 p.m., Wednesday 3 p.m.: stand-up.",
+    },
+    {
+      way: "a schedule as it is said",
+      text: "Mon 9am: standup. Tue 2pm: review.",
+      heardAs: "Monday, 9 a.m., stand-up. Tuesday, 2 p.m., review.",
+    },
+    {
+      way: "names in words",
+      text: "useCallState, callController, readAloud, voiceStore",
+      heardAs: "use call state, call controller, read aloud, voice store",
+    },
+    {
+      way: "words in two",
+      text: "Login, signup, logout, checkout.",
+      heardAs: "Log in, sign up, log out, check out.",
+    },
+    {
+      way: "words run together",
+      text: "Read aloud button, voice store cache.",
+      heardAs: "useReadAloudButton, useVoiceStoreCache.",
+    },
+    {
+      way: "short forms in full",
+      text: "Approx config: prod, staging, min replicas.",
+      heardAs:
+        "Approximately configuration, production, staging, minimum replicas.",
+    },
+    {
+      way: "accents in their letters",
+      text: "Él está aquí. Después habrá café también.".normalize("NFD"),
+      heardAs: "Él está aquí. Después habrá café también.".normalize("NFC"),
+    },
+  ])(
+    "is handed over once when its words are transcribed another way: $way",
+    ({ text, heardAs }) => {
+      const onGivenUp = vi.fn();
+      replyThenAnother(text, null, onGivenUp);
+
+      play(soundedWhole(text, heardAs));
+      clock.advance(READING_PAUSE_MS);
+
+      expectOnlyTheReplyAfter(text);
+      expect(onGivenUp).not.toHaveBeenCalledWith(false);
+    },
+  );
+
+  it("goes again once when it sounds whole and is transcribed in another script", () => {
+    const onGivenUp = vi.fn();
+    replyThenAnother(RUSSIAN, null, onGivenUp);
+
+    play(soundedWhole(RUSSIAN, RUSSIAN_IN_LATIN));
+    clock.advance(READING_PAUSE_MS);
+    expect(appendedTexts()).toEqual([RUSSIAN, RUSSIAN]);
+    play(soundedWhole(RUSSIAN, RUSSIAN_IN_LATIN));
+    clock.advance(READING_PAUSE_MS);
+
+    expectOnlyTheReplyAfter(RUSSIAN, RUSSIAN);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("goes a third time when its second reading in another script does not sound", () => {
+    replyThenAnother(RUSSIAN, null, () => {});
+    play(soundedWhole(RUSSIAN, RUSSIAN_IN_LATIN));
+    clock.advance(READING_PAUSE_MS);
+
+    const lastAt = play(onlySaid(RUSSIAN, "Hi."));
+    clock.advance(CONFIRM_WINDOW_MS - lastAt);
+
+    expect(appendedTexts()).toEqual([RUSSIAN, RUSSIAN, RUSSIAN]);
+  });
+
+  it("holds a card back no longer than the confirm window after a long reply drew only a hi", () => {
+    const card = "Should I merge it?";
+    replyThenAnother(LONG_REPLY, null, () => {});
+    const lastAt = play(onlySaid(LONG_REPLY, "Hi."));
+    scheduler.enqueue(
+      item("c", { priority: "ask", text: card, closing: card }),
+    );
+
+    clock.advance(CONFIRM_WINDOW_MS - lastAt - 1);
+    expect(appendedTexts()).toEqual([LONG_REPLY]);
+    clock.advance(1);
+
+    expect(appendedTexts()).toEqual([LONG_REPLY, card]);
+  });
+
+  it("keeps a long reply its full time with no level detector", () => {
+    scheduler.setLevelDetection(false);
+    replyThenAnother(LONG_REPLY, null, () => {});
+    scheduler.noteOutputTranscript("Hi.");
+
+    clock.advance(estimateSpeechMs(LONG_REPLY) - 1);
+    expect(appendedTexts()).toEqual([LONG_REPLY]);
+    clock.advance(1);
+
+    expect(appendedTexts()).toEqual([LONG_REPLY, LONG_REPLY]);
+  });
+
+  it("keeps a long item with a closing its full time", () => {
+    const closing = "Should I merge it?";
+    const text = `${LONG_REPLY} ${closing}`;
+    scheduler.enqueue(item("a", { text, closing }));
+    const lastAt = play(onlySaid(text, "Okay."));
+
+    clock.advance(estimateSpeechMs(text) - lastAt - 1);
+    expect(appendedTexts()).toEqual([text]);
+    clock.advance(1);
+
+    expect(appendedTexts()).toEqual([text, text]);
   });
 });
 
