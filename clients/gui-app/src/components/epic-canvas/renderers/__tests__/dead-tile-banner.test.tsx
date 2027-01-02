@@ -937,6 +937,32 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
     );
   });
 
+  it("says what a team chat's Change host and Clone do, and that a clone is running", () => {
+    render(
+      <ChatDeadTileBanner
+        chatKind="thread"
+        hostLabel="mac-mini"
+        reason="chat-not-visible"
+        ownedByViewer={false}
+        ownerName={null}
+        cloneTargetLabel={null}
+        environmentOwned
+        showsPublishedCopy
+        actionPending
+        onAction={() => undefined}
+        onClone={() => undefined}
+        testId="chat-dead-team"
+        className={undefined}
+      />,
+    );
+    expect(screen.getByTestId("chat-dead-team").textContent).toContain(
+      "This thread's history isn't available here. Showing the last published copy. Move this thread to another computer, or clone it to start a new bot.",
+    );
+    const clone = screen.getByRole("button", { name: /Clone$/ });
+    expect(clone.hasAttribute("disabled")).toBe(true);
+    expect(clone.childElementCount).toBe(1);
+  });
+
   it("says a bot's host-offline sentence names the bot and the button offers Change host", () => {
     const text = bannerText("host-offline", "bot");
     expect(text).toContain(

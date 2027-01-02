@@ -556,7 +556,7 @@ type ChatDeadTileBannerCopy =
       readonly offersAction: true;
     };
 
-/** What the buttons beside an own chat's missing history do. */
+/** What the buttons beside an own or team chat's missing history do. */
 function recoverySentence(noun: string, clones: boolean): string {
   return clones
     ? ` Move this ${noun} to another computer, or clone it to start a new bot.`
@@ -667,15 +667,20 @@ function environmentOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
   readonly showsPublishedCopy: boolean;
   readonly chatKind: ChatTitleKind;
+  readonly onClone?: (() => void) | null;
 }): string {
   const noun = chatNoun(input.chatKind);
-  const fact = hostAnsweredForReason(input.reason)
+  const hostAnswered = hostAnsweredForReason(input.reason);
+  const fact = hostAnswered
     ? `This ${noun}'s history isn't available here.`
     : `This ${noun}'s host isn't available.`;
   const copyClause = input.showsPublishedCopy
     ? " Showing the last published copy."
     : "";
-  return `${fact}${copyClause}`;
+  const recovery = hostAnswered
+    ? recoverySentence(noun, Boolean(input.onClone))
+    : "";
+  return `${fact}${copyClause}${recovery}`;
 }
 
 /** The published-copy and clone clauses the collaborator sentence ends with. */
@@ -828,6 +833,13 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
               disabled={props.actionPending || props.cloneUnavailable}
               onClick={props.onClone}
             >
+              {props.actionPending ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                />
+              ) : null}
               Clone
             </Button>
           ) : null}
