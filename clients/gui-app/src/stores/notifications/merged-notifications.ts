@@ -129,14 +129,14 @@ import {
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
-  type HostNotificationCloudEntryV217,
+  type HostNotificationCloudEntryV218,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV117,
+  type HostNotificationsCloudFeedRowV118,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -908,7 +908,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV117 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV118 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2943,7 +2943,7 @@ export function rowFromHostEntry(
  * preview; strip only the preview so agent names and status prefixes stay verbatim.
  */
 function formatHostNotificationRowPresentation(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -3065,7 +3065,7 @@ export const rowFromAppLocalEntry = weakMapMemoize(
 );
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV117,
+  row: HostNotificationsCloudFeedRowV118,
 ): MergedNotificationRow {
   const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
@@ -3337,8 +3337,6 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "readonly_access_retired",
   "team_host_returned",
   "team_computer_claimed",
-  "environment_join_requested",
-  "environment_join_answered",
   "secret_removed",
   "sandbox_notice",
   "bot_thread_verdict",
@@ -3514,6 +3512,8 @@ function navigationPayloadForTaskMoveRow(
 
 /** Notices the cloud writes whose payload says itself what they open. */
 const CLOUD_NOTICE_PAYLOAD_KINDS = [
+  "environment_join_requested",
+  "environment_join_answered",
   "a2a_review_decided",
   "a2a_review_pending",
   "setup_image_failed",
@@ -3561,6 +3561,9 @@ function navigationPayloadForCloudNotice(
   known: CloudNoticePayload,
 ): NotificationPayload {
   switch (known.kind) {
+    case "environment_join_requested":
+    case "environment_join_answered":
+      return known;
     case "a2a_review_decided":
       return {
         kind: "chat",

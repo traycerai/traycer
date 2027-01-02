@@ -9,7 +9,11 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
-import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
+import {
+  hostNotificationEnvironmentJoinRequestedPayloadSchema,
+  hostNotificationEnvironmentJoinAnsweredPayloadSchema,
+  parseKnownHostNotificationPayloadForKind,
+} from "@traycer/protocol/host/notifications/contracts";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
 import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -65,7 +69,9 @@ import { requestConnectorsPage } from "@/stores/settings/connectors-page-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
+import type { JoinNotification } from "./join-notification";
 export type NotificationPayloadKind =
+  | JoinNotification["kind"]
   | "session"
   | "artifact"
   | "epic"
@@ -288,7 +294,13 @@ export type HostSurfaceNotificationPayload = {
     }
 );
 
+type EnvironmentSettingsNotice =
+  | JoinNotification
+  | SandboxSetupNotificationPayload
+  | ConnectorsNoticePayload;
+
 export type NotificationPayload =
+  | EnvironmentSettingsNotice
   | SessionNotificationPayload
   | ArtifactNotificationPayload
   | EpicNotificationPayload
@@ -300,10 +312,7 @@ export type NotificationPayload =
   | BrowserSessionNotificationPayload
   | HostSurfaceNotificationPayload
   | A2aReviewQueueNotificationPayload
-  | TaskMoveRequestNotificationPayload
-  | SandboxSetupNotificationPayload
-  | ConnectorsPageNotificationPayload
-  | ConnectorsNotificationPayload;
+  | TaskMoveRequestNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -442,11 +451,22 @@ function parseTold(value: Record<string, unknown>): {
 function parseEnvironmentPayload(
   value: Record<string, unknown>,
 ):
+  | JoinNotification
   | A2aReviewQueueNotificationPayload
   | SandboxSetupNotificationPayload
   | ConnectorsNotificationPayload
   | null {
   const { kind } = value;
+  if (kind === "environment_join_requested")
+    return (
+      hostNotificationEnvironmentJoinRequestedPayloadSchema.safeParse(value)
+        .data ?? null
+    );
+  if (kind === "environment_join_answered")
+    return (
+      hostNotificationEnvironmentJoinAnsweredPayloadSchema.safeParse(value)
+        .data ?? null
+    );
   const environmentId = readString(value.environmentId);
   if (environmentId === null) return null;
   if (kind === "a2aReviewQueue") return { kind, environmentId };
@@ -694,11 +714,17 @@ export function parseNotificationPayload(
 
 export type NotificationNavigate = UseNavigateResult<string>;
 
-/** A notice about a service in Settings' Connectors. */
-export function isConnectorsNotice(
+/** These notices open Settings and have no chat or task to group by. */
+export function isEnvironmentSettingsNotice(
   payload: NotificationPayload,
-): payload is ConnectorsNoticePayload {
-  return payload.kind === "connectorsPage" || payload.kind === "connectors";
+): payload is EnvironmentSettingsNotice {
+  return (
+    payload.kind === "connectorsPage" ||
+    payload.kind === "connectors" ||
+    payload.kind === "sandboxSetup" ||
+    payload.kind === "environment_join_requested" ||
+    payload.kind === "environment_join_answered"
+  );
 }
 
 /**
@@ -711,7 +737,7 @@ export function isConnectorsNotice(
 export function isNotificationPayloadRoutable(
   payload: NotificationPayload,
 ): boolean {
-  if (isConnectorsNotice(payload)) return true;
+  if (isEnvironmentSettingsNotice(payload)) return true;
   switch (payload.kind) {
     // `hostSurface` is always routable: the surface needs no ids to resolve,
     // and its focus hint is allowed to miss.
@@ -725,7 +751,6 @@ export function isNotificationPayloadRoutable(
     case "hostSurface":
     case "a2aReviewQueue":
     case "taskMoveRequest":
-    case "sandboxSetup":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -776,9 +801,8 @@ export function routeNotificationForHost(
   receivedAt: number,
   context: NotificationHostRouteContext,
 ): boolean {
-  if (isConnectorsNotice(payload)) {
-    routeConnectorsNotice(navigate, payload);
-    return true;
+  if (isEnvironmentSettingsNotice(payload)) {
+    return routeEnvironmentSettingsNotice(navigate, payload);
   }
   const { originHostId, effectiveHostId } = context;
   switch (payload.kind) {
@@ -881,14 +905,6 @@ export function routeNotificationForHost(
         environmentId: payload.environmentId,
       });
       return true;
-    case "sandboxSetup":
-      requestSandboxesPageConfiguration({
-        kind: "setup",
-        environmentId: payload.environmentId,
-        anchor: payload.anchor,
-      });
-      openSettingsPage(navigate, "sandboxes");
-      return true;
     case "session":
       return false;
   }
@@ -916,6 +932,30 @@ function routeArtifactNotification(
     undefined,
   );
   return true;
+}
+
+function routeEnvironmentSettingsNotice(
+  navigate: NotificationNavigate,
+  payload: EnvironmentSettingsNotice,
+): boolean {
+  switch (payload.kind) {
+    case "connectors":
+    case "connectorsPage":
+      routeConnectorsNotice(navigate, payload);
+      return true;
+    case "environment_join_requested":
+    case "environment_join_answered":
+      // The activation handler resolves these against live membership.
+      return false;
+    case "sandboxSetup":
+      requestSandboxesPageConfiguration({
+        kind: "setup",
+        environmentId: payload.environmentId,
+        anchor: payload.anchor,
+      });
+      openSettingsPage(navigate, "sandboxes");
+      return true;
+  }
 }
 
 /** The Connectors page the notice names, on its service where it can. */

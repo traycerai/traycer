@@ -1,3 +1,4 @@
+import type { Discovery } from "@traycer/protocol/environment/environment-operations";
 import { SettingsDirectoryRefresh } from "./settings-directory-refresh";
 import { useState } from "react";
 import { ChevronDown, ChevronsUpDown, Cloud, Users } from "lucide-react";
@@ -31,7 +32,9 @@ import { EnvironmentListRow } from "./environment-list-row";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 
 export interface SettingsPickerProps {
-  readonly selected: JoinedEnvironment;
+  readonly selected: Omit<JoinedEnvironment, "role"> & {
+    readonly role: JoinedEnvironment["role"] | null;
+  };
   readonly computer: string | null;
   readonly groups: readonly {
     readonly id: string;
@@ -39,6 +42,7 @@ export interface SettingsPickerProps {
     readonly name: string;
     readonly directoryRevision: string;
     readonly choices: readonly JoinedEnvironment[];
+    readonly outside?: readonly Discovery[];
   }[];
   readonly onSelect: (id: string) => ConfigurationPick | null;
 }
@@ -47,7 +51,7 @@ function PhoneEnvironmentLabel({
   home,
   computer,
 }: {
-  home: JoinedEnvironment;
+  home: SettingsPickerProps["selected"];
   computer: string | null;
 }) {
   const label = environmentLabel(home);

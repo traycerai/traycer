@@ -8,7 +8,7 @@ import type { NotificationSenderMark } from "@traycer-clients/shared/notificatio
 import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
-  isConnectorsNotice,
+  isEnvironmentSettingsNotice,
   type NotificationPayload,
 } from "@/lib/notifications/payload";
 
@@ -52,7 +52,7 @@ function chatTarget(
 function notificationChatTargetOf(
   payload: NotificationPayload,
 ): NotificationChatTarget | null {
-  if (isConnectorsNotice(payload)) return null;
+  if (isEnvironmentSettingsNotice(payload)) return null;
   switch (payload.kind) {
     case "chat":
       return chatTarget(payload.epicId, payload.chatId, payload.hostId ?? null);
@@ -69,7 +69,6 @@ function notificationChatTargetOf(
     case "terminal":
     case "a2aReviewQueue":
     case "taskMoveRequest":
-    case "sandboxSetup":
       return null;
   }
 }

@@ -93,11 +93,13 @@ export function InviteDialog(props: {
   readonly busy: boolean;
   /** Shown under the address while the form is open; it reads the seats itself. */
   readonly seatLine: ReactNode;
+  readonly blocked?: boolean;
+  readonly renderDestinations?: (role: TeamRole) => ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   readonly onInvite: (input: {
     readonly email: string;
     readonly role: TeamRole;
-  }) => Promise<MembersInviteOutcome>;
+  }) => Promise<MembersInviteOutcome | null>;
 }): ReactNode {
   const [phase, setPhase] = useState<InviteDialogPhase>({
     kind: "form",
@@ -106,11 +108,12 @@ export function InviteDialog(props: {
   });
 
   const submit = (): void => {
-    if (phase.kind !== "form") return;
+    if (phase.kind !== "form" || props.blocked || props.busy) return;
     const email = phase.email.trim();
     if (!emailLooksValid(email)) return;
     const role = phase.role;
     void props.onInvite({ email, role }).then((outcome) => {
+      if (!outcome) return;
       if (outcome.outcome === "sent") {
         setPhase({ kind: "sent", email, role });
         return;
@@ -125,7 +128,7 @@ export function InviteDialog(props: {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
-        className="sm:max-w-lg"
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
         data-testid="members-invite-dialog"
       >
         <DialogHeader>
@@ -160,7 +163,9 @@ export function InviteDialog(props: {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label>{inviteRoleLabel()}</Label>
-              <SettingsRowDescriptionContext.Provider value={ROLE_LINE_ID}>
+              <SettingsRowDescriptionContext.Provider
+                value={props.renderDestinations ? undefined : ROLE_LINE_ID}
+              >
                 <EnumSelect
                   labels={ROLE_LABELS}
                   value={phase.role}
@@ -171,14 +176,17 @@ export function InviteDialog(props: {
                   ariaLabel={inviteRoleLabel()}
                 />
               </SettingsRowDescriptionContext.Provider>
-              <p
-                id={ROLE_LINE_ID}
-                className="max-w-[72ch] text-ui-xs text-muted-foreground"
-                data-testid="members-invite-role-line"
-              >
-                {inviteRoleLine(phase.role)}
-              </p>
+              {props.renderDestinations ? null : (
+                <p
+                  id={ROLE_LINE_ID}
+                  className="max-w-[72ch] text-ui-xs text-muted-foreground"
+                  data-testid="members-invite-role-line"
+                >
+                  {inviteRoleLine(phase.role)}
+                </p>
+              )}
             </div>
+            {props.renderDestinations?.(phase.role)}
           </div>
         ) : null}
         {phase.kind === "refused" ? (
@@ -203,7 +211,9 @@ export function InviteDialog(props: {
               <Button
                 type="button"
                 onClick={submit}
-                disabled={props.busy || !emailLooksValid(phase.email)}
+                disabled={
+                  props.busy || props.blocked || !emailLooksValid(phase.email)
+                }
                 data-testid="members-invite-submit"
               >
                 {props.busy ? (

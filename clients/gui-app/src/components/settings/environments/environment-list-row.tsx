@@ -30,6 +30,7 @@ function listRowTileClass(tileKind: "personal" | "team" | "local"): string {
 }
 
 export function EnvironmentListRow(props: {
+  readonly wrapText?: boolean;
   readonly defaultBadge?: string | undefined;
   readonly testId: string;
   readonly selected: boolean;
@@ -67,18 +68,32 @@ export function EnvironmentListRow(props: {
             "@max-[15rem]/env-row:grid @max-[15rem]/env-row:grid-cols-[auto_minmax(0,1fr)_auto] @max-[15rem]/env-row:gap-y-1",
         )}
       >
-        <span className={tileClass} aria-hidden>
+        <span
+          className={cn(
+            tileClass,
+            props.wrapText && "@max-[15rem]/env-row:hidden",
+          )}
+          aria-hidden
+        >
           <EnvironmentRowIcon
             tileKind={props.tileKind}
             hostIcon={props.hostIcon}
           />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "flex min-w-0 items-center gap-1.5",
+              props.wrapText && "flex-wrap gap-y-1",
+            )}
+          >
             {typeof props.title === "string" ? (
               <TruncatedTextWithTooltip
                 text={props.title}
-                className="min-w-0 truncate text-ui-sm font-medium text-foreground"
+                className={cn(
+                  "min-w-0 text-ui-sm font-medium text-foreground",
+                  props.wrapText ? "wrap-anywhere" : "truncate",
+                )}
               />
             ) : (
               <span className="min-w-0 text-ui-sm font-medium text-foreground">
@@ -96,7 +111,12 @@ export function EnvironmentListRow(props: {
               </span>
             )}
           </span>
-          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+          <span
+            className={cn(
+              "min-w-0 text-ui-xs text-muted-foreground",
+              props.wrapText ? "wrap-anywhere" : "truncate",
+            )}
+          >
             {props.subtitle}
           </span>
         </span>

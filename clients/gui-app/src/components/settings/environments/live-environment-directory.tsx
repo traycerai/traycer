@@ -1,3 +1,4 @@
+import { JoinedActions, OutsidePeople } from "./directory-people";
 import { CreateEnvironmentButton } from "./create-environment-button";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { use, type ReactNode } from "react";
@@ -12,6 +13,7 @@ import {
   negotiated,
   scopedIdentity,
   scopedAuthn,
+  countsKey,
   type DirectoryIdentity,
 } from "@/hooks/environment/scoped-authn";
 import {
@@ -84,7 +86,7 @@ function useDirectoryFacts(
 ) {
   const source = useEnvironmentCloud();
   const scope = [
-    identity.userId,
+    ...countsKey(identity.userId),
     identity.actingEnvironmentId,
     currentViewerGeneration(),
   ];
@@ -96,7 +98,6 @@ function useDirectoryFacts(
         readCounts({ cloud: openCloud(source), identity, group });
       return queryOptions({
         queryKey: [
-          "environment-counts",
           ...scope,
           group.personal,
           group.id,
@@ -215,32 +216,39 @@ function NamedDirectory({
   const counts = useDirectoryFacts(identity, picker);
   const here = useThisComputer(computer, identity, picker);
   const groups = picker.groups
-    .map((group) => ({
-      ownerId: group.id,
-      createAction: (
-        <CreateEnvironmentButton identity={identity} group={group} />
-      ),
-      name: group.name,
-      personal: group.personal,
-      rows: group.choices
-        .filter((home) =>
-          (group.name + " / " + home.name)
-            .toLowerCase()
-            .includes(controls.query),
-        )
-        .map((home) => ({
-          id: home.id,
-          name: home.name,
-          isDefault: home.isDefault,
-          description: description(
-            group.personal,
-            home.everyone,
-            counts.get(home.id),
-            here?.id === home.id ? here.label : null,
-          ),
-        })),
-    }))
-    .filter((group) => group.rows.length);
+    .map((group) => {
+      const matches = (name: string) =>
+        (group.name + " / " + name).toLowerCase().includes(controls.query);
+      const outside = group.outside?.filter((row) => matches(row.name)) ?? [];
+      return {
+        outside: outside.length ? (
+          <OutsidePeople identity={identity} teamId={group.id} rows={outside} />
+        ) : null,
+        ownerId: group.id,
+        createAction: (
+          <CreateEnvironmentButton identity={identity} group={group} />
+        ),
+        name: group.name,
+        personal: group.personal,
+        rows: group.choices
+          .filter((home) => matches(home.name))
+          .map((home) => ({
+            id: home.id,
+            name: home.name,
+            actions: (
+              <JoinedActions identity={identity} picker={picker} home={home} />
+            ),
+            isDefault: home.isDefault,
+            description: description(
+              group.personal,
+              home.everyone,
+              counts.get(home.id),
+              here?.id === home.id ? here.label : null,
+            ),
+          })),
+      };
+    })
+    .filter((group) => group.rows.length || group.outside);
   return (
     <>
       <EnvironmentDirectory

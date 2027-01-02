@@ -5,8 +5,8 @@ import {
 } from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV217,
-  type HostNotificationsCloudFeedRowV117,
+  type HostNotificationCloudEntryV218,
+  type HostNotificationsCloudFeedRowV118,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
@@ -22,7 +22,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV117,
+  HostNotificationsCloudFeedRowV118,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -512,7 +512,7 @@ interface CloudIndicatorAccumulator {
 
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV217;
+  readonly entry: HostNotificationCloudEntryV218;
 };
 
 // A recovery only clears a failure. Keep it separate so feed order cannot
@@ -600,7 +600,7 @@ function mergeOptionalIndicatorFlags(
  * the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -627,12 +627,12 @@ function indicatorContribution(
 }
 
 /** A request row whose kind this build cannot read counts as a question. */
-function isQuestionRequest(entry: HostNotificationCloudEntryV217): boolean {
+function isQuestionRequest(entry: HostNotificationCloudEntryV218): boolean {
   const known = knownFeedPayload(entry);
   return known?.kind !== "agent_request" || known.requestKind === "input";
 }
 
-function isFailedPost(entry: HostNotificationCloudEntryV217): boolean {
+function isFailedPost(entry: HostNotificationCloudEntryV218): boolean {
   const known = knownFeedPayload(entry);
   return known?.kind === "bot_service" && known.cause === "post_failed";
 }
@@ -653,7 +653,7 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV217;
+  readonly candidate: HostNotificationCloudEntryV218;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
@@ -670,7 +670,7 @@ function retainLatestTerminal(input: {
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -681,13 +681,13 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV217> {
+): ReadonlyArray<HostNotificationCloudEntryV218> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
   winners: Map<string, TerminalPair>,
-): ReadonlyArray<HostNotificationCloudEntryV217> {
+): ReadonlyArray<HostNotificationCloudEntryV218> {
   return [...winners.values()].flatMap(({ ordinary, recovery }) => {
     if (ordinary === undefined) return [];
     if (
@@ -702,7 +702,7 @@ function terminalEntriesForOrigins(
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV217>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV218>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -726,7 +726,7 @@ function terminalWinnersForEntity(
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV217): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV218): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -745,7 +745,7 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
   const unreadDone = entry.severity === "done";
