@@ -204,7 +204,7 @@ function ReadyPlan(props: {
           />
         </div>
       )}
-      {props.openProblem === null ? null : (
+      {stripe === null || props.openProblem === null ? null : (
         <p role="status" className="w-full text-ui-sm text-muted-foreground">
           {props.openProblem}
         </p>
