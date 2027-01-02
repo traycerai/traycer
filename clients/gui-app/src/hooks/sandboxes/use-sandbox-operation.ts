@@ -62,6 +62,7 @@ interface SandboxOperationRecord {
   readonly error: Error | null;
   /** The state at rest it was pressed from; `null` if that is not known. */
   readonly pressedFrom: HostSandboxState | null;
+  readonly macStopAt: number | null;
 }
 
 /** The state at rest a sandbox is in, or is headed for while it moves. */
@@ -94,6 +95,15 @@ function pressedFromOf(context: unknown): HostSandboxState | null {
     (state) => state === context.pressedFrom,
   );
   return from === undefined ? null : restOf(from);
+}
+
+function macStopAtOf(context: unknown): number | null {
+  return typeof context === "object" &&
+    context !== null &&
+    "macStopAt" in context &&
+    typeof context.macStopAt === "number"
+    ? context.macStopAt
+    : null;
 }
 
 /** What this account did to one sandbox, for as long as the cache keeps it. */
@@ -132,6 +142,7 @@ function useSandboxOperationRecords(
       submittedAt: mutation.state.submittedAt,
       error: mutation.state.error,
       pressedFrom: pressedFromOf(mutation.state.context),
+      macStopAt: macStopAtOf(mutation.state.context),
     }),
     [destroyKey],
   );
@@ -198,11 +209,26 @@ export function useSandboxOperation(
 
 /** Where a sandbox stands against the state a failed action was pressed from. */
 function failureStanding(
-  { state, updating }: SandboxSummary,
-  pressedFrom: HostSandboxState | null,
+  summary: SandboxSummary,
+  record: SandboxOperationRecord,
 ): "waiting" | "shown" | "left" {
+  const { state, updating, lastTransitionAt } = summary;
   if (updating || sandboxStateMoving(state)) return "waiting";
-  return pressedFrom === null || pressedFrom === state ? "shown" : "left";
+  if (isMacStart(summary, record.verb)) {
+    // Two stopped snapshots may straddle a wake. The server transition
+    // identifies the stop even when we missed the awake snapshot.
+    if (state !== "stopped") return "left";
+    if (record.macStopAt !== null && record.macStopAt !== lastTransitionAt)
+      return lastTransitionAt > record.macStopAt ? "left" : "waiting";
+    return "shown";
+  }
+  return record.pressedFrom === null || record.pressedFrom === state
+    ? "shown"
+    : "left";
+}
+
+function isMacStart(summary: SandboxSummary, verb: unknown): boolean {
+  return summary.os === "macos" && verb === "start";
 }
 
 /**
@@ -221,7 +247,7 @@ function leftBehind(
     return later.length > 0;
   return (
     later.some(({ status }) => status === "success") ||
-    failureStanding(summary, record.pressedFrom) === "left"
+    failureStanding(summary, record) === "left"
   );
 }
 
@@ -231,15 +257,21 @@ function leftBehind(
  * waits, back at rest there it shows, and once it is left behind this surface
  * drops it, so it cannot return with a later state. Each is judged on its own,
  * so an older one that still holds shows once a newer one is dropped. The
- * records stay, since the surfaces of `useSandboxOperation` still show them.
+ * card shares this history only for Mac Starts. For every other action it
+ * still shows the newest mutation, even if Settings dropped it.
  */
 export function useSandboxRowOperation(
   summary: SandboxSummary,
+  surface: "settings" | "card",
 ): SandboxRowOperation | null {
   const cache = useQueryClient().getMutationCache();
   const records = useSandboxOperationRecords(summary.id);
-  const dropped = useDroppedSandboxActions(records.map(({ order }) => order));
-  const left = records.filter(
+  const tracked =
+    surface === "settings"
+      ? records
+      : records.filter((record) => isMacStart(summary, record.verb));
+  const dropped = useDroppedSandboxActions(tracked.map(({ order }) => order));
+  const left = tracked.filter(
     (record) =>
       !dropped.includes(record.order) && leftBehind(record, records, summary),
   );
@@ -250,14 +282,19 @@ export function useSandboxRowOperation(
       new Set(cache.getAll().map(({ mutationId }) => mutationId)),
     );
   }, [cache, left]);
+  const current = (record: SandboxOperationRecord): boolean =>
+    !dropped.includes(record.order) && !left.includes(record);
   const latest = latestOf(
-    records.filter(
-      (record) => !dropped.includes(record.order) && !left.includes(record),
-    ),
+    surface === "card" ? records : records.filter(current),
   );
+  if (surface === "card") {
+    if (latest === null || !current(latest)) return null;
+    if (!tracked.includes(latest)) return operationOf(latest);
+  }
   const operation = operationOf(latest);
-  return operation?.kind === "failed" &&
-    failureStanding(summary, latest?.pressedFrom ?? null) === "waiting"
+  return latest !== null &&
+    operation?.kind === "failed" &&
+    failureStanding(summary, latest) === "waiting"
     ? null
     : operation;
 }
@@ -280,13 +317,11 @@ export function useSandboxOperationInFlight(sandboxId: string): boolean {
 /**
  * The operation a surface shows, by what it offers now. Failures follow a
  * sandbox across surfaces, and a pod's Retry may act only where that surface
- * offers the action now, so a pod's failure shows only there. For any other
- * sandbox, a transition refused as a conflict only says the sandbox moved;
- * once the surface no longer offers that verb, its state line says where,
- * and a Retry would ask the same question again. A busy Suspend no longer
- * applies after the sandbox comes to rest. A failed Destroy's Retry opens the
- * confirmation, which stays open only where Destroy is offered. Every other
- * failure stays: its Retry can still succeed.
+ * offers the action now, so a pod's failure shows only there. Ordinarily a
+ * conflict stops applying when the surface stops offering that verb.
+ * A busy Suspend no longer applies after the sandbox comes to rest.
+ * A failed Destroy's Retry opens a confirmation that stays open only
+ * where Destroy is offered. Other failures can still be retried.
  */
 export function sandboxOperationShown(
   kind: SandboxSummary["kind"],
@@ -301,6 +336,21 @@ export function sandboxOperationShown(
     !offers(operation.verb)
     ? null
     : operation;
+}
+
+/**
+ * On the card and Settings row a Mac can lose permission to retry Start
+ * while still stopped. Keep that failure until the Mac moves or a later
+ * operation replaces it. Booking evidence only controls the retry.
+ */
+export function sandboxLifecycleOperationShown(
+  summary: SandboxSummary,
+  operation: SandboxRowOperation | null,
+  offers: (verb: SandboxRowVerb) => boolean,
+): SandboxRowOperation | null {
+  if (operation?.kind === "failed" && isMacStart(summary, operation.verb))
+    return summary.state === "stopped" ? operation : null;
+  return sandboxOperationShown(summary.kind, operation, offers);
 }
 
 /**

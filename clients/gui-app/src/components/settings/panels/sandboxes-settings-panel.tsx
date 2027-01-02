@@ -152,7 +152,7 @@ import {
   configurationForPick,
   configurationKeyOf,
   rowInConfiguration,
-  sandboxesAwakePrice,
+  sandboxesListPrice,
   sandboxFilterCount,
   sandboxFrozenOffersAddCredits,
   sandboxPodLabels,
@@ -895,7 +895,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         <SandboxesSummaryStrip
           awake={awake}
           total={total}
-          price={sandboxesAwakePrice(rowsPaidHere(rows, configuration))}
+          price={sandboxesListPrice(rows, rowsPaidHere(rows, configuration))}
           todayMc={costDashboard.stripTodayMc}
           onOpenTeamUsage={onOpenTeamUsage}
           nothingRunning={nothingRunningIds.size}
@@ -1566,6 +1566,8 @@ const SandboxListRow = memo(function SandboxListRow(
     if (!props.shown) return null;
     const status: SandboxRowStatusInput = {
       summary,
+      listFailed: props.listFailed,
+      cost: props.cost,
       outcome: use.outcome,
       sessions: sessions.report,
       unreachable,
@@ -1653,6 +1655,7 @@ const SandboxListRow = memo(function SandboxListRow(
       }
       settingsFailed={settingsFailed}
       listFailed={props.listFailed}
+      cost={props.cost}
       facts={props.facts}
       now={now}
     >

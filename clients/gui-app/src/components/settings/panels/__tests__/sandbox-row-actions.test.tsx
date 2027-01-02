@@ -677,7 +677,7 @@ describe("<SandboxRowActions />", () => {
   });
 
   // The server refuses a Mac's idle settings, and the extension is one.
-  it("offers a Mac near removal no extension, under the same warning as Linux", async () => {
+  it("offers neither a generic removal warning nor a wake without a current Mac booking", async () => {
     const now = Date.now();
     const draw = async (os: SandboxSummary["os"]) => {
       renderRow(
@@ -708,11 +708,11 @@ describe("<SandboxRowActions />", () => {
       "—",
       "Start",
     ]);
-    expect(mac.menu[0]).toBe("Start");
+    expect(mac.menu).not.toContain("Start");
     expect(mac.menu).not.toContain("Give it another 1 hour");
     expect(mac.menu).toContain("Destroy");
     expect(linux.warning).not.toBeNull();
-    expect(mac.warning).toBe(linux.warning);
+    expect(mac.warning).toBeNull();
   });
 
   it("puts Retry destroy first on a failed create whose Destroy failed, and asks again", async () => {

@@ -1,3 +1,4 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import {
   startEnvironmentListClock,
@@ -3318,6 +3319,284 @@ describe("<SandboxesSettingsPanel />", () => {
       renderPanel([row("sbx-a", {})]);
 
       expect(strip().textContent).toContain("$0.50 today");
+    });
+
+    const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
+    const paidUntilMs = workCutoffAtMs + 300_000;
+    const booked = {
+      ...BOOKED_MAC_ROW,
+      environmentId: PERSONAL_ENV,
+      state: "stopped",
+      booking: {
+        ...BOOKED_MAC_ROW.booking,
+        workCutoffAt: workCutoffAtMs,
+        paidUntil: paidUntilMs,
+      },
+      macCost: { state: "covered", workCutoffAtMs, paidUntilMs },
+    } satisfies SandboxSummary;
+
+    function showMac(summary: SandboxSummary) {
+      mocks.realActions = true;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.sandboxes = [summary];
+      return renderUi(<SandboxesSettingsPanel />);
+    }
+
+    it.each(["list failure", "cost conflict"] as const)(
+      "withdraws the Mac disk promise on %s with the last list still mounted",
+      (reason) => {
+        const kept = row("sbx-a", {
+          os: "macos",
+          state: "stopped",
+          environmentId: PERSONAL_ENV,
+          priceMcPerHour: null,
+          macCost: {
+            state: "kept",
+            keptUntilMs: paidUntilMs,
+            diskHourlyMc: 16,
+          },
+        });
+        const panel = showMac(kept);
+        expect(rowOf(kept.id).textContent).toContain("Disk kept until");
+        const costs = costsOf([], 16);
+        mocks.listFailed = reason === "list failure";
+        mocks.costs = {
+          ...costs,
+          sandboxes: [
+            {
+              ...costs.sandboxes[0],
+              state: "stopped",
+              macCost: mocks.listFailed ? kept.macCost : { state: "uncertain" },
+            },
+          ],
+        };
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(rowOf(kept.id).textContent).not.toContain("Disk kept until");
+      },
+    );
+
+    it.each(["list failure", "cost conflict"] as const)(
+      "withdraws Mac Start on %s without replacing the listed booking",
+      async (reason) => {
+        const panel = showMac(booked);
+        const menu = await openRowMenu(BOOKED_MAC_ROW.displayName);
+        const start = () =>
+          within(menu).queryByRole("menuitem", { name: "Start" });
+        expect(start()).toBeTruthy();
+        const costs = costsOf([], 0);
+        mocks.listFailed = reason === "list failure";
+        mocks.costs = {
+          ...costs,
+          sandboxes: [
+            {
+              ...costs.sandboxes[0],
+              sandboxId: booked.id,
+              state: "stopped",
+              macCost: mocks.listFailed
+                ? booked.macCost
+                : {
+                    state: "covered",
+                    workCutoffAtMs: workCutoffAtMs + 1,
+                    paidUntilMs,
+                  },
+            },
+          ],
+        };
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(start()).toBeNull();
+        expect(rowOf(booked.id).textContent).not.toContain("Booked until");
+        mocks.listFailed = false;
+        mocks.costs = null;
+        panel.rerender(<SandboxesSettingsPanel />);
+        expect(start()).toBeTruthy();
+      },
+    );
+
+    it.each([-1, 0, 1])(
+      "checks the mounted Mac row at dispatch, cutoff offset %i ms",
+      async (offset) => {
+        const clock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(workCutoffAtMs - 1000);
+        onTestFinished(() => {
+          clock.mockRestore();
+        });
+        showMac(booked);
+        const start = within(
+          await openRowMenu(BOOKED_MAC_ROW.displayName),
+        ).getByRole("menuitem", { name: "Start" });
+        clock.mockReturnValue(workCutoffAtMs + offset);
+        await act(async () => {
+          fireEvent.click(start);
+          await Promise.resolve();
+        });
+        expect(
+          mocks.fallbackBinding?.auth.runSandboxVerb,
+        ).toHaveBeenCalledTimes(offset < 0 ? 1 : 0);
+      },
+    );
+
+    it.each(
+      [
+        refusal(502, "provider_failed"),
+        refusal(409, "sandbox_transition_conflict"),
+      ].flatMap((failure) =>
+        ["uncertain", "shifted cutoff", "cutoff", "eligible"].map((read) => ({
+          failure,
+          read,
+        })),
+      ),
+    )(
+      "rechecks row Start after a $failure.status ($read)",
+      async ({ failure, read }) => {
+        const clock = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(workCutoffAtMs - 1000);
+        onTestFinished(() => {
+          clock.mockRestore();
+        });
+        const request = mocks.fallbackBinding?.auth.runSandboxVerb;
+        request?.mockResolvedValue(failure);
+        const panel = showMac(booked);
+        const menu = () => openRowMenu(BOOKED_MAC_ROW.displayName);
+        fireEvent.click(
+          within(await menu()).getByRole("menuitem", { name: "Start" }),
+        );
+        await within(rowOf(booked.id)).findByText("Couldn't start");
+        const items = within(await menu());
+        const retry = () =>
+          items.queryByRole("menuitem", { name: "Retry start" });
+        expect(retry()).toBeTruthy();
+        if (read === "uncertain" || read === "shifted cutoff") {
+          const costs = costsOf([], 0);
+          mocks.costs = {
+            ...costs,
+            sandboxes: [
+              {
+                ...costs.sandboxes[0],
+                sandboxId: booked.id,
+                state: "stopped",
+                macCost:
+                  read === "uncertain"
+                    ? { state: "uncertain" }
+                    : {
+                        state: "covered",
+                        workCutoffAtMs: workCutoffAtMs + 1,
+                        paidUntilMs,
+                      },
+              },
+            ],
+          };
+          panel.rerender(<SandboxesSettingsPanel />);
+          expect(retry()).toBeNull();
+        } else {
+          if (read === "cutoff") clock.mockReturnValue(workCutoffAtMs);
+          fireEvent.click(items.getByRole("menuitem", { name: "Retry start" }));
+          if (read === "cutoff")
+            expect(
+              within(await menu()).queryByRole("menuitem", {
+                name: "Retry start",
+              }),
+            ).toBeNull();
+        }
+        if (read !== "eligible")
+          expect(
+            within(rowOf(booked.id)).getByText("Couldn't start"),
+          ).toBeTruthy();
+        await waitFor(() =>
+          expect(request).toHaveBeenCalledTimes(read === "eligible" ? 2 : 1),
+        );
+      },
+    );
+
+    it.each(
+      [
+        refusal(409, "sandbox_transition_conflict"),
+        refusal(502, "provider_failed"),
+      ].flatMap((failure) => [
+        { failure, path: "observed awake", cached: false },
+        { failure, path: "missed awake", cached: false },
+        { failure, path: "missed awake", cached: true },
+      ]),
+    )(
+      "dismisses a failed Mac Start ($failure.status) after $path (cached $cached)",
+      async ({ failure, path, cached }) => {
+        const binding = mocks.fallbackBinding;
+        if (!binding) throw new Error("Expected sandbox binding");
+        binding.auth.runSandboxVerb.mockResolvedValue(failure);
+        const { queryClient } = harness ?? hostPage();
+        const panel = showMac(booked);
+        const start = within(await openRowMenu(booked.displayName)).getByRole(
+          "menuitem",
+          { name: "Start" },
+        );
+        if (cached) {
+          const userId =
+            useAuthStore.getState().contextMetadata?.userId ?? null;
+          queryClient.setQueryData(
+            sandboxQueryKeys.list(binding.auth, userId),
+            { sandboxes: [booked] },
+          );
+        }
+        fireEvent.click(start);
+        await within(rowOf(booked.id)).findByText("Couldn't start");
+        expect(
+          queryClient.getMutationCache().getAll().at(-1)?.state.context,
+        ).toMatchObject({
+          pressedFrom: cached ? "stopped" : null,
+        });
+        for (const [state, generation] of [
+          ["awake", 3],
+          ["stopped", 4],
+        ] as const) {
+          if (state === "awake" && path === "missed awake") continue;
+          mocks.sandboxes = [
+            {
+              ...booked,
+              state,
+              lastTransitionAt: booked.lastTransitionAt + generation * 1000,
+              booking: { ...booked.booking, generation },
+            },
+          ];
+          panel.rerender(<SandboxesSettingsPanel />);
+          expect(
+            within(rowOf(booked.id)).queryByText("Couldn't start"),
+          ).toBeNull();
+        }
+        const items = within(await openRowMenu(booked.displayName));
+        expect(
+          items.queryByRole("menuitem", { name: "Retry start" }),
+        ).toBeNull();
+        expect(items.getByRole("menuitem", { name: "Start" })).toBeTruthy();
+        expect(
+          mocks.fallbackBinding?.auth.runSandboxVerb,
+        ).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("omits the hourly rate for a team-funded personal Mac alone and counts only a paying peer", () => {
+      const costs = costsOf([], 20);
+      mocks.costs = {
+        ...costs,
+        sandboxes: [
+          ...costs.sandboxes,
+          {
+            ...costs.sandboxes[0],
+            sandboxId: booked.id,
+            todayMillicredits: 420,
+          },
+        ],
+      };
+      const mac = { ...booked, payerTeamId: "team-1", state: "awake" as const };
+      mocks.sandboxes = [mac];
+      const panel = renderUi(<SandboxesSettingsPanel />);
+      expect(rowOf(mac.id)).toBeTruthy();
+      expect(strip().textContent).not.toContain("an hour");
+      expect(strip().textContent).not.toContain("$0.42");
+      mocks.sandboxes = [mac, row("sbx-a", { environmentId: PERSONAL_ENV })];
+      panel.rerender(<SandboxesSettingsPanel />);
+      expect(strip().textContent).toContain("$0.12");
+      expect(strip().textContent).toContain("$0.02 today");
     });
 
     it("excludes team-paid rows from Personal's live rate and fallback day total", () => {

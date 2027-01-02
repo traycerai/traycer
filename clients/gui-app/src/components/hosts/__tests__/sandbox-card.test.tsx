@@ -1,3 +1,6 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   afterEach,
   beforeEach,
@@ -277,7 +280,8 @@ function expectGithubLines(lines: readonly string[]): void {
 }
 
 function renderCard(sandbox: HostScopeSandbox): () => void {
-  return renderCardOnHost(sandbox, null, "online");
+  const { refresh } = renderCardOnHost(sandbox, null, "online");
+  return () => refresh(sandbox);
 }
 
 function renderCardDestroyed(
@@ -288,14 +292,14 @@ function renderCardDestroyed(
 }
 
 function renderCardOnHost(
-  sandbox: HostScopeSandbox,
+  initial: HostScopeSandbox,
   onDestroyed: (() => void) | null,
   hostState: HostHealthState,
-): () => void {
+): { queryClient: QueryClient; refresh: (next: HostScopeSandbox) => void } {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const tree = () => (
+  const tree = (sandbox: HostScopeSandbox) => (
     <QueryClientProvider client={queryClient}>
       <SandboxHeaderActions
         sandbox={sandbox}
@@ -326,8 +330,8 @@ function renderCardOnHost(
       <SandboxDiagnosticsFacts sandbox={sandbox} />
     </QueryClientProvider>
   );
-  const view = render(tree());
-  return () => view.rerender(tree());
+  const view = render(tree(initial));
+  return { queryClient, refresh: (next) => view.rerender(tree(next)) };
 }
 
 function sandboxOf(
@@ -409,6 +413,7 @@ function costToday(millicredits: number): SandboxCost {
 }
 
 beforeEach(() => {
+  resetSandboxesPage();
   useSetupAfter.setState(new Map(), true);
   mocks.binding = createFakeSandboxBinding();
   mocks.catalogue = null;
@@ -1090,6 +1095,12 @@ describe("per state", () => {
         },
         {
           ...entry,
+          os: ["macos"],
+          suspendFidelity: "none",
+          wakeClass: "cold-boot",
+        },
+        {
+          ...entry,
           os: ["windows"],
           suspendFidelity: "memory",
           wakeClass: "resume",
@@ -1115,6 +1126,14 @@ describe("per state", () => {
     expect(
       screen.getByTestId("sandbox-card-suspend-keeps").textContent,
     ).toContain("disk only");
+    cleanup();
+    renderCard(
+      sandboxOf("awake", false, {
+        provider: "multi-os-test-provider",
+        os: "macos",
+      }),
+    );
+    expect(screen.queryByTestId("sandbox-card-suspend-keeps")).toBeNull();
   });
 });
 
@@ -1674,6 +1693,319 @@ describe("verbs", () => {
   function suspend(): void {
     fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
   }
+
+  const workCutoffAtMs = new Date(2099, 0, 3, 18).getTime();
+  const paidUntilMs = workCutoffAtMs + 300_000;
+  const covered = { state: "covered", workCutoffAtMs, paidUntilMs } as const;
+
+  function bookedMacAt(
+    state: "stopped" | "awake",
+    generation: number,
+  ): HostScopeSandbox {
+    return sandboxOf(state, false, {
+      ...BOOKED_MAC_ROW,
+      state,
+      lastTransitionAt: BOOKED_MAC_ROW.lastTransitionAt + generation * 1000,
+      booking: {
+        ...BOOKED_MAC_ROW.booking,
+        generation,
+        workCutoffAt: workCutoffAtMs,
+        paidUntil: paidUntilMs,
+      },
+      macCost: covered,
+    });
+  }
+
+  function mountBookedMac(): () => void {
+    return renderCard(bookedMacAt("stopped", 2));
+  }
+
+  function setMacCost(
+    macCost: NonNullable<SandboxCost["macCost"]> | null,
+    state: "stopped" | "awake",
+  ): void {
+    mocks.costs = {
+      sandboxes:
+        macCost === null
+          ? []
+          : [
+              {
+                ...COST,
+                sandboxId: BOOKED_MAC_ROW.id,
+                state,
+                currentRateMillicreditsPerHour: 0,
+                macCost,
+              },
+            ],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+  }
+
+  const macReads = [
+    { read: "absent", macCost: null, allowed: true },
+    { read: "matching", macCost: covered, allowed: true },
+    { read: "uncertain", macCost: { state: "uncertain" }, allowed: false },
+    {
+      read: "shifted cutoff",
+      macCost: { ...covered, workCutoffAtMs: workCutoffAtMs + 1 },
+      allowed: false,
+    },
+  ] as const;
+
+  it.each(macReads)(
+    "rechecks the mounted Mac card after a cost-only refresh ($read)",
+    async ({ macCost, allowed }) => {
+      const refresh = mountBookedMac();
+      expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
+      setMacCost(macCost, "stopped");
+      refresh();
+      expect(screen.getByTestId("sandbox-header-cost").textContent).toMatch(
+        allowed ? /^Booked until / : /^Not known yet$/,
+      );
+      const start = screen.queryByTestId("sandbox-card-start");
+      if (start) {
+        await act(async () => {
+          fireEvent.click(start);
+          await Promise.resolve();
+        });
+      }
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(
+        allowed ? 1 : 0,
+      );
+      expect(Boolean(start)).toBe(allowed);
+    },
+  );
+
+  it.each([-1, 0, 1])(
+    "checks the mounted Mac card at dispatch, cutoff offset %i ms",
+    async (offset) => {
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(workCutoffAtMs - 1000);
+      onTestFinished(() => {
+        clock.mockRestore();
+      });
+      mountBookedMac();
+      const start = screen.getByTestId("sandbox-card-start");
+      clock.mockReturnValue(workCutoffAtMs + offset);
+      await act(async () => {
+        fireEvent.click(start);
+        await Promise.resolve();
+      });
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(
+        offset < 0 ? 1 : 0,
+      );
+    },
+  );
+
+  it.each(
+    [
+      refusal(502, "provider_failed"),
+      refusal(409, "sandbox_transition_conflict"),
+    ].flatMap((failure) =>
+      [...macReads, { read: "cutoff", macCost: covered, allowed: false }].map(
+        (test) => ({ ...test, failure }),
+      ),
+    ),
+  )(
+    "rechecks Mac Start after a $failure.status ($read)",
+    async ({ read, macCost, allowed, failure }) => {
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(workCutoffAtMs - 1000);
+      onTestFinished(() => {
+        clock.mockRestore();
+      });
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(failure);
+      setMacCost(covered, "stopped");
+      const refresh = mountBookedMac();
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      const retry = () => screen.queryByRole("button", { name: "Try again" });
+      await screen.findByRole("button", { name: "Try again" });
+      expect(request).toHaveBeenCalledTimes(1);
+      if (read === "cutoff") {
+        clock.mockReturnValue(workCutoffAtMs);
+      } else {
+        setMacCost(macCost, "stopped");
+        refresh();
+      }
+      const button = retry();
+      if (button) {
+        await act(async () => {
+          fireEvent.click(button);
+          await Promise.resolve();
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(allowed ? 2 : 1);
+      if (!allowed) {
+        expect(retry()).toBeNull();
+        expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+      }
+    },
+  );
+
+  it.each(
+    [
+      refusal(409, "sandbox_transition_conflict"),
+      refusal(502, "provider_failed"),
+    ].flatMap((failure) => [
+      { failure, path: "observed awake", cached: false },
+      { failure, path: "missed awake", cached: false },
+      { failure, path: "missed awake", cached: true },
+    ]),
+  )(
+    "dismisses a failed Mac Start ($failure.status) after $path (cached $cached)",
+    async ({ failure, path, cached }) => {
+      const binding = mocks.binding;
+      if (!binding) throw new Error("Expected sandbox binding");
+      const request = binding.auth.runSandboxVerb;
+      request.mockResolvedValue(failure);
+      setMacCost(covered, "stopped");
+      const initial = bookedMacAt("stopped", 2);
+      const { queryClient, refresh } = renderCardOnHost(
+        initial,
+        null,
+        "online",
+      );
+      if (cached)
+        queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, null), {
+          sandboxes: [initial.summary],
+        });
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      await screen.findByRole("button", { name: "Try again" });
+      expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+      expect(
+        queryClient.getMutationCache().getAll().at(-1)?.state.context,
+      ).toMatchObject({
+        pressedFrom: cached ? "stopped" : null,
+      });
+      if (path === "observed awake") {
+        setMacCost(covered, "awake");
+        refresh(bookedMacAt("awake", 3));
+        expect(screen.queryByTestId("sandbox-card-operation")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      }
+      setMacCost(covered, "stopped");
+      refresh(bookedMacAt("stopped", 4));
+      expect(screen.queryByTestId("sandbox-card-operation")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(screen.getByTestId("sandbox-card-start")).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the failed Mac Start on the same stop through a generation change and failed list refresh", async () => {
+    const binding = mocks.binding;
+    if (!binding) throw new Error("Expected sandbox binding");
+    binding.auth.runSandboxVerb.mockResolvedValue(
+      refusal(409, "sandbox_transition_conflict"),
+    );
+    const initial = bookedMacAt("stopped", 2);
+    const { queryClient, refresh } = renderCardOnHost(initial, null, "online");
+    const key = sandboxQueryKeys.list(binding.auth, null);
+    const data = { sandboxes: [initial.summary] };
+    queryClient.setQueryData(key, data);
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    await screen.findByRole("button", { name: "Try again" });
+    const next = bookedMacAt("stopped", 3);
+    if (!initial.summary || !next.summary)
+      throw new Error("Expected listed Mac");
+    refresh({
+      ...next,
+      summary: {
+        ...next.summary,
+        lastTransitionAt: initial.summary.lastTransitionAt,
+      },
+    });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    await act(async () => {
+      await expect(
+        queryClient.fetchQuery({
+          queryKey: key,
+          queryFn: () => Promise.reject(new Error("offline")),
+          retry: false,
+        }),
+      ).rejects.toThrow("offline");
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
+    );
+    expect(queryClient.getQueryData(key)).toEqual(data);
+    expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the failed Mac Start on the same stop across the minute tick at cutoff", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(workCutoffAtMs - 60_000);
+    onTestFinished(() => {
+      clock.mockRestore();
+      vi.useRealTimers();
+    });
+    const request = mocks.binding?.auth.runSandboxVerb;
+    request?.mockResolvedValue(refusal(409, "sandbox_transition_conflict"));
+    mountBookedMac();
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    await screen.findByRole("button", { name: "Try again" });
+    clock.mockReturnValue(workCutoffAtMs);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["linux", "windows"] as const)(
+    "keeps the %s card's provider failure across a later stop",
+    async (os) => {
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(refusal(502, "provider_failed"));
+      const { refresh } = renderCardOnHost(
+        sandboxOf("stopped", false, { os }),
+        null,
+        "online",
+      );
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      await screen.findByRole("button", { name: "Try again" });
+      for (const state of ["awake", "stopped"] as const) {
+        refresh(sandboxOf(state, false, { os }));
+        expect(screen.getByTestId("sandbox-card-operation")).toBeTruthy();
+      }
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("clears a failed Mac Start when a later retry succeeds", async () => {
+    const request = mocks.binding?.auth.runSandboxVerb;
+    request
+      ?.mockResolvedValueOnce(refusal(409, "sandbox_transition_conflict"))
+      .mockResolvedValueOnce({ kind: "ok", settled: true, state: "awake" });
+    mountBookedMac();
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByTestId("sandbox-card-operation")).toBeNull(),
+    );
+  });
+
+  it.each(["linux", "windows"] as const)(
+    "keeps %s Start retries after a 502",
+    async (os) => {
+      const request = mocks.binding?.auth.runSandboxVerb;
+      request?.mockResolvedValue(refusal(502, "provider_failed"));
+      renderCard(sandboxOf("stopped", false, { os }));
+      fireEvent.click(screen.getByTestId("sandbox-card-start"));
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    },
+  );
 
   it("shows the typed start refusal in the card's operation failure", async () => {
     mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
@@ -3250,6 +3582,104 @@ describe("Overview Costs and Secrets tabs", () => {
       </QueryClientProvider>,
     );
   }
+
+  it("uses the reported Mac disk total and preserves storage and pending without a compute projection", () => {
+    const keptUntilMs = new Date(2099, 0, 10).getTime();
+    const macCost = { state: "kept", diskHourlyMc: 16, keptUntilMs } as const;
+    mocks.user = memberWithoutPersonalCredits();
+    mocks.warning = { kind: "critical", runwayMinutes: 4 };
+    mocks.costs = {
+      sandboxes: [
+        {
+          ...COST,
+          state: "stopped",
+          macCost,
+          todayMillicredits: 16,
+          currentRateMillicreditsPerHour: 0,
+          charged: { ...COST.charged, computeMillicredits: 0 },
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 16,
+      todayByEnvironment: [],
+    };
+    const sandbox = sandboxOf("stopped", false, {
+      os: "macos",
+      priceMcPerHour: null,
+      macCost,
+    });
+    renderCard(sandbox);
+    renderCosts(sandbox);
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Booking ended · Disk kept until 10 Jan · $0.02/h",
+    );
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "$0.02",
+    );
+    expect(
+      screen.getByTestId("sandbox-card-cost-charged").textContent,
+    ).toContain("$1.00 since");
+    expect(screen.getByText("Storage")).toBeTruthy();
+    expect(screen.getByText("$0.50")).toBeTruthy();
+    expect(screen.queryByText("Compute")).toBeNull();
+    expect(screen.queryByTestId("sandbox-balance-warning")).toBeNull();
+    expect(
+      screen.getByTestId("sandbox-card-balance").textContent,
+    ).not.toContain("burn");
+    expect(screen.queryByTestId("sandbox-card-start")).toBeNull();
+    cleanup();
+    setMobileApp(true);
+    try {
+      renderCosts(sandbox);
+      expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+        "0.02 credits",
+      );
+      expect(screen.getByText("0.50 credits")).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-balance").textContent).toBe(
+        "0.00 credits",
+      );
+    } finally {
+      setMobileApp(false);
+    }
+  });
+  it("does not turn unknown or conflicting Mac evidence into Not billing", () => {
+    const macCost = {
+      state: "covered",
+      paidUntilMs: new Date(2099, 0, 3, 18, 5).getTime(),
+      workCutoffAtMs: new Date(2099, 0, 3, 18).getTime(),
+    } as const;
+    const sandbox = sandboxOf("awake", false, {
+      os: "macos",
+      priceMcPerHour: null,
+      macCost,
+    });
+    renderCard(sandbox);
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Booked until 3 Jan, 18:05",
+    );
+    cleanup();
+    renderCard({ ...sandbox, lifecycleFromRegistry: true });
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Not known yet",
+    );
+    cleanup();
+    mocks.costs = {
+      sandboxes: [
+        {
+          ...COST,
+          macCost: { state: "uncertain" },
+          currentRateMillicreditsPerHour: 0,
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(sandbox);
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Not known yet",
+    );
+  });
 
   function renderSecrets(sandbox: HostScopeSandbox): void {
     const queryClient = new QueryClient({

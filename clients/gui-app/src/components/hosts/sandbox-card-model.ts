@@ -8,6 +8,7 @@ import {
   sandboxFilesStillSavingMessage,
   sandboxSupportReference,
   sandboxWakeUnansweredMessage,
+  type SandboxCost,
   type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
@@ -28,6 +29,7 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
+  macStartEligible,
   sandboxIdleKind,
   type SandboxIdleKind,
   sandboxFailedToStart,
@@ -110,11 +112,16 @@ const TEAM_POD_ACTIONS_BY_STATE: Record<
  * next shell starts it.
  */
 export function sandboxCardActions(
-  state: HostSandboxState | null,
-  frozen: boolean,
-  { kind, os }: Pick<SandboxSummary, "kind" | "os">,
-  teamOwned: boolean,
+  {
+    state,
+    frozen,
+    teamOwned,
+  }: Pick<HostScopeSandbox, "state" | "frozen" | "teamOwned">,
+  summary: SandboxSummary,
+  now: number | void,
+  cost: SandboxCost | null | void,
 ): readonly SandboxCardAction[] {
+  const { kind, os } = summary;
   if (state === null) return NO_ACTIONS;
   if (kind === "automation" && !teamOwned) return NO_ACTIONS;
   const actions =
@@ -125,7 +132,14 @@ export function sandboxCardActions(
     return actions.includes("destroy") ? FROZEN_ACTIONS : NO_ACTIONS;
   }
   return os === "macos"
-    ? actions.filter((action) => action !== "suspend")
+    ? actions.filter(
+        (action) =>
+          action !== "suspend" &&
+          action !== "resume" &&
+          (action !== "start" ||
+            (typeof now === "number" &&
+              macStartEligible(summary, now, { cost: cost ?? null }))),
+      )
     : actions;
 }
 

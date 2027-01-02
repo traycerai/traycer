@@ -48,7 +48,10 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
-import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
+import {
+  useSandboxLifecyclePress,
+  type SandboxLifecyclePress,
+} from "@/components/hosts/use-sandbox-lifecycle-press";
 import {
   formatSandboxDay,
   SANDBOX_CARD_ACTION_LABEL,
@@ -90,16 +93,12 @@ import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
-  useSandboxVerb,
-  type SandboxVerbMutation,
-} from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import {
-  sandboxOperationShown,
+  sandboxLifecycleOperationShown,
   sandboxRetryConfirmation,
   suspendTarget,
   type SandboxRowOperation,
   type SandboxRowVerb,
-  useSandboxOperation,
+  useSandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { displayTitle } from "@/lib/display-title";
@@ -110,6 +109,8 @@ import {
   sandboxStarter,
 } from "@/lib/sandboxes/sandbox-details-provider";
 import {
+  macAmount,
+  macCostLine,
   sandboxMemberName,
   sandboxPayerChangeDue,
   sandboxRegionLabel,
@@ -222,12 +223,20 @@ export function SandboxSecretsPanel(props: {
 
 const COST_NOT_KNOWN = "Not known yet";
 
+function staleMacSummary(sandbox: HostScopeSandbox): boolean {
+  return (
+    sandbox.summary?.os === "macos" &&
+    (sandbox.cachedListOnly === true || sandbox.lifecycleFromRegistry === true)
+  );
+}
+
 /** The Cost row's words: a team's sandbox has a rate and no personal ledger. */
 export function SandboxCostSummary(props: {
   readonly sandbox: HostScopeSandbox;
 }): ReactNode {
   const { summary, state, frozen, teamOwned, ownerKind } = props.sandbox;
   if (summary === null) return null;
+  if (!teamOwned && staleMacSummary(props.sandbox)) return COST_NOT_KNOWN;
   return teamOwned ||
     (summary.kind === "automation" && ownerKind !== "user") ? (
     (formatHeaderRate({
@@ -310,17 +319,31 @@ function formatHeaderRate(props: SandboxRateInput): string | null {
   return hourlyRate(price[field]);
 }
 
+interface PersonalSandboxCost {
+  readonly cost: SandboxCost | null;
+  readonly failed: boolean;
+}
+
+function usePersonalSandboxCost(sandboxId: string): PersonalSandboxCost {
+  const costs = useSandboxCosts();
+  const cost =
+    costs.data?.sandboxes.find((item) => item.sandboxId === sandboxId) ?? null;
+  return { cost, failed: costs.isError };
+}
+
 function SandboxPersonalCostSummary(props: {
   readonly summary: SandboxSummary;
   readonly state: HostSandboxState | null;
   readonly frozen: boolean;
 }): ReactNode {
   useRefreshSandboxCosts();
-  const costs = useSandboxCosts();
+  const { cost, failed } = usePersonalSandboxCost(props.summary.id);
   const now = useSampledNow();
-  const cost =
-    costs.data?.sandboxes.find((item) => item.sandboxId === props.summary.id) ??
-    null;
+  if (props.summary.os === "macos") {
+    if (failed || (props.state !== null && props.state !== props.summary.state))
+      return COST_NOT_KNOWN;
+    return macCostLine(props.summary, now, { cost }) ?? COST_NOT_KNOWN;
+  }
   const rate = formatHeaderRate({
     ...props,
     cost,
@@ -334,7 +357,7 @@ function SandboxPersonalCostSummary(props: {
       : `${formatSandboxCost(sandboxCostTodayMc(cost, now))} today`;
   const known = [rate, today].filter((part) => part !== null);
   if (known.length > 0) return known.join(" · ");
-  return costs.isError ? "Couldn't be read" : COST_NOT_KNOWN;
+  return failed ? "Couldn't be read" : COST_NOT_KNOWN;
 }
 
 /** Only its summary says who pays for a sandbox of a person's own. */
@@ -392,7 +415,7 @@ export function SandboxHeaderNotices(props: {
   readonly teamName: string | null;
   readonly onDestroyed: (() => void) | null;
 }): ReactNode {
-  const { summary, state, frozen, teamOwned } = props.sandbox;
+  const { summary, state, frozen } = props.sandbox;
   const failure = sandboxHeaderFailureLine(props.sandbox);
   const now = useSampledNow();
   return (
@@ -407,7 +430,7 @@ export function SandboxHeaderNotices(props: {
         </p>
       )}
       {summary === null || sandboxCapacityWait(summary) !== null ? null : (
-        <SandboxHeaderOperation
+        <SandboxHeaderLifecycle
           key={summary.id}
           summary={summary}
           sandbox={props.sandbox}
@@ -430,12 +453,9 @@ export function SandboxHeaderNotices(props: {
           ) : null}
           <SandboxGuestConfigFailure
             summary={summary}
-            canStop={sandboxCardActions(
-              state,
-              frozen,
-              summary,
-              teamOwned,
-            ).includes("stop")}
+            canStop={sandboxCardActions(props.sandbox, summary, now).includes(
+              "stop",
+            )}
           />
         </>
       )}
@@ -622,6 +642,7 @@ function SandboxSuspendKeeps(props: {
   );
   const keeps =
     provider === undefined ||
+    (summary.os === "macos" && provider.suspendFidelity === "none") ||
     summary.kind === "automation" ||
     sandboxCardIdleKind(summary, props.state) !== "suspends"
       ? null
@@ -988,6 +1009,7 @@ export function SandboxCostsPanel(props: {
         <SandboxCostLedger
           sandboxId={summary.id}
           frozen={frozen}
+          mac={summary.os === "macos"}
           teamPays={Boolean(summary.payerTeamId)}
         />
       ) : null}
@@ -1010,6 +1032,7 @@ function SandboxCostRates(props: {
       </dl>
     );
   }
+  if (props.summary.os === "macos") return null;
   const price = props.summary.priceMcPerHour;
   if (price === null) return null;
   const storage = Math.max(price.suspendedMc, price.stoppedMc);
@@ -1024,6 +1047,7 @@ function SandboxCostRates(props: {
 }
 
 function SandboxCostLedger(props: {
+  readonly mac: boolean;
   readonly sandboxId: string;
   readonly frozen: boolean;
   /** A team pays for it, so the person's own balance says nothing about it. */
@@ -1041,73 +1065,29 @@ function SandboxCostLedger(props: {
     null;
   const balanceMc = sandboxBalanceMc(user);
   const burn = costs.data?.awakeBurnMillicreditsPerHour ?? null;
-  const keptFilesMc = sandboxKeptFilesMc(cost, props.frozen);
   return (
     <>
       <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
-        <SandboxLedgerRow
-          label="Today"
-          testId="sandbox-card-cost-today"
-          value={
-            cost === null
-              ? null
-              : formatSandboxCost(sandboxCostTodayMc(cost, now))
-          }
-          failed={costs.isError}
-        />
-        <SandboxLedgerRow
-          label="Charged"
-          testId="sandbox-card-cost-charged"
-          value={cost === null ? null : chargedSince(cost)}
-          failed={costs.isError}
-        />
-        <SandboxLedgerRow
-          label="Compute"
-          testId={undefined}
-          value={
-            cost === null
-              ? null
-              : formatSandboxCost(cost.charged.computeMillicredits)
-          }
-          failed={costs.isError}
-        />
-        <SandboxLedgerRow
-          label="Storage"
-          testId={undefined}
-          value={
-            cost === null
-              ? null
-              : formatSandboxCost(cost.charged.storageMillicredits)
-          }
-          failed={costs.isError}
-        />
-        {keptFilesMc === null ? null : (
-          <SandboxLedgerRow
-            label={SANDBOX_KEPT_FILES_LABEL}
-            testId="sandbox-card-kept-files"
-            value={formatSandboxChargeRoundedUp(keptFilesMc)}
-            failed={false}
-          />
-        )}
-        <SandboxLedgerRow
-          label="Pending"
-          testId={undefined}
-          value={
-            cost === null ? null : formatSandboxCost(cost.pendingMillicredits)
-          }
+        <SandboxChargeRows
+          cost={cost}
+          now={now}
+          mac={props.mac}
+          frozen={props.frozen}
           failed={costs.isError}
         />
         {props.teamPays ? null : (
           <>
             <dt className="text-muted-foreground">Balance</dt>
             <dd data-testid="sandbox-card-balance">
-              {formatBalance(balanceMc, burn, props.frozen)}
+              {props.mac && balanceMc !== null
+                ? macAmount(balanceMc)
+                : formatBalance(balanceMc, burn, props.frozen)}
             </dd>
           </>
         )}
       </dl>
       {/* An empty grid item would still take a row and its gap. */}
-      {warning.kind === "none" || props.teamPays ? null : (
+      {props.mac || warning.kind === "none" || props.teamPays ? null : (
         <div className="col-span-full">
           <SandboxRunwayWarningLine warning={warning} />
         </div>
@@ -1116,10 +1096,77 @@ function SandboxCostLedger(props: {
   );
 }
 
-function chargedSince(cost: SandboxCost): string {
+function SandboxChargeRows(props: {
+  readonly cost: SandboxCost | null;
+  readonly now: number;
+  readonly mac: boolean;
+  readonly frozen: boolean;
+  readonly failed: boolean;
+}): ReactNode {
+  const { cost, now } = props;
+  const amount = props.mac ? macAmount : formatSandboxCost;
+  const keptFilesMc = props.mac ? null : sandboxKeptFilesMc(cost, props.frozen);
+  return (
+    <>
+      <SandboxLedgerRow
+        label="Today"
+        testId="sandbox-card-cost-today"
+        value={
+          cost === null
+            ? null
+            : amount(sandboxCostTodayMc(cost, now, props.mac))
+        }
+        failed={props.failed}
+      />
+      <SandboxLedgerRow
+        label="Charged"
+        testId="sandbox-card-cost-charged"
+        value={cost === null ? null : chargedSince(cost, amount)}
+        failed={props.failed}
+      />
+      {props.mac ? null : (
+        <SandboxLedgerRow
+          label="Compute"
+          testId={undefined}
+          value={
+            cost === null
+              ? null
+              : formatSandboxCost(cost.charged.computeMillicredits)
+          }
+          failed={props.failed}
+        />
+      )}
+      <SandboxLedgerRow
+        label="Storage"
+        testId={undefined}
+        value={cost === null ? null : amount(cost.charged.storageMillicredits)}
+        failed={props.failed}
+      />
+      {keptFilesMc === null ? null : (
+        <SandboxLedgerRow
+          label={SANDBOX_KEPT_FILES_LABEL}
+          testId="sandbox-card-kept-files"
+          value={formatSandboxChargeRoundedUp(keptFilesMc)}
+          failed={false}
+        />
+      )}
+      <SandboxLedgerRow
+        label="Pending"
+        testId={undefined}
+        value={cost === null ? null : amount(cost.pendingMillicredits)}
+        failed={props.failed}
+      />
+    </>
+  );
+}
+
+function chargedSince(
+  cost: SandboxCost,
+  amount: (mc: number) => string,
+): string {
   const charged =
     cost.charged.computeMillicredits + cost.charged.storageMillicredits;
-  return `${formatSandboxCost(charged)} since ${formatSandboxDay(cost.charged.sinceCreatedAt)}`;
+  return `${amount(charged)} since ${formatSandboxDay(cost.charged.sinceCreatedAt)}`;
 }
 
 function SandboxLedgerRow(props: {
@@ -1616,13 +1663,44 @@ export function SandboxHeaderActions(props: {
     });
   }
   return (
-    <SandboxHeaderActionSet
-      key={summary.id}
-      summary={summary}
-      sandbox={props.sandbox}
-      onDestroyed={props.onDestroyed}
-      renderActions={props.renderActions}
-    />
+    <SandboxHeaderLifecycle key={summary.id} {...props} summary={summary} />
+  );
+}
+
+interface SandboxHeaderOperationProps {
+  readonly summary: SandboxSummary;
+  readonly sandbox: HostScopeSandbox;
+  readonly onDestroyed: (() => void) | null;
+}
+
+interface SandboxHeaderActionProps extends SandboxHeaderOperationProps {
+  readonly renderActions: (controls: SandboxHeaderControls) => ReactNode;
+}
+
+type SandboxHeaderLifecycleProps =
+  | SandboxHeaderActionProps
+  | SandboxHeaderOperationProps;
+
+function SandboxHeaderLifecycle(props: SandboxHeaderLifecycleProps): ReactNode {
+  if (props.summary.os === "macos" && !props.sandbox.teamOwned)
+    return <PersonalMacHeaderLifecycle {...props} />;
+  return headerLifecycle(props, null);
+}
+
+function PersonalMacHeaderLifecycle(
+  props: SandboxHeaderLifecycleProps,
+): ReactNode {
+  return headerLifecycle(props, usePersonalSandboxCost(props.summary.id));
+}
+
+function headerLifecycle(
+  props: SandboxHeaderLifecycleProps,
+  startCost: PersonalSandboxCost | null,
+): ReactNode {
+  return "renderActions" in props ? (
+    <SandboxHeaderActionSet {...props} startCost={startCost} />
+  ) : (
+    <SandboxHeaderOperation {...props} startCost={startCost} />
   );
 }
 
@@ -1789,24 +1867,37 @@ interface SandboxHeaderVerbs {
   readonly operation: SandboxRowOperation | null;
   readonly pendingVerb: SandboxRowVerb | null;
   readonly visiblePendingVerb: SandboxRowVerb | null;
-  readonly verb: SandboxVerbMutation;
+  readonly press: SandboxLifecyclePress;
 }
 
 /** What the header offers on a sandbox, and how the last press on it went. */
 function useSandboxHeaderVerbs(
   listed: SandboxSummary,
   sandbox: HostScopeSandbox,
+  startCost: PersonalSandboxCost | null,
 ): SandboxHeaderVerbs {
-  const { summary } = useSetupSummary(listed, useSandboxList(false).isError);
-  const actions = sandboxCardActions(
-    sandbox.state,
-    sandbox.frozen,
+  const listFailed = useSandboxList(false).isError;
+  const { summary } = useSetupSummary(listed, listFailed);
+  const stale =
+    listFailed || staleMacSummary(sandbox) || startCost?.failed === true;
+  const press = useSandboxLifecyclePress(
     summary,
-    sandbox.teamOwned,
+    summary.displayName,
+    useSampledNow(),
+    {
+      listFailed: stale,
+      cost: startCost?.cost ?? null,
+    },
   );
-  const operation = sandboxOperationShown(
-    summary.kind,
-    useSandboxOperation(summary.id),
+  const actions = sandboxCardActions(
+    sandbox,
+    summary,
+    stale ? undefined : press.now,
+    startCost?.cost,
+  );
+  const operation = sandboxLifecycleOperationShown(
+    summary,
+    useSandboxRowOperation(summary, "card"),
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
@@ -1828,16 +1919,15 @@ function useSandboxHeaderVerbs(
     operation,
     pendingVerb,
     visiblePendingVerb: headerPendingVerb(pendingVerb, actions),
-    verb: useSandboxVerb(summary),
+    press,
   };
 }
 
-function SandboxHeaderActionSet(props: {
-  readonly summary: SandboxSummary;
-  readonly sandbox: HostScopeSandbox;
-  readonly onDestroyed: (() => void) | null;
-  readonly renderActions: (controls: SandboxHeaderControls) => ReactNode;
-}): ReactNode {
+function SandboxHeaderActionSet(
+  props: SandboxHeaderActionProps & {
+    readonly startCost: PersonalSandboxCost | null;
+  },
+): ReactNode {
   const { sandbox } = props;
   const {
     summary,
@@ -1846,8 +1936,8 @@ function SandboxHeaderActionSet(props: {
     primary,
     pendingVerb,
     visiblePendingVerb,
-    verb,
-  } = useSandboxHeaderVerbs(props.summary, sandbox);
+    press,
+  } = useSandboxHeaderVerbs(props.summary, sandbox, props.startCost);
   const keepOffered = sandboxCardKeepOffered(
     summary,
     sandbox.state,
@@ -1865,10 +1955,7 @@ function SandboxHeaderActionSet(props: {
       setDialog(action);
       return;
     }
-    verb.mutate(action, {
-      onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(action, outcome, summary.displayName),
-    });
+    press.dispatch(action);
   };
   const primaryControl = buildSandboxPrimaryControl({
     canStop: actions.includes("stop"),
@@ -1910,11 +1997,11 @@ function SandboxHeaderActionSet(props: {
  * it failed. It is one of the strip's notices, not a part of the header: a
  * sentence among the header's buttons wraps in between the name and the state.
  */
-function SandboxHeaderOperation(props: {
-  readonly summary: SandboxSummary;
-  readonly sandbox: HostScopeSandbox;
-  readonly onDestroyed: (() => void) | null;
-}): ReactNode {
+function SandboxHeaderOperation(
+  props: SandboxHeaderOperationProps & {
+    readonly startCost: PersonalSandboxCost | null;
+  },
+): ReactNode {
   const { sandbox } = props;
   const mounted = useLiveFlag(true);
   const {
@@ -1924,8 +2011,8 @@ function SandboxHeaderOperation(props: {
     operation,
     pendingVerb,
     visiblePendingVerb,
-    verb,
-  } = useSandboxHeaderVerbs(props.summary, sandbox);
+    press,
+  } = useSandboxHeaderVerbs(props.summary, sandbox, props.startCost);
   const [dialog, setDialog] = useHeaderDialog(
     (confirmed) => confirmed !== "keep" && actions.includes(confirmed),
   );
@@ -1937,10 +2024,7 @@ function SandboxHeaderOperation(props: {
       setDialog(next.asks);
       return;
     }
-    verb.mutate(next.run, {
-      onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(next.run, outcome, summary.displayName),
-    });
+    press.dispatch(next.run);
   };
   return (
     <>
@@ -1956,7 +2040,7 @@ function SandboxHeaderOperation(props: {
             testId="sandbox-card-operation"
             alert={false}
             action={
-              failed ? (
+              failed && press.canRetry(operation.verb) ? (
                 <Button
                   type="button"
                   variant="outline"

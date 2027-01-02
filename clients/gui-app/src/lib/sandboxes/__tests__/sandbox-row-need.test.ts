@@ -409,15 +409,14 @@ describe("a Mac near removal", () => {
     os: "macos",
   };
 
-  it("warns as a Linux row does", () => {
+  it("leaves removal to verified disk evidence without changing Linux", () => {
     const linuxInput = inputOf(removedAt(TOMORROW_MORNING), {});
     const macInput = inputOf(mac, {});
 
-    expect(sandboxRowStatus(macInput).next).toEqual(
-      sandboxRowStatus(linuxInput).next,
-    );
-    expect(sandboxRowStatus(macInput).next?.tone).toBe("warning");
-    expect(sandboxRowNeed(macInput)).toBe(
+    expect(sandboxRowStatus(macInput).next).toBeNull();
+    expect(sandboxRowNeed(macInput)).toBeNull();
+    expect(sandboxRowStatus(linuxInput).next?.tone).toBe("warning");
+    expect(sandboxRowNeed(linuxInput)).toBe(
       "This sandbox and the files on it are removed tomorrow.",
     );
   });

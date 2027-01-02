@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { macAmount } from "@/lib/sandboxes/sandbox-row-lines";
 import { Button } from "@/components/ui/button";
 import {
   hoverTodayCost,
@@ -9,8 +10,8 @@ import {
 export function SandboxesSummaryStrip(props: {
   readonly awake: number;
   readonly total: number;
-  /** The awake rows' price for an hour; `null` where none has a known one. */
-  readonly price: string | null;
+  /** Undefined for no hourly billing, null for an unknown hourly price. */
+  readonly price: string | null | undefined;
   /** `null` until the costs are read. */
   readonly todayMc: number | null;
   /** Opens the team's usage; `null` on Personal. */
@@ -19,9 +20,13 @@ export function SandboxesSummaryStrip(props: {
   readonly onReview: () => void;
 }): ReactNode {
   const { price, todayMc, onOpenTeamUsage } = props;
+  const today =
+    price === undefined
+      ? (mc: number) => `${macAmount(mc)} today`
+      : hoverTodayCost;
   const costNote = [
     price === null ? UNPRICED_AWAKE_RATE : null,
-    todayMc === null ? null : hoverTodayCost(todayMc),
+    todayMc === null ? null : today(todayMc),
   ]
     .filter((part) => part !== null)
     .join(" · ");
@@ -48,7 +53,7 @@ export function SandboxesSummaryStrip(props: {
       <SummaryCell
         label="Costing"
         figure={price ?? "—"}
-        unit={price === null ? null : "an hour"}
+        unit={typeof price === "string" ? "an hour" : null}
         note={
           costNote === "" && onOpenTeamUsage === null ? null : (
             <>

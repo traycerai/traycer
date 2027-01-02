@@ -109,6 +109,8 @@ interface SandboxVerbContext {
   readonly userId: string | null;
   /** The state it was listed in when the verb was pressed; `null` if unlisted. */
   readonly pressedFrom: HostSandboxState | null;
+  /** Server transition time on the stopped Mac the person pressed. */
+  readonly macStopAt: number | null;
 }
 
 export type SandboxVerbMutation = UseMutationResult<
@@ -147,11 +149,18 @@ export function useSandboxVerb(
     SandboxVerbContext
   >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
-    onMutate: (): SandboxVerbContext => {
+    onMutate: (action): SandboxVerbContext => {
       const userId = signedInUserId();
       return {
         directory: binding === null ? null : binding.directory,
         userId,
+        macStopAt:
+          action === "start" &&
+          typeof target !== "string" &&
+          target.os === "macos" &&
+          target.state === "stopped"
+            ? target.lastTransitionAt
+            : null,
         pressedFrom: listedSandboxState(
           queryClient,
           binding,
