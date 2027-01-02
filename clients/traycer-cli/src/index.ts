@@ -927,7 +927,7 @@ function registerEnvironmentCommands(program: Command): void {
         members: String(opts.members),
       }),
   );
-  for (const kind of ["request", "access", "spend"] as const) {
+  for (const kind of ["request", "access", "spend", "history"] as const) {
     withRunner(
       environment.command(kind).argument("<environment>"),
       (_, [selector]) =>
@@ -977,6 +977,42 @@ function registerEnvironmentCommands(program: Command): void {
       buildEnvironmentCommand({
         kind: "status",
         operationId: operationId ?? "",
+      }),
+  );
+  const settings = program.command("settings");
+  withRunner(
+    settings.command("list").requiredOption("--environment <environment>"),
+    (opts) =>
+      buildEnvironmentCommand({
+        kind: "settings",
+        environment: String(opts.environment),
+      }),
+  );
+  withRunner(
+    settings
+      .command("scope")
+      .argument("<key>")
+      .requiredOption("--environment <environment>")
+      .requiredOption("--only-here")
+      .requiredOption("--revision <revision>"),
+    (opts, [key]) =>
+      buildEnvironmentCommand({
+        kind: "scope",
+        environment: String(opts.environment),
+        key: key ?? "",
+        revision: String(opts.revision),
+      }),
+  );
+  withRunner(
+    settings
+      .command("confirm")
+      .argument("<operation-id>")
+      .requiredOption("--revision <revision>"),
+    (opts, [operationId]) =>
+      buildEnvironmentCommand({
+        kind: "confirmScope",
+        operationId: operationId ?? "",
+        revision: String(opts.revision),
       }),
   );
 }

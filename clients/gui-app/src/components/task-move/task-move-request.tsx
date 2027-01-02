@@ -73,6 +73,7 @@ function recipientName(member: TaskMoveMemberOption | null): string | null {
 }
 
 interface PickerProps {
+  readonly preselectSelf?: boolean;
   readonly taskTitle: string;
   readonly teamName: string;
   /** `null` while the team's members load. */
@@ -216,6 +217,7 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
   const pickedMember =
     props.members?.find((member) => member.userId === props.picked) ?? null;
   const self = pickedMember?.isSelf === true;
+  const selfAction = props.preselectSelf ? "Move" : "Continue";
   const stripId = useId();
   const warningId = useId();
   const name = recipientName(pickedMember);
@@ -273,7 +275,7 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
                 variant={undefined}
               />
             ) : null}
-            <span>{self ? "Continue" : "Send request"}</span>
+            <span>{self ? selfAction : "Send request"}</span>
           </Button>
         </>
       }

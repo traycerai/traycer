@@ -1,9 +1,11 @@
+import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
 import { ensurePrivateDir } from "../store/paths";
 import { environmentPath } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  historyEntrySchema,
   joinRequestSchema,
   joinRequestListSchema,
   rosterListSchema,
@@ -40,7 +42,7 @@ import type { EnvironmentCommand } from "./environment";
 
 type People = Extract<
   EnvironmentCommand,
-  { kind: "access" | "request" | "approve" | "requestStatus" }
+  { kind: "history" | "access" | "request" | "approve" | "requestStatus" }
 >;
 export async function people(
   session: EnvironmentSession,
@@ -52,13 +54,14 @@ export async function people(
   if (input.kind === "request" || input.kind === "requestStatus")
     requireMethod(session, "scoped.directory.discovery");
   if (
-    input.kind !== "access" ||
+    (input.kind !== "access" && input.kind !== "history") ||
     !session.rows.some((row) => row.environmentId === input.environment)
   )
     await discover(session);
   if (input.kind === "requestStatus")
     return requestStatus(session, input.requestId);
   const row = resolveEnvironment(session, input.environment);
+  if (input.kind === "history") return history(session, row);
   if (input.kind === "access") return access(session, row);
   if (row.discovery?.ownRequest === "pending")
     return showRequest(session, row, null);
@@ -334,6 +337,76 @@ async function approve(
       ". Revision " +
       next +
       ".",
+    exitCode: 0,
+  };
+}
+
+async function history(
+  session: EnvironmentSession,
+  row: EnvironmentRow,
+): Promise<CommandResult> {
+  if (!row.entry || !row.capabilities.includes("read")) throw denied();
+  const records = await request(
+    session,
+    "scoped.directory.history",
+    environmentPath(row.environmentId) + "/activity",
+    z.array(historyEntrySchema),
+  );
+  const full = row.capabilities.includes("readHistory");
+  const entries = records
+    .filter(
+      (event) =>
+        full ||
+        [
+          "environment.create",
+          "environment.rename",
+          "environment.audience",
+        ].includes(event.action),
+    )
+    .map((event) => {
+      const changes = event.visibleChanges.filter(
+        (item) => item.environmentId === row.environmentId,
+      );
+      if (changes.length !== 1 || event.atMs > 8640000000000000)
+        throw unavailable();
+      const { before, after } = changes[0];
+      const revision = (n: string | null) =>
+        n !== null && Number.isSafeInteger(Number(n)) ? Number(n) : n;
+      return {
+        id: event.eventId,
+        operationId: event.operationId,
+        actorId: full ? event.actorRef : null,
+        action: event.action,
+        ...(full && event.action === "setSpendLimit"
+          ? {
+              ...(event.title ? { title: event.title } : {}),
+              ...(event.detail ? { detail: event.detail } : {}),
+            }
+          : {}),
+        ...(!full || event.itemId === undefined
+          ? {}
+          : { itemId: event.itemId }),
+        beforeRevision: revision(before),
+        afterRevision: revision(after),
+        at: new Date(event.atMs).toISOString().replace(".000Z", "Z"),
+      };
+    });
+  return {
+    data: { environmentId: row.environmentId, entries, nextCursor: null },
+    human: entries
+      .map((e) =>
+        [
+          e.at,
+          e.actorId,
+          e.title ?? e.action,
+          e.detail,
+          e.itemId,
+          e.operationId,
+        ]
+          .filter(Boolean)
+          .join("   "),
+      )
+      .join("\n"),
     exitCode: 0,
   };
 }

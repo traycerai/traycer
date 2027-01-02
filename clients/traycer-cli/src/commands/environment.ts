@@ -20,10 +20,13 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 export type EnvironmentCommand =
   | { kind: "spend"; environment: string }
   | { kind: "limit"; environment: string; credits: string; revision: string }
+  | { kind: "settings"; environment: string }
+  | { kind: "scope"; environment: string; key: string; revision: string }
+  | { kind: "confirmScope"; operationId: string; revision: string }
   | { kind: "list" }
   | { kind: "create"; team: string | null; name: string; members: string }
   | { kind: "status"; operationId: string }
-  | { kind: "access" | "request"; environment: string }
+  | { kind: "access" | "request" | "history"; environment: string }
   | { kind: "approve"; requestId: string; role: string; revision: string }
   | { kind: "requestStatus"; requestId: string }
   | { kind: "move"; resource: "host"; id: string; from: string; to: string }
@@ -33,7 +36,11 @@ export type EnvironmentCommand =
 export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
   return async () => {
     const session = await openDirectory();
-    if (input.kind === "create" || input.kind === "status") {
+    if (
+      input.kind === "create" ||
+      input.kind === "status" ||
+      input.kind === "confirmScope"
+    ) {
       const { creationCommand } = await import("./environment-create");
       return creationCommand(session, input);
     }
@@ -53,6 +60,14 @@ export function buildEnvironmentCommand(input: EnvironmentCommand): CommandFn {
         session,
         input.environment,
         input.kind === "limit" ? input : null,
+      );
+    }
+    if (input.kind === "settings" || input.kind === "scope") {
+      const { settings } = await import("./environment-settings");
+      return settings(
+        session,
+        resolveEnvironment(session, input.environment),
+        input.kind === "scope" ? input : null,
       );
     }
     if (input.kind !== "hostList") {
@@ -156,7 +171,7 @@ export async function placements(
   return bindings;
 }
 
-async function hostInventory(session: EnvironmentSession) {
+export async function hostInventory(session: EnvironmentSession) {
   const inventory = await request(
     session,
     "scoped.host.directory",

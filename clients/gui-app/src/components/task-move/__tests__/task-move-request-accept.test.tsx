@@ -210,15 +210,14 @@ describe("task move request acceptance", () => {
     expect(calls("start")).toHaveLength(0);
   });
 
-  it("opens the server move review after Personal's dropdown menu has unmounted", async () => {
+  it("waits for Move before sending the legacy Personal request", async () => {
     const requestAnswer = Promise.withResolvers<unknown>();
-    harness.taskMove
-      .mockResolvedValueOnce({
-        kind: "move",
-        move: null,
-        startsAllowed: true,
-      })
-      .mockReturnValueOnce(requestAnswer.promise);
+    harness.current = null;
+    const handleMove = harness.taskMove.getMockImplementation();
+    if (!handleMove) throw new Error("Missing move handler");
+    harness.taskMove.mockImplementation((call) =>
+      call.op === "request" ? requestAnswer.promise : handleMove(call),
+    );
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={queryClient}>
@@ -249,35 +248,31 @@ describe("task move request acceptance", () => {
     }
     fireEvent.click(await openMoveMenu());
 
+    const move = await screen.findByRole("button", { name: "Move" });
+    expect(calls("request")).toHaveLength(0);
+    await user.click(move);
     await waitFor(() => expect(calls("request")).toHaveLength(1));
     expect(calls("request")[0]).toMatchObject({
       body: { taskId: "task-1", recipientUserId: "user-me" },
     });
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    const personalItem = await openMoveMenu();
-    expect(personalItem.getAttribute("aria-disabled")).toBe("true");
-    expect(
-      within(personalItem).queryByTestId("task-move-personal-sending"),
-    ).not.toBeNull();
-    await user.keyboard("{Escape}{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
-
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("task-move-send-request").hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    harness.current = request();
     requestAnswer.resolve({
       kind: "move",
       move: request(),
       startsAllowed: true,
     });
-    expect(
-      await screen.findByRole("heading", {
-        name: "Move “Checkout latency”",
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().acceptTarget).toMatchObject({
+        taskId: "task-1",
+        moveId: MOVE_ID,
       }),
-    ).toBeTruthy();
-    expect(useTaskMoveDialogStore.getState().acceptTarget).toMatchObject({
-      taskId: "task-1",
-      moveId: MOVE_ID,
-    });
+    );
   });
 
   it("renders the merged take-over review with display names and no member email", async () => {

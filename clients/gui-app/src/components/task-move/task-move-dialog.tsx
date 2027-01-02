@@ -25,6 +25,8 @@ import {
   useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { Dialog } from "@/components/ui/dialog";
+import { useTaskHome } from "@/components/environments/task-environment-context";
+import { EnvironmentMoveReview } from "./environment-move-review";
 import type { TeamRole } from "@/components/settings/members/types";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
@@ -204,23 +206,14 @@ export function TaskMoveDialogHost(): ReactNode {
 
   return (
     <>
-      <Dialog
-        open={target !== null}
-        onOpenChange={(open) => {
-          if (!open && !starting && target !== null) close(target);
-        }}
-      >
-        <TaskMoveDialogContent closeDisabled={starting}>
-          {target === null ? null : (
-            <TaskMoveOverviewDialog
-              key={`${target.taskId}\n${target.environmentId}`}
-              target={target}
-              acceptContext={null}
-              onClose={() => close(target)}
-            />
-          )}
-        </TaskMoveDialogContent>
-      </Dialog>
+      {target ? (
+        <OverviewEntry
+          key={JSON.stringify([target.taskId, target.environmentId])}
+          target={target}
+          starting={starting}
+          onClose={() => close(target)}
+        />
+      ) : null}
       <Dialog
         open={requestTarget !== null}
         onOpenChange={(open) => {
@@ -1206,6 +1199,54 @@ function useStartedMoveHandOff(
   return send;
 }
 
+function OverviewEntry(props: {
+  readonly target: TaskMoveDialogTarget;
+  readonly starting: boolean;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target, onClose, starting } = props;
+  const home = useTaskHome(target.taskId);
+  // A directory refresh must not turn a named review into a legacy write.
+  const [sourceId] = useState(() => target.sourceEnvironmentId ?? home?.id);
+  if (sourceId)
+    return (
+      <ScopedOverview sourceId={sourceId} target={target} onClose={onClose} />
+    );
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !starting) onClose();
+      }}
+    >
+      <TaskMoveDialogContent closeDisabled={starting}>
+        <TaskMoveOverviewDialog
+          target={target}
+          acceptContext={null}
+          onClose={onClose}
+        />
+      </TaskMoveDialogContent>
+    </Dialog>
+  );
+}
+
+function ScopedOverview(props: {
+  readonly sourceId: string;
+  readonly target: TaskMoveDialogTarget;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target } = props;
+  const title = useRegisteredEpicTitle(target.taskId);
+  const { openTask } = useMovingTaskOnScreen(target.taskId, target.taskTitle);
+  return (
+    <EnvironmentMoveReview
+      {...props}
+      title={target.taskTitle ?? title ?? "this task"}
+      openTask={openTask}
+    />
+  );
+}
+
 function useMovingTaskOnScreen(
   taskId: string,
   title: string | null,
@@ -1253,12 +1294,18 @@ function useRequestPicker(props: {
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
   const list = useEnvironmentMembersList(target.environmentId, true);
   const reads = useTaskMoveReads(target, "request");
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(
+    target.preselectSelf ? viewerId : null,
+  );
   const members =
     list.isError || (list.isPending && list.members.length === 0)
       ? null
       : list.members
-          .filter((member) => member.inviteState !== "pending")
+          .filter(
+            (member) =>
+              member.inviteState !== "pending" &&
+              (!target.sourceEnvironmentId || member.userId !== viewerId),
+          )
           .map((member): TaskMoveMemberOption => {
             const isSelf = member.userId === viewerId;
             const safeName = displayPersonName(member.displayName);
@@ -1285,6 +1332,7 @@ function useRequestPicker(props: {
     members,
     picker: (
       <TaskMoveRequestPickerView
+        preselectSelf={target.preselectSelf === true}
         taskTitle={taskTitle}
         teamName={target.teamName}
         members={members}

@@ -50,9 +50,8 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { DialogDescription } from "@/components/ui/dialog";
-import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
+import { rereadMovedTask } from "@/lib/task-move/reread-moved-task";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import {
   useIsMutatingOf,
   useMutationStateOf,
@@ -125,14 +124,6 @@ import {
   type TaskMoveRoute,
 } from "./task-move-frame";
 import { TaskMoveRequestBarView } from "./task-move-request";
-
-/** Every read a moved chat's old owner or computer shows. */
-const MOVED_TASK_READS = [
-  "epic.listCloudChats",
-  "epic.listTaskHosts",
-  "epic.listCollaborators",
-  "epic.listChatRecords",
-];
 
 /** Delay before showing the task-scoped progress modal so fast cloud moves don't flash. */
 const SURFACE_DEBOUNCE_MS = 250;
@@ -1515,19 +1506,6 @@ function startedInWindow(
     started.taskId === taskId &&
     started.moveId === moveId
   );
-}
-
-function rereadMovedTask(
-  queryClient: QueryClient,
-  epicId: string,
-  userId: string,
-): void {
-  invalidateTaskListsAfterTaskChange(
-    queryClient,
-    userId.length === 0 ? null : userId,
-    epicId,
-  );
-  void invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
 function usePersistedMoveHostLineage(
